@@ -994,13 +994,10 @@ args = ["--model", "gpt-4"]
     #[test]
     fn a_keys_table_rebinds_the_bars_actions_and_is_laid_over_by_a_later_file() {
         use niobe_core::keys::{Bindable, Chord};
-        let user = parsed("[keys]\nmcp = \"F11\"\nmemory = \"ctrl+s\"\n");
+        let user = parsed("[keys]\nmcp = \"F11\"\nmemory = \"f12\"\n");
 
         assert_eq!(user.keys().chord_of(Bindable::Mcp), Some(Chord::F(11)));
-        assert_eq!(
-            user.keys().chord_of(Bindable::Memory),
-            Some(Chord::Ctrl('s'))
-        );
+        assert_eq!(user.keys().chord_of(Bindable::Memory), Some(Chord::F(12)));
         assert_eq!(user.keys().chord_of(Bindable::Help), None);
 
         let repository =
@@ -1030,8 +1027,8 @@ args = ["--model", "gpt-4"]
     fn a_binding_that_cannot_be_made_is_reported_at_its_key_and_its_line() {
         assert_eq!(
             invalid("[keys]\nmpc = \"F11\"\n"),
-            "/configs/user/config.toml:2: keys.mpc: unknown action; expected help, compact, \
-             clear, model, diff, rewind, mcp, memory, settings, quit"
+            "/configs/user/config.toml:2: keys.mpc: unknown action; expected help, session, \
+             editor, model, diff, rewind, mcp, memory, settings, quit"
         );
         let bad = invalid("[keys]\nmcp = \"ctrl+c\"\n");
         assert!(
@@ -1039,6 +1036,15 @@ args = ["--model", "gpt-4"]
             "{bad}"
         );
         assert!(bad.contains("F1 to F12"), "{bad}");
+        let once_free = invalid("[keys]\nmcp = \"ctrl+l\"\n");
+        assert!(
+            once_free.starts_with("/configs/user/config.toml:2: keys.mcp: "),
+            "{once_free}"
+        );
+        assert!(
+            once_free.contains("Ctrl+L goes back to the last view"),
+            "a binding the shell now takes says what took it: {once_free}"
+        );
         let same = invalid("[keys]\nmcp = \"F11\"\nmemory = \"F11\"\n");
         assert!(
             same.starts_with("/configs/user/config.toml:3: keys.memory: "),
@@ -1060,17 +1066,17 @@ args = ["--model", "gpt-4"]
         assert_eq!(swapped.keys().chord_of(Bindable::Mcp), Some(Chord::F(8)));
         assert_eq!(swapped.keys().chord_of(Bindable::Memory), Some(Chord::F(7)));
 
-        let moved_after = parsed("[keys]\nmcp = \"F8\"\nmemory = \"ctrl+s\"\n");
+        let moved_after = parsed("[keys]\nmcp = \"F8\"\nmemory = \"F12\"\n");
         assert_eq!(
             moved_after.keys().chord_of(Bindable::Mcp),
             Some(Chord::F(8))
         );
         assert_eq!(
             moved_after.keys().chord_of(Bindable::Memory),
-            Some(Chord::Ctrl('s'))
+            Some(Chord::F(12))
         );
 
-        let takes = invalid("[keys]\nhelp = \"F11\"\nmcp = \"F8\"\nquit = \"ctrl+l\"\n");
+        let takes = invalid("[keys]\nhelp = \"F11\"\nmcp = \"F8\"\nquit = \"F12\"\n");
         assert!(
             takes.starts_with("/configs/user/config.toml:3: keys.mcp: "),
             "the line that took the key: {takes}"

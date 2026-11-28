@@ -85,6 +85,13 @@ reports no progress of its own — and each sub-agent running, with the calls it
 it has run and what it is doing. A command the backend moved to the background stays listed,
 under `still running`, after the turn that started it ends.
 
+F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, in a tree beside
+the file open, highlighted in its language. Enter in the tree opens a directory or a file, Ctrl+P
+opens one by a few letters of its path, `:42` there goes to a line, and Ctrl+F finds in the file.
+Files are read, not changed. The session runs on meanwhile, and a question it waits on is said at
+the file's foot and marks the Session's key on the bar; F2 goes back to it, and Ctrl+L flips between
+the two.
+
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
 settings, under a profile it calls `claude`; the `[permissions]` rules niobe writes into the
 repository's `.niobe/config.toml` when you answer a question for good leave it running. `niobe --help` lists the commands, the config keys and the keys the
@@ -186,7 +193,7 @@ figure holds on a row of its own so that a session's rows add up to its total; `
 `--since <YYYY-MM-DD>` narrow it as they do `niobe overview`.
 
 A terminal that eats an F-key can give the bar's action another one: `[keys]` with
-`mcp = "ctrl+l"` in the config, and the bar, the menus and the help draw the new key.
+`mcp = "f11"` in the config, and the bar, the menus and the help draw the new key.
 `niobe --help` lists the actions and the keys that can be bound.
 
 The theme you pick from View › Theme… is the one the next session in that repository opens with,

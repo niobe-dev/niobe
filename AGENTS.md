@@ -52,9 +52,10 @@ reviewers that encode both, for an agent working in this tree.
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
   line is, and the `Hunk` a change's lines travel in where the backend reported them, and the
-  lines an edit still waiting on the operator would remove and add; `keys.rs` is the F-key bar's ten actions and the few chords a config may rebind them to —
-  F1 to F12 and the Ctrl letters nothing else answers to — checked once for a key two actions would
-  share or another action's own, so the config that writes them and the shell that draws them agree;
+  lines an edit still waiting on the operator would remove and add; `keys.rs` is the F-key bar's ten actions, the shell's views among them, and the chords a config
+  may rebind them to — F1 to F12, every Ctrl letter being the shell's own — checked once for a key
+  two actions would share or another action's own, so the config that writes them and the shell
+  that draws them agree;
   `proposal.rs` is what a call
   waiting on the operator would do — replace text in a file, write a file whole, run a command,
   let a plan go ahead, put questions to the operator, use a skill — as the backend read it out of the call's
@@ -129,7 +130,8 @@ reviewers that encode both, for an agent working in this tree.
   `replace.rs` writes a file Niobe did not create by renaming a flushed copy over it, so a failed
   write or a crash leaves the old file rather than half of the new one; `read.rs` is how every
   config file is read — without waiting on a FIFO, only if it is a regular file and only up to a
-  mebibyte — because a repository can commit its config as a link to `/dev/zero`;
+  mebibyte — because a repository can commit its config as a link to `/dev/zero`, and on the same
+  terms, to a limit the caller names, a file the Editor opens, its size where it is larger;
   `preferences.rs` is the theme last picked in the shell, in each repository and anywhere, the
   mode each repository's tool calls were last gated in, and
   each profile's model and effort, none kept once `/effort auto` handed the level to the
@@ -203,7 +205,19 @@ reviewers that encode both, for an agent working in this tree.
   the one it sends turns to — told by a backend that holds one which it handed on, and folded
   in and kept, or said as never sent, only then, Esc asking it to drop what it holds — and takes
   events from, `watch.rs` the one it asks what the
-  repository looks like now, and for a commit read whole, and `prices.rs` the one it asks to value the tokens no reported
+  repository looks like now, and for a commit read whole, `files.rs` the one it asks for a
+  file the Editor opens — answered on a later tick, already split into lines with where the
+  highlighter stands every 256 of them, so a frame anywhere in a file of any length highlights a
+  few hundred lines — `screen.rs` the shell's views, the Session and the Editor, each on an F-key
+  of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
+  turned over while a question waits in it or a turn ended there unseen, Ctrl+L going back to the
+  view before, `editor.rs` the Editor — the repository's files as git lists them in a tree of
+  their directories, each folded until opened and a changed one marked, beside the files opened
+  from it, cut at the pane's edge and highlighted in their language, read and not changed, Ctrl+P
+  opening one by a few letters of its path, ranked in `editor/quick.rs`, and Ctrl+F finding in
+  one — drawn by `editor/draw.rs`, which lays out nothing but the rows on screen, and listing the
+  repository only while it is on screen, since for fifty thousand files that is more than a
+  frame, and `prices.rs` the one it asks to value the tokens no reported
   cost covers yet, which it shows marked as an estimate, `quiet.rs` is the backend the shell draws
   through, which sends the terminal nothing for a frame that changed nothing — no colours reset, no
   cursor shown or placed again where it already is — since a terminal repaints for those bytes as
@@ -328,8 +342,8 @@ reviewers that encode both, for an agent working in this tree.
   nothing, the next prompt's bubble being where the next turn starts. `usage.rs` is the arithmetic under the Usage
   pane's breakdown — each model's share in whole percent that add up to 100, what each model
   is called in a row and what the cache saved — `meter.rs` the two-tone bar every share in that
-  pane is drawn with, `tree.rs` hangs the working tree's files in a tree of their
-  directories, a directory holding nothing but another joined with it into one node, each a
+  pane is drawn with, `tree.rs` hangs the working tree's files, or every file the repository
+  lists, in a tree of their directories, a directory holding nothing but another joined with it into one node, each a
   section the cursor walks to and Enter folds to a row of its files' count and lines, `scene.rs` is the animation the session pane shows while nothing has happened in it since it
   started or was cleared — a greeting over its top-left corner in every theme, a cleared
   session greeted as a new one is, with no row saying what was cleared —
@@ -518,7 +532,7 @@ reviewers that encode both, for an agent working in this tree.
   and, once the operator agrees — on the terminal, asked only where the listing and the question fit on
   the terminal's screen at once, or with `--yes` — records that it may start a
   backend with what it names. `commands.rs` runs the
-  operator's `!` commands, off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml` — a base theme and the colours laid over it,
+  operator's `!` commands, off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame. `files.rs` reads the files the Editor opens, on a thread of its own, one after another, only where a path resolves, links followed, to a regular file inside the repository's root, without waiting on it and no further than 16 MiB, past which its size is shown. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml` — a base theme and the colours laid over it,
   refused at their key and line, with a pairing drawn on its own colour or text under 3 to 1 — and
   registers them with the TUI's theme table before the arguments are read, from the user's
   directory only, never a repository's. `desktop.rs` copies what the operator selected with `pbcopy`, or `wl-copy` where `WAYLAND_DISPLAY` is set and `xclip` or `xsel` where `DISPLAY` is, and opens a clicked link with `open` or `xdg-open`, each with no terminal, in a process group of its own and not waited on; a memory file the operator asks to edit goes to `$VISUAL` or `$EDITOR` — or `open -t` on macOS and `vi` elsewhere — on the terminal the shell lends it, waited on — the binary stopping whenever the editor stops, so that a Ctrl+Z in it is a stop the operator's job-control shell sees and an `fg` continues — and never to `open` or `xdg-open`, which run a `.command` or `.desktop` file rather than show it. `reaper.rs` is a `sh` in a process group of its own, told every group the session starts — the CLI's and each `!` command's — which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
@@ -907,7 +921,8 @@ Where tests live:
     2,000 markdown replies exported to the clipboard, and a selection dragged across all of it
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
-    16 ms. It is a test binary of its own and its
+    16 ms — and the Editor scrolling a 100,000-line file, its tree of 50,000 files redrawn and
+    paged, and a key typed into quick open over them, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
     of 31 frames so that a frame the scheduler interrupted cannot fail it. The frames are timed
     only in an optimised build, `cargo test --release -p niobe-tui --test frame_budget`, because

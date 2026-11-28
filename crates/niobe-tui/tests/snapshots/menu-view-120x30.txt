@@ -1,17 +1,17 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the c┌─────────────────────────────────┐ading… ━━━┓ ┌─────────────── Usage ────────────────┐
- ┃ ◆ Reading catalog/fetch.ts an│ Diff                 F5  Ctrl+T │, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃   test file.                 │ Group by agent                a │          ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃                              │ Notable only                  n │          ┃ │ ──────────────────────────────────── │
- ┃   Read 3 files, used Notion 2│ Tool calls…                   d │          █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                              │ Just one agent…               s │          █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃ ✗ Notion·update… {}          │ Project overview…             o │   failed █ │ ──────────────────────────────────── │
- ┃   └ 404 object_not_found — th│ Usage pane                shown │ration    █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃                              │ Changes pane              shown │          █ └──────────────────────────────────────┘
- ┃ ◆ Caching the etag beside the│ Theme…                          │ the LRU. █ ┌────────────── Changes ───────────────┐
- ┃                              └─────────────────────────────────┘          █ │ ⎇ main ↑3                            █
- ┃   Edited 1 file +6 −2                                                     █ │ ▾ Working tree  +≥977 −≥259          █
- ┃                                                                           █ │   ▾ catalog/                         █
+ ┃ ◆ Reading catalog/fetch.ts an│ Session              F2  Ctrl+L │, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
+ ┃   test file.                 │ Editor               F3  Ctrl+L │          ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃                              │ Diff                 F5  Ctrl+T │          ┃ │ ──────────────────────────────────── │
+ ┃   Read 3 files, used Notion 2│ Group by agent                a │          █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃                              │ Notable only                  n │          █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ✗ Notion·update… {}          │ Tool calls…                   d │   failed █ │ ──────────────────────────────────── │
+ ┃   └ 404 object_not_found — th│ Just one agent…               s │ration    █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃                              │ Project overview…             o │          █ └──────────────────────────────────────┘
+ ┃ ◆ Caching the etag beside the│ Usage pane                shown │ the LRU. █ ┌────────────── Changes ───────────────┐
+ ┃                              │ Changes pane              shown │          █ │ ⎇ main ↑3                            █
+ ┃   Edited 1 file +6 −2        │ Theme…                          │          █ │ ▾ Working tree  +≥977 −≥259          █
+ ┃                              └─────────────────────────────────┘          █ │   ▾ catalog/                         █
  ┃ ◆ Rewriting the 304 test around the cached body.                          █ │     ▾ cache/                         █
  ┃                                                                           █ │       lru.ts                 +31  −9 █
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │       index.ts               +12  −0 █
@@ -27,4 +27,4 @@
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                      │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       manifest.ts            +97  −4 │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
-EscStop 1Help     2Compact     3Clear     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit
+EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

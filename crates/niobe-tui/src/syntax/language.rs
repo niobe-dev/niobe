@@ -119,6 +119,47 @@ impl Language {
         Language::Zig,
     ];
 
+    /// What the language is called where the shell names it: an Editor
+    /// buffer's header.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Language::Shell => "Shell",
+            Language::C => "C",
+            Language::Cpp => "C++",
+            Language::CSharp => "C#",
+            Language::Css => "CSS",
+            Language::Dart => "Dart",
+            Language::Diff => "Diff",
+            Language::Dockerfile => "Dockerfile",
+            Language::Elixir => "Elixir",
+            Language::Go => "Go",
+            Language::Haskell => "Haskell",
+            Language::Html => "HTML",
+            Language::Java => "Java",
+            Language::JavaScript => "JavaScript",
+            Language::Json => "JSON",
+            Language::Kotlin => "Kotlin",
+            Language::Lua => "Lua",
+            Language::Make => "Makefile",
+            Language::Miri => "Miri",
+            Language::ObjectiveC => "Objective-C",
+            Language::Perl => "Perl",
+            Language::Php => "PHP",
+            Language::PowerShell => "PowerShell",
+            Language::Python => "Python",
+            Language::R => "R",
+            Language::Ruby => "Ruby",
+            Language::Rust => "Rust",
+            Language::Scala => "Scala",
+            Language::Sql => "SQL",
+            Language::Swift => "Swift",
+            Language::Toml => "TOML",
+            Language::TypeScript => "TypeScript",
+            Language::Yaml => "YAML",
+            Language::Zig => "Zig",
+        }
+    }
+
     /// The language a code fence's label names — ```` ```rust ````,
     /// ```` ```py title="x" ````, Pandoc's ```` ```{.ts} ```` — by its first
     /// word, in any case, or `None`

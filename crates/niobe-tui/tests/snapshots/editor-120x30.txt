@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
+ ┌─────────────── Files ────────────────┐ ┏ useCatalog.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/                         ● │ ┃ web/hooks/useCatalog.ts · TypeScript · 11 lines · changed                 ┃
+ │ ▸ docs/                            ● │ ┃  1 import { useEffect, useState } from "react";                           ┃
+ │ ▸ server/                          ● │ ┃  2                                                                        ┃
+ │ ▸ tests/                           ● │ ┃  3 /* The catalogue, fetched once                                         ┃
+ │ ▾ web/                               │ ┃  4    and kept while the page is open. */                                 ┃
+ │   ▸ components/                    ● │ ┃  5 export function useCatalog(url: string) {                              ┃
+ │   ▾ hooks/                           │ ┃  6     const [items, setItems] = useState<string[]>([]);                  ┃
+ │       useCatalog.ts                ● │ ┃  7     useEffect(() => {                                                  ┃
+ │   ▸ styles/                        ● │ ┃  8         fetch(url).then((r) => r.json()).then(setItems);               ┃
+ │ ▸ scripts/                         ● │ ┃  9     }, [url]);                                                         ┃
+ │   CHANGELOG.md                     ● │ ┃ 10     return items;                                                      ┃
+ │                                      │ ┃ 11 }                                                                      ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · ^P open · ^F find · Tab tree ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

@@ -1545,6 +1545,46 @@ fn a_clean_quit_hands_the_terminal_back() {
     assert_handed_back(&drawn, cooked, "a clean quit");
 }
 
+/// F3, Esc 3 and Ctrl+L each reach the shell from a real terminal as the key
+/// that switches views: the Editor's tree takes the body, the Session's
+/// composer comes back, and a quit from the Editor still hands the terminal
+/// back.
+#[test]
+fn f3_esc_3_and_ctrl_l_switch_between_the_session_and_the_editor() {
+    const F3: &[u8] = b"\x1bOR";
+    const CTRL_L: &[u8] = b"\x0c";
+    const EDITOR: &str = " Files ";
+    let repo = repo();
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_on(&slave, repo.path());
+    terminal.shows(OPENING_FRAME);
+
+    let mark = terminal.mark();
+    terminal.typed(F3);
+    terminal.shows_since(mark, EDITOR);
+    let mark = terminal.mark();
+    terminal.typed(CTRL_L);
+    terminal.shows_since(mark, OPENING_FRAME);
+    let mark = terminal.mark();
+    terminal.typed(b"\x1b3");
+    terminal.shows_since(mark, EDITOR);
+    let mark = terminal.mark();
+    terminal.typed(b"\x1b2");
+    terminal.shows_since(mark, OPENING_FRAME);
+    let mark = terminal.mark();
+    terminal.typed(CTRL_L);
+    terminal.shows_since(mark, EDITOR);
+    terminal.typed(CTRL_Q);
+
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+    assert!(
+        status.success(),
+        "a quit from the Editor ended with {status}"
+    );
+    assert_handed_back(&drawn, cooked, "a quit from the Editor");
+}
+
 /// Quits a shell started on a terminal of `size` rows and columns, and
 /// asserts that it ended cleanly and handed the terminal back.
 ///

@@ -9588,3 +9588,94 @@ fn an_entry_changed_where_it_stands_is_drawn_as_it_is_now() {
     assert_ne!(running, ended);
     assert!(ended.contains("denied"), "{ended}");
 }
+
+/// The running session with the Editor on screen, `web/hooks/useCatalog.ts`
+/// opened from quick open and read, and the tree's other directories folded.
+fn editor_with_a_file_open() -> App {
+    use niobe_tui::menu::Action;
+    use niobe_tui::screen::Screen;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = running_session();
+    app.perform(Action::Screen(Screen::Editor));
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    for c in "usecatalog".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let held = "import { useEffect, useState } from \"react\";\n\
+                \n\
+                /* The catalogue, fetched once\n   and kept while the page is open. */\n\
+                export function useCatalog(url: string) {\n\
+                \tconst [items, setItems] = useState<string[]>([]);\n\
+                \tuseEffect(() => {\n\
+                \t\tfetch(url).then((r) => r.json()).then(setItems);\n\
+                \t}, [url]);\n\
+                \treturn items;\n\
+                }\n";
+    for path in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&path, held.as_bytes().to_vec()),
+            path,
+        });
+    }
+    app
+}
+
+#[test]
+fn the_editor_draws_the_tree_beside_the_file_open_and_the_bar_marks_its_view() {
+    let mut app = editor_with_a_file_open();
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains(" Files "), "{frame}");
+    assert!(frame.contains("useCatalog.ts"), "{frame}");
+    assert!(
+        frame.contains("web/hooks/useCatalog.ts · TypeScript · 11 lines · changed"),
+        "{frame}"
+    );
+    assert!(frame.contains("Ln 1, Col 1"), "{frame}");
+    assert!(
+        !frame.contains("Message"),
+        "the composer is the Session's: {frame}"
+    );
+    assert_snapshot("editor-120x30", &frame);
+    assert_snapshot("editor-colours-120x30", &paint(&mut app, 120, 30));
+}
+
+#[test]
+fn a_narrow_editor_draws_the_side_with_the_keyboard() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = editor_with_a_file_open();
+    let file = screen(&mut app, 80, 24);
+    assert!(!file.contains(" Files "), "{file}");
+    assert_snapshot("editor-80x24", &file);
+
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let tree = screen(&mut app, 80, 24);
+    assert!(tree.contains(" Files "), "{tree}");
+    assert!(!tree.contains("useState"), "{tree}");
+}
+
+#[test]
+fn quick_open_lists_the_files_that_match_over_the_editor() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = editor_with_a_file_open();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    for c in "ts".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains(" Open file "), "{frame}");
+    assert_snapshot("editor-quick-open-120x30", &frame);
+}
+
+#[test]
+fn a_question_waiting_in_the_session_is_said_at_the_editors_foot() {
+    let mut app = session_waiting_on_a_prompt();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Editor,
+    ));
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("a question waits — F2"), "{frame}");
+}

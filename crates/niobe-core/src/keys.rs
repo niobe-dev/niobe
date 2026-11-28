@@ -3,16 +3,17 @@
 
 //! The keys an operator may rebind, and the chords they may rebind them to.
 //!
-//! The F-key bar names ten actions. Each has a key by default, F1 to F10, and
-//! a terminal that eats one of them — a laptop's media row, a multiplexer's
-//! own binding — leaves its action reachable only through a menu. A
-//! [`Keymap`] is what a config says instead, validated here so that the file
-//! that wrote it, and the shell that draws it, agree on what is allowed.
+//! The F-key bar names ten actions, the shell's views among them. Each has a
+//! key by default, F1 to F10, and a terminal that eats one of them — a
+//! laptop's media row, a multiplexer's own binding — leaves its action
+//! reachable only through a menu. A [`Keymap`] is what a config says instead,
+//! validated here so that the file that wrote it, and the shell that draws
+//! it, agree on what is allowed.
 //!
-//! A chord is an F-key or one of the few Ctrl letters nothing else in the
-//! shell answers to. Anything else would shadow something the composer or the
-//! shell already does with the key, and a binding that silently takes a key
-//! from the composer is worse than one that is refused.
+//! A chord is an F-key, F1 to F12. Every Ctrl letter is something the shell
+//! or the composer already does — Ctrl+L goes back to the last view and
+//! Ctrl+S saves in the Editor — and a binding that silently takes a key from
+//! either is worse than one that is refused.
 
 use std::fmt;
 
@@ -21,10 +22,10 @@ use std::fmt;
 pub enum Bindable {
     /// F1: the list of keys.
     Help,
-    /// F2: have the backend summarise the conversation.
-    Compact,
-    /// F3: start over with empty context.
-    Clear,
+    /// F2: the Session view, the transcript and the composer.
+    Session,
+    /// F3: the Editor view, the repository's files.
+    Editor,
     /// F4: pick a model.
     Model,
     /// F5: open every cut diff.
@@ -45,8 +46,8 @@ impl Bindable {
     /// Every action, in the order the bar draws them.
     pub const ALL: [Self; 10] = [
         Self::Help,
-        Self::Compact,
-        Self::Clear,
+        Self::Session,
+        Self::Editor,
         Self::Model,
         Self::Diff,
         Self::Rewind,
@@ -60,8 +61,8 @@ impl Bindable {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Help => "help",
-            Self::Compact => "compact",
-            Self::Clear => "clear",
+            Self::Session => "session",
+            Self::Editor => "editor",
             Self::Model => "model",
             Self::Diff => "diff",
             Self::Rewind => "rewind",
@@ -81,8 +82,8 @@ impl Bindable {
     pub const fn slot(self) -> u8 {
         match self {
             Self::Help => 1,
-            Self::Compact => 2,
-            Self::Clear => 3,
+            Self::Session => 2,
+            Self::Editor => 3,
             Self::Model => 4,
             Self::Diff => 5,
             Self::Rewind => 6,
@@ -99,21 +100,13 @@ impl Bindable {
 pub enum Chord {
     /// F1 to F12.
     F(u8),
-    /// Ctrl and one of [`Chord::CTRL_LETTERS`].
-    Ctrl(char),
 }
 
 impl Chord {
-    /// The Ctrl letters nothing else answers to. The composer's editor takes
-    /// most of the alphabet for editing, the shell takes find, history, fold,
-    /// diff, paste, suspend and quit, and a terminal sends Ctrl+I, Ctrl+J and
-    /// Ctrl+M as Tab and Enter: what is left is these.
-    pub const CTRL_LETTERS: [char; 2] = ['l', 's'];
-
     /// The F-keys that may be bound.
     pub const F_KEYS: std::ops::RangeInclusive<u8> = 1..=12;
 
-    /// The chord `text` spells: `F7`, or `ctrl+x`, in any case.
+    /// The chord `text` spells: `F7`, in any case.
     ///
     /// # Errors
     /// Says what was wrong and what is allowed, in words a person editing a
@@ -126,29 +119,17 @@ impl Chord {
         {
             return Ok(Self::F(n));
         }
-        if let Some(letter) = lowered.strip_prefix("ctrl+") {
-            let mut chars = letter.chars();
-            if let (Some(letter), None) = (chars.next(), chars.next())
-                && Self::CTRL_LETTERS.contains(&letter)
-            {
-                return Ok(Self::Ctrl(letter));
-            }
-        }
         Err(format!(
-            "`{text}` is not a key that can be bound; expected F1 to F12 or one of {}",
-            Self::CTRL_LETTERS
-                .iter()
-                .map(|letter| format!("ctrl+{letter}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "`{text}` is not a key that can be bound; expected F1 to F12 \
+             (every Ctrl letter is the shell's own: Ctrl+L goes back to the last view \
+             and Ctrl+S saves in the Editor)"
         ))
     }
 
-    /// What the F-key bar draws for it: `11`, or `^L`.
+    /// What the F-key bar draws for it: `11`.
     pub fn short(self) -> String {
         match self {
             Self::F(n) => n.to_string(),
-            Self::Ctrl(letter) => format!("^{}", letter.to_ascii_uppercase()),
         }
     }
 }
@@ -157,7 +138,6 @@ impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::F(n) => write!(f, "F{n}"),
-            Self::Ctrl(letter) => write!(f, "ctrl+{letter}"),
         }
     }
 }
@@ -239,7 +219,7 @@ impl Keymap {
             kept.push((action, chord));
         }
         for (action, chord) in &kept {
-            let Chord::F(n) = chord else { continue };
+            let Chord::F(n) = chord;
             let Some(has) = Bindable::ALL.into_iter().find(|owner| owner.slot() == *n) else {
                 continue;
             };
@@ -286,13 +266,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chord_is_an_f_key_or_a_free_ctrl_letter_in_any_case() {
+    fn a_chord_is_an_f_key_in_any_case() {
         assert_eq!(Chord::parse("F7"), Ok(Chord::F(7)));
-        assert_eq!(Chord::parse("f12"), Ok(Chord::F(12)));
-        assert_eq!(Chord::parse(" Ctrl+S "), Ok(Chord::Ctrl('s')));
+        assert_eq!(Chord::parse(" f12 "), Ok(Chord::F(12)));
         assert_eq!(Chord::F(11).to_string(), "F11");
-        assert_eq!(Chord::Ctrl('l').to_string(), "ctrl+l");
-        assert_eq!(Chord::Ctrl('l').short(), "^L");
         assert_eq!(Chord::F(11).short(), "11");
     }
 
@@ -303,7 +280,22 @@ mod tests {
         ] {
             let said = Chord::parse(text).expect_err(text);
             assert!(said.contains("F1 to F12"), "{text}: {said}");
-            assert!(said.contains("ctrl+l, ctrl+s"), "{text}: {said}");
+        }
+    }
+
+    #[test]
+    fn ctrl_l_and_ctrl_s_are_refused_as_the_shell_s_own_keys() {
+        for text in ["ctrl+l", "Ctrl+S"] {
+            let said = Chord::parse(text).expect_err(text);
+            assert!(said.contains("F1 to F12"), "{text}: {said}");
+            assert!(
+                said.contains("Ctrl+L goes back to the last view"),
+                "{text}: {said}"
+            );
+            assert!(
+                said.contains("Ctrl+S saves in the Editor"),
+                "{text}: {said}"
+            );
         }
     }
 
@@ -314,6 +306,16 @@ mod tests {
             assert_eq!(Bindable::from_name(action.name()), Some(action));
         }
         assert_eq!(Bindable::from_name("nope"), None);
+    }
+
+    #[test]
+    fn the_views_hold_f2_and_f3_and_compact_and_clear_are_off_the_bar() {
+        assert_eq!(Bindable::Session.slot(), 2);
+        assert_eq!(Bindable::Editor.slot(), 3);
+        assert_eq!(Bindable::from_name("session"), Some(Bindable::Session));
+        assert_eq!(Bindable::from_name("editor"), Some(Bindable::Editor));
+        assert_eq!(Bindable::from_name("compact"), None);
+        assert_eq!(Bindable::from_name("clear"), None);
     }
 
     #[test]
@@ -362,13 +364,10 @@ mod tests {
 
     #[test]
     fn an_action_named_twice_has_its_later_binding() {
-        let keymap = Keymap::new([
-            (Bindable::Mcp, Chord::F(11)),
-            (Bindable::Mcp, Chord::Ctrl('s')),
-        ])
-        .expect("valid");
+        let keymap = Keymap::new([(Bindable::Mcp, Chord::F(11)), (Bindable::Mcp, Chord::F(12))])
+            .expect("valid");
 
-        assert_eq!(keymap.chord_of(Bindable::Mcp), Some(Chord::Ctrl('s')));
+        assert_eq!(keymap.chord_of(Bindable::Mcp), Some(Chord::F(12)));
         assert_eq!(keymap.iter().count(), 1);
     }
 }

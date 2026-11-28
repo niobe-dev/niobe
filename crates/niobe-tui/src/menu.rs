@@ -15,6 +15,8 @@
 //! cursor moves through an open menu. What an action does is
 //! [`crate::app::App`]'s, because it is done to the session.
 
+use crate::screen::Screen;
+
 /// Something the operator can ask of the shell from a menu or an F-key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -93,6 +95,8 @@ pub enum Action {
     ReleaseNotes,
     /// Copies the diagnostics block and opens the page an issue is filed on.
     ReportBug,
+    /// Puts a view of the shell on screen.
+    Screen(crate::screen::Screen),
 }
 
 impl Action {
@@ -136,6 +140,10 @@ impl Action {
             Action::Commands => "the backend's commands and skills",
             Action::ReleaseNotes => "open the page releases are described on",
             Action::ReportBug => "copy the diagnostics and open the page an issue is filed on",
+            Action::Screen(crate::screen::Screen::Session) => "the transcript and the prompt",
+            Action::Screen(crate::screen::Screen::Editor) => {
+                "browse and read the repository's files"
+            }
         }
     }
 }
@@ -219,8 +227,8 @@ pub const MENUS: [Menu; 6] = [
     Menu {
         name: "Session",
         items: &[
-            item("New session", 0, "F3  /clear", Action::NewSession),
-            item("Compact context", 0, "F2  /compact", Action::Compact),
+            item("New session", 0, "/clear", Action::NewSession),
+            item("Compact context", 0, "/compact", Action::Compact),
             item("Resume…", 0, "", Action::Resume),
             item("History…", 0, "Ctrl+R", Action::History),
             item("Find in transcript", 0, "Ctrl+F", Action::Find),
@@ -251,6 +259,8 @@ pub const MENUS: [Menu; 6] = [
     Menu {
         name: "View",
         items: &[
+            item("Session", 0, "F2  Ctrl+L", Action::Screen(Screen::Session)),
+            item("Editor", 0, "F3  Ctrl+L", Action::Screen(Screen::Editor)),
             item("Diff", 0, "F5  Ctrl+T", Action::Diff),
             item("Group by agent", 0, "a", Action::GroupByAgent),
             item("Notable only", 0, "n", Action::NotableOnly),
@@ -317,12 +327,13 @@ const fn typed(name: &'static str, action: Action, backend: bool) -> Typed {
 /// One table, so a command and the menu item that does the same cannot drift
 /// apart: whichever way the operator asks, the action runs one path. A
 /// command not here goes to the backend as typed.
-pub const TYPED: [Typed; 22] = [
+pub const TYPED: [Typed; 24] = [
     typed("bug", Action::ReportBug, false),
     typed("clear", Action::NewSession, true),
     typed("compact", Action::Compact, true),
     typed("config", Action::Settings, false),
     typed("doctor", Action::Doctor, true),
+    typed("editor", Action::Screen(Screen::Editor), false),
     typed("effort", Action::Effort, true),
     typed("exit", Action::Quit, false),
     typed("export", Action::Export, false),
@@ -338,6 +349,7 @@ pub const TYPED: [Typed; 22] = [
     typed("release-notes", Action::ReleaseNotes, false),
     typed("resume", Action::Resume, false),
     typed("rewind", Action::Rewind, false),
+    typed("session", Action::Screen(Screen::Session), false),
     typed("status", Action::Settings, false),
     typed("theme", Action::Theme, false),
 ];
@@ -363,8 +375,8 @@ pub fn typed_command(prompt: &str) -> Option<(Typed, Option<&str>)> {
 /// F10, what the bar calls it and what it does.
 pub const FKEYS: [(&str, &str, Action); 10] = [
     ("1", "Help", Action::Shortcuts),
-    ("2", "Compact", Action::Compact),
-    ("3", "Clear", Action::NewSession),
+    ("2", "Session", Action::Screen(Screen::Session)),
+    ("3", "Editor", Action::Screen(Screen::Editor)),
     ("4", "Model", Action::SwitchModel),
     ("5", "Diff", Action::Diff),
     ("6", "Rewind", Action::Rewind),
@@ -435,7 +447,9 @@ pub fn stop_columns() -> u16 {
 
 /// How wide each of the ten keys is drawn on an F-key bar `width` wide.
 ///
-/// Each key is as wide as its digit, its label and a column after them, and
+/// Each key is as wide as its digit, its label and a column after them — but
+/// the last, which ends at the bar's edge and needs no column to stand off
+/// the next — and
 /// whatever the bar has over that is shared out evenly, the first keys taking
 /// the columns that do not divide. Sized to their labels rather than in equal
 /// slots, all ten are whole on the narrowest terminal the shell draws in,
@@ -465,7 +479,7 @@ pub fn fkey_widths_for(width: u16, keys: &[String; FKEYS.len()]) -> [u16; FKEYS.
     let natural = std::array::from_fn(|at| {
         let label = FKEYS.get(at).map_or("", |(_, label, _)| *label);
         let key = keys.get(at).map_or(0, |key| key.chars().count());
-        u16::try_from(key + label.chars().count() + 1).unwrap_or(u16::MAX)
+        u16::try_from(key + label.chars().count() + fkey_gap(at)).unwrap_or(u16::MAX)
     });
     let room = width.saturating_sub(stop_columns());
     let count = u16::try_from(FKEYS.len()).unwrap_or(u16::MAX);
@@ -478,6 +492,12 @@ pub fn fkey_widths_for(width: u16, keys: &[String; FKEYS.len()]) -> [u16; FKEYS.
         *width += spare / count + u16::from(at < spare % count);
     }
     widths
+}
+
+/// The column drawn after the key at `at` to stand it off the next: one for
+/// every key but the last.
+pub fn fkey_gap(at: usize) -> usize {
+    usize::from(at + 1 < FKEYS.len())
 }
 
 /// What a click at `column` of an F-key bar `width` wide presses.
@@ -677,6 +697,23 @@ mod tests {
     }
 
     #[test]
+    fn the_views_have_f2_and_f3_and_a_command_each_and_compact_and_clear_keep_theirs() {
+        assert_eq!(fkey(2), Some(Action::Screen(Screen::Session)));
+        assert_eq!(fkey(3), Some(Action::Screen(Screen::Editor)));
+        let typed = |name: &str| typed_command(name).map(|(typed, _)| typed.action);
+        assert_eq!(typed("/session"), Some(Action::Screen(Screen::Session)));
+        assert_eq!(typed("/editor"), Some(Action::Screen(Screen::Editor)));
+        assert_eq!(typed("/compact"), Some(Action::Compact));
+        assert_eq!(typed("/clear"), Some(Action::NewSession));
+        assert!(
+            FKEYS
+                .iter()
+                .all(|(_, _, action)| !matches!(action, Action::Compact | Action::NewSession)),
+            "compact and clear are reached by their commands and the Session menu"
+        );
+    }
+
+    #[test]
     fn a_menus_letter_opens_it_whatever_its_case() {
         assert_eq!(menu_of('n'), Some(0));
         assert_eq!(menu_of('V'), Some(4));
@@ -734,9 +771,9 @@ mod tests {
                 width,
                 "{width}"
             );
-            for ((digit, label, _), key) in FKEYS.iter().zip(widths) {
+            for (at, ((digit, label, _), key)) in FKEYS.iter().zip(widths).enumerate() {
                 assert!(
-                    usize::from(key) > digit.len() + label.len(),
+                    usize::from(key) >= digit.len() + label.chars().count() + fkey_gap(at),
                     "{digit}{label} is cut at {width} columns"
                 );
             }

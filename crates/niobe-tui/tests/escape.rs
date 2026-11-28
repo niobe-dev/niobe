@@ -783,7 +783,72 @@ const SITES: &[Site] = &[
     ("overview", overview_page, "built"),
     ("commit-detail", commit_dialog, "shipped"),
     ("activity-at-work", at_work, "& tail "),
+    ("editor-file", editor_file, "Ln "),
+    ("editor-tree", editor_tree, " Files "),
+    ("editor-quick", editor_quick, "Open file"),
+    ("editor-find", editor_find, "Find:"),
 ];
+
+/// The Editor on a repository listing `files`, with nothing open yet.
+fn editor_on(files: Vec<String>) -> App {
+    let mut app = running_session();
+    app.set_repo(Repo {
+        name: "repo".to_owned(),
+        read: true,
+        files,
+        ..Repo::default()
+    });
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Editor,
+    ));
+    app
+}
+
+/// The Editor with `src/lib.rs` open, holding `p` in its text.
+fn editor_file(p: &str) -> App {
+    let mut app = editor_on(vec!["src/lib.rs".to_owned()]);
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    typed(&mut app, "lib");
+    app.on_key(key(KeyCode::Enter));
+    for path in app.take_file_requests() {
+        let held = format!(
+            "fn main() {{
+    let s = \"{p}\"; // {p}
+}}
+{p}
+"
+        );
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&path, held.into_bytes()),
+            path,
+        });
+    }
+    app
+}
+
+/// The Editor's tree, a directory and a file named with `p` in them, the
+/// directory open.
+fn editor_tree(p: &str) -> App {
+    let mut app = editor_on(vec![format!("dir{p}/file{p}.rs"), format!("top{p}.md")]);
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
+/// Quick open, `p` typed into it.
+fn editor_quick(p: &str) -> App {
+    let mut app = editor_on(vec![format!("src/{p}.rs")]);
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_paste(p);
+    app
+}
+
+/// The search in an open file, `p` pasted into it.
+fn editor_find(p: &str) -> App {
+    let mut app = editor_file(p);
+    app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    app.on_paste(p);
+    app
+}
 
 #[test]
 fn each_new_site_draws_the_content_it_is_given() {

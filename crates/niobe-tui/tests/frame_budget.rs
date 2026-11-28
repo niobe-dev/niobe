@@ -2037,3 +2037,197 @@ fn a_mebibyte_memory_file_opens_and_pages_inside_a_frame_budget() {
         );
     }
 }
+
+/// Paths a large repository lists: as many as a monorepo with a vendored
+/// dependency tree holds, which the Editor's tree and quick open go through.
+const EDITOR_FILES: usize = 50_000;
+
+/// The running session with the Editor on screen over a repository listing
+/// [`EDITOR_FILES`] files in nested directories, every one of them changed
+/// in the working tree — the most a folded directory's mark has to look
+/// through.
+fn editor_over_a_large_repository() -> App {
+    let mut app = running_session();
+    let mut repo = app.repo().clone();
+    repo.files = (0..EDITOR_FILES)
+        .map(|n| {
+            format!(
+                "vendor/pkg-{:03}/src/part-{:02}/file_{n:05}.rs",
+                n / 500,
+                n / 50 % 10
+            )
+        })
+        .collect();
+    repo.working = repo
+        .files
+        .iter()
+        .map(|path| WorkingFile {
+            path: path.clone(),
+            added: Some(1),
+            removed: Some(0),
+            new: true,
+        })
+        .collect();
+    app.set_repo(repo);
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Editor,
+    ));
+    app
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn the_editors_tree_of_fifty_thousand_files_redraws_and_moves_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let _ = screen(&mut app, 200, 60);
+    let folded = median_frame(&mut app, &[(200, 60)]);
+    // Every directory opened: the tree's rows are every file.
+    for _ in 0..2_000 {
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let moving = frames[FRAMES / 2];
+
+    assert!(
+        folded <= FRAME_BUDGET && moving <= FRAME_BUDGET,
+        "the Editor's tree of {EDITOR_FILES} files took {folded:?} a frame folded and \
+         {moving:?} a page down opened, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_quick_open_over_fifty_thousand_paths_lands_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    let _ = screen(&mut app, 200, 60);
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            match frame % 2 {
+                0 => app.on_key(KeyEvent::new(KeyCode::Char('9'), KeyModifiers::NONE)),
+                _ => app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+            }
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median key typed into quick open over {EDITOR_FILES} paths took {median:?}, \
+         over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A file as long as a generated parser, in a language the highlighter reads,
+/// with a block comment opened near its top and closed near its end, so a
+/// frame anywhere in it starts inside the comment.
+fn hundred_thousand_line_source() -> String {
+    let mut source = String::from("fn first() {}\n/*\n");
+    for n in 0..100_000 {
+        source.push_str(&format!(
+            "let value_{n} = \"{n}\"; // a line of the file\tand a tab\n"
+        ));
+    }
+    source.push_str("*/\nfn last() {}\n");
+    source
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_hundred_thousand_line_file_in_the_editor_scrolls_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let path = app.repo().files[0].clone();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    for asked in app.take_file_requests() {
+        assert_eq!(asked, path);
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&asked, hundred_thousand_line_source().into_bytes()),
+            path: asked,
+        });
+    }
+    let _ = screen(&mut app, 200, 60);
+    let keys = [
+        KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL),
+    ];
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            app.on_key(keys[frame % keys.len()]);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame scrolling a 100,000-line file took {median:?}, over the \
+         {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A minified bundle: one line of four megabytes, which the Editor lays out
+/// only the start of, so a key and the frame after it cost what a line of
+/// that start does rather than what the whole line would.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_four_megabyte_line_in_the_editor_moves_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let line = "var a=function(b){return b*2};".repeat(140_000);
+    for asked in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of("min.js", line.clone().into_bytes()),
+            path: asked,
+        });
+    }
+    let _ = screen(&mut app, 200, 60);
+    let keys = [KeyCode::Right, KeyCode::End, KeyCode::Left, KeyCode::Home];
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(keys[frame % keys.len()], KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median key on a {}-byte line took {median:?}, over the {FRAME_BUDGET:?} budget",
+        line.len()
+    );
+}

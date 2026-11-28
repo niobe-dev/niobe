@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
+ ┌─────────────── Files ────────────────┐ ┏ useCatalog.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/  ┌────────────────────────────────────── Open file ───────────────────────────────────────┐             ┃
+ │ ▸ docs/     │› ts▏                                                                                   │             ┃
+ │ ▸ server/   │catalog/etag.ts                                                                         │             ┃
+ │ ▸ tests/    │server/index.ts                                                                         │             ┃
+ │ ▾ web/      │scripts/seed.ts                                                                         │             ┃
+ │   ▸ componen│catalog/fetch.ts                                                                        │             ┃
+ │   ▾ hooks/  │tests/helpers.ts                                                                        │             ┃
+ │       useCat│scripts/verify.ts                                                                       │             ┃
+ │   ▸ styles/ │tests/etag.test.ts                                                                      │             ┃
+ │ ▸ scripts/  │tests/fetch.test.ts                                                                     │             ┃
+ │   CHANGELOG.│catalog/cache/lru.ts                                                                    │             ┃
+ │             │catalog/cache/index.ts                                                                  │             ┃
+ │             │web/hooks/useCatalog.ts                                                                 │             ┃
+ │             │server/handlers/health.ts                                                               │             ┃
+ │             │server/middleware/etag.ts                                                               │             ┃
+ │             │web/components/Catalog.tsx                                                              │             ┃
+ │             │server/handlers/manifest.ts                                                             │             ┃
+ │             └────────────────────────────────────────────────────────────────────────────────────────┘             ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · ^P open · ^F find · Tab tree ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

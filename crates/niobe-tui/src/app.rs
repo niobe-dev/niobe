@@ -1718,6 +1718,20 @@ pub struct App {
     shell_calls: BTreeMap<ToolCallId, (String, Option<Stamp>, usize)>,
     /// The repository's files, indexed for the list under an `@` word.
     mention_index: crate::mention::Files,
+    /// The view on screen.
+    screen: crate::screen::Screen,
+    /// The view on screen before this one, which Ctrl+L goes back to.
+    last_screen: Option<crate::screen::Screen>,
+    /// The Editor view, kept as it was while another view is on screen.
+    editor: crate::editor::Editor,
+    /// How many times the repository's list of files or its working tree has
+    /// changed, which tells the Editor whether its tree is behind: it is
+    /// built again only once the Editor is on screen, since for a large
+    /// repository that is more than a frame's work.
+    listing: u64,
+    /// Whether a turn sent from here ended while another view was on screen,
+    /// and the Session view has not been on screen since.
+    ended_unseen: bool,
     /// The working tree's files as the directories they are in, built once
     /// for each read that changed them rather than on every frame.
     tree: crate::tree::Tree,
@@ -2540,6 +2554,11 @@ impl App {
             shell_times: BTreeMap::new(),
             shell_calls: BTreeMap::new(),
             mention_index: crate::mention::Files::new(&repo.files),
+            screen: crate::screen::Screen::default(),
+            last_screen: None,
+            editor: crate::editor::Editor::default(),
+            listing: 1,
+            ended_unseen: false,
             tree: crate::tree::Tree::of(&repo.working),
             repo,
             folded: std::collections::BTreeSet::new(),
@@ -6107,6 +6126,7 @@ impl App {
             | Action::OneAgent
             | Action::Overview
             | Action::Pane(_)
+            | Action::Screen(_)
             | Action::Theme
             | Action::Shortcuts
             | Action::ReleaseNotes
@@ -6176,6 +6196,7 @@ impl App {
             Action::ReportBug => self.handoffs.push(crate::desktop::Handoff::Report(format!(
                 "{REPOSITORY}/issues/new?template=bug.yml"
             ))),
+            Action::Screen(screen) => self.show_screen(screen),
         }
     }
 
@@ -6752,8 +6773,60 @@ impl App {
         }
     }
 
-    /// The keys the shell answers to.
+    /// The keys the shell answers to, in the view on screen.
     fn shortcuts(&self) -> Sheet {
+        match self.screen {
+            crate::screen::Screen::Session => self.session_shortcuts(),
+            crate::screen::Screen::Editor => self.editor_shortcuts(),
+        }
+    }
+
+    /// The keys the Editor answers to, and those every view does.
+    fn editor_shortcuts(&self) -> Sheet {
+        let mut rows: Vec<String> = crate::editor::KEYS
+            .iter()
+            .map(|(key, what)| format!("{key:<14}{what}"))
+            .collect();
+        rows.extend(
+            [
+                ("Ctrl+L", "back to the view before this one"),
+                ("Esc", "stop the running turn"),
+                (
+                    "Esc, then",
+                    "a digit presses its F-key (0 is F10); a menu's letter opens the menu",
+                ),
+                ("Alt+letter", "open a menu"),
+                ("Ctrl+Z", "suspend"),
+                ("Ctrl+C", "close what is open; twice, quit"),
+            ]
+            .map(|(key, what)| format!("{key:<14}{what}")),
+        );
+        rows.push(String::new());
+        rows.extend(self.fkey_rows());
+        Sheet {
+            title: "Shortcuts — Editor".to_owned(),
+            rows,
+            link: None,
+            scroll: 0,
+        }
+    }
+
+    /// The F-key bar as the shortcuts sheet lists it: each key as the bar
+    /// draws it, beside what the bar calls it.
+    fn fkey_rows(&self) -> [String; 2] {
+        [
+            "F-keys:".to_owned(),
+            self.fkey_labels()
+                .iter()
+                .zip(crate::menu::FKEYS)
+                .map(|(key, (_, label, _))| format!("{key} {label}"))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ]
+    }
+
+    /// The keys the Session view answers to.
+    fn session_shortcuts(&self) -> Sheet {
         let mut keys: Vec<(&str, String)> = vec![
             ("Esc", "stop the running turn".to_owned()),
             (
@@ -6761,6 +6834,10 @@ impl App {
                 "a digit presses its F-key (0 is F10); a menu's letter opens the menu".to_owned(),
             ),
             ("Alt+letter", "open a menu".to_owned()),
+            (
+                "Ctrl+L",
+                "the Editor, or back to the view before".to_owned(),
+            ),
             ("Enter", "send the prompt".to_owned()),
             (self.newline_key(), "a new line in the prompt".to_owned()),
         ];
@@ -6829,15 +6906,7 @@ impl App {
             .map(|(key, what)| format!("{key:<12}{what}"))
             .collect();
         rows.push(String::new());
-        rows.push("F-keys:".to_owned());
-        rows.push(
-            self.fkey_labels()
-                .iter()
-                .zip(crate::menu::FKEYS)
-                .map(|(key, (_, label, _))| format!("{key} {label}"))
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
+        rows.extend(self.fkey_rows());
         rows.push(String::new());
         rows.extend(typed_rows());
         if !self.keymap.is_empty() {
@@ -7127,7 +7196,9 @@ impl App {
     fn perform_clicked(&mut self, action: crate::menu::Action) {
         use crate::menu::Action;
 
-        if self.question_waits() && !matches!(action, Action::Quit | Action::Stop) {
+        if self.question_waits()
+            && !matches!(action, Action::Quit | Action::Stop | Action::Screen(_))
+        {
             self.menu = None;
             self.hint = Some(QUESTION_FIRST_HINT.to_owned());
             return;
@@ -7463,7 +7534,10 @@ impl App {
         // ask.
         match (new_ask, ended && !self.ended_stopped) {
             (true, _) => Some(Alert::NeedsYou),
-            (false, true) => Some(Alert::TurnEnded),
+            (false, true) => {
+                self.ended_unseen |= self.screen != crate::screen::Screen::Session;
+                Some(Alert::TurnEnded)
+            }
             (false, false) => None,
         }
     }
@@ -7538,11 +7612,8 @@ impl App {
         if self.keymap.is_empty() {
             return key;
         }
-        let chord = match (key.code, key.modifiers) {
-            (KeyCode::F(n), _) if Chord::F_KEYS.contains(&n) => Chord::F(n),
-            (KeyCode::Char(letter), KeyModifiers::CONTROL) => {
-                Chord::Ctrl(letter.to_ascii_lowercase())
-            }
+        let chord = match key.code {
+            KeyCode::F(n) if Chord::F_KEYS.contains(&n) => Chord::F(n),
             _ => return key,
         };
         match self.keymap.action_of(chord) {
@@ -8127,7 +8198,76 @@ impl App {
         if repo.working != self.repo.working {
             self.tree = crate::tree::Tree::of(&repo.working);
         }
+        if repo.files != self.repo.files || repo.working != self.repo.working {
+            self.listing = self.listing.wrapping_add(1);
+        }
         self.repo = repo;
+    }
+
+    /// The Editor brought up to date with the repository's list of files and
+    /// its working tree, where either changed since it last was.
+    fn editor_listed(&mut self) -> &mut crate::editor::Editor {
+        if self.editor.listed() != Some(self.listing) {
+            self.editor
+                .list(&self.repo.files, &self.repo.working, self.listing);
+        }
+        &mut self.editor
+    }
+
+    /// The view on screen.
+    pub fn screen(&self) -> crate::screen::Screen {
+        self.screen
+    }
+
+    /// Puts `screen` on screen, remembering the one it replaces for Ctrl+L.
+    /// The Session view coming back is what the operator was called back
+    /// to, so a turn that ended while it was away is seen.
+    fn show_screen(&mut self, screen: crate::screen::Screen) {
+        if screen != self.screen {
+            self.last_screen = Some(self.screen);
+            self.screen = screen;
+        }
+        if screen == crate::screen::Screen::Editor {
+            self.editor_listed();
+        }
+        if screen == crate::screen::Screen::Session {
+            self.ended_unseen = false;
+        }
+    }
+
+    /// Ctrl+L: back to the view before this one, or, where no other has been
+    /// on screen, to the one after it.
+    fn back_a_screen(&mut self) {
+        let to = self
+            .last_screen
+            .filter(|last| *last != self.screen)
+            .unwrap_or_else(|| self.screen.other());
+        self.show_screen(to);
+    }
+
+    /// Whether the Session view wants the operator while another view is on
+    /// screen: a question waits in it, or a turn sent from here has ended.
+    /// The F-key bar marks the Session's key while it does.
+    pub fn session_wants_eyes(&self) -> bool {
+        self.screen != crate::screen::Screen::Session
+            && (self.asking().is_some() || self.ended_unseen)
+    }
+
+    /// The Editor view's state, up to date with the repository, for drawing
+    /// it.
+    pub(crate) fn editor_mut(&mut self) -> &mut crate::editor::Editor {
+        self.editor_listed()
+    }
+
+    /// The files the operator opened in the Editor since the loop last
+    /// asked, which the loop asks the reader for.
+    pub fn take_file_requests(&mut self) -> Vec<String> {
+        self.editor.take_asked()
+    }
+
+    /// A file the Editor asked for, read.
+    pub fn set_opened(&mut self, opened: crate::files::Opened) {
+        self.editor.opened(opened);
     }
 
     /// The working tree's files as the directories they are in.
@@ -9310,6 +9450,10 @@ impl App {
         {
             return;
         }
+        if self.screen == crate::screen::Screen::Editor {
+            self.on_editor_mouse(mouse);
+            return;
+        }
 
         // The wheel goes to whatever the pointer is over, and takes the focus
         // there with it: a notch that moved one pane while another stayed
@@ -9352,6 +9496,29 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(mouse.column, mouse.row),
             MouseEventKind::Up(MouseButton::Left) => self.let_go(),
+            _ => {}
+        }
+    }
+
+    /// The mouse with the Editor on screen: the wheel scrolls what is under
+    /// the pointer, and a click lands on what the Editor drew there, or on
+    /// the bars, as it does in every view.
+    fn on_editor_mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) {
+        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+
+        let (column, row) = (mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.editor_listed()
+                    .wheel(column, row, false, Self::WHEEL_LINES);
+            }
+            MouseEventKind::ScrollDown => {
+                self.editor_listed()
+                    .wheel(column, row, true, Self::WHEEL_LINES);
+            }
+            MouseEventKind::Down(MouseButton::Left) if self.on_menu_click(column, row) => {}
+            MouseEventKind::Down(MouseButton::Left) if self.overlay().is_some() => {}
+            MouseEventKind::Down(MouseButton::Left) => self.editor_listed().click(column, row),
             _ => {}
         }
     }
@@ -9735,6 +9902,12 @@ impl App {
         if self.picking().is_some() {
             return;
         }
+        // The composer is not on screen in the Editor, and nothing pasted
+        // goes into what cannot be seen.
+        if self.screen == crate::screen::Screen::Editor && self.overlay().is_none() {
+            self.editor_listed().on_paste(&text);
+            return;
+        }
         if self.asking().is_some() && self.paste_into_find(&text) {
             return;
         }
@@ -10069,6 +10242,16 @@ impl App {
         if self.on_overlay_key(key) {
             return;
         }
+        // A view's key and Ctrl+L go to the view under a question too: the
+        // question stays where it is, and the Session's key on the bar says
+        // it waits.
+        if self.on_screen_key(key) {
+            return;
+        }
+        if self.screen == crate::screen::Screen::Editor {
+            self.on_editor_key(key, escaped);
+            return;
+        }
         // A prompt takes the keyboard whole until it is put off. Typing into
         // the composer under a question would put the answer to it into the
         // next turn.
@@ -10099,17 +10282,7 @@ impl App {
         if self.sends_too_soon_after_withdrawal(key) {
             return;
         }
-        // A menu's letter after an Esc that did nothing else, or with Alt
-        // held, opens it: the same two bytes, as a digit is an F-key.
-        if let KeyCode::Char(letter) = key.code
-            && (escaped && key.modifiers == KeyModifiers::NONE
-                || key.modifiers == KeyModifiers::ALT)
-            && let Some(at) = crate::menu::menu_of(letter)
-        {
-            self.open_menu(at);
-            if escaped && key.modifiers == KeyModifiers::NONE {
-                self.menu_from_esc = Some((letter, self.latest_instant()));
-            }
+        if self.opens_a_menu(key, escaped) {
             return;
         }
 
@@ -10250,6 +10423,81 @@ impl App {
                     self.reopen_offers();
                 }
             }
+        }
+    }
+
+    /// A menu's letter after an Esc that did nothing else, or with Alt held,
+    /// opens it: the same two bytes, as a digit is an F-key. Returns whether
+    /// it did.
+    fn opens_a_menu(&mut self, key: ratatui::crossterm::event::KeyEvent, escaped: bool) -> bool {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+
+        if let KeyCode::Char(letter) = key.code
+            && (escaped && key.modifiers == KeyModifiers::NONE
+                || key.modifiers == KeyModifiers::ALT)
+            && let Some(at) = crate::menu::menu_of(letter)
+        {
+            self.open_menu(at);
+            if escaped && key.modifiers == KeyModifiers::NONE {
+                self.menu_from_esc = Some((letter, self.latest_instant()));
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Ctrl+L, or the F-key of a view. Returns whether the key was one.
+    fn on_screen_key(&mut self, key: ratatui::crossterm::event::KeyEvent) -> bool {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('l'), KeyModifiers::CONTROL) => {
+                self.back_a_screen();
+                true
+            }
+            (KeyCode::F(n), _) => match crate::menu::fkey(n) {
+                Some(crate::menu::Action::Screen(screen)) => {
+                    self.show_screen(screen);
+                    true
+                }
+                Some(_) | None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// One key with the Editor on screen and nothing open over it: a menu's
+    /// letter and an F-key do what they do in every view, and the rest is
+    /// the Editor's, but Esc where the Editor has nothing open, which stops
+    /// the turn as it does in the Session view, or makes the next digit an
+    /// F-key.
+    ///
+    /// Nothing typed here reaches the composer, which is not on screen, and
+    /// an F-key acts as a click on the bar does, so a question waiting in
+    /// the Session view is answered there before anything else is done.
+    fn on_editor_key(&mut self, key: ratatui::crossterm::event::KeyEvent, escaped: bool) {
+        use ratatui::crossterm::event::KeyCode;
+
+        if self.opens_a_menu(key, escaped) {
+            return;
+        }
+        if let KeyCode::F(n) = key.code {
+            if let Some(action) = crate::menu::fkey(n) {
+                self.perform_clicked(action);
+            }
+            return;
+        }
+        if self.editor_listed().on_key(key) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc if self.working() => self.stop_turn(),
+            KeyCode::Esc if self.holds_prompts() => self.drop_held(),
+            KeyCode::Esc => {
+                self.escaped = true;
+                self.hint = Some(ESCAPED_HINT.to_owned());
+            }
+            _ => {}
         }
     }
 
@@ -14460,7 +14708,7 @@ mod tests {
     fn a_typed_command_the_backend_does_not_list_is_refused_as_its_key_refuses_it() {
         let compact_only = || offering(&["compact"]);
         let mut app = compact_only();
-        app.on_key(key(KeyCode::F(3)));
+        app.perform(crate::menu::Action::NewSession);
         let refused = app.hint().map(str::to_owned);
         let mut typed = compact_only();
         assert_eq!(submitted(&mut typed, "/clear with notes"), []);
@@ -14480,7 +14728,7 @@ mod tests {
             app
         };
         let mut app = working();
-        app.on_key(key(KeyCode::F(2)));
+        app.perform(crate::menu::Action::Compact);
         assert_eq!(app.take_produced(), []);
         let refused = app.hint().map(str::to_owned);
         assert!(
@@ -15419,12 +15667,8 @@ mod tests {
         app.on_key(key(KeyCode::Esc));
         app.on_key(key(KeyCode::Char('3')));
 
-        assert_eq!(
-            app.take_produced(),
-            [Event::UserMessage {
-                text: "/clear".to_owned()
-            }]
-        );
+        assert_eq!(app.screen(), crate::screen::Screen::Editor);
+        assert_eq!(app.take_produced(), []);
         assert_eq!(app.composer().lines(), [""]);
     }
 
@@ -17195,9 +17439,9 @@ mod tests {
         for (keymap, named, pressed) in [
             (Keymap::default(), "F4", key(KeyCode::F(4))),
             (
-                Keymap::new([(Bindable::Model, Chord::Ctrl('l'))]).expect("ctrl+l is free"),
-                "ctrl+l",
-                KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+                Keymap::new([(Bindable::Model, Chord::F(11))]).expect("F11 is free"),
+                "F11",
+                key(KeyCode::F(11)),
             ),
         ] {
             let mut app = under_a_profile(&[]).attached().with_keymap(keymap);
@@ -22293,7 +22537,10 @@ mod tests {
         );
         app.on_key(key(KeyCode::Char('v')));
         assert_eq!(app.menu().map(|open| open.menu().name), Some("View"));
-        assert_eq!(under_cursor(&app), Some(crate::menu::Action::Diff));
+        assert_eq!(
+            under_cursor(&app),
+            Some(crate::menu::Action::Screen(crate::screen::Screen::Session))
+        );
         assert_eq!(app.composer().lines(), [""]);
     }
 
@@ -22316,7 +22563,9 @@ mod tests {
     fn the_arrows_walk_an_open_menu_and_enter_runs_the_item() {
         let mut app = app();
         app.on_key(alt('v'));
-        app.on_key(key(KeyCode::Down));
+        for _ in 0..3 {
+            app.on_key(key(KeyCode::Down));
+        }
         assert_eq!(under_cursor(&app), Some(crate::menu::Action::GroupByAgent));
         app.on_key(key(KeyCode::Enter));
         assert!(app.grouped_by_agent());
@@ -22364,9 +22613,9 @@ mod tests {
         app.on_mouse(click_at(view + 1, 0));
         assert_eq!(app.menu().map(|open| open.menu().name), Some("View"));
 
-        app.drew_menu_list(Some(Rect::new(view, 1, 30, 8)));
-        app.on_mouse(click_at(view + 2, 3));
-        assert!(app.grouped_by_agent(), "the second item, under the border");
+        app.drew_menu_list(Some(Rect::new(view, 1, 30, 12)));
+        app.on_mouse(click_at(view + 2, 5));
+        assert!(app.grouped_by_agent(), "the fourth item, under the border");
         assert_eq!(app.menu(), None);
 
         app.on_mouse(click_at(view + 1, 0));
@@ -23299,15 +23548,17 @@ mod tests {
         ]
     }
 
-    /// F3 pressed, `by_click` on the F-key bar a 120-column frame drew.
-    fn press_f3(app: &mut App, by_click: bool) {
+    /// F-key `n` pressed, `by_click` on the F-key bar a 120-column frame
+    /// drew.
+    fn press_fkey(app: &mut App, n: u8, by_click: bool) {
         match by_click {
             true => {
                 let widths = crate::menu::fkey_widths(120);
-                let clear = crate::menu::stop_columns() + widths[..2].iter().sum::<u16>() + 2;
-                app.on_mouse(click_at(clear, 29));
+                let before = usize::from(n - 1);
+                let at = crate::menu::stop_columns() + widths[..before].iter().sum::<u16>() + 2;
+                app.on_mouse(click_at(at, 29));
             }
-            false => app.on_key(key(KeyCode::F(3))),
+            false => app.on_key(key(KeyCode::F(n))),
         }
     }
 
@@ -23320,14 +23571,12 @@ mod tests {
                 open(&mut app);
                 assert!(app.overlay().is_some(), "{name} did not open");
 
-                press_f3(&mut app, by_click);
+                press_fkey(&mut app, 3, by_click);
 
                 assert_eq!(app.overlay(), None, "{name}, click {by_click}: still open");
                 assert_eq!(
-                    app.take_produced(),
-                    [Event::UserMessage {
-                        text: "/clear".to_owned()
-                    }],
+                    app.screen(),
+                    crate::screen::Screen::Editor,
                     "{name}, click {by_click}"
                 );
             }
@@ -23343,12 +23592,12 @@ mod tests {
                 open(&mut app);
                 app.apply(&prompt(Some("rm -rf build")));
 
-                press_f3(&mut app, by_click);
+                press_fkey(&mut app, 6, by_click);
 
                 assert_eq!(
-                    app.take_produced(),
-                    [],
-                    "{name}, click {by_click}: /clear went"
+                    app.picking(),
+                    None,
+                    "{name}, click {by_click}: the rewind list opened"
                 );
                 assert_eq!(app.overlay(), None, "{name}, click {by_click}: still open");
                 assert!(app.asking().is_some(), "{name}, click {by_click}");
@@ -23362,23 +23611,153 @@ mod tests {
     }
 
     #[test]
-    fn f2_and_f3_send_the_backends_own_commands() {
-        let mut app = offering(&["compact", "clear"]);
-        app.on_key(key(KeyCode::F(2)));
+    fn the_editor_takes_in_what_the_repository_lists_only_while_it_is_on_screen() {
+        use crate::screen::Screen;
+
+        let listing = |files: &[&str]| Repo {
+            files: files.iter().map(|path| (*path).to_owned()).collect(),
+            ..Repo::default()
+        };
+        let mut app = app();
+        app.set_repo(listing(&["a.rs"]));
         assert_eq!(
-            app.take_produced(),
-            [Event::UserMessage {
-                text: "/compact".to_owned()
-            }]
+            app.editor.listed(),
+            None,
+            "nothing is built for a view not shown"
         );
-        app.apply(&Event::TurnEnded);
+
         app.on_key(key(KeyCode::F(3)));
+        assert_eq!(app.screen(), Screen::Editor);
+        assert_eq!(app.editor.files(), ["a.rs"]);
+
+        app.set_repo(listing(&["a.rs", "b.rs"]));
         assert_eq!(
-            app.take_produced(),
-            [Event::UserMessage {
-                text: "/clear".to_owned()
-            }]
+            app.editor_mut().files(),
+            ["a.rs", "b.rs"],
+            "the next frame has it"
         );
+
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+        assert_eq!(app.screen(), Screen::Session);
+        let before = app.editor.listed();
+        app.set_repo(listing(&["c.rs"]));
+        assert_eq!(
+            app.editor.listed(),
+            before,
+            "the Session's reads leave the Editor be"
+        );
+    }
+
+    #[test]
+    fn ctrl_l_goes_to_the_editor_first_and_then_back_and_forth() {
+        use crate::screen::Screen;
+
+        let mut app = app();
+        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        app.on_key(ctrl_l);
+        assert_eq!(app.screen(), Screen::Editor);
+        app.on_key(ctrl_l);
+        assert_eq!(app.screen(), Screen::Session);
+        app.on_key(ctrl_l);
+        assert_eq!(app.screen(), Screen::Editor);
+        assert_eq!(
+            app.composer().lines(),
+            [""],
+            "nothing typed reached the composer"
+        );
+    }
+
+    #[test]
+    fn keys_typed_in_the_editor_never_reach_the_composer_and_esc_still_stops_a_turn() {
+        let mut app = offering(&["clear"]);
+        submitted(&mut app, "go on");
+        app.take_produced();
+        app.on_key(key(KeyCode::F(3)));
+        for c in "hello".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.composer().lines(), [""]);
+        assert_eq!(app.take_produced(), [], "nothing was sent from the Editor");
+
+        app.on_key(key(KeyCode::Esc));
+        assert!(
+            app.take_interrupt(),
+            "Esc stops the running turn from the Editor too"
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ends_while_the_editor_is_on_screen_marks_the_session_until_it_is_seen() {
+        use crate::screen::Screen;
+
+        let mut app = offering(&["clear"]);
+        submitted(&mut app, "go on");
+        let _ = app.take_alert();
+        app.on_key(key(KeyCode::F(3)));
+        app.apply(&Event::TurnEnded);
+        assert_eq!(app.take_alert(), Some(Alert::TurnEnded));
+        assert!(app.session_wants_eyes());
+
+        app.on_key(key(KeyCode::F(2)));
+        assert_eq!(app.screen(), Screen::Session);
+        app.on_key(key(KeyCode::F(3)));
+        assert!(
+            !app.session_wants_eyes(),
+            "seen once the Session was on screen"
+        );
+    }
+
+    #[test]
+    fn f1_in_the_editor_lists_the_editors_keys() {
+        let mut app = app();
+        app.on_key(key(KeyCode::F(3)));
+        app.on_key(key(KeyCode::F(1)));
+        let sheet = app.sheet().expect("the shortcuts sheet opens");
+        assert_eq!(sheet.title, "Shortcuts — Editor");
+        assert!(
+            sheet.rows.iter().any(|row| row.starts_with("Ctrl+P")),
+            "{:?}",
+            sheet.rows
+        );
+    }
+
+    #[test]
+    fn a_views_key_goes_to_its_view_under_a_question_and_the_question_still_waits() {
+        use crate::screen::Screen;
+
+        for by_click in [false, true] {
+            let mut app = offering(&["clear"]);
+            app.drew_bars(Rect::new(0, 0, 120, 1), Rect::new(0, 29, 120, 1));
+            app.apply(&prompt(Some("rm -rf build")));
+
+            press_fkey(&mut app, 3, by_click);
+
+            assert_eq!(app.screen(), Screen::Editor, "click {by_click}");
+            assert!(app.asking().is_some(), "click {by_click}");
+            assert!(app.session_wants_eyes(), "click {by_click}");
+            press_fkey(&mut app, 2, by_click);
+            assert_eq!(app.screen(), Screen::Session, "click {by_click}");
+            assert!(!app.session_wants_eyes(), "click {by_click}");
+        }
+    }
+    #[test]
+    fn f3_opens_the_editor_and_f2_the_session_and_compact_and_clear_send_the_backends_commands() {
+        use crate::menu::Action;
+        use crate::screen::Screen;
+
+        let mut app = offering(&["compact", "clear"]);
+        app.on_key(key(KeyCode::F(3)));
+        assert_eq!(app.screen(), Screen::Editor);
+        app.on_key(key(KeyCode::F(2)));
+        assert_eq!(app.screen(), Screen::Session);
+        assert_eq!(app.take_produced(), [], "a view's key sends nothing");
+
+        app.perform(Action::Compact);
+        assert_eq!(app.take_produced(), [said("/compact")]);
+        app.apply(&Event::TurnEnded);
+        app.perform(Action::NewSession);
+        assert_eq!(app.take_produced(), [said("/clear")]);
     }
 
     #[test]
@@ -23398,7 +23777,7 @@ mod tests {
         let mut app = offering(&["compact", "clear"]);
         typed_then_enter(&mut app, "go", KeyModifiers::NONE);
         app.take_produced();
-        app.on_key(key(KeyCode::F(3)));
+        app.perform(crate::menu::Action::NewSession);
         assert_eq!(app.take_produced(), [], "a /clear mid-turn is not sent");
         assert!(app.hint().is_some_and(|hint| hint.contains("Esc")));
     }
@@ -23634,20 +24013,6 @@ mod tests {
             "{}",
             app.item_keys(item)
         );
-    }
-
-    #[test]
-    fn an_action_rebound_to_a_ctrl_letter_is_pressed_by_it() {
-        use niobe_core::{Bindable, Chord};
-        let mut app = rebound(&[(Bindable::Memory, Chord::Ctrl('s'))]);
-
-        app.on_key(ctrl('s'));
-
-        assert!(
-            app.memory().is_some(),
-            "Ctrl+S did not open the memory view"
-        );
-        assert_eq!(app.fkey_labels()[7], "^S");
     }
 
     #[test]
@@ -26144,9 +26509,8 @@ mod tests {
     fn a_backend_command_waits_for_a_question_put_aside_as_a_prompt_does() {
         use crate::menu::Action;
 
-        let presses: [(&str, Opens); 3] = [
-            ("F2", |app| app.on_key(key(KeyCode::F(2)))),
-            ("F3", |app| app.on_key(key(KeyCode::F(3)))),
+        let presses: [(&str, Opens); 2] = [
+            ("Session › Compact", |app| app.perform(Action::Compact)),
             ("Session › Clear", |app| app.perform(Action::NewSession)),
         ];
         for (name, press) in presses {
@@ -26187,8 +26551,7 @@ mod tests {
     fn a_backend_command_that_reached_no_backend_opens_no_turn() {
         use crate::menu::Action;
 
-        let presses: [(&str, Opens); 3] = [
-            ("F3", |app| app.on_key(key(KeyCode::F(3)))),
+        let presses: [(&str, Opens); 2] = [
             ("Session › Clear", |app| app.perform(Action::NewSession)),
             ("typed /clear", |app| {
                 for c in "/clear".chars() {

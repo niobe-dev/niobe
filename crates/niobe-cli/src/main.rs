@@ -24,6 +24,7 @@ mod consent;
 mod cost;
 mod desktop;
 mod doctor;
+mod files;
 mod headless;
 mod history;
 mod images;
@@ -580,6 +581,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 selected.as_ref().map(|selected| selected.profile.clone()),
             ),
             overview: &mut overview::Page::at(root.clone()),
+            files: &mut files::Reader::at(root.clone()),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -907,6 +909,7 @@ fn resume(
                 selected.as_ref().map(|selected| selected.profile.clone()),
             ),
             overview: &mut overview::Page::at(root.clone()),
+            files: &mut files::Reader::at(root.clone()),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -1170,6 +1173,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                 selected.as_ref().map(|selected| selected.profile.clone()),
             ),
             overview: &mut overview::Page::at(root.clone()),
+            files: &mut files::Reader::at(root.clone()),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -2089,6 +2093,7 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
             history: &mut NoHistory::default(),
             memory: &mut niobe_tui::NoMemory::default(),
             overview: &mut niobe_tui::NoOverview::default(),
+            files: &mut niobe_tui::Unfiled::default(),
         },
     )
     .map_err(|e| e.to_string())
@@ -2307,13 +2312,14 @@ KEYS:
     in the config, in a [keys] table:
 
         [keys]
-        mcp = \"ctrl+l\"
-        memory = \"ctrl+s\"
+        mcp = \"f11\"
+        memory = \"f12\"
 
-    The actions are help, compact, clear, model, diff, rewind, mcp, memory,
-    settings and quit. A key is any of the twelve function keys, written as
-    the letter f and its number, or ctrl+l or ctrl+s, the Ctrl letters
-    nothing else answers to. A key that two actions would share, or that is
+    The actions are help, session, editor, model, diff, rewind, mcp, memory,
+    settings and quit; session and editor open those views. A key is any of
+    the twelve function keys, written as the letter f and its number. Every
+    Ctrl letter is the shell's own: Ctrl+L goes back to the last view, and
+    Ctrl+S saves in the Editor. A key that two actions would share, or that is
     another action's own function key, is refused at its line. The bar, the
     menus and the help sheet draw the new key. Not gated on trust: a key is
     nothing a backend is started with. A repository's [keys] replace the
@@ -2579,6 +2585,8 @@ IN THE SHELL:
     Esc, then a digit      Press that F-key, 0 for the tenth; Esc and a menu's
                            letter opens that menu
     Alt+letter             Open the menu that starts with that letter
+    Ctrl+L                 The Editor, or back to the view on screen before
+                           this one; each view has a key on the bar too
     Ctrl+W                 Delete the word before the cursor
     Ctrl+U, Ctrl+K         Delete to the start, or to the end, of the line
     Tab                    Move the keyboard between the transcript and the
@@ -2612,6 +2620,23 @@ IN THE SHELL:
     Ctrl+Z                 Suspend niobe, handing the terminal back
 {fkeys}
     Ctrl+Q                 Quit
+
+IN THE EDITOR:
+    The repository's files, as git lists them, in a tree beside the file open.
+    Files are read, not changed. The session runs on while the Editor is on
+    screen; a question it waits on is said at the file's foot, and the
+    Session's key on the bar goes back to it.
+    Tab                    Move the keyboard between the tree and the file
+    Enter, Right           In the tree, open a directory or a file
+    Left                   In the tree, fold a directory, or go up to it
+    Ctrl+P                 Open a file by a few letters of its path; :42 goes
+                           to line 42 of the file open
+    Ctrl+F                 Find in the file: Enter the next match, Up the one
+                           before, Esc closes it; case counts once the search
+                           holds a capital
+    Alt+Left, Alt+Right    The file opened before or after this one
+    Ctrl+W                 Close the file
+    Home, End              The start or end of the line; with Ctrl, of the file
 
     Typed as a prompt, /model, /memory, /resume, /help, /config, /exit and
     /quit do what the shell has for them — the model list, the Memory view,

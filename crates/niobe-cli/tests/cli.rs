@@ -1466,7 +1466,8 @@ fn the_help_says_how_a_key_is_rebound() {
     let out = stdout(&output);
 
     assert!(out.contains("[keys]"), "{out}");
-    assert!(out.contains("mcp = \"ctrl+l\""), "{out}");
+    assert!(out.contains("mcp = \"f11\""), "{out}");
+    assert!(out.contains("Ctrl+L goes back to the last view"), "{out}");
 }
 
 /// A user config directory holding the theme file `text`, as `midnight`.

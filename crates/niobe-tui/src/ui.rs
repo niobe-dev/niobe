@@ -65,7 +65,7 @@ pub const WIDE_COLUMNS: u16 = 100;
 
 /// Columns of desktop the wide layout leaves at each edge of the body and
 /// between its panes.
-const DESKTOP_MARGIN: u16 = 1;
+pub(crate) const DESKTOP_MARGIN: u16 = 1;
 
 /// Columns the transcript gives to an entry's glyph.
 const GUTTER: usize = 2;
@@ -1186,6 +1186,15 @@ fn segment_spans(segments: Vec<Segment>) -> Vec<Span<'static>> {
 fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     use crate::menu::SidePane;
 
+    match app.screen() {
+        crate::screen::Screen::Editor => {
+            let waiting = app.asking().is_some();
+            crate::editor::draw(frame, area, app.editor_mut(), waiting, theme);
+            return;
+        }
+        crate::screen::Screen::Session => {}
+    }
+
     // The Activity pane is not in the stack: what it listed running is drawn
     // at the foot of the transcript, and the keyboard passes it by.
     app.pane_not_drawn(Pane::Activity);
@@ -1244,7 +1253,7 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
 /// [`STACK_MOST`], past which the panes' rows only grow longer gaps and the
 /// columns are worth more as transcript. From 120 columns that leaves the
 /// plan's window rows a bar beside their share and their reset.
-fn stack_columns(width: u16) -> u16 {
+pub(crate) fn stack_columns(width: u16) -> u16 {
     (width / 3).clamp(STACK_LEAST, STACK_MOST)
 }
 
@@ -1265,7 +1274,7 @@ const STACK_MOST: u16 = 52;
 /// carry what it said. The title is drawn alike on every pane: a bar on the
 /// one with the keyboard read as a highlight on its name.
 #[derive(Debug, Clone, Copy)]
-struct Border {
+pub(crate) struct Border {
     kind: BorderType,
     /// The scrollbar's track, which is drawn over the border and has to read
     /// as the same line.
@@ -1274,7 +1283,7 @@ struct Border {
 }
 
 impl Border {
-    fn of(focused: bool, theme: &Theme) -> Self {
+    pub(crate) fn of(focused: bool, theme: &Theme) -> Self {
         let (kind, colour) = match focused {
             true => (theme.border_focus, theme.frame_focus),
             false => (theme.border, theme.frame),
@@ -1294,7 +1303,7 @@ impl Border {
 /// What a pane holds starts on the row under its title, with no blank row
 /// between: the title already stands apart on the border, and a row of the
 /// changed files or of the agents at work is worth more than the room.
-fn pane(title: impl Into<String>, border: Border, theme: &Theme) -> Block<'static> {
+pub(crate) fn pane(title: impl Into<String>, border: Border, theme: &Theme) -> Block<'static> {
     frame_of(border, theme).title_top(
         Line::from(format!(" {} ", title.into()))
             .style(title_style(theme.title))
@@ -1303,7 +1312,7 @@ fn pane(title: impl Into<String>, border: Border, theme: &Theme) -> Block<'stati
 }
 
 /// The frame of [`pane`] with nothing on its top edge yet.
-fn frame_of(border: Border, theme: &Theme) -> Block<'static> {
+pub(crate) fn frame_of(border: Border, theme: &Theme) -> Block<'static> {
     Block::bordered()
         .border_type(border.kind)
         .border_style(border.style)
@@ -3769,7 +3778,7 @@ fn transcript_detail(app: &App) -> Detail {
 /// pane's right border beside the lines it measures, along the theme's
 /// [`Track`]. A transcript that fits has no scrollbar, so the border reads as
 /// a border.
-fn draw_scrollbar(
+pub(crate) fn draw_scrollbar(
     frame: &mut Frame,
     area: Rect,
     border: (u16, Border),
@@ -8187,14 +8196,31 @@ fn draw_fkeys(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
 
     let keys = app.fkey_labels();
     let widths = crate::menu::fkey_widths_for(area.width, &keys);
-    for (((_, label, action), key), width) in crate::menu::FKEYS.iter().zip(&keys).zip(widths) {
-        let room = usize::from(width).saturating_sub(key.chars().count() + 1);
+    // The views' keys are the strip of views: the one on screen in the
+    // menus' accent, as the project's name is drawn on the menu row, and the
+    // Session's turned over while it wants the operator from another view.
+    let on_screen = Style::new().bg(theme.menu_hot).fg(theme.menu_bg).bold();
+    let wants_eyes = Style::new().bg(theme.fkey_fg).fg(theme.fkey_bg).bold();
+    for (at, (((_, label, action), key), width)) in
+        crate::menu::FKEYS.iter().zip(&keys).zip(widths).enumerate()
+    {
+        let gap = crate::menu::fkey_gap(at);
+        let room = usize::from(width).saturating_sub(key.chars().count() + gap);
+        let style = match action {
+            crate::menu::Action::Screen(screen) if *screen == app.screen() => on_screen,
+            crate::menu::Action::Screen(crate::screen::Screen::Session)
+                if app.session_wants_eyes() =>
+            {
+                wants_eyes
+            }
+            _ => stopped(app.can(*action)),
+        };
         spans.push(Span::styled(key.clone(), key_style));
         spans.push(Span::styled(
             text::pad(&text::truncate(label, room), room),
-            stopped(app.can(*action)),
+            style,
         ));
-        spans.push(Span::styled(" ", bar));
+        spans.push(Span::styled(" ".repeat(gap), bar));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);

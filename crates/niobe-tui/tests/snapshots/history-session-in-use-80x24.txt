@@ -21,4 +21,4 @@
 ┃ ──┃                                                                      ┃── ┃
 ┃  a┗━━━━ #11 is open in another niobe: quit it there to open it here ━━━━━┛   ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-EscStop 1Help 2Compact 3Clear 4Model 5Diff 6Rewind 7MCP 8Memory 9Settings 0Quit
+EscStop 1Help 2Session 3Editor 4Model 5Diff 6Rewind 7MCP 8Memory 9Settings 0Quit

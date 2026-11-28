@@ -20,6 +20,7 @@ use niobe_core::event::Event as SessionEvent;
 use crate::app::{App, Arrival};
 use crate::bridge::{Bridge, Detached, Sent};
 use crate::desktop::{Desktop, Handoff, NoDesktop};
+use crate::files::{Files, Unfiled};
 use crate::history::{History, NoHistory, Target};
 use crate::images::{Images, NoImages};
 use crate::input::{Input, Wait};
@@ -129,6 +130,9 @@ pub struct Around<'a> {
     /// What writes the project overview, asked once each time it opens and
     /// never waited on.
     pub overview: &'a mut dyn Overview,
+    /// What reads the repository's files the Editor opens, asked each time
+    /// one is opened and never waited on.
+    pub files: &'a mut dyn Files,
 }
 
 // By hand, because not every one of them can say what it holds.
@@ -195,6 +199,7 @@ pub fn ask_trust(app: App, question: trust::Question) -> io::Result<Option<trust
             history: &mut NoHistory::default(),
             memory: &mut NoMemory::default(),
             overview: &mut NoOverview::default(),
+            files: &mut Unfiled::default(),
         },
     )?;
     Ok(match ended {
@@ -400,6 +405,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         history,
         memory,
         overview,
+        files,
     } = around;
     let mut ended = Ended::Quit;
     // Whether a program that ran on the terminal since the last draw left
@@ -422,6 +428,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             fold_history(app, journal, history);
             fold_memory(app, memory);
             fold_overview(app, overview);
+            fold_files(app, files);
             // Whatever a read of the repository has finished with since the last
             // tick. Nothing is waited on here: an unfinished or failed read says
             // nothing and the pane keeps what it had.
@@ -700,6 +707,18 @@ fn fold_memory(app: &mut App, memory: &mut dyn Memory) {
     }
     if let Some(files) = memory.drain() {
         app.set_memory(files);
+    }
+}
+
+/// Passes on the files the Editor opened to the reader, and hands the
+/// Editor each one read. Neither waits: a buffer says it is being read until
+/// its file lands.
+fn fold_files(app: &mut App, files: &mut dyn Files) {
+    for path in app.take_file_requests() {
+        files.open(&path);
+    }
+    while let Some(opened) = files.opened() {
+        app.set_opened(opened);
     }
 }
 
