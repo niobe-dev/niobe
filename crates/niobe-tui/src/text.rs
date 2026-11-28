@@ -327,7 +327,7 @@ pub fn pad(text: &str, columns: usize) -> String {
 }
 
 /// Columns between tab stops where the shell expands a tab itself.
-const TAB_STOP: usize = 4;
+pub(crate) const TAB_STOP: usize = 4;
 
 /// `line` with each tab replaced by the spaces that reach the next tab stop.
 ///
@@ -955,7 +955,16 @@ pub fn truncate(text: &str, columns: usize) -> String {
 /// join the words either side of it — `set -e` and `cd /tmp` would read as
 /// `set -ecd /tmp` — so it is drawn as the mark that says one was there.
 fn one_line(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains(['\t', '\n', '\r']) {
+    // By byte rather than with a pattern of chars: the three are ASCII, so
+    // no byte of a longer character is one of them, and the scan is the
+    // same loop however many other callers share a char pattern's searcher.
+    // Under the release profile's size optimisation a searcher with one
+    // more caller stopped being inlined here, and a frame of a megabyte
+    // prompt took half as long again.
+    if !text
+        .bytes()
+        .any(|byte| matches!(byte, b'\t' | b'\n' | b'\r'))
+    {
         return std::borrow::Cow::Borrowed(text);
     }
     std::borrow::Cow::Owned(
