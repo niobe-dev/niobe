@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The working tree's files, arranged as the directories they are in.
+//! A list of the repository's files — the working tree's changes, or every
+//! file it holds — arranged as the directories they are in.
 //!
 //! A flat list of paths in a pane forty columns wide is mostly repeated
 //! directory, and the repeated part is the part the operator already knows.
@@ -28,6 +29,47 @@
 use std::collections::HashMap;
 
 use crate::app::WorkingFile;
+
+/// A file a tree hangs: its path from the repository's root, and the lines
+/// it adds and removes where it says.
+pub trait Listed {
+    /// Its path from the repository's root.
+    fn path(&self) -> &str;
+    /// The lines it adds, where it says.
+    fn added(&self) -> Option<u64>;
+    /// The lines it removes, where it says.
+    fn removed(&self) -> Option<u64>;
+}
+
+impl Listed for WorkingFile {
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn added(&self) -> Option<u64> {
+        self.added
+    }
+
+    fn removed(&self) -> Option<u64> {
+        self.removed
+    }
+}
+
+/// A path alone, as the repository lists every file it holds: a file that
+/// says nothing of its lines.
+impl Listed for String {
+    fn path(&self) -> &str {
+        self
+    }
+
+    fn added(&self) -> Option<u64> {
+        None
+    }
+
+    fn removed(&self) -> Option<u64> {
+        None
+    }
+}
 
 /// One row of the tree, unfolded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,10 +119,10 @@ pub struct Tree {
 
 impl Tree {
     /// The tree `files` hang in.
-    pub fn of(files: &[WorkingFile]) -> Self {
+    pub fn of<F: Listed>(files: &[F]) -> Self {
         let mut built = Built::default();
         for (at, file) in files.iter().enumerate() {
-            built.place(at, &file.path);
+            built.place(at, file.path());
         }
         let mut nodes = Vec::with_capacity(files.len() + built.dirs.len());
         built.flatten(ROOT, 0, "", files, &mut nodes);
@@ -117,6 +159,10 @@ const ROOT: usize = 0;
 struct Built<'a> {
     dirs: Vec<Building<'a>>,
     by_name: HashMap<(usize, &'a str), usize>,
+    /// The directories the last file placed hangs under, outermost first:
+    /// git lists a directory's files together, so the next file's are most
+    /// often the same, and found here without a lookup.
+    last: Vec<(&'a str, usize)>,
 }
 
 impl Default for Built<'_> {
@@ -124,6 +170,7 @@ impl Default for Built<'_> {
         Self {
             dirs: vec![Building::default()],
             by_name: HashMap::new(),
+            last: Vec::new(),
         }
     }
 }
@@ -147,9 +194,20 @@ impl<'a> Built<'a> {
         if !path.contains(" => ")
             && let Some((dirs, _)) = entry.rsplit_once('/')
         {
-            for name in dirs.split('/') {
-                parent = self.dir(parent, name);
+            for (depth, name) in dirs.split('/').enumerate() {
+                parent = match self.last.get(depth) {
+                    Some((had, dir)) if *had == name => *dir,
+                    Some(_) | None => {
+                        self.last.truncate(depth);
+                        let dir = self.dir(parent, name);
+                        self.last.push((name, dir));
+                        dir
+                    }
+                };
             }
+            self.last.truncate(dirs.split('/').count());
+        } else {
+            self.last.clear();
         }
         if let Some(dir) = self.dirs.get_mut(parent) {
             dir.files.push(at);
@@ -175,12 +233,12 @@ impl<'a> Built<'a> {
 
     /// Writes the rows under directory `at`, `depth` deep, whose path is
     /// `path`, into `nodes`, and returns what its files add up to.
-    fn flatten(
+    fn flatten<F: Listed>(
         &self,
         at: usize,
         depth: usize,
         path: &str,
-        files: &[WorkingFile],
+        files: &[F],
         nodes: &mut Vec<Node>,
     ) -> Sums {
         let Some(dir) = self.dirs.get(at) else {
@@ -261,12 +319,12 @@ impl Default for Sums {
 
 impl Sums {
     /// One file's counts.
-    fn of(file: &WorkingFile) -> Self {
+    fn of(file: &impl Listed) -> Self {
         let side = |lines: Option<u64>| (lines.unwrap_or(0), lines.is_some());
         Self {
             files: 1,
-            added: side(file.added),
-            removed: side(file.removed),
+            added: side(file.added()),
+            removed: side(file.removed()),
         }
     }
 
@@ -339,6 +397,36 @@ mod tests {
                 "  niobe-tui/src/",
                 "    app.rs",
                 "AGENTS.md",
+            ]
+        );
+    }
+
+    /// A file whose directories the one before it shares only in part, or
+    /// one that comes back to a directory listed earlier, hangs where its
+    /// whole path says, whichever the order the files came in.
+    #[test]
+    fn files_hang_by_their_whole_path_whatever_order_they_come_in() {
+        let files = [
+            file("a/b/one.rs"),
+            file("a/c/two.rs"),
+            file("x/b/three.rs"),
+            file("a/b/four.rs"),
+            file("top.rs"),
+            file("a/b/five.rs"),
+        ];
+        assert_eq!(
+            unfolded(&files),
+            [
+                "a/",
+                "  b/",
+                "    one.rs",
+                "    four.rs",
+                "    five.rs",
+                "  c/",
+                "    two.rs",
+                "x/b/",
+                "  three.rs",
+                "top.rs",
             ]
         );
     }
@@ -417,6 +505,6 @@ mod tests {
 
     #[test]
     fn nothing_changed_is_no_rows() {
-        assert!(Tree::of(&[]).nodes().is_empty());
+        assert!(Tree::of::<WorkingFile>(&[]).nodes().is_empty());
     }
 }
