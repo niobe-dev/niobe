@@ -1,262 +1,254 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Leonardo's portrait of Lisa Gherardini, as the portrait scene samples it:
-//! [`ROWS`] is the painting [`WIDTH`] patches across and [`HEIGHT`] down,
-//! each patch a letter naming one of the [`PATCHES`], and each of those the
-//! glyph and the inks a cell of that patch is drawn in.
+//! Leonardo's portrait of Lisa Gherardini, her head and shoulders, as the
+//! portrait scene samples it: [`ROWS`] is the painting [`WIDTH`] pixels
+//! across and [`HEIGHT`] down, each pixel a letter naming one of the
+//! [`PALETTE`]'s colours.
 //!
-//! The patches were worked out from a public-domain photograph of the
-//! painting (the C2RMF's, which Wikimedia Commons holds), scaled to this
-//! size and its colours cut to forty-eight by median cut, in order of how
-//! light each is. Each patch's glyph says how light it is as painted, from
-//! a blank for the darkest to `@` for the lightest, on `.:-=+*#%`: on a dark
-//! blue pane a denser glyph reads lighter, so her hair and dress, the
-//! darkest of the painting, are sparse and the pane's blue shows through
-//! them as their shadow, and she stands dark against the landscape as she
-//! does in the panel. Each patch's inks say what it is part of. The
-//! landscape is in greens turning to a pale cyan for the sky. Her skin, lit,
-//! is cream and gold. Her hair and dress are browns: the photograph's
-//! shadows lean violet, which on the blue pane would read as the pane
-//! itself, so their hue is turned to the umber they are painted in. In the
-//! sixteen names the landscape is green, light green and, for the sky, light
-//! cyan; her skin light yellow and, where it is most lit, white; the
-//! darkest of her hair and dress red, the rest brown, and their most orange
-//! light red — never the blue the pane is.
+//! The pixels were worked out from a public-domain photograph of the panel
+//! (the C2RMF's, which Wikimedia Commons holds): cut to the part of it from
+//! 14% to 86% of the way across and 6% to 60% of the way down, which holds
+//! her head and shoulders, the neckline of her dress and the landscape
+//! either side; its contrast raised by 12%, its colour by 15% and its light
+//! by 8%, since the varnish dims what a terminal draws smaller still; scaled
+//! to this size with a Lanczos filter; and its colours cut to sixty-four by
+//! median cut, without dithering, so that a pane drawing it smaller averages
+//! neighbours rather than a pattern. The palette is ordered from the darkest
+//! to the lightest, and a letter names its place in it ([`colour`]).
 
-use ratatui::style::Color;
+/// How many pixels across the painting is.
+pub(super) const WIDTH: usize = 128;
 
-/// How many patches across the painting is.
-pub(super) const WIDTH: usize = 96;
+/// How many pixels down the painting is: the crop's own proportions.
+pub(super) const HEIGHT: usize = 143;
 
-/// How many patches down the painting is: the panel's own proportions, two
-/// to three.
-pub(super) const HEIGHT: usize = 144;
-
-/// What a patch of the painting is drawn as: a glyph, its ink on a terminal
-/// that draws 24-bit colour and its ink in the sixteen names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Patch {
-    pub(super) glyph: char,
-    pub(super) ink: (u8, u8, u8),
-    pub(super) named: Color,
-}
-
-impl Patch {
-    const fn new(glyph: char, ink: (u8, u8, u8), named: Color) -> Self {
-        Self { glyph, ink, named }
-    }
-}
-
-/// Where in [`PATCHES`] the patch a letter of [`ROWS`] names is: `a` to `z`
-/// the first twenty-six, `A` to `V` the rest, from the darkest as painted to
-/// the lightest.
-pub(super) fn index(letter: u8) -> Option<usize> {
+/// The colour a letter of [`ROWS`] names: `A` to `Z`, `a` to `z`, `0` to
+/// `9`, `+` and `/` name the palette's colours in order, as base64 numbers
+/// its digits. `None` for any other byte.
+pub(super) fn colour(letter: u8) -> Option<(u8, u8, u8)> {
     let at = match letter {
-        b'a'..=b'z' => letter - b'a',
-        b'A'..=b'Z' => letter - b'A' + 26,
+        b'A'..=b'Z' => letter - b'A',
+        b'a'..=b'z' => letter - b'a' + 26,
+        b'0'..=b'9' => letter - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
         _ => return None,
     };
-    Some(usize::from(at)).filter(|at| *at < PATCHES.len())
+    PALETTE.get(usize::from(at)).copied()
 }
 
-/// Every patch, in the order its letter names it; each comment gives the
-/// letter, what it is part of and its colour as painted.
-pub(super) const PATCHES: [Patch; 48] = [
-    Patch::new(' ', (124, 62, 18), Color::Red), // a shadow, painted (8, 4, 24)
-    Patch::new(' ', (130, 65, 19), Color::Red), // b shadow, painted (12, 6, 27)
-    Patch::new(' ', (143, 72, 20), Color::Red), // c shadow, painted (14, 11, 33)
-    Patch::new(' ', (137, 69, 20), Color::Red), // d shadow, painted (23, 9, 30)
-    Patch::new(' ', (147, 73, 21), Color::Red), // e shadow, painted (26, 13, 34)
-    Patch::new('.', (145, 79, 33), Color::Red), // f shadow, painted (23, 17, 37)
-    Patch::new('.', (133, 78, 39), Color::Red), // g shadow, painted (33, 17, 30)
-    Patch::new('.', (148, 80, 31), Color::Red), // h shadow, painted (32, 17, 38)
-    Patch::new('.', (138, 85, 46), Color::Red), // i shadow, painted (31, 21, 38)
-    Patch::new('.', (143, 87, 48), Color::Red), // j shadow, painted (33, 23, 40)
-    Patch::new('.', (157, 86, 35), Color::Red), // k shadow, painted (44, 20, 31)
-    Patch::new('.', (151, 92, 50), Color::Red), // l shadow, painted (35, 27, 44)
-    Patch::new('.', (148, 90, 49), Color::Red), // m shadow, painted (42, 26, 38)
-    Patch::new(':', (173, 97, 42), Color::Yellow), // n shadow, painted (55, 26, 30)
-    Patch::new('.', (158, 97, 53), Color::Yellow), // o shadow, painted (45, 33, 45)
-    Patch::new(':', (167, 102, 56), Color::Yellow), // p shadow, painted (53, 33, 39)
-    Patch::new(':', (190, 108, 49), Color::Yellow), // q shadow, painted (66, 33, 32)
-    Patch::new(':', (175, 107, 58), Color::Yellow), // r shadow, painted (55, 39, 44)
-    Patch::new(':', (184, 112, 61), Color::Yellow), // s shadow, painted (59, 43, 45)
-    Patch::new(':', (209, 78, 46), Color::Yellow), // t shadow, painted (75, 42, 34)
-    Patch::new(':', (191, 98, 64), Color::Yellow), // u shadow, painted (62, 51, 47)
-    Patch::new('-', (196, 109, 77), Color::Yellow), // v shadow, painted (76, 54, 46)
-    Patch::new('-', (213, 102, 64), Color::Yellow), // w shadow, painted (86, 51, 39)
-    Patch::new('-', (228, 113, 65), Color::LightRed), // x shadow, painted (100, 55, 36)
-    Patch::new('-', (90, 178, 90), Color::Green), // y landscape, painted (70, 73, 55)
-    Patch::new('=', (202, 152, 96), Color::Yellow), // z shadow, painted (88, 71, 52)
-    Patch::new('=', (231, 141, 85), Color::LightRed), // A shadow, painted (112, 68, 41)
-    Patch::new('=', (102, 188, 102), Color::Green), // B landscape, painted (81, 88, 65)
-    Patch::new('=', (227, 166, 95), Color::Yellow), // C shadow, painted (111, 81, 46)
-    Patch::new('=', (104, 200, 113), Color::Green), // D landscape, painted (83, 99, 69)
-    Patch::new('+', (234, 167, 109), Color::Yellow), // E shadow, painted (129, 83, 43)
-    Patch::new('+', (218, 191, 125), Color::Yellow), // F shadow, painted (114, 98, 58)
-    Patch::new('+', (110, 209, 129), Color::LightGreen), // G landscape, painted (89, 111, 74)
-    Patch::new('+', (237, 186, 128), Color::Yellow), // H shadow, painted (143, 97, 45)
-    Patch::new('+', (100, 219, 122), Color::LightGreen), // I landscape, painted (110, 114, 70)
-    Patch::new('+', (109, 221, 139), Color::LightGreen), // J landscape, painted (108, 122, 75)
-    Patch::new('*', (240, 202, 147), Color::Yellow), // K shadow, painted (152, 111, 51)
-    Patch::new('*', (125, 221, 160), Color::LightGreen), // L landscape, painted (118, 131, 83)
-    Patch::new('*', (123, 223, 159), Color::LightGreen), // M landscape, painted (128, 132, 82)
-    Patch::new('*', (219, 197, 130), Color::LightYellow), // N lit, painted (151, 131, 70)
-    Patch::new('*', (134, 223, 174), Color::LightGreen), // O landscape, painted (130, 139, 88)
-    Patch::new('#', (237, 196, 128), Color::LightYellow), // P lit, painted (179, 133, 59)
-    Patch::new('#', (148, 224, 190), Color::LightGreen), // Q landscape, painted (141, 148, 96)
-    Patch::new('#', (151, 228, 196), Color::LightCyan), // R landscape, painted (151, 154, 97)
-    Patch::new('%', (236, 209, 152), Color::LightYellow), // S lit, painted (187, 151, 73)
-    Patch::new('%', (138, 244, 214), Color::LightCyan), // T landscape, painted (174, 164, 98)
-    Patch::new('@', (245, 230, 181), Color::White), // U lit, painted (203, 177, 96)
-    Patch::new('@', (255, 238, 194), Color::White), // V lit, painted (233, 196, 103)
+/// Every colour of the painting, from the darkest to the lightest.
+pub(super) const PALETTE: [(u8, u8, u8); 64] = [
+    (13, 4, 24),
+    (24, 5, 21),
+    (17, 11, 32),
+    (34, 8, 20),
+    (26, 12, 29),
+    (34, 13, 28),
+    (47, 10, 19),
+    (31, 19, 36),
+    (50, 15, 22),
+    (40, 21, 33),
+    (49, 21, 27),
+    (59, 22, 22),
+    (47, 30, 38),
+    (74, 22, 19),
+    (58, 31, 29),
+    (76, 31, 20),
+    (56, 43, 32),
+    (73, 39, 26),
+    (90, 41, 18),
+    (81, 48, 26),
+    (84, 57, 30),
+    (101, 55, 21),
+    (61, 75, 51),
+    (71, 73, 46),
+    (118, 58, 18),
+    (86, 73, 39),
+    (114, 68, 24),
+    (72, 85, 56),
+    (84, 85, 51),
+    (78, 93, 60),
+    (115, 80, 30),
+    (130, 78, 24),
+    (81, 103, 67),
+    (144, 82, 22),
+    (97, 103, 61),
+    (117, 103, 48),
+    (147, 98, 28),
+    (103, 122, 79),
+    (164, 103, 27),
+    (123, 128, 68),
+    (164, 120, 35),
+    (127, 146, 81),
+    (186, 126, 33),
+    (135, 148, 80),
+    (141, 147, 73),
+    (142, 153, 82),
+    (173, 145, 55),
+    (140, 157, 90),
+    (150, 158, 82),
+    (152, 163, 90),
+    (207, 148, 43),
+    (157, 169, 98),
+    (165, 168, 89),
+    (168, 176, 100),
+    (203, 166, 64),
+    (178, 182, 103),
+    (230, 172, 53),
+    (184, 189, 111),
+    (219, 189, 84),
+    (248, 191, 68),
+    (230, 202, 94),
+    (253, 207, 78),
+    (254, 220, 88),
+    (255, 231, 105),
 ];
 
-/// The painting, a row of patches to a line, from the top.
+/// The painting, a row of letters to a row of pixels, from the top.
 pub(super) const ROWS: [&str; HEIGHT] = [
-    "GGDDDDDDDDDDDDDDGDDBDBBDBBDDDDDDGDDDDGGGGGGGDDGGGGDDDDDBDBDDDDBDBBBByByyBBBBBDDDBBBBByDDByyyyyBB",
-    "GGGGGGGGGGGGGGGGGGGGGGGGGDGGGGGGGGGGDGJGGGJGGJJGGGGGGGJGGGGGGGDDDDDDDDDDDDDDDDDDGDGGGDGGGGDGDGGG",
-    "JJJJJJJJJJJJIJJJJJJJJJJJJJIGGJJJGGGGGIIJJJGGGGJJJJGGGGJJIJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGJJG",
-    "LJJLJJJIIJJJJIIIJJJJLJJIJJIIIJJJJJJJJIJIJJJJJJJJJJJJJJJIIIJJJIJJJIIGGGJJJJJJJJGGJJJJJJJJLJLLLLLG",
-    "LJLLJJJIIJJJIIJJJJJJJJJJJIIJJIIIJJJJIIJIIIJJJJJJJJJJJJJJJIJJJIIJIIIIIIIIJJIJJJGIIJJJJJJJJJJLLLJG",
-    "LLLJJJJIIJIJJJJJJLLIIIJIJIIIIIIIIJJJJJIIIIJJJJJJJJJJJJJJJJLJJJJJIJIJJJJJJJJJJIJJJLJJJLJLLLJLLJJG",
-    "LLLJLLJJJJJJIIIJJJJIIJIIIIIIIIIJJJJJJJIJIJJJJJJLLJJJJJJJJJLLLJLLJJJJJJJJJJJJIJJJLLLLLLLLLLLLLJJI",
-    "JMMLLLJLLLJJJJJLJJJJLLJIIIIIIJJJJJJJJJJJLLLLLLLLLLLJJJJJJLLLLLLLLLLLJJJLLLLLLJJLLOOLLLLLLOLOOMLG",
-    "IMOOLLLOMLLLLLLLLMLLLLLJLJJJJJJJLJLMLJJJLMMLLLLLLLLLJLJJJLLLLLLLLLLLJLLLLLLLLLLLOOOLLLLLOOMOOMLJ",
-    "LMOMLLLLLLLMLLOLOOMLLLLJLLLLLLJLLLLMLLLJLMMMMOOOOQOLLLLLLLLLLOOMLLLLLLLLLLLLLLLOOLOOLLLLLLLOOOOJ",
-    "MMOLMLLLMMLLMOOOMOOOMMMMMMMLLLLLMMMMMMMMLMLLOOMOOOOOOMLLLLLLOOOOOMLLLMOLMMMOMLOOOOOOOOOMMMOOOOOJ",
-    "MOOOLMLLMMMMOOOOMOOOOOOOMMMMMMMMOOMMMMMMMMMOOMMOOOOOMMMLLOOOOOOOOMMMMMOLMMMOOMOOOOOOOOOOMOOQOOOJ",
-    "MQOLMMMMOOOOOOOOMOOOOOQOMOOOOMMOOOMOMMMMMMOOQQOOOQQOOMMLLMOOOOOOOLMMMMMMMMMMOMOOOOOOQOOOMOOQQQQL",
-    "MQQOMOOOQOOOOOOMOOOOOMOOOOOMMOMOOOOOOOMOOQOMIFCCCCFIMMMLLMMOOMOOOMMMMMMOMMMOOOOOOOOQQOOOMOOOQQQJ",
-    "OQQOOQQQQOOOOOOMOOOOOOQOOQQOMMMMOOOOQOORQKCxtttttqqqtwFMOMMOOOQOOOMMMMMOMOOOOOOOQOOQQQQOMOQQQQQL",
-    "MQQOQOQQQOOOOOQOOOOOOOQQQQQQOOQQOQOOQQQNAtxAxtttqqqqtqnqCMMOOOQOOMMMOMMOOOOOOOOOQQQQRQQQOOQQQQQL",
-    "MQQQOOQQOOOOQQQOQOOOQQQQQQQQQQRQQQQQQRFxxxEExxwttqnknqtngtMOOQQQOOOOOOOOOOQQQOOQQQQRRQQQQQQQQRQM",
-    "MQQQOOOQQQQQRRQOQQQQQQRQQQQQQRRRRQQRRHxxAAHEAAxxwtqnkgknndkIQOQQQQQOOOOQQQQQQQQQQQQQQQQQRQQQRRQQ",
-    "MQQOQQQOQQQRRRRQRQQQRRRQRRQQRRQRQQRRIxAAAEHEAAxxwttqnkggkkdkMQQQQQOOOOOOQQQQQQRRRRRRQQQQQQQQRRQQ",
-    "MQQQQRQRRRRRQRRQRQRRRRRRRRQQRRRRRRRQxxAEHKPKHEEAwttqnnkggkkbpORQQQQOQQQOQQQQQQRRRRRRQRQQRQQQRRRQ",
-    "MOQQRRRRRRRRRRRQRRRRRRRRRRRQRRRRRRRFxEKPSUSSSPPKExtqqnkgggggbzRQQQQQQQQQQQQQRRRRRRRRRRRRRQRRRRQO",
-    "MQQQQRRRRRRRRQRQRRRRRRRRRRRRRRRRRRMwEPSUUUUUUSSPKExwqnkggggggdFRQQQQRRQQRRRRRRRRRRRRRQRQRRRRRRRQ",
-    "MQQQQQRRRRRRRRRRRRRRRRRRRRRRRRTRRRCwKSUVVVVVVUUSPKExtqngggggednQRQQQQRRRRRRRRRRRRRRRRRQQRRRRRRRQ",
-    "OQRQQRRRRRRRRRRRRRRRTRTRRTRRRRRRRIqCPUVVVVVVVVUSSPHAwtnkggdgdddFRRQRQQRRRRRRRRRRTTRRRRRRRRRRRRRQ",
-    "QRRRRRQQRRRTTRTTRRRTTTTRRTTRRRRRRwqHSUVVVVVVVVUUSPHExtqnngdgddbsRRQQQRRRRRRTRRRRTTTTRRRRRRRRTTRR",
-    "MQRRRTRRRRTTTTTTTTTTTTTRTTTRRTTTMwqHSUVVVVVVVUUSPPKEAwqnngggdddgMQOOQRQQRRRRRRRRTTTTTTTRRRRTTTTR",
-    "JQRRRTRRQRTTTTTTTTTTTRRRTTTRRTTQFttHSUUUUUUUUUSSPPKHEAwnggggdddbBLJOOOMOQRQRRRRRTRTTTTTTRRRRTTRR",
-    "IORQRRRQOQTRTTTTTTTTTTRTTTRTTTTKxqwKSUUUUVUUUUSSSPPKKHAqkkgggddduJIMLMLORQORORRRTTTTTTTTTRRRTTTQ",
-    "ILOOQOOMIMTRTTTRRRTTTTRTTTTTTTRCtnxPSUUUUUUUUUUSSSSPPKAtkkgggdddmIDIIIIOQOQQORRTTTTTTTTTTRQRTTRQ",
-    "IJMLJIMMIIQRRTQNQQRTTTTTTTTTTTNAtnxPSUUUUUUUUUSSSSSPPKAtkggdeggdgGBDIGILLLOLLRTTTTTTTTTTRROQRROL",
-    "yIMJGDILMIJMMMQNMLOQQTTTTTTTUTNCqpxPSSSSUUUUSKKPPPPKKHAtkkgeemgdgDyBIJJJGJLJJQRTTTTTTTTRROMQOOJJ",
-    "uyDGDDIJILMMMILMILJJLMRTTTTTTRFzqqwPPKKHSUSPEAEKHEECAAAtnkgheggggyyBBDJGGJLJJMQTTTTTTUTTRQQQLOOL",
-    "syBDDDILIIMMIIIIDIIIMJJTTTTTTQCzwtwAEKHHKSSKAEKKECxtwCCwnkkheeggeyBBBBGGGJGDJLOTTTTTTTTTRRQOOROL",
-    "uyBDGDGIIIJIIFIIGDIIMJJTTTTTRQFtttxEEKxAKSUEEKSHxCEEKPHxnmmgfeggguByyyDDDGDBDJMTTTTTTTTRRQOOQROO",
-    "uyBDGGIIIJIIIIIFBDGIMDOTTOIOQRCttnAPPSPKPUUHHPSSPKKSSPHxnkmheeggduyyyBBDDDDDGGLTTTTTTTTRRQMOQROL",
-    "uyDDDGJGGJJFFIIBBDDFIBLQNFGDOMzttkASSSPPSUUKKSSPPPSSSPHwkkgidegkeoyyyyDGDDDDGGJQTTTTTRRRRQMOOQOL",
-    "uyBDBDGGGGGFDBDBBDByBBBFFFIBIFCqqkAUUUUUSUSPPSVVVVUSPKEtkgggeegkgmyyyBDGDDBBBDGOTTTTRRRRRQOQQOMO",
-    "yBDBFDDDGGDBBFzBBDByBByzzCFyBCCtqkxSSUUUUUSPPSUVVUUSPKAqkkgkmggjgjBBByBBBBByBBDJQRRRRRRRQQOQOOLO",
-    "yIGyBDBBDDDyBDByBByyByyzBzByzzwttntPUUUUUUSPPSUUUUSPKExqkkkmkieigmIIGIJJJJJJJJJJLOQQONNOMMMMOLLL",
-    "yFyyuyBByBBBDGDBByyyyyyzyyyyvvtqqqqPUUUUSUSPKSUUUSSPHExnkkkmmgeegguyyBGGGGJJLOOOOQQQOMLJIMOOLMID",
-    "zDByuyBBBBBBBDFDDBByyBBBzyyyusttqknHSUUSSVSPKPUUUSPKEAwnkkkmmgieimruuuyyyyBBBDGGLJJJGDIDBGLGDDBD",
-    "yBzyuyBByBBBBBBDDDBBBBzzzzyyusqqqnkAPSSSPSHAAKUUSSKHEAtnkkgmmgjffmouuyyyyBByyByDGGDGDGGBBBByBDBD",
-    "uByuuuyBByBBBByyDDBBByBzyzyyustnnnkxKPSUUHxxAPSSPPKHEAtnkkkmgiifimpuuuyyyyyyyBBByBBDDDDDBBBBBDDJ",
-    "uuuuyuyByBBBzzzyBByyBBBByzyyyppqnnntKKPSVSHHKPKKPPKHEAtnkkkkmmgefmpyyyyyyyyyyyyyyyyBDGDDBBBBBBBJ",
-    "osuuyuyBBBByzBByBBByzzBzyyyyyspqttnqHPPKPPKHEEEPPPKHEAtnkkkkggeefmpuyyyyyyyyyyyBBDDGIGDDByyBBDDD",
-    "uuyyuyBBBBzzzBBBByyyBzyyzyyyyvtttnqkAPPSSSPKHHPPSPKEAxqnkkkmkgeejmmuyyyyyyyyBBBBBDGGDDDByBBBBBDG",
-    "uuyuuBBByBBBzzByyyyyyyyyyyyByvvtqnnknHPSUPKKKKPPPKHCAwqnkkmkkgeemmpuyyyBBBBBBBBBBDDBByBBBBBBBDGG",
-    "ruvuuyzzzyyyzzzyyyyyyyyyyyBBzvvqnnnnktHPSSPPPKKKKHExxwqnkkmgggeeimpvByyyBBBByyBBBByyyyByBDBBBDDB",
-    "rsuvvyyzBzBzzyzzyyyyBBBBBBBDDzwtnnnnnkqHSUVUSPKKHCxxwtnkkkkgggggjmpvByyBBDBByyyBBBByBBBBBGBBBBBB",
-    "ssruvuuuyyBByyyyyyyyyBBBBBBBFzwtqqqqnnntKUUSPPKEAxxxwqnkkkkkkgggjmpuBBBBIFDByBBBBDBBBBBBBBByBDDy",
-    "rsruvuuuryBByyyyyyyyyyyBBBBBGztttnnqnnnntKPKKHAxxxwtqqnnkgkgmkggjgnryyByBDDBBBBBBBByyBBBDDByBDBB",
-    "oruuvyyyuyBBByyyyyyyyyyBBDIJLDsttnknkgknptxxxxxxwwqqqttnnkkkkggeiimoyyyyyBByyByyyyByyyBBDGGBDDDB",
-    "osuuvyuuuuyByyyyyyyBBDBDDDIIJIvqnnnnkgkknnpttttttqqttttttnkgkgggggijuyyyyByyyyyyyyyyyyyBBBBDDDBy",
-    "rsuuuuouzyyBBBDBBDDDDDGJLJJIJIztnnnnnnknnnqAAxwttttwwwxxwqkkggggkgiluyyyBBBByyyyyyyyyyyyBByBDGBB",
-    "rruuuuruyuuzBBByBDDDGGGGJJIGIGBspqqnnkknpnqHKECAwwxxACCAxqnnkgggkkgpyyyyyyyyyyyBByyyyByyByyBGIFB",
-    "ssuuuyuuuuyzBBGDDGGGGGDGGJIIIIDvnqqqnknnnnqCPKHECAAACEEEAtnnkgggkkgguyBBGIDBDDBDDDDDFFIIBBBDGIFB",
-    "sryyyyyuyyBBBDGDDGGGGGGGGGGGGDBuqnqqnnnnnqqCSPKKHEEEHHKHExqnkggknkgdmyyBFDBGGDGLGDIIIMNIFFDIDIFB",
-    "uuyyyBBBBBBBDGBzBDzzBJIGGGGGIyBsqnnnnnnnnttAPPPPKKKKKKKKHAtqnknkqngegporuuuyBIIDDFKKFFFBFIFBBFFB",
-    "uuyBBBDDDGDGIFFCzzzzvyBFCzFzvzvppnknnnnqttAHNPSPPPPPPPPPKEwqqnqnwqggekkpuuuszyupyINNIMFFIFBBBBFB",
-    "yyyBDBBBBGDDzFFCzzzFzpsvzsvvnuvppnknnqqtxENSSSSSSSPSSSSPPHxtqttqtnimggmrsuuuususvzKKFFFFIIFBBBFB",
-    "zzyBBBDDBGGCFCCxACzCzstpuvvvspqmnnnnnttAKPSUSSSSSSSSUSSSPKEwqqxttnkmmgmuuruyyBBzFFNNMzFFIIDBBFFB",
-    "zxvyBDDyzzzCFCxwxCzzzpssppvzupmmnnqqqwHPPSSUUUUSSUUUUUSSSPExttxwwnpmkkksyzFFMMMNNNNNFFFFIFBBBFFB",
-    "zxAzzBByzzCCCAAxACCCvptvppvvppgmnnqqwHPSUUUUVUUUUUUUUUUSPKAwtxAwtnnnnmkkuvzCINNNNKKFIIFFFBBFFBFB",
-    "zAAAAwxvvCCECCCEEFCCvqtznmvvtnjmnnqtAPSUUVVVVVVUUUUVUUUSSKAxxxAttknnnnnknuvvzNNNNFKFFFFFFIIIFBFB",
-    "zCACAxAwzCECCCCEEEAxttwztmvwtnjmpntxHSUUVVVVVVVUUVVVVUUSSPAAxtxtnknnnqqnkpuvzFMMNNNNNKKFNNMIFFBB",
-    "zCAAAACAxEECFCCEECxxxwwxwtwxtkmkntxAKUUUVVVVVVVUVVVVVUUSPKExxtAtnknnntqqnksvCCFEFKKKFFKNNNFFIFFF",
-    "zCzCCAEAxCHHHFHKEEAAxwzAwwxwnjmpqxxHPUVVVVVVVVVVVVVVVUUSSKxxxwxtkgknwAxwwnmpzzCFFKKNCFKIFFFIIFFF",
-    "zCACCxCAxxKKKKKHEHCxAzCCxxtmekmnwAEHSUVVVVVVVVVVVVVVUUUSPHAxxxxqgntxAAwwtngkqwCFIMNNNNNNRNNNNFFB",
-    "zCCzxxCxwzCCKPKKHKHCxxCCxtgimknqAHHKUVVVVVVVVVVVVVVVVUUSPHEAxxwqtxAAACCAxwpkgmtxACFNONNRRTSTNNFF",
-    "zAAAxAxwwzAxCEKNKHEEAxAAtmjpnmmwHKPUVVVVVVVVVVVVVVVVVUUSPHAxwwxEHHHHHHHCAwqppjirwwwAFFFFNMNMMNNM",
-    "wAAEACAxACAAtwAHHKHECCAwgmoppmnAKSSUVVVVVVVVVVVVVVVVVUUSPEAxxAHHEHKPKKHCxtmmmljhptzxwzzFzzFFINNN",
-    "vAEEACEEAAAxxAACHHEHHHAmllpppmtEPSUVVVVVVVVVVVVVVVVVVVSSPHEEEEEHPPPHAxtqqmmjifomhswwwwvzFMMMQNNM",
-    "vzCACEEEAACCAAAEEAAEKKtljmppmmtAPUVVVVVVVVVVVVVVVVVVVVUSPKHEEKPPHxtqqpmmjiiiihimomtxwwwvzFNSSSNM",
-    "vACCAAAxAEEEAACCAEEHKCmjmmpmknwxHUVVVVVVVVVVVVVVVVVVVVUSPKEEKHAwqnqppggjiihiifjlmjmwwvvwzwzFNMML",
-    "vzEEAxAAAEEHEHHHKKKKEpmmjmppntwAAKSVVVVUUVVVVVVVVVVVVVUPKHECxtqptqnmmgedfffffiljmmjsxxxwvzCzzFFK",
-    "uuAAEAEHEKKHHHKKKHExmmojhpqkptwCEEEKSUUUVVVVVVVVVVVVVUPKHExqqppsmgffiifcffcffjllloloxAAAAzACAzEH",
-    "usxEAEHHHHHEEHEEEExmmomilsppttxCACEAEHHPSVVVVVVVVVVVUPEEExqqsrpmifmopojiffcffilllloovAAEAAzCCzzF",
-    "vswAAEHHKEEEHHEEECplroojorprwzCCAAAEEAAEEHKPSSUUUUUPKHEAxttpmmlmpmvsproieffijfjjlooosAAEEAAAECzB",
-    "uswAEEEEHHEEEHEEEAmorrroorptwzzxxwxAAAEEHHEEEHHHHKKEFCwwztmjiiirsvvrspmgefffifijloooovwxAwxAEEzz",
-    "usrtAEEHHHHHHKKKKAmrrroooorvwwwzttCxwCCEEEEEEEEEEFCFCtwzpddfjjmrvzurspmiefcfffiljlooouvwwvvzEHzB",
-    "uusowAAEHHHHHHHKKArsrrooropvzvwzrvzwwCCFCCECCCCCCCCCwvumiffimprrvzpusmikmmmoffiojlooorwxwxxzzzzz",
-    "uurmsxxAAEEEEEEEAvrrrrooropvvqwtpvttzCCCCCCCCCAzzCzzvsmgfffiprssvsrvppzzvqvspioojllorowAAxAAzzvy",
-    "yusmpwAAAEEEAAAAAtrooooororvvqtpsvpvvzCCCCCAxzwzzzzspmmjffjmpsssspuuvCCwtwtqqrrjjlooorvCCACzzzzz",
-    "uvuoowxAAAAAAAEAAtroololoorvusspuvsuvzzCCzzwwvzCvvppmjiffgmmprmrmssvzxxwqtttsoljlmmoorrAEEEzzzBC",
-    "uusrrxAAEEAAAEAxwsroolllmorusupmuursvvvzwzwwvwzvvvupgjffejmmpkmmkuttxAwwwxtqrifjlooloolsvwAvvvzz",
-    "uvvsvEEHHKHHHHExvsrrolommoosrsppuspsvuuvvvvtvzvvvvpmmmfijmmmpgggnttwCAxAwxqmeffjjoroooorvvzvvzyz",
-    "vvzszKFHKKKKNKKFzurrololororprprsporssuuvvtuzvvzvpmmmiiimmjomgggqttxAzxwtrifijijflrrrrrszzCzvyBy",
-    "zvzvFKKKKKNKKKHCsrrooorlooororprspmrssvussszvvzvspmpiijijijmiijpvttwAwwwmeffifijjlsurosszCCFzyBz",
-    "yuvCKKKKKKKKKKKvorrooorooorrorprspmrssurrpvvvztsrrpmfijjiijjjlostvtwAwtkdeeeiifjllsssrrsvCCFFzzz",
-    "zzCHHHKKKHKKKKCrsrrrroorrooropmrspmsrssrprvvvurssroiiiiiiiliijsstwtwwtgdggeeiijjjlruusrsuCEEHEFC",
-    "FCCCCCFFFFFHECurrssuussrolospomrrpmrrssrpuvvvssssrjjjiiifijiimrpwqqspmhegkheejjlllosssssrzCzACCC",
-    "Bvvvvvzzzzzzzurroossvusroooooomprpmorrrrsvsvuusssoijififijiiimpsqppmmiedkgehhjiljlooroooouuuuuyu",
-    "Buuvvvzzzzvvssoroossvvusrooooomopomooropusuvssrsrmjjjiififfffirpmpmiffeekmejgiillloooloooruuuvyv",
-    "Byvvzzzzzzzuroroorsuuuusrrorooommmmoopprusuussspmjljiiififcffjmpmkgfeedggggeeiijlloooooooruusvyv",
-    "Bzzzzzzzzvurrrsrssuvvvvvsropmhjijmooormrsrussurmmjjjijifffcfiippgcfeiegkkggehiiilloooooooruuvvzz",
-    "Bzvzzzzzurrssusrussvvvvvspppmhjimmoooomsruusvrmmjjjljjiffffifipmccfffhgkgghhehifjloooooooruvvzzz",
-    "Bvvvvzzrrsosuursuvvvzzvsppmmmhjjijoommppsvvupmmjijjmjiiffffffimecbcfeggggdeeeehiiloooooooruuuvzv",
-    "Bvvvvzuosorusustvvvvvvvqsqpmmjhmmjjommopsvvppmmjijjmjiiffffififccccdgkkkgddeegghflrooooooruvvzzz",
-    "zzzvvvrurrsusswtssrrppqsrsppijhpmjjijmorvvpommjiiijmiiijfffijjfcccdegkkkgkkmeehijloooloooruvzvzz",
-    "zzvvvousousrppssooprsrppmpppihhmmlljjmrusrrpmoijiijjiiiifffflifcccdekkkkkkkkgfegijllloooorsuzzzz",
-    "Bzzvsruruuroprolmmmmrmjlpppmihjmjjihmrsspppmomjjijiiiijfffffifcccfeheggkknnkggffilllllooooruzzzz",
-    "Bvvsorruuroprovtqtwxtqnmlrpmmiiijhhjmpppoppoomjhhiffffifffcfffcccfdeggggkknkgeeeilllllloooruzzzz",
-    "BzvsoorurootpwxxAAxwwxwqmmpmhijjhhiimmmmppommjiiiiefffifcccfcccccceekkkggkgggecffmjlolllolorvzzz",
-    "FzuroorroostwxAExqqxxAxqpjjoiijjmjimmijommjmjiiiifffiiffccffccccccegkkhedddeeefcfjiilllooloouuvz",
-    "zvuooroorlstxwAxqxExwwwqppmiijjhjjmpmjlljjhijjiiifififfcccfccccccfjedeggkkgehghfffjillljloooruyz",
-    "zvvoloooolrwwwxwEKAxEExAExmppsvvsmjmmmmijjjiiiiiiiiiffccccccccfcfehheehkkkeehgieffiiolllloloosuy",
-    "zvuooooojluvwCAHKxqACAAAEtCEPSSSPKCsmiiljhhhffiiiijiffccccfcfffcfceeeehkkheeeeefcfjflllolloooouy",
-    "zvrooooollvvAEACxtEEwCAHwHKSUUUSSSPPHxpiehjhfffffjfffcccccffffcfcfeehgkkkgheecccffjillllllooouuy",
-    "zsoooooollsqxAEwtEKqxAxwAKPUUUUUSSSSPPKEzphhhfiiijffffccccfcccccccehjhmmmheeffffjljllllllloorruy",
-    "zsrooooollrswExwACtvAwwtEHSSUUUSSSSSSPPSSPAjfjjjiifijfcccccccccffcfffhhhhhefffiffjllolollloooruy",
-    "zsrooooolloswxsxEtrwtxtwEKSSSSSSSSSSSSPPPPPCpfffjfiiffcccccccfccccccfhhhmheeefooijfoolooolorrsuy",
-    "zsoooooolllssrrAxttvwxtxAHPPSSSSSSSSSSSPPPPKKEufffffccccccbcccccccccfeehmheeeijjflllllloloooorsy",
-    "zrooorrolffopppwtptwwwvxwEPPPPPPPSSSSSSSPPPPPPKHtffcccccccccccbaaaabcbcegheeccfflllljllollooooru",
-    "zsooooolliflppppqpttqvswxxHKKKKPPPPSSSSSSSSSSPPKHAwiccbaacbcfgqtqnkkkkcceeehhfflyljjoflojlooooru",
-    "zslllllllffjmmoppnprpsoswtAEEHHKPPPPPSSPSSSPPSSSKAtmccmwwtmgqxEEAxAxwtqgcccjjjioyyljoflljloooosu",
-    "vsoljhiljfffjlommmmpprmmtvvwwxEKKPPPPPPPPPPKHPSSSKAEEAEKHEEExtxAAxtxxxxqgdcfffflByoljlillloooruu",
-    "zwojhheefffffijjhhjoroommuspsCEKKKPPPPPPPPPKExHPPPKAEAEEKExxEAxxAExttqqtnedbfffhsljlillllllllrsu",
-    "CwolfhjhffffcfffeffjmmmmjmvCKPKHKKKKPPPPPPPPPxqAHKKEAAAxxAxxxxtxAAExttttqkeccccfjfjijlillllllpsu",
-    "volijjlifcfifjffeeeffhhevHKKPPPHHHKKKKKPKHKPSPAttAHEEAEAxxAxxAxttxAxqqttqngdccccffjjffjlijllorsu",
-    "ooljlllfffjjjfhffheeefhCKKHHPSPKEEHHKKKPPHAKPPPEwtxAEEAAxtxAxxAxtnqwttttqqkdccfccfifffjlifljotvv",
-    "oolijjfffffijjhffffffcwKEEEKPPPPKAEEHHKKPPExHKPPAxwtxEExxttxxxAxttqntnnqqtndbccbcciffflliilootvv",
-    "ollfflffifihfhhifffffcxEAAKPKPSPKHAAEEEEKPPHwEKKHAtwqtxtwtttqtxAtntqqnkknngdcbbcccfffcljijlootwv",
-    "oljffilijijjhhhihfffeeAEAHPKKPSPPKEAEEEAAKPPHtAEHKxttqntqqqtnntwtnnqnnkkkkdbbbccccfffcjiejoootwv",
-    "lljfffjjhhhhijhhjhhhekEAEKHEKPPPKHHAxAHExAHPPEtxEHHAntttnnqqkkqqqnnnqnkggkgbbbbcbcfcfefhjloojtwv",
-    "llffffjjjhhhjhmjhhhhhpEAKHEEPKPPKEEAxwAEEwxEHEAtwAHHwnqqknnnkknnnkkknnkgdgdbbabbbccffjijlloooqvv",
-    "lffcfeeehjljjhhhehmhhpAAEEAHKKPKEAAxxtqwAxxwxAAxtqAEEqnngknkggkkgggggkkdddbbaaabbcdegijfehoompvv",
-    "lfffcccfffffffffehmjoptxAAEKKPHEAxtttqnnqtwtqqtxxqktAqgggkkgggggdgggeeddbdbbbbbbcdeehefhmhmompqs",
-    "lffcffhheffffcfceehjmoptxAEHPKAwttqttqtttttttqnqqqggkecddgdddddddddddddbbbbbbbbbddegeeehmmmomppr",
-    "lecfhhjiifffcceehhehmmoqwxAKHAwqtttwttwwttwwwttqnnnnkgedddbbcbbbbbbdbbbbbbabbbabddeddeehmjhmjmpp",
-    "lihhhhhfiiheehjehhehmmmkntxHAxnnqqqpnknnnnqqqnkkkkkkkkkgdddbbbbbbdbdbbbbbbbaaaabbcdgefhgmjhmhmpp",
-    "oljhjhhillhhhhhfihhhmmhhmkwAxtnknqnkmkmnpprspmmkkgggggggdddddbbbbbbbbbbbbbaababbbcekkfhhhijmimpo",
-    "ljhfhhhhmecdeefiihehheehmktAwqnnnnnnnmkpqqppnkkkgggggggedddddbabaaabbbbabbabaaaabccgkdiehhhmimpo",
-    "jhffhefheccehhheehhheeggkkqxtnnkkkknnnpqqqnnkkkkkkkkkggdddbbbaaaaaaababbaaaaaaaabccggeeeeehhhmrm",
-    "lhfffffcfeffefhhhhheeegkkkkqqkgkgkknnnnnnnnkkgggeeeddedbbbbbbaaaaaabbbbbaaaaaaaaaccekgdeeehhejrm",
-    "jffeehfcccccccfeheccehgkgknkkgkgegkgkgggkkgdddbbbbabbbbbbbbbbaaaaaaaaaaaaaaaaaaaaabdnkdedeehfjoh",
-    "leeeceecccddeeeeddddeggkmknkgggdddddggdggdddddbbbbbbabaabbabbaaaaaabaaaaaaaaaaaaaaabkkddddeefhmh",
-    "leeeeecccddeeeededeeeggkkggkgegdddddgggggddddbbbbbaaabaaaaabaaaaaabbaaaaaaaaaaaaababggbdddddcekh",
-    "lfheeffedeehecccddddeggdgddgdeggddggkkdkgddddbbbbbababaaabbbbaaaaaaaaaaaaaaaaaaaabadddbdbbdddgmh",
-    "jefcceccccehdccccdggggddedddbdedegedgkddbbbdddbabaaaaaaaaaabaaaaaaaaaaaaaaaaaaaaaabbdbbdbddbdgmh",
-    "fefcccccfcddcecdegggggggddddbbddeeddgkdddbbbddbbbaaaaaaaaabbaaaaaaaaaaaaaaaaaaaaaaabdbdgbddddghe",
-    "fdecccdddccccdddegggghgggeeedbddedgkgkgdddgddbbcbbaabbaaabddbaaaaaaaaaaabbaaaaaaaaadbbdgddddddhh",
-    "fcededdecccbccddghhghhdddddddddeegggkkddbdddbbbbbbabbbbbbddddaaaaaaaaaaadbaaaaaaabbbbddgdbbdddef",
-    "lccceddccfccdddehhhheedeccdedeeeegedkkgeedbbcbcbbbbbbdcbdddbbaccbaaaaaaabbaaaaaaaaaabdbbbbbdddci",
-    "occfffcfcffhcfffccffffohffecfeedeehhmmhmhehheeeffccccfccdeecccffccbbcbccbcabbababaaaababbccccccr",
+    "ppvppttttsrprrpppppnppnnnnpnppppppppppsssrsnnpnnnpprssrrrrrrvttvtvttrpppppppnnnpppppppppvvrrrsrppprrppppppprppprsssppppppvvpvvvv",
+    "vvpvptvttsspsrpppnnppppnnpsrpppnppppspsssrspsrsnnpppsssrssttvvvvvwwxrpppppppppppppppppppvvvvrrpppprrrpsrrprrrpprsrrrppppvvvvvvvv",
+    "rvpvvvvvttssssrrssssprsrrsnppnpppppssssstrsssssnsrprssssttvvrrvvvxxvvvvrwspsppppppppppppvvvvvrtrrrnrrpsrrrtrrrrsssrrrrppvvvvvvvt",
+    "vvvvrrtvtvvvsssrtsssrtrsssrrrpprprrssssttssssssssrrrrrrrvvvvrrttvvvvvvvvvrrsrprpprprrprvvvvvvvvtrtrrrrrrttvrrrrssrtrtrrvrvvvvtrr",
+    "vvvvrrvrvvvtwtttttssstssrrrrssrssrrttttttsssssrssrtvtrrrvvrrsstvvvvvvvtvvrrrsrrrrrrrrvvvvvvtvpvvrrrrrrrrttvrrrrrsvtvvrrrvvvvvvvr",
+    "vvvvrvrtttvvwxvvvvvssssststtrsrsssswwttsssssssssstttsrvvvvwssstvvvvxvtvtsttrrrrrrtvrvvvvvvvtvrvtrrrtssssttrrsrrssttvrrrtttvvvvvv",
+    "vvvvttsttvttvvvvvxvttssststttsssstswttwsswsssssssttwtvvvvxwtsttvvtwwtwwtsrrrssrrrvvvvvvvvvvvvtvvrrtrsssssstrssrtstsrvvrttvvvvvvv",
+    "vtvvstsvvtwxvvtwxvttswwwwwwwwsssswwswwsswwwssstwwwtwwvtvwxtwvtswwtwwwvvtttsssrvrrrttvvwvvvwwwwtssrssssssssstssssrrrvvvstvvvvvvtt",
+    "vwtssttwvvwwttstwtttwwwwwwsswwwsswwwsttswwwwwstwwwsttttwwxssssnnnnssstsssttssrrrrrsrrtwvtsswstttsssssssssstvtssssrrrvvtrvtvvxwww",
+    "twtsstwttvvtttttttwwxwwxwwsswwssswwtstwwwwwwwswwxwwwwwwunjeVVVSSSSSTUejjnsssssrvrrrtrvvvtwwwwvvvrsssssssstvvttttttvtwvvtvtvxzwws",
+    "wwtsttwtvtttvwwwwxwwxxxxxwwstsssstwwxxwwwwwxxswwx0w0uoeVSSSSSSSSSSSPNNNPTZjjsttrrtttvvvtswwwxxwvtttstssssttvwstwvvvvxvstvtwxxxxw",
+    "wwwwtwwwtswwwxwwxzxwzxzxzxwstwwwwwwwxxwwvvwwxww00uufYVVSVSSSPPSPPPSSPPPNNNNPUjsssstttvwwtxxxxtxvttttstsssstwssvwtvvvvvttvwxxzxwx",
+    "xxwxwwwwwwwwwwxwxz00zxxxzzxwwwxwwwwwwwxwwxxxwww0ukaSSVYYYVSSPPPPRPPPPPPPPPNLNLTjsssttwtvwxxxwwwvtssttttttttxwtvvtvvvxwwwxwxxzzxx",
+    "xxxwwxxxwwwwwwxw0z001z00z00zww0000wwx0zwwx0000wukSSSVYhhYVVSSSPPPPLLGILPPPPNNLGGVossttvtxxwwwwtsssstttttttvvxvvxxxzzxwwswwxxxw0x",
+    "0xwwxxxwxxwxxxxx0z00z0000w0zzx0000000000x0000usfSVYYYfhhYYVVVSSSSPPPLIIGGLPSSNGDDPjsswxvxxwzxwxwwwwwttttttwvxxvvvzzzzxxwwx0x0000",
+    "0xxwwxxxxzxxxxzz0z00z000xx0zx0000000xzzz0000uoeVYYYfffmhYYYYVVVVSSPPLLIIDDDLNNNLDBDeswwwwzxzzxxxwwxxttttttxxxvzxzzzzzzxxww000000",
+    "0000wxx00zxzzzzz1zz0x00wx00000000000z1z0000uoaaaYffffkmhfffYYYYaVSSPPLLIGDDBDLNGGDBBVswww0xxxzxxzxxxttwttvwxzzzxxzzzzzzz00000000",
+    "010000x0zzzzzzz11100z00x0000000000001zz1100oaYaffhffhmmkhfffYYYVVSSPPPPLIDGDDBGGGDDBBauwwwxxzzzxxxwwvwwtttwxxxzzzzzzz00z00000000",
+    "01z0z10z000z1111111011000z0000000000zz1110saVaaffhhhhmkhhfffaYVVVSSSPPLLIGIDDDBDGGDBBBewxx000zzzzzwwtwwwxxwwxxzzzzxzz0zz10000000",
+    "111zz1z0001z11101111111z000011111z01z1111weVaYfffhhhmqokhhffYYYVVSSSSPLLIGGDDDBBDGGDBADjww011zxzzzxwwwwxxxwxxvzxzzzzzzz111310001",
+    "1zzz1100001101011311111z10011111111311111kVVYYffkmqqyyyyyqqomkhYVSSPPPPLIGIKDBBDBDGGBBAInw01zzxxzzxwxxxxzxwzxxzzzzzz1zz113331001",
+    "1110101000001111331131111001111003131113saVYYhmqyy44447444yyyyqohYVSPPPPLLIIDDDBDBBDBBBARs0xxzz0zzzzzzzzzzxwzzzzzzz11z1113310003",
+    "111z001000001313331010010001130133551110fVVamy44777777774444yyyqqmfYVSPPPLIGDDDDFDDBBBBAAa0zzzzxz1zzzzz1zxx01zzz1z1z113333131003",
+    "0zz000000101133333111111100013333551111sVSaqyy44477779777744yyyqqmhfYVSPLLIIDDDDDBDDABBBADj0zz0zz1zzz111zx0011111z11113131111110",
+    "0111111001113333333311111133133535311z0eSVmqyy47999+99999777444yyqmhfYSSPLLLGDDDBDDDDABBBAPszz01zz1zz111z11001111111131131113111",
+    "3133110033333333333311113333135555551zoVVaoy479+++++99++99977744yqqmkfYVPPLIGDBDBBDBDBBABBBew011zz1zz1zz111110111131131111113313",
+    "3331331353313333333113313303333555530wfSVky4479+++/++++++99777744yqmkhYVSPPLIGBBBBDBBBBABBAPszzz1zz11zz1113110131331111113353335",
+    "3333333333335533333335333133333533330kPPaoy479+++++++++++++977444yyqmkfYSSPLLGGDBBBBBBBBABAGjzz11z01zzzz111331353333331133555555",
+    "555530333533533355333555331333555531sSLPfqy4799++++9++++++99977744yqmkfYVSPPLGGGBBBBBBBBABBBRwzz100zzzz1113111353555331131335555",
+    "55553333333355533533555553335555553zeNPSkqy4799+++++++++++99977744yqmmhfYVSPLIINGDBBBBBBBBBABjzz31x0xz11133113331553311113535555",
+    "55555553555355333535555353335555555nePLSkqy479+999++9++++99997744yyqqmhhaVSPLLLLIDDBEBABBABABZ0z1zxwxvz1113011333131113133333555",
+    "5555555555555533553355535333355555wokPLSkq447999999999++99997774yyyqqmmhfaVSPLLGDDDBBBBBBAABAOwzzrwwxxz10wwwzz153z31113333335555",
+    "5555555555555633333555335333355551nofNNVkq4479979977999999997744yyyyqqmmhaYSSNGDDBBDBBBBBAAAADnwpppwwvv0wrsxx011zz30333333335333",
+    "555555555555555333555553533355553nofSNPVmy44797799799799999774444yyyqqqmkhfaVNIDDBBDDBBBAAAAABZlplnwwvvwsstvvxz1xz33z33133353533",
+    "55555555555555335355555333355555wokSSPPfoq44799799999799999974444yyyyyqqmmkhYPGDGDDBDBBBAAAABAQnnlnusppswspvx11zpz10v13133355533",
+    "55553135555555555535555555555555ooYSSLLhqy4677779999997999997744444yyyyqqomhYSLDGIGDDDBBAAAABBFinnisnnssnnprx11xpz1xpz3333555555",
+    "55330003555555535535555355555550okSSSKLkyy2667779999999999977777444y4yyyqqokaSLDDGDDBBDDAABAAABinicnnnnnlnppvzxvxxzwvz3333555555",
+    "63000000355555555555555555555550ofPSPKNkyy46777779999999999777774744y42yyqokaSLIDDBBBBBDBABAAAAciiiiiiiiinnrwwvpvvxrpx3335555555",
+    "30www0x0x1555555555555555555855uoaNSRKLkq447777799999999997774444444yyyyqqokYSNIFBBBBAABBBBAABAXiiicinjinlnppplpvpvppv3555555555",
+    "w00swwstrx651555555555555558853uoeNSROOky247774777999999774yyyy44444yyyqqomhYSNIIFBBBAABDBBBAAAXidcXijinnllppllpvpvlpv1335555553",
+    "wwwwwsspswxpvz55555555555558853okeNPPOOhy2444444477779974yqqqqyyyyyyyqqommkfYSLGGIFBBBAEFDBBBBAQicXWcinnppnnpllpppplpvws03355533",
+    "sssusnnptpllprw055555555555855wjjeRLOOOfy24yyyqqy4777774yokkmmmommmoomkkhhhfYSNGGDFEEEBEFFBBBFAQiXWdidninnlllllllpplptrs03333555",
+    "nnsunnnpsllnssssw5555555555551sjeaTNRROfoqqomkkkmq47444yohffhhmmmhfafaaaafffYSNGIFFBCBBBBBBBBFAMbWbidddddnnllllplvpglrssw3335555",
+    "nnnnnnnnninnssnsnv555555555531njjZVSSTRahhfmqyyqmmy7444ykfafmy44yqmfVSVSVaffYVPLIIJFFECABBBBBDBEbXXbbdddggllllllllgglrsst3335555",
+    "nnjjjiijjinjssnslp555555555311neeUVSTSRaaahqokhhmmo4774ohaamqqmfYYfhfVVSVfkkfYSLGGKKFECACBBBEBEFbdbbdbbdgglllllllggglpprt0365556",
+    "nnnjiiiiinnjstnplp55555555531zscZUSNTTRafaffmfSRYmqy77ymhhkmqyyfVVVVYYYfkqqmhaSLGJKGFEECABEBBBFEXcbbbbWbdilggglllgddglnpr2655555",
+    "nnniinliinnjstnnlp55555035111zwjUPPPNROkqmky4qYhhmyy972mhkqy774qhmkmmmqyyyyokaSLGFKIHFBCCBFEBBEEWbWWbWbbbdgggggllggggllpr0355555",
+    "nnnniiiijiijssnis55355wnpzvx3z0jTSSSLORm2yy474yyyyy497yokmq44744yyyyqyy444yqkaSLGDKIFEBBCBEFEBECXdbbdbbddbggggggggggllgnvx355555",
+    "nnnjbbgiiijnnnjdw3110wnnilpv1zwZSSSNLLPoyyyyyyqmqy4497yomoqyy4yyyyqoqy4444yqhYSLGDFFFEEBABBEFBEAQcWWdbbbddiggggggggglliirv355555",
+    "nnnibcgiiijjnnjcspx0unjniiip0vjjVNSNNLPq44444yqqy444774qoqy444yyyyyy44444yyohVPIGFFFFEAAABBDDDBEMXWWWWXbdggggdggggbgillipp135555",
+    "iinccciiiiiiinicninunjinnidiwnjjVNNPLGNq47799747774477yqqqy47779999977744yqmhVPIDDDFFFEACABBDKFAJXWXWbbbcgllilggggggggiillv35533",
+    "ccicciiiicccciiXicjojjinnibisjjeaNNNLIPq477979797747774yyyy4799+++997744yyqmfVNGDFHEEFEAEABEBJFAHXWWbbccgiiiggggggdggggglpv35333",
+    "jccciciiicXXciiXccjZjjijjcXilejeeNNIIGNq44777997777797yyyyy47999+999774yyqohYSLGDDFDFFFEEAADFFJAEXddbdccddggbbbdgbWbbdbdglpz3333",
+    "jcXciciiicccdccXcccZcccjjcXdiejjePNNLLLmy44799997777972yy24477999977744yyqmhYPLGDJBFFFFFFEEEEFFBBXdbbdXXbcggdddbggbWdggggllpv000",
+    "jccccciidbXcbdcXccXiiccjjbXdcZZeSPSNNLIfy47799997779972yyy247799997774yyqmkfVPLGDIFJKKEFJECEEHFFBinnlnnnnnnllllllllglgggllllpvwx",
+    "iiiXbcibbbXbccbXccXccccjcXXcXUZTSSNNPNGYy47799777779974yyy277777977774yqomhfSPLGDDFFFJJEFECCEEEDBcjnniinrpppppppppppppppvrrvvxxx",
+    "iiicdddbXbXXXbXXXcZXXcZZXXXXUUURRPNSNPGVq47777777479974yyqy44777777744yqmkhYSNIGDDDIFFFEFBACBEEDDQWWcbWillllllllpppppvvpvvvxxxz0",
+    "iiiiiiicccXXXXXXccZZXXZXXXXXQURRPNNNLLGSmy777797447997yyqqq4777777444yqomhfYSLGIIFGGFKJDFECEAAEFDJWQWWWWWbdgggggggggllppppprvvxx",
+    "lijjdiiccccbbXcccccccXZcXXXQQQQRSNNNLGGPmy477777447+97yyyyq4777777442yqmkhaVPNGGGDFFFJFGFEECACHFJHQQQWWWXXbbbbbbbbdbdbggllllpppp",
+    "iiiiiiiiicccdccjccccZZZZXXXXQQOONNSNGIGLhqy477444y7974qoqomy7777744yyqomhffVPNIGDIJFFFFFBCEEEAEFKJQQQWQWXXXbbbdddbdbdbbdggllllll",
+    "ccciiiiidccddccccccZcZZcXXXQQQOONNSNGLIGYmq444444qy7yofYafYq7777444yyqmkffaVPNIGFDDEFJJFEAECCAEEJJMQQXXWWWWWWWbbbWbbbbbdddilllll",
+    "cccddiiiiccidbbccccXXZcXXXXXQORTPLLLILLGSmqy244774qqmhYSVVYq777444yyqomkhfYSPNLDGDDBFFFEEHHCCAEEFMJQQQQWWWWWWWWbbbWWWbdbbdidddgg",
+    "cccXbiiiiccidccccccZcZcXXXXXQRTOOLGLNIIGShmqyy47797qfYYVYfky4444yyyqqomkhfaSPNLGGDDFFFFEEECCCAHEJOJQQWQQWWWWWWWWWWWWWddbbiiWdbdd",
+    "cccXbdiiiXccddccccccXZZXXXXXQOOKRNILGLLLNhmqqyy47777qfffkoqyy2yyyyyyqmmkhfaVPLIGDDGGFFFEFFBECCEEFMKWWWWWWWWWWWdWWWWWbbbbbbWWbWWb",
+    "cccXbdiccXcccccccicXcccXXXXXQOMOOLLNLLLLLYoqqyy44777yqomoqqyqqqqyyyyqomkhfaVPLIGDDGGDJFFFFBECACHFKOXWXWWXbWWWWWbbWWWbWWbWWWWWbbd",
+    "cccXcdcdccccccccciccZZXXXXXXXQOOOLNNNNLLISmqyyyqy4474yqqqqqomkoqyyyyqomkhfYSPLIGDDIDDFFEFFBBCCAHFKMQWWWXZXWWWWWWWWWXXWbbWbbbbggg",
+    "cccccdidccccccccccZZZZXXXXXXXQROORNNSNILIPmqyyymhmmqyqmhhhffYhyyyyyyqomhffYSPLGGDDIDFJFEBBABCCEEFMJQWXXbcWWWWbbWbbWXbWbbbbgdbdgg",
+    "cdciddicccZcccXXXZZZZZXXXXXXXTTRRPPPNNLNLLfqyyyyy4yyyqmmkhhmqyyy42yyqokhfaVSNLIIDDGDIKDFFFAECCHHFMJQWbWbbXbbWWbbWWbWbbbbdgdgdgll",
+    "iiicccXXXcZXccZZZXXcZZXXXXXXXTURPPSSLINOIGSmyy447977744yyqqqyyyy2yyqomkffaSPNLIIGFDKIJJGDECAACFHFKKQXXXXXXcbbbbWWbbbbdddbddddggg",
+    "cicXXXXXXXXXXXXcZXXXXXXXccccXTUTRPSNIGNLGGIYoyy4774yyqqqqmmqqqyyyyqqmkhfaVSSPLIGIDDKKFJGFBEAACJFHKOQXWXXXXbbdbddbdbddddddgdggggg",
+    "ccccccXZcXXXXXXXXXXcccccccciXUUTTNNNLGNIIIINfmqy444yqmmmmoqqqqqqqqqokhfaVVSPNLGGGFJIDFFFEBAACCHHFMQQXbcbXXcbbbbbbddgddddddddggdg",
+    "XZcZXXXbbbbXXXbXbbXcccccccZcXTTTRNLLLGILLIIGPfmqy4444yyqqqyqqqqqqqmkhfYVVVSPNIGGJDFJFFDBBEBAAAEEFOOTZicXXXbbbdcbddbbWWbbbddbbddb",
+    "ZZZZZXZcXbbcbXcXbdcXXcbccccicRTUTPLIGIILNNIIIPfqy44777774y2yqqqqqmkhfaYVVVSPLGGGDDDDFDFEBBBBAEFFEKORUcXXXWXcddgdidciWbWbWbbbbbbb",
+    "ZZZZZXZcXXcccdgcdiiddidciiiijUVVUROIIILGLNLLIINYqy79999774yyqqqqokhfYYVVVVPNIIGIDDFDFEDFDDDBCEFHFOORUcddbXccggdijdicbdbbbbdbdbbb",
+    "XXZZZccZZXXXcgldciciiiiiiilnlZVUTROINNNNNNLIIILNfq4779974yyyqqomkhaYVVVVSTPLGIGIGDDGFDDFDDDBAEFFFKORXXdddcccjijjicibWdbbdbgdgggg",
+    "XXZZXXXcZXcZXZXcbccbdcdcccciiUUURRNNNNSNNPNGILLLPfy477744yyqomkffYYVVVVVSPNLGGIGGDGDBIKBBDDBBHFEFKOOQXddcddcjljiiidbbdbddbdgdggg",
+    "XXZXZXXXXXXXXccXXXXXbXbcccXciZTURRPNNNNNNSLIILLLLPhqy44yyqqokfaYYYVVVVSSPPOIGIIGDDDDBDFJFDDBEEHFEFOKQbbbbdcciiiiiigddddgddddgddb",
+    "bXXcXXXXXXXXXcccXcdddgiiliilniUUOPPPNIINNNGIIIIIIKSfmqqqomkhfaVVVVVVVSPRLOLLLIGGDDDGDEDFKDEBBCEHEFKJQWWbdccbbdddgggdbddgdbddddgd",
+    "ccXXXXXXXXXXcXcbbdiiiilllnnnnlUTRPPPIINGIIGDDIGGIKORVfhffaaYaaVVVVVSPPLLLRPPPLIGGGGIDFFFFBBBCAEHEFMHMbbWbWXWbbdbgdbbbbdiXXcdXWbd",
+    "cXXXXXXXXXXXXccWcddbddgilnnnnlURRPNPLLIDGIGDDGGGLKLOORVSVVVVVVVSSSPRLOLPRRTPPLLLLIGGDDIFEBEBABEFEFJEMWWWbXQWbbddggbWWbXXWWXbWXdX",
+    "XXcXXXXXXXcbbcjWbddcdiiillnnnncRTPLNLIILNGGGDDGGGGLLLLRPSSSSSTSRRRLRLPPRPPRPPNPPPLGDDDDFEBBAAEBDBFFEHQWWXXWXWWbbbWWWWWWbWXbcWbXW",
+    "dddbbbbddiiiilnlillnnllnplllnniTURIILIINNIIGGDGIDGIILIPVSTTTTRTRRRPPPPRTSTTPSSSSPNGDGGDDBBEABEFFBEFCHMWXWWWWdgbbdddibWbWXbbXgbXW",
+    "ggggggggggggggglilllplllplnllllUURKKLILLIGILIIGIIIIILORffaaVVUTSTTSTTSSVSSVVVVVVPNLGKDDDBBFEEEFJEEFHHQWWWbbbbbbbddibbbXXWbWWbWWW",
+    "dgdbddgggggddggdlllllnnlllllllicTRKLLKILIGLLIIGIILKILLRkmhffeaVVTSSSVVVVVVeaaaaVSNLGGGGBBDDBBEFKEBFJMWWXXcbWWWbbcicbbcccWbbWWWWW",
+    "bddbbdbdgggglllllllllpplllllliiiZROKLNNNNLNIIGGIIKKLLORkqmkkkfeaVSVVVaYaaffffaYVSPNIILIDBDGDBBDIDFDFMXXXXWWWWWbcXXcccccXWXdddbbX",
+    "dgggglillllllllliillllllnlllnliicOOLLNSNLNNIGDKLKKKLLRRkqoomkkffaYaaaaaafhhkkffaVPNLGGLDBBDDBBIGDFFBJXWWcbbbdddccccWcjcbbciddiic",
+    "gllliiilillllllllilllllllllljiiiiRLNLPNLLNLLIILLLIOLLRReuuuqomkkhffffffffhkkkkhfVSSLILGGDBDBBDIIDBEBBQWWbdbiiinnniiglniggggdgggl",
+    "llliiiillllllllllilllllllljnjiiciRONLLINLNLLLIIOLLLLLLRau22uqoomkkkhhkhhkkmmmkhhYVSNLGGGIBBFDDIGDDAABFQWccciinnjiigilllgglllllll",
+    "iliiiiiililllllllillllllliilliigdOPPLNLPINNIIIIILLOOORRVo222yuqqommmmkkmmooooomkfYSPNLGDDBDDDDPLIJEAABOQXXXcZcccdciilgglnnsnggin",
+    "iicciiiiiZZiillllillllllllillZZicKNPLNIPGLNIILILOLOORRTVo22yyyqqoooooooooqqqqommkYSPPNLGDGGIIIPLGDEAABDQQMQQQXXXXXZidginnnnicijo",
+    "ijeZeZZicZUUZUlllilliiilllinlZUicKKRLIGIILIILLLLOLORRTVakyy2y2yyqqqqoqqqqqqqyqommhVPNNNLGLLPKISSGDBABABJJJMQQQQQQQQXblniicccioqq",
+    "jkeeeeUiZUeZZRXiicjjZeZiliUZcZTUUFMILIGGGGIILLILLPRTTVfkoqyy222yyqyqqqqqyyyyyyqomhYSNPNNILLPLISSIDBBAAADIEJOKQQQQQMQecicQQQQinou",
+    "kkjejeRUUUeeeUQRUceejeRUZZULQUUUQFMKKIIGGIIIIILLPTTSahmoquyy222yyyyyyyyy2yyyyyqqqhhVPNNPPNNPPLVVLDFFBBBDKFJQQXXXZQKZeUQXQQQQZjjo",
+    "kjejeUUeeZjjaUQKRUZZUQURZZQOORUUQJMIKIIGLLIKLPLRTTVfmoy2y22444222222y2222y4yyyyqqmhYSPPNSSSSPLTSLFFJEEFBFJKMQQQQTQQXZQQQQQQQZeiu",
+    "jjeeeVeeaejjeUQKUQKQTTQRUUQOOOTUOJMLGILGLLILPRTTSakoqy464244444444424444444444yyyqhYSSSNPPSYRLTPLDFJFEJDBKOQQMQQQQQXQQQXXQQZZZjo",
+    "eeeaVaeeaZejeZROUTOTRUURTUTOOOORJJJLINLGNLLNPTSVhoqqy4477444444444444447744444yyyqmhYSNPPNVYPPTSLDIJFDKFEFRQQQQQQQUZZZijjiccjkou",
+    "efaVaaeeeUeeeZQOTRKRQOQRTZUTQKOKFJFLIIILPLNPSSYkqqqy4477974777444444777777744444yyqhfYNSVLVfTPVPLGKKFFKFFDQUZZXXZZZijnnnnnnnssuu",
+    "eaaVaaeeeZeZeUOKQROOOOMQRZUUQOOJFMFLIGLNLPPSVfoyyyy4476799777777777777977777444yyymhYVPSSPYfSSVPLIKKGDJDGLFQQZcijjjnsssrtsuuu2uu",
+    "aaVVTVekeeeeZTOOOUUOKOKOUeTQMOKFFJFLLINNNPPVhqyy4447777999779777777999999777444yyqmfVYSPPSfYSVVPLIINIGKFGLDFOQXZZejousuuu22uqquo",
+    "aeaaaakkejkeUTROOUVTJOOOUUROKOFFFJJKLINNNRVYmqy447799999+9999979979999+99797744yyqmYVSSSYYhYSSSLKIILIIKKIIFFOTTUUUZeko20uu2uooon",
+    "fffffkkfffkaUTRORUVRKJOOUUTQOKFFFMFFIILNPSYmyy4477999++99++99997999999+99977744yyqmYVYVYYVfYSSPLGGILINOKIGIFKRQUUUUZZj22uuuuoojn",
+    "kffokfkkfffeTTTOTUVTKFKOUUTRRLFFJJFILLLPSSYqy4479999++++9+++999999999++99977744y4ymYYYYSSSfYPSPLDGILLLIGLLGIGGORTTTUZkouuuuuuuoo",
+    "fekkkkokfeaeTRTRUVeTRKKQTUTSSPFFJJILOLLSYYhqy47799++++++9+++++9999+++++9999774444ymYhfYSSSYYPRNIBGLKNLGLPNIIIGKORTTUZeosssw0uuuu",
+    "eekkfkkkaaaVTTVTTVZVTOKOTUTSPIFFFKIKOLSYYYmy477979++++++++++++97999+++++99977444yyqhYhYVSSfYPPLDDIIINIILPLLILIDORQTZZeksnssswww0",
+    "eekkefkkaVaVVVaVRUVVVRORVVSSPJFFFFIKLPVYYhqy77999+9++++++++99+99+++++++999977444yqqmYYYYSSaYSPLKDGKILILSSLLLLIFIOQTUeejjkkmkkooo",
+    "okkokkkhfVfaaYVUUeVaVTVaVVVSLHFFFKILPVVYhmy4799+9++///++++99+999++++++++99997444yqmhSYYSPVaYPLIFGDIIGLSSVPNPPLKFLOQTVaeeZekejokk",
+    "kkkookkkfYafaVTTVaaaVVVVSVSPFHFFKOLNSYYYhqy4799++++///++999+++99+++++++999997744yqmYSYYSSVYYPLIEFDKILSVYaaVVVVPKGLKPVjZZeokjsuoo",
+    "kkoomkkkhhfVVaVeVeeaVVVVSTKBEFFFKKNSYfYhmqy49999++++/++++++++++99++++++99997774yyqhYYYYYVVVaPLDBIIILSYfhfVVVVSPLKFFLTaaUkjfjnsso",
+    "oooomkmkkffVeeaVeeefVSYSLKECEDKIKLPYYhhmhy4799++++++//++/+++9++99+//+++99977774yymhhYYhYVVaYPIDDLLSafhhfVSSPRLLFFFFDIRVaaeosssw0",
+    "qqoommmkmhfaeeaeefffVSVRFAEEDGOIINSfhhqmmy4799++++//////+++++++9+++//++99777774yymmhhYYYVVYYNLKLVVfaVVVVVVVVVTRLFEFFGFKVYYaafjou",
+    "qqqoooooooffaVaeaffYVSOJBHHFGGJGLPYhmqqqqy7799+9++///+//+++++/+9++++++++9997774yymhhhYYSVVSSLTVaaVVVahhkookhhfaaTOKFEFFFRVVVYVaa",
+    "quuqooookkkfaVVafffYVOJFEJFLGFKKLSYhqqqq4779++++++///+/////////++++++++++977774yymhhYYYSVVSSafhhhmqmqqmmkhYVTRRROKJLOJEHEMVVYaea",
+    "fouuookkkkkfkefffffYLJFHHJOKJKKKPVfqqqy4779+++++++/+//////+////++++++++++9999744yqhhhYSVVSYfhmqqqqmkkkkkkkkkfeeVTKJKKKFHECJRPRTU",
+    "aakoqmoomkkkffhffYYNFFJJJMKKKIFIPYhqy4447999+++++++/+/+//////++++//+//+++9977444ymhhYVVVVfkmoommmkkqyqquuuqmhfaURKKKJFFHECCMRSTU",
+    "aaaeomoomkkkhhkfhYRFFEHJKJKOKIKLSfmq4774799+++/+++++++//////////+/////+++997444yqhhhYfhahmhmkfhmoq22yqqokfVSRPOKEEEEHEHHHEECORUV",
+    "aafekqmkmmmookkkhVKFHHJMJOOKKJIPYhqy4447++++++/+++++/++/////////////////++97444qqqmhhhhhhhfafkq2yyyqkkfVVPPPRRRKKKFHHCCHJJEHEOUU",
+    "efeakmkhfhmoqqomfKJJHHJJJOKKJFKSYhqy4779+++++++++++++++/////////////+///++97744qqmmmmkkfakhoyyyyqkhaVSSSSTRPOOKFIKFFJECHHMKHEELS",
+    "eaafkhkhafhkoqqkUJMHHHFJKMKJFKLSVhqy499+++++++++++++++//////////////////++99744yqmmomhffkqyyyqmhYVSPRSRROJFFFEFEEHEEHEECHEJMHHFP",
+    "aefkhfffhmfkoqohLJHEEFJMJKKFFILSVYhy79++++//++99+++++++//////////////////++9744yqyqmhffoqqomkfVPPPPLKKFECEEFEACAACAACEEEEHEHJJHK",
+    "ffhffhhkkhfoqqmVJFEHJEJMKKFFIKPVVafm479++++++++++99+++///////////////////++9774yyqmfkooqokfaSRRLLPLIOLKJEFFJFEFEFEEHCCCHEHHHHJHF",
+    "fhkkkkkkkoqqqmVKJFEJJHMKKOKFLLPVYfahq4799++//+++999+++//////////////////++++74yyymhmmkkhaYTPLOOLLTTROOOJFFFCCAECCCCCCCCCHHHMHHHH",
+    "moooqoqyyyqmkZMJMJEHEEJKOOJKRLTTaaafhqy779+++++999++/+//////////////////+++974yqokkkfaYVSPOOKOTTRLFFEEEEEAAACCACAACACCCHHCHCJJHE",
+    "oqqqqqyqmmkfUMJJMJEHCEKOOKFKRRRVaffhhkhqy479999779++////////////////////++744qoookfaVSPPOKKORTOFACCACCCCAAAACCCCAACCCHCHHHCHHMJH",
+    "kmmmommmhffQJJHMJFEHCFORLKFLRLSVafffkmmhhmq47972799+////////////////++++974yqookffVSPPLOOKOROJECBECCCHHJCECAACCAAACCCCCHHHHHHJMJ",
+    "mkookkkfhhRJMHJMMHEECMROKJKRRRVaaefaafkkhhhhmqyy479+///////////////+++9974ymmkkffaVSOKORROOMFFHEACHHHMJMHHECACCCCACCCCCCHHHHHHJJ",
+    "mkkkhkffhUJHJJMMJEEHHOOMMJOTRUUeeeaaefffhkmmhfhkoq479+++//////////+++9944yomhakkfVRKLRROOMJMFHHCCHMQMKMOHHECCACAAACCCCCCHHEHHHHM",
+    "mkkkkffhaMHHMMJMJHHHJOMMMKRUUUaeeeaaeeVahhkhhffhfhkmqyy444799++++++9974yqoohhkkaSLLRRKOJJJJJEJMHJMURMMMQJMFEEACCCCCCHCCCHHHHHHHJ",
+    "mhhkkfffUFHJRMHMMHHHJMMMJKTUaaeeeeaVfVVffhfffhkkkkkmkkhmmmqqyyy444444yommkkkfaSTRUTROKFEHECEHOOJQRZQOQOQMMJEEAACAACCCCCCHHHHHJHH",
+    "mmkkkkhfTJHMOMMMMMHMMMMMMORUVVeeVaaVVRaVaffaffhkkkkoommmmmkmmmkmmmmmomkkfkkaTTUeeTKJJHCCCHEEMQMQTUZOQROQJJJBCCACCACCCCHCEHHHHHHH",
+    "mmmkhhhVOHHOMMMMMMHMMMMMMOTaTaaUUeVVTRVVafVafffkkkkkkmkmmkmmkkkkmkkkkkkkokVRRakaLDBCCCHHEEEHOQQUTZUMQQOQJJJEEAACCACCCCCCEJHHHHMM",
+    "qqqqqqqfRJMMMMMMMHHMMJMOORUZTVZUUeVROVeeaaTaffkkfkkfhkhkkkkhkkkhkkkkfeeoeTTTaaRKFEAACCCHHFEKOOTUUUOMROOOJFFEEECCCACCCCCCCJHHHHHM",
+    "qmmqqqqfTMMQMMMMMMMMMMMMMRUZZUUUUVUORUeaVUTaefjkkkeefkkfkffhhhhffjjeejkeTRTVUOJECCCCCCEHJJKQOQUZeRMMRQOOFJJFCACCCACCCCCCEMHHCHHH",
+    "mmmqqqmaRQMMMMMMMMMMMMMJMRUZeTTUaaROTTTVRTUZeeekkkeefkkfkfefehfeZjeejjeUTUUROJHHCECCCCHHMOOQOQUZZOMQTQQOFJFBEJKJEFRJCCCCEJHHCHHH",
+    "mmhhhkfUOMMMMMMMMMMMMMMJJRUZZTRUeUOOUTUUOTUeeekfkejekfkffeefaeeVeaejaUZeZUROJHECCCCCCEHMQOQRQQZZQJORUMOOJJRUeUOROTMOJCCCHOMHHHHH",
+    "hhYhhfYROMMMMMMMMJJMMMMJOTUUROOUUOKOTRRORUUZeefeeeeekefkfeafeaVaaaeaUeeUROMJHEACAACCEHJOQKRRORURQOQUTMOORekaVRORTSRORKEMMMHEHHJH",
+    "hfhhhYYROMMMMMMMMMMMMJMMOTUURORTROORTTOORTUUeafeeeeeeeeeaaVaaVUUeeVVeZROKFJHHEECCCCEJHJOQOROQTROMQRUQOTfkkaTTPSVRROKROKMMJHHEHJJ",
+    "hfhhhYYPOMMMMMMHMMMMMMMMOUUURKRROOORURORRUUZeeeeeeejaffVaVUUUUZeeUZeTOOOJJJJHHHACCCJJHOOQOOQOQOMJQQUQTffeVUVVTTVTRTOOROMMHCHHHJM",
+    "hhhYfhYTOMMMMMHHMJHHMMJMMRUUQOTROMORURRQTUUeeeUeeeeeUfaUVTUaTVeeTTZTOKKOMFFHECACCCJJFJOJROOJQOJJQTQQUaeaVaaaSLOPRPTTROMJHHCHHHHJ",
+    "hhhhhhYRMMMMMMHHHHHHJJMMMTRTOQUOKJORURRQQRTZZUUZeaaaVaUVTRUUUeeUUZTROQOKFHEEECCAACJJJJQKOJJJOJJJRTOQVUUVefUSRLRSTPLROMJHCCHCHJHE",
+    "hhYfYSRRMMMMMMHHHHHHJJMJORQROQTOIJOTTQOOORUZUUUUZUaVVaUUTUUUaeZUUURQTQKJEEEEAAACAFJJFJKOKFFKKEFKTRORTTafaSRVVRSVVSLOOMHCCCHCHMMJ",
+    "hhYYRRRMMMMMMMHHHHHHHJMMMQQQMQQKKMOTQOOMQRUUURTTZUUUVUUUTTUaZZUUUUZZQOJHHHHCACECCFFHFJKOFEEKFDFORRTRTahaVVVaaVaaSLOOMECACCHHCHMM",
+    "mmhaUUUMMMMMMMHHMMHHHJMMMQQQMOQJMMQTOQOMMRUTROTRUUUUUUTURRZUZUUUUZZQMMJJJJHCCEECJFFEHJOJEEEDBFJRTRRTVffaaVVaaTTVSOFHAAACCCHHCHMM",
+    "ouojeeUQMMMMMMHHMJHHJMMJMMMMMOOJOMRROQMMMRRRQRTQURUTTTRTRZZUUUUUZUQMJJFJMHECCEEEMEFJHFOFEEEBDFKTTRTVVaeaVaaaRLSSPEAAACCCCCCCHCMM",
 ];

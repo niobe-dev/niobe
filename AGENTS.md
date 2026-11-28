@@ -340,15 +340,17 @@ reviewers that encode both, for an agent working in this tree.
   row jumps and rewrites every cell it covers — each near tower showing the side that faces the
   pane's middle, with lit windows, flickering neon signs, blinking masts, twinkling stars and
   craft crossing, a few cells a frame;
-  `scene/portrait.rs` `classic`'s Mona Lisa in ASCII and in colour on the pane's own blue, in a
-  gilt frame of `+`, `-` and `|`, hung as large as the pane allows and beside or under the
-  greeting and the row under it saying no backend is attached, which `scene::draw` is told the
-  place of, each cell the patch that covers most of
-  the stretch of `scene/portrait/painting.rs` under it — forty-eight patches cut from a
-  public-domain photograph of the panel, each a glyph as dense as it is light, so her dark hair
-  and dress let the blue through as their shadow, and an ink in 24-bit colour and in the
-  sixteen names by what it is part of — with a glint of light crossing it corner to corner and
-  coming round again, which changes the inks and never a glyph; `scene/blackhole.rs` `stellar`'s black hole, seen from
+  `scene/portrait.rs` `classic`'s Mona Lisa, her head and shoulders, on the pane's own blue
+  in a gilt frame three pixels deep and lit from the top left, hung as large as the pane allows
+  and beside or under the greeting and the row under it saying no backend is attached, which
+  `scene::draw` is told the place of — every cell two square pixels, each the average of the
+  stretch of `scene/portrait/painting.rs` under it, sharpened a little — a 128-pixel-wide crop
+  of a public-domain photograph of the panel in sixty-four colours — drawn in 24-bit colour as
+  an upper half block, the top pixel its ink and the bottom its paper, and in the sixteen names
+  by `scene/portrait/ansi.rs` as ANSI art shaded: the blank, `░▒▓` shade or half block of two
+  of them nearest the pair in Oklab, a shade mixing only two neighbours on one ramp of the
+  sixteen and a half block any two — with a glint of light crossing it corner to corner and
+  coming round again, which changes the colours and never a glyph; `scene/blackhole.rs` `stellar`'s black hole, seen from
   just above its accretion disk by a camera banked as the film's was, the disk rising to the
   right round a hole right of the middle — a ray from every pixel, two to a cell in half blocks, followed
   through a non-rotating hole's gravity until it falls in, meets the disk or leaves for the

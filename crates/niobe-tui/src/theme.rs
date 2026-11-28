@@ -101,9 +101,10 @@ pub enum Scene {
     /// A night city at street level: two rows of towers standing still,
     /// lit windows, neon signs, blinking masts and craft crossing between.
     Skyline,
-    /// Leonardo's portrait of Lisa Gherardini in ASCII and in colour, hung
-    /// in a gilt frame on the pane's own colour, a glint of light crossing
-    /// it.
+    /// Leonardo's portrait of Lisa Gherardini, her head and shoulders, two
+    /// pixels to a cell in half blocks, or shaded as ANSI art in the
+    /// sixteen names, hung in a gilt frame on the pane's own colour, a
+    /// glint of light crossing it.
     Portrait,
     /// A black hole seen from just above its accretion disk, ray traced in
     /// half-block pixels: the disk's far side bent over and under the
@@ -438,7 +439,7 @@ const SIXTEEN: [Color; 16] = [
 /// `colour` in the value CGA gave it where it is one of the sixteen names,
 /// and as it is otherwise. Dark yellow is CGA's brown: the adapter halved
 /// its green rather than draw an olive.
-const fn cga(colour: Color) -> Color {
+pub(crate) const fn cga(colour: Color) -> Color {
     match colour {
         Color::Black => hex(0x000000),
         Color::Red => hex(0xaa0000),

@@ -1472,38 +1472,62 @@ fn a_new_session_greets_the_operator_over_the_scene_in_every_theme() {
 
 /// With no backend attached, the row saying so is laid over `classic`'s
 /// scene under the greeting, and the portrait hangs clear of it as it does
-/// of the greeting: its gilt frame drawn whole, with the notice beside it.
+/// of the greeting: its frame drawn whole, every row of it the same width,
+/// and no row of it reaching the notice's text.
 #[test]
 fn the_portrait_hangs_clear_of_the_notice_that_no_backend_is_attached() {
+    const NOTICE: &str = " No backend attached. `niobe profiles` shows what is";
     for (width, height) in [(80, 24), (100, 30), (120, 30)] {
-        let mut app = empty_session().with_theme(CLASSIC);
+        let mut app = empty_session()
+            .with_depth(Depth::TrueColour)
+            .with_theme(CLASSIC);
         let frame = screen(&mut app, width, height);
-        assert!(
-            frame.contains(" No backend attached. `niobe profiles` shows what is"),
-            "{width}x{height}\n{frame}"
-        );
-        let rows: Vec<Vec<char>> = frame.lines().map(|row| row.chars().collect()).collect();
-        let edged: Vec<(usize, usize, usize)> = rows
-            .iter()
+        assert!(frame.contains(NOTICE), "{width}x{height}\n{frame}");
+        // On a deep terminal the shell draws `classic` in CGA's own values
+        // and the portrait in the painting's and the gilt's, none of which
+        // is one of them: a cell on any other paper is the portrait's.
+        let sixteen: Vec<Color> = [
+            0x000000, 0xaa0000, 0x00aa00, 0xaa5500, 0x0000aa, 0xaa00aa, 0x00aaaa, 0xaaaaaa,
+            0x555555, 0xff5555, 0x55ff55, 0xffff55, 0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
+        ]
+        .into_iter()
+        .map(|value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            Color::Rgb(r, g, b)
+        })
+        .collect();
+        let styles = styles(&mut app, width, height);
+        let painted: Vec<(usize, usize, usize)> = styles
+            .chunks(usize::from(width))
             .enumerate()
             .filter_map(|(y, row)| {
-                let left = row.windows(2).position(|pair| pair == ['+', '-'])?;
-                let right = left + 1 + row[left + 1..].iter().position(|&c| c == '+')?;
+                let portrait = |style: &Style| style.bg.is_some_and(|bg| !sixteen.contains(&bg));
+                let left = row.iter().position(portrait)?;
+                let right = row.iter().rposition(portrait)?;
+                assert!(row[left..=right].iter().all(portrait), "row {y}\n{frame}");
                 Some((y, left, right))
             })
             .collect();
-        let (&(top, left, right), &(bottom, ..)) = (
-            edged.first().expect("the portrait's top edge"),
-            edged.last().expect("the portrait's bottom edge"),
-        );
+        let &(top, left, right) = painted.first().expect("the portrait's top edge");
+        let &(bottom, ..) = painted.last().expect("the portrait's bottom edge");
         assert!(bottom > top + 1, "{width}x{height}\n{frame}");
-        for row in &rows[top + 1..bottom] {
-            assert_eq!(
-                (row.get(left), row.get(right)),
-                (Some(&'|'), Some(&'|')),
-                "{width}x{height}\n{frame}"
-            );
+        assert_eq!(painted.len(), bottom - top + 1, "{width}x{height}\n{frame}");
+        for &(y, row_left, row_right) in &painted {
+            assert_eq!((row_left, row_right), (left, right), "row {y}\n{frame}");
         }
+        let (notice_row, notice) = frame
+            .lines()
+            .enumerate()
+            .find_map(|(y, row)| Some((y, row.find(NOTICE)?)))
+            .expect("the notice is drawn");
+        let notice_ends = frame
+            .lines()
+            .nth(notice_row)
+            .map_or(0, |row| row[..notice + NOTICE.len()].chars().count());
+        assert!(
+            !(top..=bottom).contains(&notice_row) || left >= notice_ends,
+            "{width}x{height}\n{frame}"
+        );
     }
 }
 
