@@ -40,6 +40,45 @@ pub fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     bounded(path, "")
 }
 
+/// What [`up_to`] found in a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// Everything it holds.
+    Bytes(Vec<u8>),
+    /// It holds more than the limit: as many bytes as it said it holds, or
+    /// as were read before the limit was passed, whichever is more.
+    Larger(u64),
+}
+
+/// The bytes of the file at `path`, on the terms [`text`] reads a file —
+/// only a regular file, without waiting on it — where it holds no more than
+/// `limit` bytes, and otherwise how large it is, read no further than one
+/// byte past the limit.
+///
+/// For a file the operator opens to read, where one too large is not an error
+/// to report but a size to show.
+pub fn up_to(path: &Path, limit: u64) -> io::Result<Held> {
+    let file = open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if metadata.len() > limit {
+        return Ok(Held::Larger(metadata.len()));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    match read > limit {
+        // The file grew between its size being read and its bytes.
+        true => Ok(Held::Larger(read.max(metadata.len()))),
+        false => Ok(Held::Bytes(bytes)),
+    }
+}
+
 /// The SHA-256 of the file at `path`, in lowercase hex, read a block at a
 /// time on the terms [`text`] reads a file — only a regular file, without
 /// waiting on it — and only where it holds no more than `limit` bytes.
@@ -245,6 +284,40 @@ mod tests {
         std::fs::write(&path, vec![b'#'; limit]).expect("the file is written");
 
         assert_eq!(text(&path).expect("it reads").len(), limit);
+    }
+
+    #[test]
+    fn a_file_read_up_to_a_limit_is_its_bytes_or_its_size_past_the_limit() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("big.rs");
+        std::fs::write(&path, vec![b'x'; 100]).expect("the file is written");
+
+        assert_eq!(
+            up_to(&path, 100).expect("it reads"),
+            Held::Bytes(vec![b'x'; 100])
+        );
+        assert_eq!(up_to(&path, 99).expect("it is sized"), Held::Larger(100));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_read_up_to_a_limit_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("pipe.rs");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "the FIFO is made");
+        let (sender, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(up_to(&path, LIMIT)));
+
+        let refused = received
+            .recv_timeout(FAST)
+            .expect("the read returns without waiting on the file")
+            .expect_err("the file is refused");
+
+        assert_eq!(refused.to_string(), "not a regular file");
     }
 
     // Windows refuses to open a directory as a file at all, so the refusal
