@@ -1076,6 +1076,7 @@ fn four_calls_between_two_replies() -> App {
             input: summary.to_owned(),
             summary: Some(summary.to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -2689,6 +2690,7 @@ fn session_that_updated_its_memory() -> App {
             input: path.clone(),
             summary: Some(path.clone()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -3205,6 +3207,7 @@ fn session_at_work() -> App {
         input: r#"{"command":"npm test -- fetch"}"#.to_owned(),
         summary: Some("npm test -- fetch".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     app.tick(t0 + Duration::from_secs(75), None);
     app
@@ -3222,6 +3225,7 @@ fn a_tab_in_what_a_call_does_is_drawn_as_a_space() {
         input: r#"{"command":"printf 'a\tb'"}"#.to_owned(),
         summary: Some("printf 'a\tb'".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     let frame = screen(&mut app, 120, 40);
     assert!(!frame.contains("printf 'ab'"), "{frame}");
@@ -5181,6 +5185,7 @@ fn a_session_that_ended_draws_nothing_as_still_running() {
         input: r#"{"command":"cargo build"}"#.to_owned(),
         summary: Some("cargo build".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     let before = screen(&mut app, 200, 60);
     assert!(before.contains("[•_•] test "), "{before}");
@@ -5367,6 +5372,7 @@ fn a_refused_call_is_marked_on_its_tools_row_as_on_its_kind_of_work() {
             input: "{}".to_owned(),
             summary: Some("notes.md".to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -5420,6 +5426,7 @@ fn a_stopped_call_is_marked_in_the_tools_header_and_on_its_rows() {
             input: "{}".to_owned(),
             summary: Some("notes.md".to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -9089,6 +9096,7 @@ fn a_call_left_running_above_many_replies() -> (App, Event) {
         input: input.clone(),
         summary: Some("false".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     for n in 0..40 {
         app.apply(&Event::AssistantMessage {
@@ -9244,6 +9252,7 @@ fn a_running_shell_command_is_timed_and_measured_against_its_last_run() {
         input: r#"{"command":"cargo build --release"}"#.to_owned(),
         summary: Some("cargo build --release".to_owned()),
         agent: None,
+        touches: Vec::new(),
     };
     app.apply_at(&run("b1"), at(0));
     app.apply_at(
@@ -9300,6 +9309,7 @@ fn a_background_command_is_listed_as_still_running_after_its_turn() {
         input: r#"{"command":"npm run dev"}"#.to_owned(),
         summary: Some("npm run dev".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     app.apply(&Event::ToolCallEnd {
         id: "b1".into(),
@@ -9405,6 +9415,7 @@ fn what_the_agent_says_of_its_work_stands_between_the_calls_it_splits() {
             input: path.to_owned(),
             summary: Some(path.to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -9537,6 +9548,7 @@ fn a_test_run_still_going_counts_its_seconds_though_nothing_else_changed() {
             input: r#"{"command":"cargo test"}"#.to_owned(),
             summary: Some("cargo test".to_owned()),
             agent: None,
+            touches: Vec::new(),
         },
         moment(100),
     );
@@ -9564,6 +9576,7 @@ fn an_entry_changed_where_it_stands_is_drawn_as_it_is_now() {
         input: r#"{"file_path":"src/lib.rs"}"#.to_owned(),
         summary: Some("src/lib.rs".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     app.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     let running = screen(&mut app, 120, 30);
@@ -9670,6 +9683,179 @@ fn quick_open_lists_the_files_that_match_over_the_editor() {
     assert_snapshot("editor-quick-open-120x30", &frame);
 }
 
+/// `app`'s clock moved on `seconds`, its time of day left as it was so the
+/// menu row reads the same.
+fn later(app: &mut App, now: std::time::Instant, seconds: u64) {
+    let at = app.stamp().map(|at| {
+        niobe_tui::clock::Stamp::new(
+            at.at() + std::time::Duration::from_secs(seconds),
+            at.moment(),
+        )
+    });
+    app.tick(now, at);
+}
+
+/// The Editor of [`editor_with_a_file_open`] while the session's own agent
+/// edits the file open — two lines put in place of one and a line taken out
+/// further down, which the gutter marks — and a sub-agent searches one
+/// folded directory and reads a file in another, a minute and a quarter in.
+/// The file is read again after the edit as the edit's hunks leave it, so
+/// the lines the gutter marks hold what the session wrote.
+fn editor_with_agents_at_work() -> App {
+    use niobe_core::diff::{Hunk, Line};
+    use niobe_core::{Touch, TouchKind};
+
+    let mut app = editor_with_a_file_open();
+    let started = |id: &str, name: &str, touch: (&str, TouchKind), agent: Option<&str>| {
+        Event::ToolCallStart {
+            id: id.into(),
+            name: name.to_owned(),
+            input: String::new(),
+            summary: Some(touch.0.to_owned()),
+            agent: agent.map(Into::into),
+            touches: vec![Touch {
+                path: touch.0.to_owned(),
+                kind: touch.1,
+            }],
+        }
+    };
+    let context = |text: &str| Line::Context(text.to_owned());
+    let replaced = Hunk::checked(
+        5,
+        3,
+        5,
+        4,
+        vec![
+            context("export function useCatalog(url: string) {"),
+            Line::Removed("\tconst [items, setItems] = useState<string[]>([]);".to_owned()),
+            Line::Added("\tconst [items, setItems] =".to_owned()),
+            Line::Added("\t\tuseState<string[]>([]);".to_owned()),
+            context("\tuseEffect(() => {"),
+        ],
+    )
+    .expect("the header counts its lines");
+    let removed = Hunk::checked(
+        9,
+        3,
+        10,
+        2,
+        vec![
+            context("\t}, [url]);"),
+            Line::Removed("\t// kept while the page is open".to_owned()),
+            context("\treturn items;"),
+        ],
+    )
+    .expect("the header counts its lines");
+    app.apply(&Event::AgentSpawn {
+        id: "explorer".into(),
+        parent: None,
+        kind: Some("Explore".to_owned()),
+        label: "find where the catalogue is fetched".to_owned(),
+    });
+    app.apply(&started(
+        "s1",
+        "Grep",
+        ("web/components", TouchKind::Search),
+        Some("explorer"),
+    ));
+    app.apply(&started(
+        "s2",
+        "Read",
+        ("catalog/fetch.ts", TouchKind::Read),
+        Some("explorer"),
+    ));
+    app.apply(&Event::FileChange {
+        path: "web/hooks/useCatalog.ts".to_owned(),
+        added: Some(2),
+        removed: Some(2),
+        hunks: vec![replaced, removed],
+        scope: niobe_core::ChangeScope::Project,
+    });
+    let edited = "import { useEffect, useState } from \"react\";\n\
+                  \n\
+                  /* The catalogue, fetched once\n   and kept while the page is open. */\n\
+                  export function useCatalog(url: string) {\n\
+                  \tconst [items, setItems] =\n\
+                  \t\tuseState<string[]>([]);\n\
+                  \tuseEffect(() => {\n\
+                  \t\tfetch(url).then((r) => r.json()).then(setItems);\n\
+                  \t}, [url]);\n\
+                  \treturn items;\n\
+                  }\n";
+    let refreshed = app.take_file_refreshes();
+    assert_eq!(
+        refreshed,
+        ["web/hooks/useCatalog.ts"],
+        "the change reads it again"
+    );
+    for path in refreshed {
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&path, edited.as_bytes().to_vec()),
+            path,
+        });
+    }
+    app.apply(&started(
+        "e1",
+        "Edit",
+        ("web/hooks/useCatalog.ts", TouchKind::Edit),
+        None,
+    ));
+    // Past the moment the lines read again flash for, so the gutter shows
+    // the marks rather than the flash.
+    later(
+        &mut app,
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+        75,
+    );
+    app
+}
+
+#[test]
+fn the_editor_marks_who_is_at_work_on_each_file_and_lists_the_agents_under_the_tree() {
+    let mut app = editor_with_agents_at_work();
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains(" Agents "), "{frame}");
+    assert!(frame.contains("✎ claude +2 −2 ●"), "{frame}");
+    assert!(
+        frame.contains("◆ ●"),
+        "a folded directory holding work: {frame}"
+    );
+    assert!(frame.contains("» explore"), "{frame}");
+    assert!(frame.contains("follow off"), "{frame}");
+    assert_snapshot("editor-agents-120x30", &frame);
+    assert_snapshot("editor-agents-colours-120x30", &paint(&mut app, 120, 30));
+}
+
+#[test]
+fn the_lines_a_file_read_again_changed_flash_for_a_moment_and_then_do_not() {
+    let mut app = editor_with_a_file_open();
+    let now = std::time::Instant::now();
+    later(&mut app, now, 0);
+    let held = "import { useEffect, useState } from \"react\";\n\
+                \n\
+                /* The catalogue, fetched once\n   and kept while the page is open. */\n\
+                export function useCatalog(url: string, every: number) {\n\
+                \tconst [items, setItems] = useState<string[]>([]);\n\
+                \tuseEffect(() => {\n\
+                \t\tfetch(url).then((r) => r.json()).then(setItems);\n\
+                \t}, [url, every]);\n\
+                \treturn items;\n\
+                }\n";
+    app.set_opened(niobe_tui::Opened {
+        path: "web/hooks/useCatalog.ts".to_owned(),
+        content: niobe_tui::Content::of("web/hooks/useCatalog.ts", held.as_bytes().to_vec()),
+    });
+    let flashing = paint(&mut app, 120, 30);
+    let text = screen(&mut app, 120, 30);
+    assert_snapshot("editor-flash-120x30", &flashing);
+
+    later(&mut app, now + std::time::Duration::from_secs(2), 0);
+    let after = paint(&mut app, 120, 30);
+    assert_eq!(screen(&mut app, 120, 30), text, "only the colours move");
+    assert_ne!(after, flashing, "the flash is over");
+    assert_snapshot("editor-flash-after-120x30", &after);
+}
+
 #[test]
 fn a_question_waiting_in_the_session_is_said_at_the_editors_foot() {
     let mut app = session_waiting_on_a_prompt();
@@ -9677,5 +9863,78 @@ fn a_question_waiting_in_the_session_is_said_at_the_editors_foot() {
         niobe_tui::screen::Screen::Editor,
     ));
     let frame = screen(&mut app, 120, 30);
-    assert!(frame.contains("a question waits — F2"), "{frame}");
+    assert!(frame.contains("a question waits — F2 or Ctrl+L"), "{frame}");
+}
+
+/// The style of the bar's cell where `label` starts, on the frame's last
+/// row, which is all ASCII.
+fn bar_style(app: &mut App, label: &str) -> Style {
+    let frame = screen(app, 120, 30);
+    let bar = frame.lines().last().expect("a frame has rows");
+    let at = bar.find(label).expect("the bar names the view");
+    styles(app, 120, 30)[29 * 120 + at]
+}
+
+/// The Session's key, while a question waits in it, is drawn in the theme's
+/// warning colour, never in the accent the view on screen is drawn in: in
+/// `neo` on a deep terminal the two were the same green.
+#[test]
+fn the_sessions_key_wanting_the_operator_reads_apart_from_the_view_on_screen() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = session_waiting_on_a_prompt()
+        .with_depth(Depth::TrueColour)
+        .with_theme(NEO);
+    app.on_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+    let session = bar_style(&mut app, "Session");
+    let editor = bar_style(&mut app, "Editor");
+    assert_eq!(session.bg, Some(Color::Rgb(0xff, 0xb0, 0x00)));
+    assert_ne!(session.bg, editor.bg);
+    assert_snapshot(
+        "editor-question-neo-truecolor-120x30",
+        &paint(&mut app, 120, 30),
+    );
+}
+
+#[test]
+fn a_narrow_editor_lists_the_agents_under_its_tree() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = editor_with_agents_at_work();
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let frame = screen(&mut app, 80, 24);
+    assert!(
+        frame.contains(" Files ") && frame.contains(" Agents "),
+        "{frame}"
+    );
+    assert_snapshot("editor-agents-80x24", &frame);
+}
+
+/// The hint a key leaves is the bar's above the composer in the Session
+/// view; with the Editor up it is said on the foot of the pane drawn, and
+/// so is a question waiting, the tree's where the tree is drawn alone.
+#[test]
+fn a_hint_and_a_question_waiting_are_said_on_the_foot_of_the_editors_pane() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = session_waiting_on_a_prompt();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Editor,
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let wide = screen(&mut app, 120, 30);
+    assert!(
+        wide.contains("Esc stops nothing while a question waits — F2 or Ctrl+L"),
+        "{wide}"
+    );
+
+    let narrow = screen(&mut app, 80, 24);
+    assert!(
+        narrow.contains(" Files "),
+        "the tree is the side drawn: {narrow}"
+    );
+    assert!(
+        narrow.contains("a question waits — F2 or Ctrl+L"),
+        "{narrow}"
+    );
 }

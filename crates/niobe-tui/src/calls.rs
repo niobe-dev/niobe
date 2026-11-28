@@ -51,9 +51,9 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{Call, Entry, EntryKind, Gate, human_bytes};
 use crate::clock::{self, Stamp};
+use crate::counts::count;
 use crate::text;
 use crate::theme::Theme;
-use crate::ui::count;
 use niobe_core::event::ToolOutcome;
 use niobe_core::session::TestRunRecord;
 use niobe_core::test_run::FailedTests;
@@ -1268,6 +1268,7 @@ mod tests {
             input: String::new(),
             summary: Some(id.to_owned()),
             agent: None,
+            touches: Vec::new(),
         }
     }
 
@@ -1565,6 +1566,7 @@ mod tests {
                     input,
                     summary: Some("/notes/memory/notes.md".to_owned()),
                     agent,
+                    touches: Vec::new(),
                 },
                 Event::ToolCallEnd {
                     id,
@@ -1645,6 +1647,7 @@ mod tests {
             input: String::new(),
             summary: Some(format!("catalog/{id}.py")),
             agent: Some(niobe_core::event::AgentId::new(agent)),
+            touches: Vec::new(),
         }
     }
 
@@ -1702,6 +1705,7 @@ mod tests {
             input: String::new(),
             summary: Some("catalog/t2.py".to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
 
         let rows = every_row(&app);
@@ -1866,6 +1870,7 @@ mod tests {
             input: String::new(),
             summary: Some(first.to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: "t1".into(),
@@ -1945,6 +1950,7 @@ mod tests {
             input: "cargo fmt --all".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
         let rows = drawn(&app);
         assert!(rows[0].contains("cargo fmt --all"), "{rows:?}");
@@ -2471,6 +2477,7 @@ mod tests {
                 input: r#"{"command":"cargo test"}"#.to_owned(),
                 summary: Some("cargo test".to_owned()),
                 agent: None,
+                touches: Vec::new(),
             },
             second(from),
         );

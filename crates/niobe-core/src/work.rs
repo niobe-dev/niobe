@@ -39,7 +39,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::event::OPERATOR_SHELL;
+use crate::event::{OPERATOR_SHELL, TouchKind};
 use crate::test_run::{RESERVED, Word, Wrapper, is_assignment, simple_commands_marked};
 
 /// A kind of work, which the Activity pane counts calls under.
@@ -208,6 +208,20 @@ pub enum Deed {
     Fetched,
     /// Searched the web.
     SearchedWeb,
+}
+
+impl Deed {
+    /// What a call that did this does to the path it names, where a call
+    /// that does it names one: a file read, searched or edited. `None` for
+    /// the web, which is no path of the session's.
+    pub fn touch(self) -> Option<TouchKind> {
+        match self {
+            Deed::Read => Some(TouchKind::Read),
+            Deed::Searched | Deed::Listed => Some(TouchKind::Search),
+            Deed::Edited => Some(TouchKind::Edit),
+            Deed::Fetched | Deed::SearchedWeb => None,
+        }
+    }
 }
 
 /// What a call to `tool` did, by the tool's name, where it is one of the
@@ -884,6 +898,21 @@ mod tests {
         ];
         for (tool, deed) in cases {
             assert_eq!(super::deed(tool), *deed, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_deed_on_a_file_touches_it_and_one_on_the_web_touches_nothing() {
+        let cases = [
+            (Deed::Read, Some(TouchKind::Read)),
+            (Deed::Searched, Some(TouchKind::Search)),
+            (Deed::Listed, Some(TouchKind::Search)),
+            (Deed::Edited, Some(TouchKind::Edit)),
+            (Deed::Fetched, None),
+            (Deed::SearchedWeb, None),
+        ];
+        for (deed, touch) in cases {
+            assert_eq!(deed.touch(), touch, "{deed:?}");
         }
     }
 

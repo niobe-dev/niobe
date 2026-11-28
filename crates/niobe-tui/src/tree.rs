@@ -138,16 +138,25 @@ impl Tree {
     /// The rows left once every directory `folded` names is folded: its own
     /// row stays, and whatever is under it does not.
     pub fn visible(&self, folded: impl Fn(&str) -> bool) -> Vec<&Node> {
-        let mut shown = Vec::new();
+        self.walk(folded).collect()
+    }
+
+    /// How many rows [`Tree::visible`] would give, without gathering them.
+    pub fn visible_len(&self, folded: impl Fn(&str) -> bool) -> usize {
+        self.walk(folded).count()
+    }
+
+    /// The rows [`Tree::visible`] gives, one at a time.
+    fn walk(&self, folded: impl Fn(&str) -> bool) -> impl Iterator<Item = &Node> {
         let mut at = 0;
-        while let Some(node) = self.nodes.get(at) {
-            shown.push(node);
+        std::iter::from_fn(move || {
+            let node = self.nodes.get(at)?;
             at = match node {
                 Node::Dir(dir) if folded(&dir.path) => dir.end.max(at + 1),
                 Node::Dir(_) | Node::File { .. } => at + 1,
             };
-        }
-        shown
+            Some(node)
+        })
     }
 }
 

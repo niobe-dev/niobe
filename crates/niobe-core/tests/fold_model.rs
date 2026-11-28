@@ -17,7 +17,8 @@
 
 use niobe_core::event::{
     AgentId, AgentOutcome, Billing, ChangeScope, CompactTrigger, Context, Event, Mode,
-    OPERATOR_SHELL, PermissionDecision, ToolCallId, ToolOutcome, Usage, UsageWindow, UsageWindows,
+    OPERATOR_SHELL, PermissionDecision, ToolCallId, ToolOutcome, Touch, TouchKind, Usage,
+    UsageWindow, UsageWindows,
 };
 use niobe_core::session::SessionState;
 
@@ -93,6 +94,29 @@ fn windows(rng: &mut Rng) -> UsageWindows {
     }
 }
 
+/// Where a call says it works: mostly nowhere or a place or two, and now and
+/// then more places than a call may name, or a path longer than a touch may
+/// be, as a log written by hand can.
+fn touches(rng: &mut Rng) -> Vec<Touch> {
+    let count = match rng.chance(3) {
+        true => Touch::MOST_PER_CALL as u64 + rng.below(40),
+        false => rng.below(4),
+    };
+    (0..count)
+        .map(|_| Touch {
+            path: match rng.chance(5) {
+                true => "a/".repeat(Touch::MOST_BYTES / 2 + rng.below(2) as usize),
+                false => rng.pick(&["a.rs", "src", "src/b.rs", "."]).to_owned(),
+            },
+            kind: match rng.below(3) {
+                0 => TouchKind::Read,
+                1 => TouchKind::Search,
+                _ => TouchKind::Edit,
+            },
+        })
+        .collect()
+}
+
 fn agent(rng: &mut Rng) -> Option<AgentId> {
     rng.chance(40).then(|| AgentId::new(rng.pick(AGENTS)))
 }
@@ -123,6 +147,7 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             input: "{}".to_owned(),
             summary: rng.chance(50).then(|| "cargo test".to_owned()),
             agent: agent(rng),
+            touches: touches(rng),
         },
         8..=10 => Event::ToolCallEnd {
             id: call,
@@ -330,8 +355,9 @@ struct Model {
     left: bool,
     /// Lines added and removed and changes made, per project file.
     lines: std::collections::BTreeMap<String, (u64, u64, u64)>,
-    /// The calls running, each with its tool and the agent that made it.
-    running_calls: std::collections::BTreeMap<ToolCallId, (String, Option<AgentId>)>,
+    /// The calls running, each with its tool, the agent that made it and
+    /// where its last start said it works, as many places as a call may name.
+    running_calls: std::collections::BTreeMap<ToolCallId, (String, Option<AgentId>, Vec<Touch>)>,
     /// The sub-agents running.
     running_agents: std::collections::BTreeSet<AgentId>,
     /// What started the last compaction since the last turn was recorded.
@@ -349,7 +375,7 @@ impl Model {
             Event::Cleared => {
                 let agents = std::mem::take(&mut self.running_agents);
                 let mut calls = std::mem::take(&mut self.running_calls);
-                calls.retain(|_, (name, agent)| {
+                calls.retain(|_, (name, agent, _)| {
                     name == OPERATOR_SHELL || agent.as_ref().is_some_and(|a| agents.contains(a))
                 });
                 *self = Model {
@@ -387,7 +413,7 @@ impl Model {
                 self.ended.insert(id.clone());
                 self.running_agents.remove(id);
                 self.running_calls
-                    .retain(|_, (_, agent)| agent.as_ref() != Some(id));
+                    .retain(|_, (_, agent, _)| agent.as_ref() != Some(id));
             }
             Event::AgentSpawn { id, .. } => {
                 self.ended.remove(id);
@@ -395,20 +421,31 @@ impl Model {
             }
             Event::AssistantMessage { agent: Some(_), .. } => self.agent_unbilled = true,
             Event::ToolCallStart {
-                id, name, agent, ..
+                id,
+                name,
+                agent,
+                touches,
+                ..
             } => {
                 self.agent_unbilled |= agent.is_some();
                 let agent = agent
                     .clone()
-                    .or_else(|| self.running_calls.get(id).and_then(|(_, a)| a.clone()));
-                self.running_calls.insert(id.clone(), (name.clone(), agent));
+                    .or_else(|| self.running_calls.get(id).and_then(|(_, a, _)| a.clone()));
+                let touches = touches
+                    .iter()
+                    .filter(|touch| touch.path.len() <= Touch::MOST_BYTES)
+                    .take(Touch::MOST_PER_CALL)
+                    .cloned()
+                    .collect();
+                self.running_calls
+                    .insert(id.clone(), (name.clone(), agent, touches));
             }
             Event::ToolCallEnd { id, .. } => {
                 self.running_calls.remove(id);
             }
             Event::SessionLeft | Event::Error { fatal: true, .. } => {
                 self.running_calls
-                    .retain(|_, (name, _)| name == OPERATOR_SHELL);
+                    .retain(|_, (name, _, _)| name == OPERATOR_SHELL);
                 self.running_agents.clear();
                 self.ended.extend(before.running_agents().iter().cloned());
                 self.clear_open = false;
@@ -506,7 +543,7 @@ impl Model {
     /// of sub-agents still running.
     fn close_turn_calls(&mut self) {
         let agents = &self.running_agents;
-        self.running_calls.retain(|_, (name, agent)| {
+        self.running_calls.retain(|_, (name, agent, _)| {
             name == OPERATOR_SHELL || agent.as_ref().is_some_and(|a| agents.contains(a))
         });
     }
@@ -701,6 +738,7 @@ fn check(seed: u64, at: usize, event: &Event, state: &SessionState, model: &Mode
         "running calls, {}",
         why()
     );
+    check_touches(state, model, &why);
     assert_eq!(
         totals.tokens_by_model,
         model.by_model,
@@ -724,6 +762,50 @@ fn check(seed: u64, at: usize, event: &Event, state: &SessionState, model: &Mode
         "{}",
         why()
     );
+}
+
+/// Every open touch belongs to a call in flight, under that call's tool and
+/// agent, and is one its last start named: the places the calls the model
+/// counts running say they work, each call's no more than a call may name.
+fn check_touches(state: &SessionState, model: &Model, why: &dyn Fn() -> String) {
+    let open = state.open_touches();
+    for touch in &open {
+        assert_eq!(
+            state.in_flight_tools().get(touch.call).map(String::as_str),
+            Some(touch.tool),
+            "a touch of {:?}, which is not running, {}",
+            touch.call,
+            why()
+        );
+    }
+    let mut seen: Vec<(&str, &str, TouchKind, Option<&str>)> = open
+        .iter()
+        .map(|t| {
+            (
+                t.call.as_str(),
+                t.path,
+                t.kind,
+                t.agent.map(AgentId::as_str),
+            )
+        })
+        .collect();
+    let mut expected: Vec<(&str, &str, TouchKind, Option<&str>)> = model
+        .running_calls
+        .iter()
+        .flat_map(|(id, (_, agent, touches))| {
+            touches.iter().map(move |t| {
+                (
+                    id.as_str(),
+                    t.path.as_str(),
+                    t.kind,
+                    agent.as_ref().map(AgentId::as_str),
+                )
+            })
+        })
+        .collect();
+    seen.sort();
+    expected.sort();
+    assert_eq!(seen, expected, "where the calls running work, {}", why());
 }
 
 /// What the events say is open, and how many turns they can have made, since
@@ -842,8 +924,8 @@ impl Open {
             assert!(
                 state
                     .in_flight_tools()
-                    .values()
-                    .all(|n| n == OPERATOR_SHELL),
+                    .iter()
+                    .all(|(_, n)| n == OPERATOR_SHELL),
                 "{why}"
             );
         }
@@ -881,7 +963,12 @@ fn fold_checked(seed: u64, events: &[Event]) -> SessionState {
         let counted = counters(&state);
         let turns = state.turns().len();
         let cleared = matches!(event, Event::Cleared);
+        let revision = state.touches_revision();
         state.apply(event);
+        assert!(
+            state.touches_revision() >= revision,
+            "where the calls work went back a revision at event {at} of seed {seed} ({event:?})"
+        );
         if !cleared && state.turns().len() > turns {
             assert_eq!(state.turns().len(), turns + 1, "seed {seed}, event {at}");
             let spent = model.turn_recorded();
@@ -952,6 +1039,35 @@ fn a_fold_resumed_from_any_point_ends_where_one_fold_does() {
             format!("{whole:?}"),
             "seed {seed} split at {split}"
         );
+    }
+}
+
+/// A state kept from before some events and put back in place of the one
+/// they made, as a shell puts the session back before a prompt the backend
+/// never took, reads where its calls work as moved to a revision no reader
+/// read off the state it replaces, and so does every event folded after.
+#[test]
+fn a_state_put_back_never_repeats_a_revision_the_state_it_replaces_reached() {
+    for seed in 0..SEEDS / 4 {
+        let events = sequence(seed, LENGTH);
+        let split = (seed as usize * 7) % events.len();
+        let mut put_back = SessionState::replay(&events[..split]);
+        let mut later = put_back.clone();
+        let mut seen = std::collections::BTreeSet::from([later.touches_revision()]);
+        for event in &events[split..] {
+            later.apply(event);
+            seen.insert(later.touches_revision());
+        }
+        put_back.keep_revision_ahead_of(later.touches_revision());
+        let why = format!("seed {seed} put back at {split}");
+        assert!(!seen.contains(&put_back.touches_revision()), "{why}");
+        for event in &events[split..] {
+            put_back.apply(event);
+            assert!(
+                !seen.contains(&put_back.touches_revision()),
+                "{why}, after {event:?}"
+            );
+        }
     }
 }
 

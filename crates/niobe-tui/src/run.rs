@@ -710,12 +710,16 @@ fn fold_memory(app: &mut App, memory: &mut dyn Memory) {
     }
 }
 
-/// Passes on the files the Editor opened to the reader, and hands the
-/// Editor each one read. Neither waits: a buffer says it is being read until
-/// its file lands.
+/// Passes on the files the Editor opened to the reader, and those open
+/// that may have changed, and hands the Editor each one read. Neither
+/// waits: a buffer says it is being read until its file lands, and one read
+/// again shows what it held until then.
 fn fold_files(app: &mut App, files: &mut dyn Files) {
     for path in app.take_file_requests() {
         files.open(&path);
+    }
+    for path in app.take_file_refreshes() {
+        files.refresh(&path);
     }
     while let Some(opened) = files.opened() {
         app.set_opened(opened);

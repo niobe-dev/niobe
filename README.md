@@ -88,9 +88,18 @@ under `still running`, after the turn that started it ends.
 F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, in a tree beside
 the file open, highlighted in its language. Enter in the tree opens a directory or a file, Ctrl+P
 opens one by a few letters of its path, `:42` there goes to a line, and Ctrl+F finds in the file.
-Files are read, not changed. The session runs on meanwhile, and a question it waits on is said at
-the file's foot and marks the Session's key on the bar; F2 goes back to it, and Ctrl+L flips between
-the two.
+Files are read, not changed; Alt+← and Alt+→ (or Alt+b and Alt+f) step through the ones open. The
+session runs on meanwhile, and a question it waits on is said at the file's foot, with the keys
+that reach it, and marks the Session's key on the bar in the theme's warning colour; Esc in the
+Editor stops a running turn, but not one waiting on a question. F2 goes back to the Session, and
+Ctrl+L flips between the two. What the agents are doing is marked as it happens: a file or
+directory being edited carries `✎` and the agent's tag, one being read or searched `»`, a file the
+session changed its `+12 −3`, and a folded directory `◆` for work under it; the agents at work are
+listed under the tree with what each is doing and for how long, and each line the session added is
+marked `+` beside its number while it still holds what the session wrote — where one no longer
+does, the file's head says some changes are not located. A file open is read again when it
+changes, keeping your place, and the lines that changed flash for a moment; `f` follows the agents,
+opening whichever file the newest call works in, at the first line the session changed there.
 
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
 settings, under a profile it calls `claude`; the `[permissions]` rules niobe writes into the

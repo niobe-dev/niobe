@@ -17,7 +17,12 @@
 //!
 //! A [`Hunk`] is the other half: not how many lines changed but which, as the
 //! backend reported them. It is kept here rather than in a bridge so that the
-//! transcript draws one shape of diff whichever backend made the change.
+//! transcript draws one shape of diff whichever backend made the change. A
+//! [`Mark`] is where a change's lines sit once later changes have moved them,
+//! carried from hunk to hunk by [`rebased`], so an editor can mark the
+//! session's own lines in the file as it is now.
+
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -451,6 +456,370 @@ pub fn hunks_changed(hunks: &[Hunk]) -> Option<(u64, u64)> {
     ))
 }
 
+/// Where a session's own change sits in a file, numbered as the file is now:
+/// what an editor marks beside the lines.
+///
+/// Kept from the hunks the backend reported and carried through each later
+/// change to the file by [`rebased`], so a mark follows its lines as other
+/// edits move them. Never read off the file on disk, which may hold edits
+/// nobody reported — and since it may, each line the session added carries
+/// a [`line_hash`] of what it wrote there, so an editor marks a line of the
+/// file as the session's only where it still holds that, and can tell that a
+/// change nobody reported — a `sed -i`, a formatter, a checkout — moved the
+/// lines from where the marks say, where a moved line's text differs. Where
+/// it does not, it cannot: a file shifted by an unreported edit can hold
+/// the same text — a blank line, a `}` — at the line a mark names, and that
+/// line is marked the session's though the session did not write it there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// Lines the session added, one-based from `start`: what it wrote,
+    /// including what it wrote in place of lines it removed. `lines` holds
+    /// the [`line_hash`] of each, in order, so the mark covers
+    /// `start..start + lines.len()`.
+    Added {
+        /// The first line.
+        start: u64,
+        /// What the session wrote on each line, hashed.
+        lines: Vec<u64>,
+    },
+    /// Lines the session removed with nothing written in their place, which
+    /// stood just above this line — one past the last line where they were
+    /// the file's end.
+    RemovedAbove(u64),
+}
+
+impl Mark {
+    /// The lines an added mark covers, `start..end`; `None` for a removal.
+    pub fn added(&self) -> Option<Range<u64>> {
+        match self {
+            Mark::Added { start, lines } => Some(*start..end_of(*start, lines)),
+            Mark::RemovedAbove(_) => None,
+        }
+    }
+
+    /// The [`line_hash`] of what the session wrote on line `line`, where
+    /// this is an added mark that covers it.
+    pub fn wrote(&self, line: u64) -> Option<u64> {
+        match self {
+            Mark::Added { start, lines } => {
+                let at = usize::try_from(line.checked_sub(*start)?).ok()?;
+                lines.get(at).copied()
+            }
+            Mark::RemovedAbove(_) => None,
+        }
+    }
+
+    /// Where the mark sits, for ordering: a removal above a line comes before
+    /// the line.
+    pub fn place(&self) -> (u64, bool) {
+        match self {
+            Mark::RemovedAbove(line) => (*line, false),
+            Mark::Added { start, .. } => (*start, true),
+        }
+    }
+}
+
+/// One past the last line of a run of `lines` from `start`.
+fn end_of(start: u64, lines: &[u64]) -> u64 {
+    start.saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX))
+}
+
+/// What a [`Mark::Added`] keeps of a line's text: its 64-bit FNV-1a hash,
+/// over the line's UTF-8 bytes without its terminator, a carriage return
+/// before the line break left out with it.
+///
+/// FNV-1a rather than the standard library's hasher, whose keys are random
+/// per process and whose algorithm may change between releases: a session
+/// read back folds its marks again, and they must say what they said live.
+/// A carriage return is left out because a file's lines are read without
+/// their endings whichever way they end, and a backend may report a CRLF
+/// file's lines either way.
+///
+/// A hash says what a line holds, not which line it is: two lines of
+/// different text hash alike one time in 2⁶⁴, but two of the same text
+/// always do, so a line checked against what the session wrote at its
+/// number passes wherever it holds that text — the session's own line, or a
+/// blank line or a `}` an edit nobody reported moved there ([`Mark`]).
+pub fn line_hash(text: &str) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    text.bytes().fold(OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    })
+}
+
+/// `marks`, numbered as a file was, carried through the change `hunks` made
+/// to it, with that change's own marks added: a run of added lines as
+/// [`Mark::Added`], and a run of removed lines with none added among them as
+/// [`Mark::RemovedAbove`].
+///
+/// A marked line the change kept moves to where it now stands, with the
+/// hash of what the session wrote there; one it removed is no longer marked.
+/// Runs that touch are one run. A removal of lines that were all the
+/// session's own is not marked, since those lines were never the file's; one
+/// that took any of the file's own lines is, wherever it now stands — between
+/// two of the session's lines too. The result is in the file's order. Hunks
+/// that carry no lines change nothing, so `marks` come back as they were.
+///
+/// `None` where the hunks are not one change to one file: out of the file's
+/// order, overlapping, or numbered so that the lines between them, or before
+/// the first, would have changed. Nothing can be carried through such a
+/// change, and a caller holds no marks rather than marks in the wrong place.
+pub fn rebased(marks: &[Mark], hunks: &[Hunk]) -> Option<Vec<Mark>> {
+    let change = Change::of(hunks)?;
+    let mut carried: Vec<Mark> = marks.iter().flat_map(|mark| change.carry(mark)).collect();
+    let written = Written::of(marks);
+    carried.extend(change.made);
+    carried.extend(
+        change
+            .removed
+            .into_iter()
+            .filter(|(_, lines)| !written.holds(lines))
+            .map(|(above, _)| Mark::RemovedAbove(above)),
+    );
+    Some(tidied(carried))
+}
+
+/// The lines a file's marks say the session wrote, in runs in the file's
+/// order, numbered as the file was before a change.
+struct Written(Vec<Range<u64>>);
+
+impl Written {
+    fn of(marks: &[Mark]) -> Self {
+        let mut runs: Vec<Range<u64>> = marks.iter().filter_map(Mark::added).collect();
+        runs.sort_by_key(|lines| lines.start);
+        Self(runs)
+    }
+
+    /// Whether every one of `lines` is one the session wrote.
+    fn holds(&self, lines: &Range<u64>) -> bool {
+        let mut from = lines.start;
+        let at = self.0.partition_point(|run| run.end <= from);
+        for run in self.0.get(at..).unwrap_or_default() {
+            if from >= lines.end || run.start > from {
+                break;
+            }
+            from = from.max(run.end);
+        }
+        from >= lines.end
+    }
+}
+
+/// One change to a file, read as where each line it kept went and what it
+/// marked itself.
+struct Change {
+    /// Every line the change kept, in runs: before, between, inside and
+    /// after its hunks, the last run reaching the end of the numbering.
+    kept: Vec<Kept>,
+    /// The change's own added runs, numbered as it left the file.
+    made: Vec<Mark>,
+    /// Each run of lines the change removed with none added in their
+    /// place: the line they stood above as it left the file, and the lines
+    /// they were as the file was.
+    removed: Vec<(u64, Range<u64>)>,
+}
+
+/// A run of lines a change kept: `old` as the file was, starting at `new`
+/// as the change left it.
+struct Kept {
+    old: Range<u64>,
+    new: u64,
+}
+
+impl Kept {
+    /// Where line `old`, inside this run, now stands.
+    fn moved(&self, old: u64) -> u64 {
+        self.new.saturating_add(old.saturating_sub(self.old.start))
+    }
+}
+
+impl Change {
+    fn of(hunks: &[Hunk]) -> Option<Self> {
+        let mut change = Change {
+            kept: Vec::new(),
+            made: Vec::new(),
+            removed: Vec::new(),
+        };
+        let (mut old, mut new) = (1u64, 1u64);
+        for hunk in hunks {
+            let (old_len, new_len) = hunk.spans();
+            let old_first = first_line(hunk.old_start, old_len);
+            let new_first = first_line(hunk.new_start, new_len);
+            let unchanged = old_first.checked_sub(old)?;
+            if new.checked_add(unchanged)? != new_first {
+                return None;
+            }
+            change.keep(old..old_first, new);
+            (old, new) = change.walk(hunk, old_first, new_first);
+        }
+        change.keep(old..u64::MAX, new);
+        Some(change)
+    }
+
+    /// Walks `hunk`'s lines from `old` and `new`, keeping its context lines
+    /// and marking each run of changed lines; where the walk ends.
+    fn walk(&mut self, hunk: &Hunk, mut old: u64, mut new: u64) -> (u64, u64) {
+        let mut run = Run::default();
+        for line in hunk.lines() {
+            match line {
+                Line::Context(_) => {
+                    self.ended(std::mem::take(&mut run), new);
+                    self.keep(old..old.saturating_add(1), new);
+                    old = old.saturating_add(1);
+                    new = new.saturating_add(1);
+                }
+                Line::Removed(_) => {
+                    let first = run.removed.as_ref().map_or(old, |lines| lines.start);
+                    old = old.saturating_add(1);
+                    run.removed = Some(first..old);
+                }
+                Line::Added(text) => {
+                    let (_, lines) = run.added.get_or_insert_with(|| (new, Vec::new()));
+                    // A line numbered past the last the numbering can end a
+                    // run at cannot be marked.
+                    if new < u64::MAX {
+                        lines.push(line_hash(text));
+                    }
+                    new = new.saturating_add(1);
+                }
+            }
+        }
+        self.ended(run, new);
+        (old, new)
+    }
+
+    /// Records the mark `run` leaves, where the next line kept stands at
+    /// `next`: its added lines where it added any, and otherwise the lines
+    /// it removed, above `next`.
+    fn ended(&mut self, run: Run, next: u64) {
+        match (run.added, run.removed) {
+            (Some((start, lines)), _) => self.made.push(Mark::Added { start, lines }),
+            (None, Some(lines)) => self.removed.push((next, lines)),
+            (None, None) => {}
+        }
+    }
+
+    /// Records `old` as kept from `new` on, joined to the run before it
+    /// where it carries straight on from it.
+    fn keep(&mut self, old: Range<u64>, new: u64) {
+        if old.is_empty() {
+            return;
+        }
+        match self.kept.last_mut() {
+            Some(last) if last.old.end == old.start && last.moved(old.start) == new => {
+                last.old.end = old.end;
+            }
+            _ => self.kept.push(Kept { old, new }),
+        }
+    }
+
+    /// `mark` as the change left the file: an added run split around the
+    /// lines removed from it, or the removal at the line that kept its place.
+    fn carry(&self, mark: &Mark) -> Vec<Mark> {
+        match mark {
+            Mark::Added { start, lines } => {
+                let end = end_of(*start, lines);
+                let from = self.kept.partition_point(|kept| kept.old.end <= *start);
+                self.kept
+                    .get(from..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|kept| kept.old.start < end)
+                    .map(|kept| {
+                        let first = (*start).max(kept.old.start);
+                        let last = end.min(kept.old.end);
+                        Mark::Added {
+                            start: kept.moved(first),
+                            lines: slice(
+                                lines,
+                                first.saturating_sub(*start),
+                                last.saturating_sub(*start),
+                            )
+                            .to_vec(),
+                        }
+                    })
+                    .collect()
+            }
+            Mark::RemovedAbove(line) => {
+                let at = self.kept.partition_point(|kept| kept.old.end <= *line);
+                self.kept
+                    .get(at)
+                    .map(|kept| Mark::RemovedAbove(kept.moved((*line).max(kept.old.start))))
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+}
+
+/// A run of changed lines in a hunk: the lines it removed, as the file
+/// was, and the line the first one added stands at with the hash of each
+/// added.
+#[derive(Default)]
+struct Run {
+    removed: Option<Range<u64>>,
+    added: Option<(u64, Vec<u64>)>,
+}
+
+/// `lines` from the `from`th to before the `to`th.
+fn slice(lines: &[u64], from: u64, to: u64) -> &[u64] {
+    let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+        return &[];
+    };
+    lines.get(from..to).unwrap_or_default()
+}
+
+/// The first line a side of a hunk covers. A side of no lines is numbered by
+/// the line before it, as a unified diff numbers it — `git`'s and the CLI's
+/// patches alike, and [`Hunk::created`] — so the line it is placed above is
+/// the one after.
+fn first_line(start: u64, len: u64) -> u64 {
+    match len {
+        0 => start.saturating_add(1),
+        _ => start,
+    }
+}
+
+/// `marks` in the file's order, with no empty run, runs that touch joined —
+/// a line two runs both claim keeping the first one's hash — and each
+/// removal said once.
+fn tidied(marks: Vec<Mark>) -> Vec<Mark> {
+    let mut added: Vec<(u64, Vec<u64>)> = Vec::new();
+    let mut removed: Vec<u64> = Vec::new();
+    for mark in marks {
+        match mark {
+            Mark::Added { lines, .. } if lines.is_empty() => {}
+            Mark::Added { start, lines } => added.push((start, lines)),
+            Mark::RemovedAbove(line) => removed.push(line),
+        }
+    }
+    added.sort_by_key(|(start, _)| *start);
+    let mut joined: Vec<(u64, Vec<u64>)> = Vec::with_capacity(added.len());
+    for (start, lines) in added {
+        match joined.last_mut() {
+            Some((last_start, last)) if start <= end_of(*last_start, last) => {
+                let held = end_of(*last_start, last).saturating_sub(start);
+                last.extend(
+                    lines
+                        .iter()
+                        .skip(usize::try_from(held).unwrap_or(usize::MAX)),
+                );
+            }
+            _ => joined.push((start, lines)),
+        }
+    }
+    removed.sort_unstable();
+    removed.dedup();
+    let mut tidied: Vec<Mark> = joined
+        .into_iter()
+        .map(|(start, lines)| Mark::Added { start, lines })
+        .chain(removed.into_iter().map(Mark::RemovedAbove))
+        .collect();
+    tidied.sort_by_key(Mark::place);
+    tidied
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,5 +1238,284 @@ mod tests {
             replacement_lines("a\n", ""),
             Some(vec![removed("a"), Line::Context(String::new())])
         );
+    }
+
+    fn hunk(old_start: u64, old_len: u64, new_start: u64, new_len: u64, lines: Vec<Line>) -> Hunk {
+        Hunk::checked(old_start, old_len, new_start, new_len, lines)
+            .expect("each test's header counts the lines its body holds")
+    }
+
+    /// The session's lines `texts`, written from line `start` on.
+    fn wrote(start: u64, texts: &[&str]) -> Mark {
+        Mark::Added {
+            start,
+            lines: texts.iter().map(|text| line_hash(text)).collect(),
+        }
+    }
+
+    fn marked(marks: &[Mark], hunks: &[Hunk]) -> Vec<Mark> {
+        rebased(marks, hunks).expect("the hunks are in the file's order")
+    }
+
+    /// `a b c` becomes `a b x c`: the one line added is the fourth's place
+    /// less one, line 3.
+    #[test]
+    fn a_line_inserted_is_marked_where_it_now_stands() {
+        let insert = hunk(
+            1,
+            3,
+            1,
+            4,
+            vec![context("a"), context("b"), added("x"), context("c")],
+        );
+        assert_eq!(marked(&[], &[insert]), [wrote(3, &["x"])]);
+    }
+
+    /// `a b c` becomes `a y c`: a line replaced is a line added, and the one
+    /// it replaced is not said removed as well.
+    #[test]
+    fn a_line_replaced_is_marked_as_added() {
+        let replace = hunk(
+            1,
+            3,
+            1,
+            3,
+            vec![context("a"), removed("b"), added("y"), context("c")],
+        );
+        assert_eq!(marked(&[], &[replace]), [wrote(2, &["y"])]);
+    }
+
+    /// `a b c d` becomes `a b d`: nothing stands where `c` was, so the mark
+    /// is the place, above `d`, now line 3.
+    #[test]
+    fn lines_removed_with_nothing_in_their_place_mark_where_they_were() {
+        let remove = hunk(
+            1,
+            4,
+            1,
+            3,
+            vec![context("a"), context("b"), removed("c"), context("d")],
+        );
+        assert_eq!(marked(&[], &[remove]), [Mark::RemovedAbove(3)]);
+    }
+
+    /// `a b c` becomes `a b`: the place is past the last line, line 3 of a
+    /// file of two.
+    #[test]
+    fn the_last_line_removed_is_marked_below_the_end() {
+        let remove = hunk(1, 3, 1, 2, vec![context("a"), context("b"), removed("c")]);
+        assert_eq!(marked(&[], &[remove]), [Mark::RemovedAbove(3)]);
+    }
+
+    #[test]
+    fn a_file_created_is_added_whole() {
+        let created = Hunk::created("one\ntwo\n").expect("two lines");
+        assert_eq!(marked(&[], &[created]), [wrote(1, &["one", "two"])]);
+    }
+
+    /// Lines 5 and 6 were the session's; two lines put above line 1 move
+    /// them to 7 and 8, and a removal above line 4 to above line 6.
+    #[test]
+    fn an_edit_above_moves_what_was_marked_below_it() {
+        let top = hunk(1, 1, 1, 3, vec![added("n1"), added("n2"), context("l1")]);
+        assert_eq!(
+            marked(&[Mark::RemovedAbove(4), wrote(5, &["l5", "l6"])], &[top]),
+            [
+                wrote(1, &["n1", "n2"]),
+                Mark::RemovedAbove(6),
+                wrote(7, &["l5", "l6"])
+            ]
+        );
+    }
+
+    /// Lines 2 and 3 were the session's; line 9 replaced moves nothing above it.
+    #[test]
+    fn an_edit_below_leaves_what_was_marked_above_it() {
+        let below = hunk(
+            8,
+            3,
+            8,
+            3,
+            vec![context("l8"), removed("l9"), added("y"), context("l10")],
+        );
+        assert_eq!(
+            marked(&[wrote(2, &["l2", "l3"])], &[below]),
+            [wrote(2, &["l2", "l3"]), wrote(9, &["y"])]
+        );
+    }
+
+    /// Lines 2 to 4 were the session's and line 3 goes: 2 stays, 4 becomes 3,
+    /// and the two are one run again with no removal inside the session's own
+    /// lines, which were never the file's.
+    #[test]
+    fn a_marked_line_removed_goes_and_the_lines_around_it_close_up() {
+        let remove = hunk(
+            2,
+            3,
+            2,
+            2,
+            vec![context("l2"), removed("l3"), context("l4")],
+        );
+        assert_eq!(
+            marked(&[wrote(2, &["l2", "l3", "l4"])], &[remove]),
+            [wrote(2, &["l2", "l4"])]
+        );
+    }
+
+    #[test]
+    fn a_marked_line_replaced_is_still_marked() {
+        let replace = hunk(
+            2,
+            3,
+            2,
+            3,
+            vec![context("l2"), removed("l3"), added("y"), context("l4")],
+        );
+        assert_eq!(
+            marked(&[wrote(2, &["l2", "l3", "l4"])], &[replace]),
+            [wrote(2, &["l2", "y", "l4"])]
+        );
+    }
+
+    /// Ten lines: one put after line 1, and line 8 removed, its hunk numbered
+    /// against the file the first one left. Line 5, the session's, is now 6;
+    /// the removal is above what was line 9, now line 9.
+    #[test]
+    fn each_hunk_of_one_change_moves_what_follows_it() {
+        let first = hunk(1, 2, 1, 3, vec![context("l1"), added("x"), context("l2")]);
+        let second = hunk(
+            7,
+            3,
+            8,
+            2,
+            vec![context("l7"), removed("l8"), context("l9")],
+        );
+        assert_eq!(
+            marked(&[wrote(5, &["l5"])], &[first, second]),
+            [wrote(2, &["x"]), wrote(6, &["l5"]), Mark::RemovedAbove(9)]
+        );
+    }
+
+    /// A side of no lines is numbered as `git` and the CLI number it, by the
+    /// line before: `-3,1 +2,0` removes line 3, and `-2,0 +3,1` puts a line
+    /// after line 2.
+    #[test]
+    fn a_hunk_with_no_context_is_placed_by_the_line_before_an_empty_side() {
+        let remove = hunk(3, 1, 2, 0, vec![removed("c")]);
+        assert_eq!(
+            marked(&[wrote(4, &["l4"])], &[remove]),
+            [Mark::RemovedAbove(3), wrote(3, &["l4"])]
+        );
+        let insert = hunk(2, 0, 3, 1, vec![added("x")]);
+        assert_eq!(
+            marked(&[wrote(3, &["l3"])], &[insert]),
+            [wrote(3, &["x", "l3"])]
+        );
+    }
+
+    #[test]
+    fn marks_said_twice_or_touching_are_one_run() {
+        let nothing = hunk(1, 1, 1, 1, vec![context("a")]);
+        assert_eq!(
+            marked(
+                &[
+                    wrote(4, &["d", "e"]),
+                    wrote(2, &["b", "c"]),
+                    Mark::RemovedAbove(9),
+                    Mark::RemovedAbove(9)
+                ],
+                &[nothing]
+            ),
+            [wrote(2, &["b", "c", "d", "e"]), Mark::RemovedAbove(9)]
+        );
+    }
+
+    /// Lines 2 and 4 were the session's, line 3 the file's own, and line 3
+    /// goes: the session's two lines now touch, at lines 2 and 3, and the
+    /// file's line that went from between them stood above what is now
+    /// line 3 — a removal the session made, which is marked.
+    #[test]
+    fn a_line_of_the_files_own_removed_between_two_of_the_sessions_is_marked() {
+        let remove = hunk(
+            2,
+            3,
+            2,
+            2,
+            vec![context("l2"), removed("l3"), context("l4")],
+        );
+        assert_eq!(
+            marked(&[wrote(2, &["l2"]), wrote(4, &["l4"])], &[remove]),
+            [wrote(2, &["l2", "l4"]), Mark::RemovedAbove(3)]
+        );
+    }
+
+    /// Hunks of one change are in the file's order and the lines between
+    /// them unchanged; ones that are not describe no file, and nothing is
+    /// carried through them.
+    #[test]
+    fn hunks_out_of_order_or_overlapping_carry_nothing() {
+        let late = hunk(8, 1, 8, 1, vec![context("l8")]);
+        let early = hunk(2, 1, 2, 1, vec![context("l2")]);
+        assert_eq!(rebased(&[], &[late.clone(), early]), None);
+
+        let overlapping = hunk(8, 1, 8, 1, vec![context("l8")]);
+        assert_eq!(rebased(&[], &[late.clone(), overlapping]), None);
+
+        // The lines before the first hunk are unchanged, so it starts on the
+        // same line on both sides.
+        let shifted = hunk(3, 1, 5, 1, vec![context("l3")]);
+        assert_eq!(rebased(&[], &[shifted]), None);
+    }
+
+    /// A line past the last number a line can have cannot be marked, and
+    /// is left out rather than numbered from the start again.
+    #[test]
+    fn a_hunk_at_the_end_of_the_numbering_does_not_wrap() {
+        let far = hunk(
+            u64::MAX - 1,
+            1,
+            u64::MAX - 1,
+            2,
+            vec![context("a"), added("b")],
+        );
+        assert_eq!(
+            marked(&[wrote(1, &["a1", "a2"])], &[far]),
+            [wrote(1, &["a1", "a2"])]
+        );
+    }
+
+    /// The session's own line removed with nothing in its place leaves the
+    /// file as it was before the session wrote it there: nothing to mark.
+    #[test]
+    fn a_line_the_session_wrote_removed_again_leaves_no_mark() {
+        let remove = hunk(
+            2,
+            3,
+            2,
+            2,
+            vec![context("l2"), removed("mine"), context("l4")],
+        );
+        assert_eq!(marked(&[wrote(3, &["mine"])], &[remove]), []);
+    }
+
+    /// FNV-1a's own published values: the offset basis for nothing, and
+    /// the hashes of `a` and `foobar`.
+    #[test]
+    fn a_line_is_hashed_with_fnv_1a_over_its_bytes_without_a_carriage_return() {
+        assert_eq!(line_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(line_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(line_hash("foobar"), 0x8594_4171_f739_67e8);
+        assert_eq!(line_hash("a\r"), line_hash("a"));
+        assert_ne!(line_hash("a "), line_hash("a"));
+    }
+
+    #[test]
+    fn an_added_mark_says_what_the_session_wrote_on_each_of_its_lines() {
+        let mark = wrote(3, &["x", "y"]);
+        assert_eq!(mark.wrote(2), None);
+        assert_eq!(mark.wrote(3), Some(line_hash("x")));
+        assert_eq!(mark.wrote(4), Some(line_hash("y")));
+        assert_eq!(mark.wrote(5), None);
+        assert_eq!(Mark::RemovedAbove(3).wrote(3), None);
     }
 }

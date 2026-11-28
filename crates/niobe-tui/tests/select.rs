@@ -465,6 +465,7 @@ fn searched(output: &str) -> App {
         input: "{\"pattern\":\"etag\"}".to_owned(),
         summary: Some("etag".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     app.apply(&Event::ToolCallEnd {
         id: "g1".into(),
@@ -510,6 +511,7 @@ fn call_events(id: &str, name: &str, input: &str, output: &str) -> (Event, Event
             input: input.to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         },
         Event::ToolCallEnd {
             id: id.into(),
@@ -668,6 +670,7 @@ fn a_click_on_a_sub_agents_call_in_an_open_run_opens_it_with_the_rows_grouped_by
             input: input.clone(),
             summary: Some(pattern.to_owned()),
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         let (_, end) = call_events(id, "Grep", &input, "");
         app.apply(&end);
@@ -838,6 +841,7 @@ fn a_selection_stays_on_what_it_covered_when_an_entry_above_it_grows() {
         input: input.clone(),
         summary: Some("false".to_owned()),
         agent: None,
+        touches: Vec::new(),
     });
     app.apply(&Event::AssistantMessage {
         text: "The config lives in niobe.toml beside the manifest.".to_owned(),
@@ -908,6 +912,7 @@ fn a_click_on_a_link_a_calls_row_cut_short_opens_the_call_and_not_the_part_drawn
             input,
             summary: Some(link.clone()),
             agent,
+            touches: Vec::new(),
         },
         other => other,
     };

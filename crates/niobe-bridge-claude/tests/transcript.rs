@@ -584,6 +584,45 @@ fn a_read_back_sub_agents_calls_and_words_carry_the_agent_that_made_them() {
     );
 }
 
+/// A call read back from an agent's side file touches what it names, under
+/// that agent, as the live stream's does: the README's `jq` program over each
+/// side file's `tool_use` blocks, the agent named by its `.meta.json`. The
+/// search names a directory, and touches it.
+#[test]
+fn a_read_back_sub_agents_calls_touch_what_they_name_under_the_agent_that_made_them() {
+    use niobe_core::event::TouchKind::{Edit, Read, Search};
+    let events = folded_session(WITH_AGENTS);
+    let touched: Vec<(&str, Option<&str>, &str, niobe_core::event::TouchKind)> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallStart {
+                id, agent, touches, ..
+            } => Some(touches.iter().map(move |touch| {
+                (
+                    id.as_str(),
+                    agent.as_ref().map(|agent| agent.as_str()),
+                    touch.path.as_str(),
+                    touch.kind,
+                )
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+
+    assert_eq!(
+        touched,
+        [
+            ("toolu_f1", Some("toolu_fetch"), "catalog/fetch.py", Read),
+            ("toolu_c1", Some("toolu_cache"), "catalog/cache.py", Read),
+            ("toolu_s1", Some("toolu_sum"), "catalog/cache.py", Read),
+            ("toolu_c2", Some("toolu_cache"), "catalog", Search),
+            ("toolu_f3", Some("toolu_fetch"), "catalog/fetch.py", Edit),
+        ],
+        "{events:?}"
+    );
+}
+
 /// The agent's prompt is the session speaking to the agent, not the operator
 /// speaking to the session.
 #[test]

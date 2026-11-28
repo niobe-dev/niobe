@@ -351,6 +351,7 @@ fn calls_messages_and_prompts_stored_before_they_named_an_agent_load_as_the_sess
         input: "{}".to_owned(),
         summary: None,
         agent: Some(AgentId::new("toolu_a")),
+        touches: Vec::new(),
     };
     store
         .append(session, &owned)

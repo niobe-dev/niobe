@@ -1074,6 +1074,7 @@ mod tests {
                 input: "{}".to_owned(),
                 summary: None,
                 agent: None,
+                touches: Vec::new(),
             },
             Event::ToolCallEnd {
                 id: ToolCallId::new(id),

@@ -676,13 +676,17 @@ mod edits {
 
     const EDITS: &str = include_str!("fixtures/edits.jsonl");
 
-    fn folded() -> SessionState {
+    fn translated() -> Vec<Event> {
         let mut translator = Translator::new("max").in_dir("/repo");
-        let events: Vec<Event> = EDITS
+        EDITS
             .lines()
             .filter(|line| !line.trim().is_empty())
             .flat_map(|line| translator.line(line))
-            .collect();
+            .collect()
+    }
+
+    fn folded() -> SessionState {
+        let events = translated();
         assert!(
             warnings(&events).is_empty(),
             "the fixture is not a stream this bridge reads: {:?}",
@@ -766,6 +770,29 @@ mod edits {
         assert_eq!(state.tools().failed, 1);
     }
 
+    /// Each call's start names the file it works on as `git` names it, read
+    /// or edited as its tool says: the README's `jq` program over the
+    /// recording's `tool_use` blocks. The refused `Write` was still asked to
+    /// touch `notes.md` while it ran.
+    #[test]
+    fn each_recorded_call_touches_the_file_it_names_as_git_names_it() {
+        use niobe_core::event::TouchKind::{Edit, Read};
+
+        assert_eq!(
+            touches(&translated()),
+            [
+                ("toolu_read_fetch", None, "catalog/fetch.ts", Read),
+                ("toolu_edit_fetch_1", None, "catalog/fetch.ts", Edit),
+                ("toolu_write_cond", None, "catalog/conditional.ts", Edit),
+                ("toolu_edit_fetch_2", None, "catalog/fetch.ts", Edit),
+                ("toolu_write_notes_1", None, "notes.md", Edit),
+                ("toolu_read_notes", None, "notes.md", Read),
+                ("toolu_write_notes_2", None, "notes.md", Edit),
+                ("toolu_edit_cache", None, "catalog/cache.ts", Edit),
+            ]
+        );
+    }
+
     #[test]
     fn each_file_carries_the_models_own_words_from_just_before_it_changed() {
         let state = folded();
@@ -826,6 +853,33 @@ mod reported_hunks {
                 scope: niobe_core::event::ChangeScope::Project,
             }]
         );
+    }
+
+    /// The same `Edit` folded: `gamma`, the line it wrote in place of
+    /// `beta`, is the session's, and stands at line 2 under `alpha`, as the
+    /// reported hunk numbers it.
+    #[test]
+    fn a_recorded_edit_marks_the_line_it_wrote_where_the_reported_hunk_puts_it() {
+        use niobe_core::diff::Mark;
+
+        let mut translator = Translator::new("max").in_dir("/repo");
+        let events: Vec<Event> = ANSWERS
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .flat_map(|line| translator.line(line))
+            .collect();
+        let state = SessionState::replay(&events);
+
+        let marks: Vec<(&str, Option<&[Mark]>)> = state
+            .files()
+            .iter()
+            .map(|file| (file.path.as_str(), file.marks()))
+            .collect();
+        let gamma = Mark::Added {
+            start: 2,
+            lines: vec![niobe_core::diff::line_hash("gamma")],
+        };
+        assert_eq!(marks, [("notes.txt", Some(&[gamma][..]))]);
     }
 }
 
@@ -1159,6 +1213,28 @@ mod tool_progress {
     }
 }
 
+/// Every touch a call's start carries in `events`, with the call, the agent
+/// that made it and the path and kind, in the order the calls started.
+fn touches(events: &[Event]) -> Vec<(&str, Option<&str>, &str, niobe_core::event::TouchKind)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallStart {
+                id, agent, touches, ..
+            } => Some(touches.iter().map(move |touch| {
+                (
+                    id.as_str(),
+                    agent.as_ref().map(|agent| agent.as_str()),
+                    touch.path.as_str(),
+                    touch.kind,
+                )
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 fn translated_sub_agents() -> Vec<Event> {
     let mut translator = Translator::new("max").in_dir("/repo");
     SUB_AGENTS
@@ -1229,6 +1305,65 @@ fn a_recorded_sub_agents_calls_and_words_carry_the_agent_that_made_them() {
             ..
         }
     )));
+}
+
+/// Every file a sub-agent read is touched by its call, under the agent that
+/// made it; its shell calls name no path and touch nothing. The list is the
+/// README's `jq` program over the recording's `tool_use` blocks.
+#[test]
+fn a_recorded_sub_agents_reads_touch_the_files_under_the_agent_that_read_them() {
+    use niobe_core::event::TouchKind::Read;
+    const SUMMARY: Option<&str> = Some("toolu_01Bjmsju8Kjg8jieHzs66KmX");
+    const FETCH: Option<&str> = Some("toolu_018CBLWZbbx5bZCa7U5VkDVi");
+    const CACHE: Option<&str> = Some("toolu_018oEYQ3e89jvpp8SycSyQ75");
+
+    assert_eq!(
+        touches(&translated_sub_agents()),
+        [
+            (
+                "toolu_01Lyinktv7WZHQfiWh2ST1ti",
+                SUMMARY,
+                "catalog/cache.py",
+                Read
+            ),
+            (
+                "toolu_01BKWCYvHytvVeFoRUCTcy51",
+                CACHE,
+                "catalog/cache.py",
+                Read
+            ),
+            (
+                "toolu_0191Q9veEBieBbdQKqi9RXum",
+                FETCH,
+                "catalog/fetch.py",
+                Read
+            ),
+            (
+                "toolu_01FYis9ng63J2WQ9ZBsv3ybF",
+                FETCH,
+                "catalog/cache.py",
+                Read
+            ),
+            (
+                "toolu_01DVuk9RMowx7MfYA6LAysn9",
+                CACHE,
+                "catalog/fetch.py",
+                Read
+            ),
+            (
+                "toolu_01MD1PRiHtkVMCASpvk1W5xW",
+                CACHE,
+                "tests/test_cache.py",
+                Read
+            ),
+            (
+                "toolu_01Ws4WTioupmmkmzSFFKwMng",
+                FETCH,
+                "tests/test_cache.py",
+                Read
+            ),
+        ]
+    );
 }
 
 /// Every prompt in the recording is a reviewer's: the owners are the

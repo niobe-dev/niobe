@@ -15,6 +15,7 @@ pub mod event;
 pub mod goal;
 pub mod image;
 pub mod keys;
+pub mod path;
 pub mod permission;
 pub mod proposal;
 pub mod session;
@@ -25,7 +26,8 @@ pub mod work;
 pub use attention::Attention;
 pub use event::{
     AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Event, Mode,
-    OPERATOR_SHELL, PermissionDecision, SessionMeta, TokenCounts, ToolCallId, ToolOutcome, Usage,
+    OPERATOR_SHELL, PermissionDecision, SessionMeta, TokenCounts, ToolCallId, ToolOutcome, Touch,
+    TouchKind, Usage,
 };
 pub use goal::{Goal, GoalReport, Standing};
 pub use image::{Image, ImageError, MediaType};
@@ -33,7 +35,8 @@ pub use keys::{Bindable, Chord, Keymap, KeymapError};
 pub use permission::{Allowlist, Rule, RuleError};
 pub use proposal::{Action, Answered, Choice, Proposal, Question, wants_to_talk};
 pub use session::{
-    FileChanges, Owed, SessionState, TestRunRecord, ToolTotals, Totals, TurnRecord, WorkTotals,
+    FileChanges, InFlightTools, OpenTouch, Owed, SessionState, TestRunRecord, ToolTotals, Totals,
+    TurnRecord, WorkTotals,
 };
 pub use test_run::{FailedTests, TestCounts};
 

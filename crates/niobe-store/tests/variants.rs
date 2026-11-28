@@ -14,8 +14,8 @@ use niobe_core::diff::{Hunk, Line};
 use niobe_core::event::{
     AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Context, Event,
     McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal, PermissionDecision,
-    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Usage, UsageWindow,
-    UsageWindows,
+    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch, TouchKind, Usage,
+    UsageWindow, UsageWindows,
 };
 use niobe_core::proposal::{Action, Proposal};
 use niobe_core::test_run::{FailedTests, TestCounts};
@@ -80,6 +80,10 @@ fn one_of_each() -> Vec<Event> {
             input: text(r#"{"command":"cargo test"}"#),
             summary: Some(text("cargo test")),
             agent: agent(),
+            touches: vec![Touch {
+                path: text("crates/niobe-core"),
+                kind: TouchKind::Search,
+            }],
         },
         Event::ToolCallEnd {
             id: ToolCallId::new("t1"),
@@ -396,6 +400,7 @@ fn events_in_the_shapes_earlier_releases_wrote_still_read() {
         r#"{"type":"usage_windows","five_hour":{"utilization":null,"resets_at":1},"seven_day":null,"using_overage":false}"#,
         r#"{"type":"compacted"}"#,
         r#"{"type":"agent_spawn","id":"a","parent":null,"label":"Explore: look"}"#,
+        r#"{"type":"tool_call_start","id":"t","name":"Read","input":"{}"}"#,
         r#"{"type":"tool_call_end","id":"t","name":"Bash","input":"{}","output":"","bytes":0,"outcome":"ok"}"#,
         r#"{"type":"permission_request","id":"t","tool":"Bash","input":"{}"}"#,
         r#"{"type":"session_meta","backend":"claude","profile":"p","model":"m"}"#,

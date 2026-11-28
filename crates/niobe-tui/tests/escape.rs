@@ -186,6 +186,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             input: format!("echo {p}"),
             summary: Some(format!("echo {p}")),
             agent: None,
+            touches: Vec::new(),
         }])
     }));
     all.extend(check("tool-end", |p| {
@@ -196,6 +197,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
                 input: format!("echo {p}"),
                 summary: Some(format!("echo {p}")),
                 agent: None,
+                touches: Vec::new(),
             },
             Event::ToolCallEnd {
                 id: "q1".into(),
@@ -572,6 +574,7 @@ fn at_work(p: &str) -> App {
         input: "{}".into(),
         summary: Some(format!("tail {p}")),
         agent: None,
+        touches: Vec::new(),
     });
     app.apply(&Event::ToolCallEnd {
         id: "payload-shell".into(),
@@ -665,6 +668,7 @@ fn refused_answer(p: &str) -> App {
             input: "{}".into(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         },
         Event::PermissionRequest {
             id: "q1".into(),
@@ -787,7 +791,97 @@ const SITES: &[Site] = &[
     ("editor-tree", editor_tree, " Files "),
     ("editor-quick", editor_quick, "Open file"),
     ("editor-find", editor_find, "Find:"),
+    ("editor-tree-marks", editor_tree_marks, "✎"),
+    ("editor-agents", editor_agents, "echo "),
+    ("editor-reloaded", editor_reloaded, "Ln "),
+    ("editor-named", editor_named, "Ln "),
 ];
+
+/// A sub-agent of the kind `p` spawned, with a call it has open in `paths`.
+fn at_work_in(app: &mut App, p: &str, call: (&str, &str, &str, niobe_core::TouchKind)) {
+    let (id, name, path, kind) = call;
+    app.apply(&Event::ToolCallStart {
+        id: id.into(),
+        name: name.to_owned(),
+        input: "{}".into(),
+        summary: Some(path.to_owned()),
+        agent: Some(format!("agent{p}").as_str().into()),
+        touches: vec![niobe_core::Touch {
+            path: path.to_owned(),
+            kind,
+        }],
+    });
+}
+
+/// The Editor's tree with a file named with `p` being edited by a sub-agent
+/// whose kind holds `p`, its directory open.
+fn editor_tree_marks(p: &str) -> App {
+    let mut app = editor_on(vec![format!("src{p}/{p}.rs")]);
+    app.apply(&Event::AgentSpawn {
+        id: format!("agent{p}").as_str().into(),
+        parent: None,
+        kind: Some(format!("kind{p}")),
+        label: format!("do {p}"),
+    });
+    at_work_in(
+        &mut app,
+        p,
+        (
+            "payload-edit",
+            "Edit",
+            &format!("src{p}/{p}.rs"),
+            niobe_core::TouchKind::Edit,
+        ),
+    );
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
+/// The agents at work: a sub-agent reading `{p}.rs` and the session's own
+/// running `echo {p}`.
+fn editor_agents(p: &str) -> App {
+    let mut app = editor_on(vec![format!("{p}.rs")]);
+    app.apply(&Event::AgentSpawn {
+        id: format!("agent{p}").as_str().into(),
+        parent: None,
+        kind: Some("Explore".to_owned()),
+        label: format!("read {p}"),
+    });
+    at_work_in(
+        &mut app,
+        p,
+        (
+            "payload-read",
+            "Read",
+            &format!("{p}.rs"),
+            niobe_core::TouchKind::Read,
+        ),
+    );
+    app.apply(&Event::ToolCallStart {
+        id: "payload-echo".into(),
+        name: "Bash".to_owned(),
+        input: "{}".into(),
+        summary: Some(format!("echo {p}")),
+        agent: None,
+        touches: Vec::new(),
+    });
+    app
+}
+
+/// The file of [`editor_file`] read again with a line holding `p` changed,
+/// on the tick it landed, so the line flashes.
+fn editor_reloaded(p: &str) -> App {
+    let mut app = editor_file(p);
+    app.tick(std::time::Instant::now(), app.stamp());
+    app.set_opened(niobe_tui::Opened {
+        path: "src/lib.rs".to_owned(),
+        content: niobe_tui::Content::of(
+            "src/lib.rs",
+            format!("fn main() {{\n    let s = \"{p}{p}\";\n}}\n{p}\n").into_bytes(),
+        ),
+    });
+    app
+}
 
 /// The Editor on a repository listing `files`, with nothing open yet.
 fn editor_on(files: Vec<String>) -> App {
@@ -823,6 +917,25 @@ fn editor_file(p: &str) -> App {
             path,
         });
     }
+    app
+}
+
+/// The Editor with a file named with `p` open: its name on the tab, the
+/// head and the tree and its one line holding `p`, and quick open over it
+/// holding `:1`, a line to go to in it.
+fn editor_named(p: &str) -> App {
+    let named = format!("src/{p}.rs");
+    let mut app = editor_on(vec![named.clone()]);
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(key(KeyCode::Enter));
+    for path in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&path, format!("{p}\n").into_bytes()),
+            path,
+        });
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_paste(":1");
     app
 }
 

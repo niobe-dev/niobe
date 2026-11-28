@@ -436,6 +436,7 @@ fn record_a_call_across_a_clear(dir: &Path) -> SessionId {
         input: String::new(),
         summary: None,
         agent: Some("a1".into()),
+        touches: Vec::new(),
     };
     let read_ended = |id: &str| Event::ToolCallEnd {
         id: id.into(),

@@ -696,6 +696,59 @@ pub enum AgentOutcome {
     Cancelled,
 }
 
+/// A file or directory a tool call works in, as the call's start names it:
+/// what an editor marks while the call runs.
+///
+/// Read off the call's arguments by the backend, which knows its tools, and
+/// named as [`crate::path::relative_to`] names it — relative to the
+/// directory the session runs in, which the shell's tree of the repository
+/// is rooted at: `src/lib.rs` inside it, `.` for the directory itself, `../x`
+/// or an absolute path outside it ([`crate::path::is_inside`] tells which).
+/// Never a claim that the path exists: it is what the call was asked to
+/// touch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Touch {
+    /// The file or directory, without a trailing slash.
+    pub path: String,
+    /// What the call does there.
+    pub kind: TouchKind,
+}
+
+impl Touch {
+    /// The most touches one call's start is read with, by the backend that
+    /// makes them and by the fold that keeps them. A call names a file or
+    /// two; a log written by hand can name thousands, and a pane that marked
+    /// them all would be marking nothing a person could read.
+    pub const MOST_PER_CALL: usize = 64;
+
+    /// The longest path, in bytes, a touch is read with, by the backend that
+    /// makes it and by the fold that keeps it: a touch whose path is longer
+    /// is dropped, and takes none of [`Touch::MOST_PER_CALL`]'s places. A
+    /// path a system opens is shorter — `PATH_MAX` is 4,096 bytes on Linux
+    /// and 1,024 on macOS — while a model, or a log written by hand, names
+    /// whatever it likes, and a reader keeping each directory above a path
+    /// of 200,000 directories would be keeping gigabytes.
+    pub const MOST_BYTES: usize = 4_096;
+
+    /// Whether `path` is short enough for a touch to name: see
+    /// [`Touch::MOST_BYTES`].
+    pub fn fits(path: &str) -> bool {
+        path.len() <= Self::MOST_BYTES
+    }
+}
+
+/// What a tool call does to the path a [`Touch`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchKind {
+    /// Reads the file.
+    Read,
+    /// Searches in it, or lists it: a directory as often as a file.
+    Search,
+    /// Changes or writes the file.
+    Edit,
+}
+
 /// Whose file an [`Event::FileChange`] changed.
 ///
 /// An agent keeps notes for itself between sessions — what it learned about
@@ -838,6 +891,15 @@ pub enum Event {
         /// names its agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentId>,
+        /// The files and directories the call works in, at most
+        /// [`Touch::MOST_PER_CALL`] of them, each path at most
+        /// [`Touch::MOST_BYTES`] long, where the backend could read
+        /// them off its arguments: empty for a call that names none, and in
+        /// a record kept before calls carried them. Carried on the start
+        /// alone, as `agent` is: a touch marks where a call is at work, which
+        /// is from its start to its end, and the end names the call.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        touches: Vec<Touch>,
     },
 
     /// A tool call finished.
@@ -1177,8 +1239,10 @@ pub enum Event {
     /// made the change, which is how a transcript puts the change under the
     /// call.
     FileChange {
-        /// The file, as the backend named it: relative to where the session
-        /// runs where the backend could say, and absolute where it could not.
+        /// The file, as the backend named it: relative to the directory the
+        /// session runs in, which the shell's tree of the repository is
+        /// rooted at, where the backend could say, and absolute where it
+        /// could not.
         path: String,
         /// Lines added, where the call said enough to count them.
         added: Option<u64>,
@@ -1861,6 +1925,7 @@ mod tests {
             input: "{}".to_owned(),
             summary: None,
             agent,
+            touches: Vec::new(),
         };
         for agent in [Some(AgentId::new("toolu_a")), None] {
             let line = serde_json::to_string(&call(agent.clone())).expect("a call record");
@@ -1868,6 +1933,54 @@ mod tests {
             assert_eq!(read, call(agent.clone()));
             assert_eq!(line.contains("agent"), agent.is_some(), "{line}");
         }
+    }
+
+    #[test]
+    fn where_a_call_works_survives_the_round_trip_and_nowhere_writes_nothing() {
+        let call = |touches| Event::ToolCallStart {
+            id: ToolCallId::new("t"),
+            name: "Edit".to_owned(),
+            input: "{}".to_owned(),
+            summary: None,
+            agent: None,
+            touches,
+        };
+        let named = vec![
+            Touch {
+                path: "src/lib.rs".to_owned(),
+                kind: TouchKind::Edit,
+            },
+            Touch {
+                path: "src".to_owned(),
+                kind: TouchKind::Search,
+            },
+        ];
+        for touches in [named, Vec::new()] {
+            let line = serde_json::to_string(&call(touches.clone())).expect("a call record");
+            let read: Event = serde_json::from_str(&line).expect("what was written reads back");
+            assert_eq!(read, call(touches.clone()));
+            assert_eq!(line.contains("touches"), !touches.is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_touch_is_written_by_its_path_and_the_kind_in_words() {
+        let touch = Touch {
+            path: "README.md".to_owned(),
+            kind: TouchKind::Read,
+        };
+        let line = serde_json::to_string(&touch).expect("a touch serializes");
+        assert_eq!(line, r#"{"path":"README.md","kind":"read"}"#);
+    }
+
+    #[test]
+    fn a_call_stored_before_touches_works_nowhere() {
+        let json = r#"{"type":"tool_call_start","id":"t","name":"Read","input":"{}"}"#;
+        let read: Event = serde_json::from_str(json).expect("a record from before the field");
+        let Event::ToolCallStart { touches, .. } = read else {
+            panic!("the record reads as what it was written as: {read:?}");
+        };
+        assert!(touches.is_empty());
     }
 
     #[test]
@@ -2179,6 +2292,7 @@ mod tests {
             input: String::new(),
             summary: None,
             agent,
+            touches: Vec::new(),
         };
         for working in [
             Event::AssistantDelta {

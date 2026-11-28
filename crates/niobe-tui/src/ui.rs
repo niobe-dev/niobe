@@ -46,6 +46,7 @@ use crate::app::{
 };
 use crate::calls::Detail;
 use crate::clock::{self, Stamp};
+use crate::counts::count;
 use crate::meter::meter;
 use crate::prices::Prices;
 use crate::text;
@@ -1188,8 +1189,12 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
 
     match app.screen() {
         crate::screen::Screen::Editor => {
-            let waiting = app.asking().is_some();
-            crate::editor::draw(frame, area, app.editor_mut(), waiting, theme);
+            let around = crate::editor::Around {
+                waiting: app.where_the_question_waits(),
+                hint: app.hint().map(str::to_owned),
+            };
+            let moment = app.editor_moment();
+            crate::editor::draw(frame, area, app.editor_mut(), &around, moment, theme);
             return;
         }
         crate::screen::Screen::Session => {}
@@ -8139,21 +8144,6 @@ fn counted_row(
     ])
 }
 
-/// One side of a file's counts: `+38`, `+≥38` where a call that changed the
-/// file did not say how much it added, or an em dash where none of them did.
-///
-/// The three readings are the Usage pane's: a bare figure is the whole of it,
-/// `≥` means at least this much, and an em dash means nothing was reported. A
-/// zero here would say the session left that side of the file alone, which is
-/// a different claim from not knowing.
-pub(crate) fn count(sign: char, lines: u64, stated: bool) -> String {
-    match (stated, lines) {
-        (true, lines) => format!("{sign}{lines}"),
-        (false, 0) => "—".to_owned(),
-        (false, lines) => format!("{sign}≥{lines}"),
-    }
-}
-
 /// How a window's meter and share are coloured: plain, then in the theme's
 /// warning colour from [`WINDOW_RUNNING_LOW`], then in its error colour from
 /// [`WINDOW_RUN_OUT`].
@@ -8198,9 +8188,10 @@ fn draw_fkeys(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let widths = crate::menu::fkey_widths_for(area.width, &keys);
     // The views' keys are the strip of views: the one on screen in the
     // menus' accent, as the project's name is drawn on the menu row, and the
-    // Session's turned over while it wants the operator from another view.
+    // Session's on the theme's warning colour while it wants the operator
+    // from another view, which no theme draws the view on screen in.
     let on_screen = Style::new().bg(theme.menu_hot).fg(theme.menu_bg).bold();
-    let wants_eyes = Style::new().bg(theme.fkey_fg).fg(theme.fkey_bg).bold();
+    let wants_eyes = Style::new().bg(theme.warn).fg(theme.pane_bg).bold();
     for (at, (((_, label, action), key), width)) in
         crate::menu::FKEYS.iter().zip(&keys).zip(widths).enumerate()
     {
@@ -10048,6 +10039,7 @@ mod tests {
                 input: format!(r#"{{"command":"echo {}"}}"#, heart.repeat(40)),
                 summary: Some(format!("echo {}", heart.repeat(40))),
                 agent: None,
+                touches: Vec::new(),
             },
             priced(None),
         ] {
@@ -11402,6 +11394,7 @@ mod tests {
             input: path.clone(),
             summary: Some(path.clone()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -11444,6 +11437,7 @@ mod tests {
                 input: String::new(),
                 summary: Some(format!("{id} does")),
                 agent: None,
+                touches: Vec::new(),
             });
             app.apply(&Event::ToolCallEnd {
                 id: id.into(),
@@ -11585,6 +11579,7 @@ mod tests {
                 input: String::new(),
                 summary: Some(format!("{id} does")),
                 agent: None,
+                touches: Vec::new(),
             });
             app.apply(&Event::ToolCallEnd {
                 id: id.into(),
@@ -11667,6 +11662,7 @@ mod tests {
             input: String::new(),
             summary: Some(format!("{id}.rs")),
             agent: agent.map(AgentId::new),
+            touches: Vec::new(),
         };
         app.apply(&start("a1", Some("toolu_a")));
         app.apply(&start("m1", None));
@@ -11732,6 +11728,7 @@ mod tests {
                 input: String::new(),
                 summary: Some(format!("{id}.rs")),
                 agent: agent.map(AgentId::new),
+                touches: Vec::new(),
             });
         }
         let at = |head: &str| {
@@ -11788,6 +11785,7 @@ mod tests {
             input: String::new(),
             summary: Some(format!("{id}.rs")),
             agent: agent.map(AgentId::new),
+            touches: Vec::new(),
         };
         app.apply(&start("a1", Some("toolu_a")));
         app.apply(&start("b1", Some("toolu_b")));
@@ -11936,6 +11934,7 @@ mod tests {
             input: String::new(),
             summary: Some(format!("{id}.rs")),
             agent: agent.map(AgentId::new),
+            touches: Vec::new(),
         };
         app.apply(&start("a1", "Read", Some("toolu_a")));
         app.apply(&start("m1", "Read", None));
@@ -12027,6 +12026,7 @@ mod tests {
             input: String::new(),
             summary: Some(command.to_owned()),
             agent: None,
+            touches: Vec::new(),
         };
         let mut app = App::new(crate::app::Repo::default());
         app.apply_at(&start("l1", "ls"), second(0));
@@ -12102,6 +12102,7 @@ mod tests {
                 input: String::new(),
                 summary: Some(note.to_owned()),
                 agent: None,
+                touches: Vec::new(),
             });
             app.apply(&Event::ToolCallEnd {
                 id: "n1".into(),

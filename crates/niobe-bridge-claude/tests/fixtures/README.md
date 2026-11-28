@@ -222,6 +222,34 @@ Every `message_delta` in the turn adds up to the closing `result.usage` — 15
 in, 279 out, 6760 cache read, 91 cache write — by the same `jq` program above,
 with `edits.jsonl` in place of `stream-json.jsonl`.
 
+### Where each call works
+
+Each call's start names the file it works on, as `git` names it — the
+recording's `/repo` taken off — read or edited as its tool says: `Read` reads,
+`Edit` and `Write` edit. The tests in `tests/stream.rs` assert the list this
+prints with `edits.jsonl` for `FILE`:
+
+```sh
+jq -r 'select(.type=="assistant") | .parent_tool_use_id as $agent
+       | .message.content[]? | select(.type=="tool_use")
+       | [.id, .name, (.input.file_path // .input.notebook_path // .input.path // "-"),
+          ($agent // "-")] | @tsv' FILE
+```
+
+```
+toolu_read_fetch	Read	/repo/catalog/fetch.ts	-
+toolu_edit_fetch_1	Edit	/repo/catalog/fetch.ts	-
+toolu_write_cond	Write	/repo/catalog/conditional.ts	-
+toolu_edit_fetch_2	Edit	/repo/catalog/fetch.ts	-
+toolu_write_notes_1	Write	/repo/notes.md	-
+toolu_read_notes	Read	/repo/notes.md	-
+toolu_write_notes_2	Write	/repo/notes.md	-
+toolu_edit_cache	Edit	/repo/catalog/cache.ts	-
+```
+
+The refused `Write` is on the list: what a call touches is what it was asked
+to touch while it ran, and whether it changed anything is its end's to say.
+
 ## `stdio-answers.jsonl`
 
 One turn with two permission prompts, recorded from Claude Code 2.1.278 on
@@ -980,6 +1008,24 @@ jq -c 'select(.type=="system" and (.subtype=="task_progress" or .subtype=="task_
        | [.tool_use_id, .usage.total_tokens]' sub-agents.jsonl
 ```
 
+### Where each sub-agent's calls work
+
+The same program with `sub-agents.jsonl` for `FILE` prints every call with
+the agent that made it in the last column. The session's own three are the
+`Agent` calls, which name no path, and so are the reviewers' `Bash` calls;
+the seven `Read`s are what `tests/stream.rs` asserts, each touching the file
+it read under its agent:
+
+```
+toolu_01Lyinktv7WZHQfiWh2ST1ti	Read	/repo/catalog/cache.py	toolu_01Bjmsju8Kjg8jieHzs66KmX
+toolu_01BKWCYvHytvVeFoRUCTcy51	Read	/repo/catalog/cache.py	toolu_018oEYQ3e89jvpp8SycSyQ75
+toolu_0191Q9veEBieBbdQKqi9RXum	Read	/repo/catalog/fetch.py	toolu_018CBLWZbbx5bZCa7U5VkDVi
+toolu_01FYis9ng63J2WQ9ZBsv3ybF	Read	/repo/catalog/cache.py	toolu_018CBLWZbbx5bZCa7U5VkDVi
+toolu_01DVuk9RMowx7MfYA6LAysn9	Read	/repo/catalog/fetch.py	toolu_018oEYQ3e89jvpp8SycSyQ75
+toolu_01MD1PRiHtkVMCASpvk1W5xW	Read	/repo/tests/test_cache.py	toolu_018oEYQ3e89jvpp8SycSyQ75
+toolu_01Ws4WTioupmmkmzSFFKwMng	Read	/repo/tests/test_cache.py	toolu_018CBLWZbbx5bZCa7U5VkDVi
+```
+
 ## `transcripts/`
 
 A directory of session transcripts in the shape the CLI writes them: one
@@ -1202,6 +1248,28 @@ for meta in transcripts/7b3e9d20-4c1a-4f5e-9b8d-2e6a1c0f5d73/subagents/*.meta.js
   jq -c 'select(.type=="assistant") | [.message.model, [.message.content[].type]]' \
     "${meta%.meta.json}.jsonl" | tail -1
 done
+```
+
+And where each agent's calls work, the agent named by the side file's
+`.meta.json` — the calls that name a path, in the order the timeline holds
+them (above), are what `tests/transcript.rs` asserts. The `Grep` names a
+directory and touches it as a search; `toolu_f2` is a shell call and touches
+nothing:
+
+```sh
+for meta in transcripts/7b3e9d20-4c1a-4f5e-9b8d-2e6a1c0f5d73/subagents/*.meta.json; do
+  agent=$(jq -r .toolUseId "$meta")
+  jq -r --arg agent "$agent" 'select(.type=="assistant") | .message.content[]?
+         | select(.type=="tool_use")
+         | [$agent, .id, .name, (.input.file_path // .input.notebook_path // .input.path // "-")]
+         | @tsv' "${meta%.meta.json}.jsonl"
+done
+# toolu_sum	toolu_s1	Read	/repo/catalog/cache.py
+# toolu_fetch	toolu_f1	Read	/repo/catalog/fetch.py
+# toolu_fetch	toolu_f2	Bash	-
+# toolu_fetch	toolu_f3	Edit	/repo/catalog/fetch.py
+# toolu_cache	toolu_c1	Read	/repo/catalog/cache.py
+# toolu_cache	toolu_c2	Grep	/repo/catalog
 ```
 
 ### A session closed while an agent was still writing

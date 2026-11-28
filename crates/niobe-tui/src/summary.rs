@@ -17,7 +17,7 @@
 //! Every count is of the calls the line stands for; a figure a call did not
 //! report is left out of the line rather than read as a zero. The lines the
 //! edits added and removed are summed as the run's row sums them under
-//! Ctrl+O ([`crate::ui::count`]'s rule): a side every edit stated is the
+//! Ctrl+O ([`crate::counts::count`]'s rule): a side every edit stated is the
 //! whole, `+≥6` where some edit left it unstated is at least that much, and a
 //! side no edit stated a line of is left out.
 
@@ -179,12 +179,12 @@ fn count<'a>(counted: &mut Counted<'a>, call: &'a Call) {
 }
 
 /// One side of the lines edits changed, as the sentence says it after a
-/// space: [`crate::ui::count`]'s reading, but for the em dash it draws where
+/// space: [`crate::counts::count`]'s reading, but for the em dash it draws where
 /// no call stated a line of the side, which a sentence leaves out instead.
 fn lines_side(sign: char, (lines, stated): (u64, bool)) -> Option<String> {
     match (stated, lines) {
         (false, 0) => None,
-        (stated, lines) => Some(format!(" {}", crate::ui::count(sign, lines, stated))),
+        (stated, lines) => Some(format!(" {}", crate::counts::count(sign, lines, stated))),
     }
 }
 

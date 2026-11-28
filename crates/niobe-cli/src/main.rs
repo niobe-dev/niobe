@@ -2319,11 +2319,11 @@ KEYS:
     settings and quit; session and editor open those views. A key is any of
     the twelve function keys, written as the letter f and its number. Every
     Ctrl letter is the shell's own: Ctrl+L goes back to the last view, and
-    Ctrl+S saves in the Editor. A key that two actions would share, or that is
-    another action's own function key, is refused at its line. The bar, the
-    menus and the help sheet draw the new key. Not gated on trust: a key is
-    nothing a backend is started with. A repository's [keys] replace the
-    user's whole.
+    Ctrl+S is reserved for the Editor. A key that two actions would share, or
+    that is another action's own function key, is refused at its line. The
+    bar, the menus and the help sheet draw the new key. Not gated on trust: a
+    key is nothing a backend is started with. A repository's [keys] replace
+    the user's whole.
 
 THEMES:
     A theme of your own is a file in ~/.config/niobe/themes ($XDG_CONFIG_HOME
@@ -2636,6 +2636,9 @@ IN THE EDITOR:
                            holds a capital
     Alt+Left, Alt+Right    The file opened before or after this one
     Ctrl+W                 Close the file
+    f                      Follow the agents: open the file the newest call
+                           works in, and its first changed line once read
+                           again; any other key stops following
     Home, End              The start or end of the line; with Ctrl, of the file
 
     Typed as a prompt, /model, /memory, /resume, /help, /config, /exit and

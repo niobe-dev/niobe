@@ -46,13 +46,29 @@ reviewers that encode both, for an agent working in this tree.
 
 - **`crates/niobe-core/`** — the shared vocabulary. `event.rs` is the event model, the one type
   every backend produces into, where a file change says whether it was the project's or one of
-  the notes the agent keeps for itself, which the session's figures leave out; `session.rs` is `SessionState`, the fold every consumer derives its
-  numbers from, for each turn that has ended as well as for the whole session; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  the notes the agent keeps for itself, which the session's figures leave out, and a call's start
+  says where it works — each file or directory it reads, searches or edits, a `Touch` of a
+  `TouchKind`, read off its arguments by the backend; `path.rs` is a path as the operator reads it,
+  relative to where the session runs (`relative_to`) — `src/lib.rs`, `.` for that directory, and a
+  path outside it climbing with `..` or absolute — read by its parts and never against the disk,
+  and whether such a path is a place below that directory (`is_inside`), neither it nor a climb
+  out of it nor absolute;
+  `session.rs` is `SessionState`, the fold every consumer derives its
+  numbers from, for each turn that has ended as well as for the whole session, and of the calls
+  still running where each works (`open_touches`, the newest call's first), which a call that ends
+  or is cut short leaves, and each agent's newest of them by the order they started
+  (`newest_in_flight`), never a `!` command, and a number that moves only when where they work,
+  what the session changed, a question, the turn or the sub-agents running may have moved
+  (`touches_revision`), so a reader builds what it marks again only then, and of each file the
+  session changed where those lines sit in it now (`FileChanges::marks`), each added line with
+  the hash of what it wrote there, unknown from the first change that did not say which lines; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
   line is, and the `Hunk` a change's lines travel in where the backend reported them, and the
-  lines an edit still waiting on the operator would remove and add; `keys.rs` is the F-key bar's ten actions, the shell's views among them, and the chords a config
+  lines an edit still waiting on the operator would remove and add, and the `Mark` a change leaves
+  in the file — lines added, or lines removed above a line — carried through every later change to
+  it by `rebased`, so a mark follows its lines as other edits move them; `keys.rs` is the F-key bar's ten actions, the shell's views among them, and the chords a config
   may rebind them to — F1 to F12, every Ctrl letter being the shell's own — checked once for a key
   two actions would share or another action's own, so the config that writes them and the shell
   that draws them agree;
@@ -131,7 +147,10 @@ reviewers that encode both, for an agent working in this tree.
   write or a crash leaves the old file rather than half of the new one; `read.rs` is how every
   config file is read — without waiting on a FIFO, only if it is a regular file and only up to a
   mebibyte — because a repository can commit its config as a link to `/dev/zero`, and on the same
-  terms, to a limit the caller names, a file the Editor opens, its size where it is larger;
+  terms, to a limit the caller names, a file the Editor opens, its size where it is larger, and
+  `≥` that where it grew while it was read — the file opened checked to be the one the path was
+  found to lead to (`Identity`, `up_to_same`), and refused as changed where a link moved between
+  the two;
   `preferences.rs` is the theme last picked in the shell, in each repository and anywhere, the
   mode each repository's tool calls were last gated in, and
   each profile's model and effort, none kept once `/effort auto` handed the level to the
@@ -208,16 +227,53 @@ reviewers that encode both, for an agent working in this tree.
   repository looks like now, and for a commit read whole, `files.rs` the one it asks for a
   file the Editor opens — answered on a later tick, already split into lines with where the
   highlighter stands every 256 of them, so a frame anywhere in a file of any length highlights a
-  few hundred lines — `screen.rs` the shell's views, the Session and the Editor, each on an F-key
+  few hundred lines, and which lines are plain ASCII, which a search passes over by their bytes;
+  a file of more than 1,000,000 lines its count (`Content::TooManyLines`), refused before a line
+  is made — and for one open again where it may have changed, answered only where it
+  did — `screen.rs` the shell's views, the Session and the Editor, each on an F-key
   of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
-  turned over while a question waits in it or a turn ended there unseen, Ctrl+L going back to the
-  view before, `editor.rs` the Editor — the repository's files as git lists them in a tree of
+  in the theme's warning colour while a question waits in it or a turn ended there unseen, Ctrl+L
+  going back to the view before, and the transcript's search closed, its place given back, when
+  another view comes up, `editor.rs` the Editor — the repository's files as git lists them in a tree of
   their directories, each folded until opened and a changed one marked, beside the files opened
-  from it, cut at the pane's edge and highlighted in their language, read and not changed, Ctrl+P
-  opening one by a few letters of its path, ranked in `editor/quick.rs`, and Ctrl+F finding in
-  one — drawn by `editor/draw.rs`, which lays out nothing but the rows on screen, and listing the
-  repository only while it is on screen, since for fifty thousand files that is more than a
-  frame, and `prices.rs` the one it asks to value the tokens no reported
+  from it, no more than 32 at once, cut at the pane's edge and highlighted in their language,
+  resumed where the last frame's highlighting started, read and not changed, Ctrl+P
+  opening one by a few letters of its path in a dialog, ranked in `editor/quick.rs`, the best
+  fifty put in order and a query that grew matched among what it matched, and Ctrl+F finding in
+  one — `editor/buffer.rs` the cursor's moves by glyphs and the search, by characters with case
+  ignored unless the query holds a capital, never off a character or inside a glyph, a line that
+  cannot hold it passed over before it is laid out, each query held to a kibibyte — drawn by
+  `editor/draw.rs`, which lays out nothing but the rows on screen, with the hint the last key left
+  and where a question waits, by the keys that reach it, on the foot of the pane drawn, and
+  listing the repository only while it is on screen, since for fifty thousand files that is more
+  than a frame; Alt+b and Alt+f step through the files open as Alt+← and Alt+→ do, which is what
+  Terminal.app and iTerm2 send for them; Esc there stops a turn as it does in the Session, but not
+  while a question waits, which it says where to find; what the session is doing is marked on
+  both sides, from `editor/marks.rs`, built from the fold's open touches and changed files again
+  only when `touches_revision` moves or a file is opened, and only while the Editor is on screen,
+  never for each row: a row of the tree says at its right who is at work on it — `✎`
+  and the tag of an agent editing it, `»` of one reading or searching it, `×2` where two are, an
+  edit a question waits on being no edit yet — then the session's `+12 −3` from the counts the
+  Changes pane reads, a folded directory `◆` for work or the session's changes under it, and `●`
+  in two cells every row keeps, the tag, the counts, the name, the marks and the glyph given up in
+  that order where the row is short; a path outside the repository is marked nowhere; each line
+  of the file opens with a cell that marks a line the session added `+` and lines it removed above
+  `‾`, or after the last `_`, only where the line holds what the session wrote there by its hash,
+  the head saying `changes not located` where a change did not say which and `some changes not
+  located` where a line the session added no longer holds what it wrote, when no removal is
+  marked either; `editor/agents.rs` is the Agents pane under the tree, a row for each agent at
+  work — the session's own while a turn runs, a sub-agent while it runs — built from the fold
+  with each agent's newest call in flight, opening with `✎`, `»`, `$` or a
+  dim `·` between calls, then its tag, the file or command, kept to 4 KiB and cut first, and how
+  long it has been at work, cut next; a file open is read again where the session says it changed it, where a shell
+  command or a `!` command ends and where the working tree's read of it moved — once however often,
+  and only once the Editor is on screen — keeping the cursor, the view and the search, and the
+  lines that came out different, and only those, flash in the gutter for a second and a half,
+  where only lines were taken out the line now in their place; `f` follows the
+  agents, opening the file the newest call reads or changes whenever that changes and, once a
+  change the session made to it is read — read again after it was said, or found in the text
+  already read, as the marks held against it say — its first added line, once, until any other
+  key, a click or the wheel, and `prices.rs` the one it asks to value the tokens no reported
   cost covers yet, which it shows marked as an estimate, `quiet.rs` is the backend the shell draws
   through, which sends the terminal nothing for a frame that changed nothing — no colours reset, no
   cursor shown or placed again where it already is — since a terminal repaints for those bytes as
@@ -532,7 +588,7 @@ reviewers that encode both, for an agent working in this tree.
   and, once the operator agrees — on the terminal, asked only where the listing and the question fit on
   the terminal's screen at once, or with `--yes` — records that it may start a
   backend with what it names. `commands.rs` runs the
-  operator's `!` commands, off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame. `files.rs` reads the files the Editor opens, on a thread of its own, one after another, only where a path resolves, links followed, to a regular file inside the repository's root, without waiting on it and no further than 16 MiB, past which its size is shown. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml` — a base theme and the colours laid over it,
+  operator's `!` commands, off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame. `files.rs` reads the files the Editor opens, on a thread of its own, one after another, only where a path resolves, links followed, to a regular file inside the repository's root, without waiting on it and no further than 16 MiB, past which its size is shown, and reads one asked for again only where its length, its modification time or its inode moved since its last answer, answering nothing otherwise, and once while it waits to be read; the file opened is the one the path was found to lead to, and where no thread can be started every file is answered as unread rather than read on the loop. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml` — a base theme and the colours laid over it,
   refused at their key and line, with a pairing drawn on its own colour or text under 3 to 1 — and
   registers them with the TUI's theme table before the arguments are read, from the user's
   directory only, never a repository's. `desktop.rs` copies what the operator selected with `pbcopy`, or `wl-copy` where `WAYLAND_DISPLAY` is set and `xclip` or `xsel` where `DISPLAY` is, and opens a clicked link with `open` or `xdg-open`, each with no terminal, in a process group of its own and not waited on; a memory file the operator asks to edit goes to `$VISUAL` or `$EDITOR` — or `open -t` on macOS and `vi` elsewhere — on the terminal the shell lends it, waited on — the binary stopping whenever the editor stops, so that a Ctrl+Z in it is a stop the operator's job-control shell sees and an `fg` continues — and never to `open` or `xdg-open`, which run a `.command` or `.desktop` file rather than show it. `reaper.rs` is a `sh` in a process group of its own, told every group the session starts — the CLI's and each `!` command's — which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
@@ -921,8 +977,10 @@ Where tests live:
     2,000 markdown replies exported to the clipboard, and a selection dragged across all of it
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
-    16 ms — and the Editor scrolling a 100,000-line file, its tree of 50,000 files redrawn and
-    paged, and a key typed into quick open over them, each against 16 ms. It is a test binary of its own and its
+    16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
+    nowhere in it, its tree of 50,000 files redrawn and paged, a key typed into quick open over
+    them, and 2,000 calls at work over them with an event folded before each frame, and with
+    2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
     of 31 frames so that a frame the scheduler interrupted cannot fail it. The frames are timed
     only in an optimised build, `cargo test --release -p niobe-tui --test frame_budget`, because

@@ -2,8 +2,15 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! The Editor drawn: the tree of files on the left, as wide as the Session
-//! view's stack of panes, and the file open on the right, the files open
-//! named along its top edge and a row under it saying what the one shown is.
+//! view's stack of panes, with the agents at work under it, and the file
+//! open on the right, the files open named along its top edge and a row
+//! under it saying what the one shown is.
+//!
+//! Each row of the tree says, at its right, who is at work on it and what
+//! the session changed in it, from the fold's marks ([`super::marks`]); each
+//! line of the file says in its first cell whether the session added it or
+//! removed lines beside it, and the lines a reading again changed are
+//! flashed there and in their numbers for [`super::FLASH`].
 //!
 //! Only the rows on screen are laid out. A file's highlighting starts at the
 //! checkpoint nearest above the first row on screen ([`crate::files`]), so a
@@ -12,34 +19,68 @@
 //! editor shows it, and scrolls sideways with the cursor.
 
 use std::ops::Range;
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
-use super::{Buffer, Drawn, Editor, Matcher, Side, quick};
-use crate::files::{Content, SHOWN_LINE_BYTES, shown};
-use crate::syntax::paint;
+use niobe_core::diff::Mark;
+
+use super::buffer::cursor_glyph_width;
+use super::marks::{Activity, Counts, Doing, Located};
+use super::{Buffer, Drawn, Editor, Find, Matcher, Side, agents, quick};
+use crate::clock::Stamp;
+use crate::files::{Content, MOST_LINES, SHOWN_LINE_BYTES, shown};
+use crate::syntax::{Highlighter, paint};
 use crate::text;
 use crate::theme::Theme;
-use crate::tree::Node;
+use crate::tree::{Dir, Node};
 use crate::ui::{
-    Border, DESKTOP_MARGIN, WIDE_COLUMNS, draw_scrollbar, frame_of, pane, stack_columns,
+    Border, DESKTOP_MARGIN, DIALOG_INSET, WIDE_COLUMNS, dialog, draw_scrollbar, frame_of, pane,
+    stack_columns,
 };
 
 /// Rows of the file pane above the text: what the file shown is.
 const HEAD_ROWS: u16 = 1;
 
+/// The fewest rows the left column has where the Agents pane is drawn under
+/// the tree: below it the tree keeps them all.
+const AGENTS_FROM_ROWS: u16 = 12;
+
+/// The moment a frame is drawn at, as the shell's loop last read it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Moment {
+    /// The tick, which a flash is timed against; `None` draws no flash.
+    pub(crate) now: Option<Instant>,
+    /// The wall clock, which how long an agent has been at work is read
+    /// against.
+    pub(crate) at: Option<Stamp>,
+}
+
+/// What the shell says around the Editor that is not the Editor's: where a
+/// question waiting in the Session view is, since the question itself is not
+/// on screen here, and the hint the last key left.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Around {
+    /// Where the question waiting is, and the keys that reach it.
+    pub(crate) waiting: Option<String>,
+    /// The hint on the bar, which the Session view draws above its
+    /// composer.
+    pub(crate) hint: Option<String>,
+}
+
 /// Draws the Editor into `area`, the body between the menu row and the
-/// F-key bar. `waiting` says a question waits in the Session view, which the
-/// file pane's foot says, since the question itself is not on screen here.
+/// F-key bar, with what is `around` it said on the foot of the pane that has
+/// the keyboard — both panes' where both are drawn but the file's.
 pub(crate) fn draw(
     frame: &mut Frame,
     area: Rect,
     editor: &mut Editor,
-    waiting: bool,
+    around: &Around,
+    moment: Moment,
     theme: &Theme,
 ) {
     let panes = area.inner(Margin::new(DESKTOP_MARGIN, 0));
@@ -51,24 +92,72 @@ pub(crate) fn draw(
         ])
         .spacing(DESKTOP_MARGIN)
         .areas(panes);
-        drawn.tree = draw_tree(frame, left, editor, theme);
-        (drawn.tabs, drawn.text) = draw_file(frame, right, editor, waiting, theme);
+        drawn.tree = draw_left(frame, left, editor, None, moment, theme);
+        (drawn.tabs, drawn.text) = draw_file(frame, right, editor, around, moment, theme);
     } else {
         match editor.side() {
-            Side::Tree => drawn.tree = draw_tree(frame, panes, editor, theme),
+            Side::Tree => {
+                drawn.tree = draw_left(frame, panes, editor, Some(around), moment, theme);
+            }
             Side::Buffer => {
-                (drawn.tabs, drawn.text) = draw_file(frame, panes, editor, waiting, theme);
+                (drawn.tabs, drawn.text) = draw_file(frame, panes, editor, around, moment, theme);
             }
         }
     }
-    draw_quick(frame, panes, editor, theme);
+    drawn.quick = draw_quick(frame, panes, editor, theme);
     editor.drew(drawn);
 }
 
+/// The left column: the tree, and under it the agents at work where any is
+/// and the column has the rows. Returns where the tree's rows were drawn.
+///
+/// `around` is what the shell says around the Editor where the tree is the
+/// only pane drawn, on the foot of the column's last pane.
+fn draw_left(
+    frame: &mut Frame,
+    area: Rect,
+    editor: &mut Editor,
+    around: Option<&Around>,
+    moment: Moment,
+    theme: &Theme,
+) -> Option<Rect> {
+    let agents = editor.agents().len();
+    if agents == 0 || area.height < AGENTS_FROM_ROWS {
+        return draw_tree(frame, area, editor, around, theme);
+    }
+    let rows = u16::try_from(agents.min(agents::MOST_ROWS)).unwrap_or(u16::MAX);
+    let [tree, below] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(rows.saturating_add(2)),
+    ])
+    .areas(area);
+    let drawn = draw_tree(frame, tree, editor, None, theme);
+    let mut block = pane("Agents", Border::of(false, theme), theme);
+    if let Some(around) = around {
+        let room = usize::from(below.width.saturating_sub(2));
+        block = block.title_bottom(around_line(around, room, theme));
+    }
+    let inner = block.inner(below);
+    frame.render_widget(block, below);
+    let lines = agents::rows(editor.agents(), usize::from(inner.width), moment.at, theme);
+    frame.render_widget(Paragraph::new(lines), inner);
+    drawn
+}
+
 /// The tree of files, and where its rows were drawn.
-fn draw_tree(frame: &mut Frame, area: Rect, editor: &mut Editor, theme: &Theme) -> Option<Rect> {
+fn draw_tree(
+    frame: &mut Frame,
+    area: Rect,
+    editor: &mut Editor,
+    around: Option<&Around>,
+    theme: &Theme,
+) -> Option<Rect> {
     let border = Border::of(editor.side() == Side::Tree, theme);
-    let block = pane("Files", border, theme);
+    let mut block = pane("Files", border, theme);
+    if let Some(around) = around {
+        let room = usize::from(area.width.saturating_sub(2));
+        block = block.title_bottom(around_line(around, room, theme));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -105,8 +194,9 @@ fn draw_tree(frame: &mut Frame, area: Rect, editor: &mut Editor, theme: &Theme) 
 }
 
 /// One row of the tree: a directory with whether it is open, or a file, each
-/// indented by how deep it hangs, and marked where the working tree changed
-/// it or, for a folded directory, something under it.
+/// indented by how deep it hangs, and at its right who is at work on it, what
+/// the session changed in it and whether the working tree changed it — for a
+/// folded directory, whether anything under it holds work or changes.
 fn tree_row(
     editor: &Editor,
     node: &Node,
@@ -115,47 +205,282 @@ fn tree_row(
     focused: bool,
     theme: &Theme,
 ) -> Line<'static> {
-    let (indent, glyph, name, style, changed) = match node {
+    let marks = editor.marks();
+    let (indent, glyph, name, style, tail) = match node {
         Node::Dir(dir) => {
             let open = editor.is_unfolded(&dir.path);
-            let changed = !open && editor.changes_under(&dir.path);
             let glyph = if open { "▾ " } else { "▸ " };
+            let tail = Tail {
+                activity: dir_activity(editor, dir),
+                counts: None,
+                held: !open && marks.is_under(&dir.path),
+                changed: !open && editor.changes_under(&dir.path),
+            };
             (
                 dir.depth,
                 glyph,
                 dir.name.as_str(),
                 Style::new().fg(theme.fg).bold(),
-                changed,
+                tail,
             )
         }
         Node::File { at, depth, under } => {
             let path = editor.files().get(*at).map_or("", String::as_str);
             let name = path.get(*under..).unwrap_or(path);
-            (
-                *depth,
-                "  ",
-                name,
-                Style::new().fg(theme.fg),
-                editor.is_changed(path),
-            )
+            let tail = Tail {
+                activity: marks.activity(path),
+                counts: marks.counts(path),
+                held: false,
+                changed: editor.is_changed(path),
+            };
+            (*depth, "  ", name, Style::new().fg(theme.fg), tail)
         }
     };
-    let mark = if changed { " ●" } else { "" };
     let lead = format!("{}{glyph}", "  ".repeat(indent));
-    let room = width.saturating_sub(text::width(&lead) + text::width(mark));
-    let name = text::truncate(&text::controls_shown(name), room);
     let name_style = match (cursor, focused) {
         (true, true) => style.add_modifier(Modifier::REVERSED),
         (true, false) => style.add_modifier(Modifier::UNDERLINED),
         (false, _) => style,
     };
+    laid_row(&lead, name, &tail, width, name_style, theme)
+}
+
+/// The agents at work in directory `dir`, a row that may stand for several
+/// joined into one: the deepest of them an agent is searching.
+fn dir_activity<'a>(editor: &'a Editor, dir: &Dir) -> Option<&'a Activity> {
+    let marks = editor.marks();
+    let Some(parent) = dir.path.strip_suffix(dir.name.as_str()) else {
+        return marks.activity(&dir.path);
+    };
+    dir.name.match_indices('/').rev().find_map(|(at, _)| {
+        dir.path
+            .get(..parent.len() + at + 1)
+            .and_then(|path| marks.activity(path))
+    })
+}
+
+/// What a row of the tree says at its right, after its name.
+#[derive(Debug, Clone, Copy)]
+struct Tail<'a> {
+    /// The agents at work on it.
+    activity: Option<&'a Activity>,
+    /// What the session changed in it.
+    counts: Option<&'a Counts>,
+    /// Whether it is a folded directory holding work or the session's
+    /// changes: `◆`.
+    held: bool,
+    /// Whether the working tree changed it, or a folded directory's file:
+    /// `●`.
+    changed: bool,
+}
+
+/// A row of the tree, `width` cells wide: `lead`, then `name` in
+/// `name_style`, then what `tail` says, right-aligned.
+fn laid_row(
+    lead: &str,
+    name: &str,
+    tail: &Tail<'_>,
+    width: usize,
+    name_style: Style,
+    theme: &Theme,
+) -> Line<'static> {
+    let lead_width = text::width(lead);
+    let name = text::controls_shown(name);
+    let named = text::width(&name);
+    let fit = Fit::ALL
+        .into_iter()
+        .find(|fit| {
+            let least = match fit.whole_name {
+                true => named,
+                false => named.min(LEAST_NAME),
+            };
+            lead_width + least + fit.width(tail) <= width
+        })
+        .unwrap_or(Fit::BARE);
+    let room = width.saturating_sub(lead_width + fit.width(tail));
+    let name = text::truncate(&name, room);
     let fill = room.saturating_sub(text::width(&name));
-    Line::from(vec![
-        Span::styled(lead, Style::new().fg(theme.dim)),
+    let mut spans = vec![
+        Span::styled(lead.to_owned(), Style::new().fg(theme.dim)),
         Span::styled(name, name_style),
         Span::raw(" ".repeat(fill)),
-        Span::styled(mark, Style::new().fg(theme.hot)),
-    ])
+    ];
+    spans.extend(fit.spans(tail, theme));
+    Line::from(spans)
+}
+
+/// The fewest cells a row cuts a name to before it gives up its marks.
+const LEAST_NAME: usize = 6;
+
+/// How much of a row's [`Tail`] is drawn: as much as fits, each step down
+/// giving up the next thing the operator needs least.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    /// The agent's tag beside its glyph.
+    tag: bool,
+    /// The session's counts.
+    counts: bool,
+    /// The name whole, rather than cut to no less than [`LEAST_NAME`].
+    whole_name: bool,
+    /// The last two cells, `●` or blank, and a folded directory's `◆`.
+    marks: bool,
+    /// The agent's glyph, and how many agents.
+    glyph: bool,
+}
+
+impl Fit {
+    /// Each fit in the order a row tries them.
+    const ALL: [Fit; 6] = [
+        Self::drawing(true, true, true, true),
+        Self::drawing(false, true, true, true),
+        Self::drawing(false, false, true, true),
+        Self::drawing(false, false, false, true),
+        Fit {
+            glyph: true,
+            ..Self::BARE
+        },
+        Self::BARE,
+    ];
+
+    /// The name alone.
+    const BARE: Fit = Fit {
+        tag: false,
+        counts: false,
+        whole_name: false,
+        marks: false,
+        glyph: false,
+    };
+
+    /// A fit that draws the glyph, and the tag, the counts, the whole name
+    /// and the marks as each says.
+    const fn drawing(tag: bool, counts: bool, whole_name: bool, marks: bool) -> Fit {
+        Fit {
+            tag,
+            counts,
+            whole_name,
+            marks,
+            glyph: true,
+        }
+    }
+
+    /// What this fit draws of `tail`, each part with what it is, in order.
+    fn parts(self, tail: &Tail<'_>) -> Vec<(String, Part)> {
+        let mut parts = Vec::new();
+        if let Some(activity) = tail.activity.filter(|_| self.glyph) {
+            let glyph = match activity.doing {
+                Doing::Editing => "✎",
+                Doing::Reading => "»",
+            };
+            let mut said = glyph.to_owned();
+            if self.tag {
+                said.push(' ');
+                said.push_str(&text::controls_shown(&activity.tag));
+            }
+            if activity.agents > 1 {
+                said.push_str(&format!(" ×{}", activity.agents));
+            }
+            parts.push((said, Part::AtWork(activity.doing)));
+        }
+        if let Some(counts) = tail.counts.filter(|_| self.counts) {
+            parts.push((format!("{} {}", counts.added, counts.removed), Part::Counts));
+        }
+        if tail.held && self.marks {
+            parts.push(("◆".to_owned(), Part::Held));
+        }
+        parts
+    }
+
+    /// The cells this fit takes of a row after the name: a space, its
+    /// parts with a space between each, and the last two cells.
+    fn width(self, tail: &Tail<'_>) -> usize {
+        let parts = self.parts(tail);
+        let words: usize = parts.iter().map(|(said, _)| text::width(said)).sum();
+        let spaced = match parts.len() {
+            0 => 0,
+            count => words + count,
+        };
+        spaced + if self.marks { MARK_CELLS } else { 0 }
+    }
+
+    /// The spans this fit draws after the name and its fill.
+    fn spans(self, tail: &Tail<'_>, theme: &Theme) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        for (said, part) in self.parts(tail) {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(said, part.style(theme)));
+        }
+        if self.marks {
+            let dot = if tail.changed { " ●" } else { "  " };
+            spans.push(Span::styled(dot, Style::new().fg(theme.hot)));
+        }
+        spans
+    }
+}
+
+/// What a part of a row's [`Tail`] is, which decides its colour.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// The agents at work, and what the most of them does.
+    AtWork(Doing),
+    /// The session's counts.
+    Counts,
+    /// A folded directory's `◆`.
+    Held,
+}
+
+impl Part {
+    fn style(self, theme: &Theme) -> Style {
+        match self {
+            Part::AtWork(Doing::Editing) => Style::new().fg(theme.hot).bold(),
+            Part::AtWork(Doing::Reading) => Style::new().fg(theme.tool),
+            Part::Counts => Style::new().fg(theme.dim),
+            Part::Held => Style::new().fg(theme.hot),
+        }
+    }
+}
+
+/// The cells every row keeps at its right for `●`, so that what is beside
+/// it lines up whether or not a row has one.
+const MARK_CELLS: usize = 2;
+
+/// What the gutter says of a line of a file the session changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineMark {
+    /// The session added it.
+    Added,
+    /// The session removed lines just above it.
+    RemovedAbove,
+    /// It is the last line, and the session removed lines after it.
+    RemovedBelow,
+}
+
+/// What `marks` say of line `line`, counted from 1, of a file of `count`
+/// lines.
+///
+/// `marks` are in the file's order, as the fold keeps them, so the mark is
+/// found by halving rather than by reading every one for every row.
+fn line_mark(marks: &[Mark], line: usize, count: usize) -> Option<LineMark> {
+    let line = u64::try_from(line).ok()?;
+    let at = marks.partition_point(|mark| mark.place() < (line, false));
+    let added = |mark: Option<&Mark>| {
+        mark.and_then(Mark::added)
+            .is_some_and(|lines| lines.contains(&line))
+    };
+    if added(at.checked_sub(1).and_then(|before| marks.get(before))) {
+        return Some(LineMark::Added);
+    }
+    let here = marks.get(at..).unwrap_or_default();
+    if here.iter().take(2).any(|mark| added(Some(mark))) {
+        return Some(LineMark::Added);
+    }
+    if matches!(here.first(), Some(Mark::RemovedAbove(above)) if *above == line) {
+        return Some(LineMark::RemovedAbove);
+    }
+    let last = u64::try_from(count).ok()?;
+    let below = marks
+        .last()
+        .is_some_and(|mark| *mark == Mark::RemovedAbove(last.saturating_add(1)));
+    (line == last && below).then_some(LineMark::RemovedBelow)
 }
 
 /// Where the names of the files open were drawn, and the columns each took.
@@ -168,7 +493,8 @@ fn draw_file(
     frame: &mut Frame,
     area: Rect,
     editor: &mut Editor,
-    waiting: bool,
+    around: &Around,
+    moment: Moment,
     theme: &Theme,
 ) -> (Tabs, Option<(Rect, u16)>) {
     let focused = editor.side() == Side::Buffer;
@@ -182,9 +508,12 @@ fn draw_file(
         height: 1,
     };
     let (names, tabs) = tabs_line(tabs_row.width, editor, theme);
-    let block = frame_of(border, theme)
-        .title_top(names)
-        .title_bottom(foot(editor, waiting, theme));
+    let block = frame_of(border, theme).title_top(names).title_bottom(foot(
+        editor,
+        around,
+        usize::from(area.width.saturating_sub(2)),
+        theme,
+    ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height <= HEAD_ROWS || inner.width == 0 {
@@ -196,8 +525,7 @@ fn draw_file(
     let changed = editor
         .shown()
         .is_some_and(|buffer| editor.is_changed(buffer.path()));
-    let find = editor.find().map(|find| find.query().to_owned());
-    let Some(buffer) = editor.shown_mut() else {
+    let Some((buffer, located, find)) = editor.shown_with_marks() else {
         let hint = [
             Line::styled("No file is open", Style::new().fg(theme.dim)),
             Line::styled(
@@ -208,13 +536,24 @@ fn draw_file(
         frame.render_widget(Paragraph::new(hint.to_vec()), body);
         return (Some((tabs_row, tabs)), None);
     };
-    frame.render_widget(Paragraph::new(head(buffer, changed, theme)), head_row);
+    frame.render_widget(
+        Paragraph::new(head(buffer, changed, located, theme)),
+        head_row,
+    );
     let Some(Content::Text(_)) = buffer.content() else {
         let said = Line::styled(not_shown(buffer.content()), Style::new().fg(theme.dim));
         frame.render_widget(Paragraph::new(said), body);
         return (Some((tabs_row, tabs)), None);
     };
-    let gutter = draw_text(frame, body, buffer, find.as_deref(), focused, theme);
+    let seen = Seen {
+        find: find
+            .map(Find::matcher)
+            .filter(|matcher| !matcher.is_empty()),
+        focused,
+        located,
+        now: moment.now,
+    };
+    let gutter = draw_text(frame, body, buffer, seen, theme);
     let lines = buffer.lines().len();
     draw_scrollbar(
         frame,
@@ -239,28 +578,32 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
             Vec::new(),
         );
     }
-    let names: Vec<String> = buffers
+    let names: Vec<(String, usize)> = buffers
         .iter()
-        .map(|buffer| format!(" {} ", text::controls_shown(file_name(buffer.path()))))
+        .map(|buffer| {
+            let name = format!(" {} ", text::controls_shown(file_name(buffer.path())));
+            let width = text::width(&name);
+            (name, width)
+        })
         .collect();
     let room = usize::from(width);
+    // The names up to the one shown, the first given up until they fit: one
+    // pass, a name's width taken off as it is.
     let mut first = 0;
-    while first < current
-        && names
-            .get(first..=current)
-            .unwrap_or_default()
-            .iter()
-            .map(|name| text::width(name))
-            .sum::<usize>()
-            > room
-    {
+    let mut up_to_shown: usize = names
+        .get(..=current)
+        .unwrap_or_default()
+        .iter()
+        .map(|(_, width)| width)
+        .sum();
+    while first < current && up_to_shown > room {
+        up_to_shown -= names.get(first).map_or(0, |(_, width)| *width);
         first += 1;
     }
     let mut spans = Vec::new();
     let mut columns = vec![(0, 0); names.len()];
     let mut at = 0usize;
-    for (index, name) in names.iter().enumerate().skip(first) {
-        let width = text::width(name);
+    for (index, (name, width)) in names.into_iter().enumerate().skip(first) {
         if at + width > room {
             break;
         }
@@ -268,7 +611,7 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
             true => Style::new().fg(theme.hot).bold(),
             false => Style::new().fg(theme.title),
         };
-        spans.push(Span::styled(name.clone(), style));
+        spans.push(Span::styled(name, style));
         if let Some(slot) = columns.get_mut(index) {
             *slot = (
                 u16::try_from(at).unwrap_or(u16::MAX),
@@ -280,18 +623,25 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
     (Line::from(spans), columns)
 }
 
-/// What the file shown is: its path, its language, how long it is, how its
-/// lines end and whether the working tree changed it.
-fn head(buffer: &Buffer, changed: bool, theme: &Theme) -> Line<'static> {
+/// What the file shown is: its path, its language, how long it is — or that
+/// it is empty — how its lines end and whether the working tree changed it.
+///
+/// Where the session changed it and a change did not say which lines, it
+/// says so, since the gutter then marks none of them; and where a line the
+/// session added no longer holds what it wrote — the file changed in a way
+/// nobody reported — it says some are not located, since the gutter marks
+/// only the lines that do.
+fn head(buffer: &Buffer, changed: bool, located: Located<'_>, theme: &Theme) -> Line<'static> {
     let mut said = vec![text::controls_shown(buffer.path()).into_owned()];
     if let Some(Content::Text(text)) = buffer.content() {
         if let Some(language) = text.language() {
             said.push(language.name().to_owned());
         }
         let count = text.lines().len();
-        said.push(match count {
-            1 => "1 line".to_owned(),
-            count => format!("{count} lines"),
+        said.push(match (text.is_empty(), count) {
+            (true, _) => "empty".to_owned(),
+            (false, 1) => "1 line".to_owned(),
+            (false, count) => format!("{count} lines"),
         });
         if text.crlf() {
             said.push("CRLF".to_owned());
@@ -299,6 +649,11 @@ fn head(buffer: &Buffer, changed: bool, theme: &Theme) -> Line<'static> {
     }
     if changed {
         said.push("changed".to_owned());
+    }
+    match located {
+        Located::Unlocated => said.push("changes not located".to_owned()),
+        Located::At { whole: false, .. } => said.push("some changes not located".to_owned()),
+        Located::Untouched | Located::Unread | Located::At { whole: true, .. } => {}
     }
     Line::styled(said.join(" · "), Style::new().fg(theme.dim))
 }
@@ -308,60 +663,101 @@ fn not_shown(content: Option<&Content>) -> String {
     match content {
         None => "Reading…".to_owned(),
         Some(Content::Binary { bytes }) => format!("Not text: {} — not shown", size(*bytes)),
-        Some(Content::TooLarge { bytes, limit }) => format!(
+        Some(Content::TooLarge {
+            bytes,
+            limit,
+            at_least,
+        }) => format!(
             "{} — larger than the {} the Editor opens",
-            size(*bytes),
+            larger(*bytes, *limit, *at_least),
             size(*limit)
         ),
+        Some(Content::TooManyLines { lines }) => {
+            format!("{lines} lines — more than the {MOST_LINES} the Editor opens")
+        }
         Some(Content::Unreadable(why)) => format!("Not read: {}", text::controls_shown(why)),
         Some(Content::Text(_)) => String::new(),
     }
 }
 
-/// A size in bytes, in the unit that reads best.
+/// A size in bytes, in the unit that reads best, to a tenth cut down and
+/// never rounded up, so a figure never claims more than the file holds.
 fn size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
+    let tenths = |unit: u64| format!("{}.{}", bytes / unit, bytes % unit * 10 / unit);
     match bytes {
-        bytes if bytes >= MIB => format!("{:.1} MiB", bytes as f64 / MIB as f64),
-        bytes if bytes >= KIB => format!("{:.1} KiB", bytes as f64 / KIB as f64),
+        bytes if bytes >= MIB => format!("{} MiB", tenths(MIB)),
+        bytes if bytes >= KIB => format!("{} KiB", tenths(KIB)),
         1 => "1 byte".to_owned(),
         bytes => format!("{bytes} bytes"),
     }
 }
 
-/// The file's lines on screen, each after its number, highlighted in its
-/// language, the cursor's glyph and the search's matches marked. Returns how
-/// wide the numbers were.
+/// The size of a file too large to open, beside the `limit` it passed: in
+/// whole bytes where its size cut to a tenth would read as the limit, and
+/// after `≥` where it is what was read of a file that grew while it was.
+fn larger(bytes: u64, limit: u64, at_least: bool) -> String {
+    let shown = match size(bytes) == size(limit) {
+        true => format!("{bytes} bytes"),
+        false => size(bytes),
+    };
+    match at_least {
+        true => format!("≥ {shown}"),
+        false => shown,
+    }
+}
+
+/// What a file's text is drawn with beside its lines.
+#[derive(Debug, Clone, Copy)]
+struct Seen<'a> {
+    /// The search's query, while it is up and holds anything.
+    find: Option<&'a Matcher>,
+    /// Whether the file has the keyboard, which draws the cursor.
+    focused: bool,
+    /// Where the session's changes to it are.
+    located: Located<'a>,
+    /// The tick the frame is drawn at.
+    now: Option<Instant>,
+}
+
+/// The file's lines on screen, each after its mark and its number,
+/// highlighted in its language, the cursor's glyph and the search's matches
+/// marked. Returns how wide the gutter was, its mark and numbers.
 fn draw_text(
     frame: &mut Frame,
     area: Rect,
     buffer: &mut Buffer,
-    find: Option<&str>,
-    focused: bool,
+    seen: Seen<'_>,
     theme: &Theme,
 ) -> u16 {
+    let Seen {
+        find,
+        focused,
+        located,
+        now,
+    } = seen;
     let digits = buffer.lines().len().max(1).to_string().len();
-    let gutter = digits + 1;
+    let gutter = MARK_COLUMN + digits + 1;
     let rows = usize::from(area.height);
     let room = usize::from(area.width).saturating_sub(gutter).max(1);
     if buffer.follow_cursor {
         follow(buffer, rows, room);
     }
+    let mut highlighter = catch_up(buffer);
     let buffer: &Buffer = buffer;
     let Some(Content::Text(file)) = buffer.content() else {
         return 0;
     };
     let lines = file.lines();
+    let count = lines.len();
     let (top, left) = (buffer.top, buffer.left);
-    let matcher = find.filter(|query| !query.is_empty()).map(Matcher::new);
-
-    let mut highlighter = file.highlighter_near(top).map(|(mut highlighter, from)| {
-        for line in lines.get(from..top).unwrap_or_default() {
-            let _ = highlighter.line(&shown(line));
-        }
-        highlighter
-    });
+    let matcher = find;
+    let marks = match located {
+        Located::At { marks, .. } => marks,
+        Located::Untouched | Located::Unlocated | Located::Unread => &[],
+    };
+    let flashed = flashing(buffer.flash(), now);
     let base = Style::new().fg(theme.fg);
     let drawn: Vec<Line<'static>> = lines
         .iter()
@@ -378,12 +774,26 @@ fn draw_text(
                 true => Style::new().fg(theme.fg).bold(),
                 false => Style::new().fg(theme.dim),
             };
-            let mut spans = vec![Span::styled(format!("{:>digits$} ", at + 1), number_style)];
+            let (mark, mark_style) = gutter_mark(line_mark(marks, at + 1, count), theme);
+            let flash = flashed.is_some_and(|flash| flash.holds(at));
+            let (mark_style, number_style) = match flash {
+                // The number and the mark only: the line's own text keeps
+                // its colours, and REVERSED there is the cursor.
+                true => {
+                    let lit = Style::new().fg(theme.add).add_modifier(Modifier::REVERSED);
+                    (lit, lit)
+                }
+                false => (mark_style, number_style),
+            };
+            let mut spans = vec![
+                Span::styled(mark, mark_style),
+                Span::styled(format!("{:>digits$}", at + 1), number_style),
+                Span::raw(" "),
+            ];
             let (from, to, pad) = cells(&shown, left, room);
             spans.push(Span::raw(" ".repeat(pad)));
             let piece = shown.get(from..to).unwrap_or_default();
             let mut marks: Vec<(Range<usize>, Style)> = matcher
-                .as_ref()
                 .map(|matcher| matcher.ranges(&shown))
                 .unwrap_or_default()
                 .into_iter()
@@ -417,6 +827,53 @@ fn draw_text(
     u16::try_from(gutter).unwrap_or(u16::MAX)
 }
 
+/// The cells of the gutter before a line's number: its mark.
+const MARK_COLUMN: usize = 1;
+
+/// `flash`, while it flashes at `now`.
+fn flashing(flash: Option<&super::Flash>, now: Option<Instant>) -> Option<&super::Flash> {
+    let (flash, now) = flash.zip(now)?;
+    let since = now.saturating_duration_since(flash.at);
+    (since < super::FLASH).then_some(flash)
+}
+
+/// A highlighter for `buffer`'s file that has read every line above the
+/// first one on screen, where its language is one the highlighter reads.
+///
+/// It starts where the last frame's started, where that is at or above the
+/// first line now and no further above it than the checkpoint nearest —
+/// the same frame drawn again reads none of the lines above — and at that
+/// checkpoint otherwise. Where it stands is kept for the next frame.
+fn catch_up(buffer: &mut Buffer) -> Option<Highlighter> {
+    let top = buffer.top;
+    let Some(Content::Text(file)) = buffer.content.as_ref() else {
+        return None;
+    };
+    let (near, from) = file.highlighter_near(top)?;
+    let (mut highlighter, from) = match (buffer.lexed, file.language()) {
+        (Some((line, state)), Some(language)) if (from..=top).contains(&line) => {
+            (Highlighter::resume(language, state), line)
+        }
+        _ => (near, from),
+    };
+    for line in file.lines().get(from..top).unwrap_or_default() {
+        let _ = highlighter.line(&shown(line));
+    }
+    buffer.lexed_above = top - from;
+    buffer.lexed = Some((top, highlighter.state()));
+    Some(highlighter)
+}
+
+/// What a line's mark cell draws, and in what.
+fn gutter_mark(mark: Option<LineMark>, theme: &Theme) -> (&'static str, Style) {
+    match mark {
+        Some(LineMark::Added) => ("+", Style::new().fg(theme.add)),
+        Some(LineMark::RemovedAbove) => ("‾", Style::new().fg(theme.del)),
+        Some(LineMark::RemovedBelow) => ("_", Style::new().fg(theme.del)),
+        None => (" ", Style::new()),
+    }
+}
+
 /// Moves the view so the cursor is on screen, in a view `rows` high and
 /// `room` cells wide.
 fn follow(buffer: &mut Buffer, rows: usize, room: usize) {
@@ -426,10 +883,13 @@ fn follow(buffer: &mut Buffer, rows: usize, room: usize) {
     } else if buffer.line >= buffer.top + rows {
         buffer.top = buffer.line + 1 - rows;
     }
+    // The whole of the glyph under the cursor, so that a wide one at the
+    // right edge is not left off the view.
+    let wide = cursor_glyph_width(buffer).min(room.max(1));
     if buffer.column < buffer.left {
         buffer.left = buffer.column;
-    } else if buffer.column >= buffer.left + room {
-        buffer.left = buffer.column + 1 - room;
+    } else if buffer.column + wide > buffer.left + room {
+        buffer.left = buffer.column + wide - room.max(1);
     }
 }
 
@@ -514,90 +974,112 @@ fn restyle(
     out
 }
 
-/// What the file pane's foot says: the search while it is up, and otherwise
-/// where the cursor is and the keys that matter, after a word that a
-/// question waits where one does.
-fn foot(editor: &Editor, waiting: bool, theme: &Theme) -> Line<'static> {
+/// What the file pane's foot says in `room` cells: the search while it is
+/// up, and otherwise where the cursor is, whether the Editor follows the
+/// agents and the keys that matter, after what the shell says around it.
+fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'static> {
     let dim = Style::new().fg(theme.dim);
-    let mut spans = Vec::new();
-    if waiting {
-        spans.push(Span::styled(
-            " a question waits — F2 ",
-            Style::new().fg(theme.warn).bold(),
-        ));
-    }
+    let mut spans = around_spans(around, room, theme);
     if let Some(find) = editor.find() {
+        let keys = " · Enter next · ↑ back · Esc close ";
+        let missed = if find.missed() { " not found" } else { "" };
+        let lead = " Find: ";
+        let fits = room.saturating_sub(
+            width_of(&spans) + text::width(lead) + text::width(missed) + text::width(keys) + 1,
+        );
+        let query = text::truncate_start(&text::controls_shown(find.query()), fits);
         spans.push(Span::styled(
-            format!(" Find: {}▏", text::controls_shown(find.query())),
+            format!("{lead}{query}▏"),
             Style::new().fg(theme.fg),
         ));
         if find.missed() {
-            spans.push(Span::styled(" not found", Style::new().fg(theme.del)));
+            spans.push(Span::styled(missed, Style::new().fg(theme.del)));
         }
-        spans.push(Span::styled(" · Enter next · ↑ back · Esc close ", dim));
+        spans.push(Span::styled(keys, dim));
         return Line::from(spans);
     }
     if let Some(buffer) = editor.shown() {
         let (line, column) = buffer.cursor();
         spans.push(Span::styled(
-            format!(" Ln {}, Col {} ", line + 1, column + 1),
+            format!(" Ln {}, Col {} ·", line + 1, column + 1),
             Style::new().fg(theme.fg),
         ));
     }
-    spans.push(Span::styled("· ^P open · ^F find · Tab tree ", dim));
+    spans.push(Span::raw(" "));
+    spans.push(match editor.following() {
+        true => Span::styled("follow on", Style::new().fg(theme.hot)),
+        false => Span::styled("follow off", dim),
+    });
+    spans.push(Span::styled(" · ^P open · ^F find · Tab tree ", dim));
     Line::from(spans)
 }
 
-/// Quick open, over the panes while it is up: what was typed, and the files
-/// it matches, the one under the cursor marked.
-fn draw_quick(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme) {
-    let Some(open) = editor.quick() else {
-        return;
+/// What the shell says `around` the Editor, first on a pane's foot `room`
+/// cells wide: the hint the last key left, cut to the room, or else where a
+/// question waits. The hint is the newer, and one left while a question
+/// waits says where the question is itself.
+fn around_spans(around: &Around, room: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let (said, style) = match (&around.hint, &around.waiting) {
+        (Some(hint), _) => (hint, Style::new().fg(theme.warn)),
+        (None, Some(waiting)) => (waiting, Style::new().fg(theme.warn).bold()),
+        (None, None) => return Vec::new(),
     };
-    let width = area.width.saturating_sub(4).min(90);
-    let height = area.height.saturating_sub(2).min(18);
-    if width < 10 || height < 3 {
-        return;
+    let said = text::truncate(&text::controls_shown(said), room.saturating_sub(2));
+    vec![Span::styled(format!(" {said} "), style)]
+}
+
+/// The cells `spans` take.
+fn width_of(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| text::width(&span.content)).sum()
+}
+
+/// What the shell says `around` the Editor, for the foot of a pane `room`
+/// cells wide that is drawn alone: see [`around_spans`].
+fn around_line(around: &Around, room: usize, theme: &Theme) -> Line<'static> {
+    Line::from(around_spans(around, room, theme))
+}
+
+/// The most rows of paths quick open lists.
+const QUICK_ROWS: usize = 16;
+
+/// Quick open, over the panes while it is up, as a dialog is drawn: what
+/// was typed, and the files it matches, the one under the cursor marked.
+/// Returns where its box was drawn.
+fn draw_quick(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme) -> Option<Rect> {
+    let open = editor.quick()?;
+    let width = area.width.saturating_sub(4).min(96);
+    if usize::from(width) < DIALOG_INSET + 10 || area.height < 6 {
+        return None;
     }
-    let at = Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + 1,
-        width,
-        height,
-    };
-    let block = Block::bordered()
-        .border_type(BorderType::Plain)
-        .border_style(Style::new().fg(theme.dialog_frame))
-        .style(Style::new().bg(theme.dialog_bg).fg(theme.dialog_fg))
-        .title_top(
-            Line::styled(" Open file ", Style::new().fg(theme.dialog_title).bold()).centered(),
-        );
-    let inner = block.inner(at);
-    frame.render_widget(Clear, at);
-    frame.render_widget(block, at);
-    let room = usize::from(inner.width);
+    let room = usize::from(width) - DIALOG_INSET;
+    let rows = QUICK_ROWS.min(usize::from(area.height).saturating_sub(6));
+    let dim = Style::new().fg(theme.dialog_dim);
+    let query = text::truncate_start(&text::controls_shown(open.query()), room.saturating_sub(3));
     let mut lines = vec![Line::from(vec![
-        Span::styled("› ", Style::new().fg(theme.dialog_dim)),
-        Span::raw(format!("{}▏", text::controls_shown(open.query()))),
+        Span::styled("› ", dim),
+        Span::raw(format!("{query}▏")),
     ])];
     match quick::asked(open.query()) {
         quick::Asked::Line(Some(line)) => lines.push(Line::styled(
             match editor.shown() {
-                Some(buffer) => format!("Go to line {line} of {}", file_name(buffer.path())),
+                Some(buffer) => text::truncate_start(
+                    &format!(
+                        "Go to line {line} of {}",
+                        text::controls_shown(file_name(buffer.path()))
+                    ),
+                    room,
+                ),
                 None => "No file is open to go to a line in".to_owned(),
             },
-            Style::new().fg(theme.dialog_dim),
+            dim,
         )),
-        quick::Asked::Line(None) => lines.push(Line::styled(
-            "A line number after the colon",
-            Style::new().fg(theme.dialog_dim),
-        )),
-        quick::Asked::Path(_) if open.shown().is_empty() => lines.push(Line::styled(
-            "No file matches",
-            Style::new().fg(theme.dialog_dim),
-        )),
+        quick::Asked::Line(None) => {
+            lines.push(Line::styled("A line number after the colon", dim));
+        }
+        quick::Asked::Path(_) if open.shown().is_empty() => {
+            lines.push(Line::styled("No file matches", dim));
+        }
         quick::Asked::Path(_) => {
-            let rows = usize::from(inner.height).saturating_sub(1);
             let first = open.cursor().saturating_sub(rows.saturating_sub(1));
             for (index, at) in open.shown().iter().enumerate().skip(first).take(rows) {
                 let path = editor.files().get(*at).map_or("", String::as_str);
@@ -610,7 +1092,20 @@ fn draw_quick(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme) {
             }
         }
     }
+    let inner = dialog(
+        frame,
+        area,
+        (width, lines.len()),
+        ("Open file", " Enter open · Esc close "),
+        theme,
+    );
     frame.render_widget(Paragraph::new(lines), inner);
+    Some(Rect {
+        x: inner.x.saturating_sub(3),
+        y: inner.y.saturating_sub(1),
+        width: inner.width.saturating_add(6),
+        height: inner.height.saturating_add(2),
+    })
 }
 
 /// A path's last component.
@@ -621,6 +1116,161 @@ fn file_name(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::marks::{Activity, Counts, Doing};
+
+    fn text_of(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    fn editing(agents: usize) -> Activity {
+        Activity {
+            doing: Doing::Editing,
+            tag: "claude".to_owned(),
+            agents,
+        }
+    }
+
+    fn counts() -> Counts {
+        Counts {
+            added: "+12".to_owned(),
+            removed: "−3".to_owned(),
+        }
+    }
+
+    fn laid(name: &str, tail: &Tail<'_>, width: usize) -> String {
+        let theme = &crate::theme::CYBER;
+        text_of(&laid_row("  ", name, tail, width, Style::new(), theme))
+    }
+
+    #[test]
+    fn a_row_says_who_is_at_work_on_it_and_what_the_session_changed_at_its_right() {
+        let (activity, counts) = (editing(1), counts());
+        let tail = Tail {
+            activity: Some(&activity),
+            counts: Some(&counts),
+            held: false,
+            changed: true,
+        };
+        assert_eq!(
+            laid("lib.rs", &tail, 40),
+            format!("  lib.rs{}✎ claude +12 −3 ●", " ".repeat(15))
+        );
+        let several = editing(2);
+        let tail = Tail {
+            activity: Some(&several),
+            ..tail
+        };
+        assert!(laid("lib.rs", &tail, 40).ends_with("✎ claude ×2 +12 −3 ●"));
+    }
+
+    #[test]
+    fn every_row_keeps_the_last_two_cells_so_the_counts_line_up() {
+        let counts = counts();
+        let changed = Tail {
+            activity: None,
+            counts: Some(&counts),
+            held: false,
+            changed: true,
+        };
+        let unchanged = Tail {
+            changed: false,
+            ..changed
+        };
+        assert_eq!(laid("a.rs", &changed, 20), "  a.rs      +12 −3 ●");
+        assert_eq!(laid("a.rs", &unchanged, 20), "  a.rs      +12 −3  ");
+        let nothing = Tail {
+            counts: None,
+            ..unchanged
+        };
+        assert_eq!(laid("a.rs", &nothing, 10), "  a.rs    ");
+    }
+
+    #[test]
+    fn a_short_row_drops_the_tag_then_the_counts_then_cuts_the_name_then_the_dot_and_the_glyph_last()
+     {
+        let (activity, counts) = (editing(2), counts());
+        let tail = Tail {
+            activity: Some(&activity),
+            counts: Some(&counts),
+            held: false,
+            changed: true,
+        };
+        assert_eq!(laid("lib.rs", &tail, 24), "  lib.rs   ✎ ×2 +12 −3 ●");
+        assert_eq!(laid("lib.rs", &tail, 16), "  lib.rs  ✎ ×2 ●");
+        assert_eq!(laid("a_long_name.rs", &tail, 18), "  a_long_n… ✎ ×2 ●");
+        assert_eq!(laid("a_long_name.rs", &tail, 13), "  a_lon… ✎ ×2");
+        assert_eq!(laid("a_long_name.rs", &tail, 8), "  a_lon…");
+        for width in 0..30 {
+            let row = laid("a_long_name.rs", &tail, width);
+            assert_eq!(text::width(&row), width.max(2), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_in_a_name_or_a_tag_is_shown_rather_than_dropped() {
+        let activity = Activity {
+            doing: Doing::Reading,
+            tag: "t\x07g".to_owned(),
+            agents: 1,
+        };
+        let tail = Tail {
+            activity: Some(&activity),
+            counts: None,
+            held: false,
+            changed: false,
+        };
+        let row = laid("a\x1bb.rs", &tail, 30);
+        assert!(row.contains("a\u{241b}b.rs"), "{row:?}");
+        assert!(row.contains("» t\u{2407}g"), "{row:?}");
+    }
+
+    #[test]
+    fn a_folded_directory_holding_work_or_changes_is_marked_beside_its_dot() {
+        let tail = Tail {
+            activity: None,
+            counts: None,
+            held: true,
+            changed: true,
+        };
+        assert_eq!(laid("▸ src/", &tail, 16), "  ▸ src/     ◆ ●");
+    }
+
+    #[test]
+    fn a_line_is_marked_as_added_or_as_where_lines_were_removed() {
+        let added = |start: u64, count: u64| Mark::Added {
+            start,
+            lines: (0..count).collect(),
+        };
+        let marks = [
+            added(2, 2),
+            Mark::RemovedAbove(6),
+            added(6, 1),
+            Mark::RemovedAbove(9),
+        ];
+        let marked: Vec<Option<LineMark>> =
+            (1..=8).map(|line| line_mark(&marks, line, 8)).collect();
+        assert_eq!(
+            marked,
+            [
+                None,
+                Some(LineMark::Added),
+                Some(LineMark::Added),
+                None,
+                None,
+                Some(LineMark::Added),
+                None,
+                Some(LineMark::RemovedBelow),
+            ]
+        );
+        assert_eq!(
+            line_mark(&[Mark::RemovedAbove(5)], 5, 8),
+            Some(LineMark::RemovedAbove)
+        );
+        assert_eq!(line_mark(&[], 1, 1), None);
+    }
 
     #[test]
     fn a_line_is_cut_to_the_cells_in_view_and_a_wide_glyph_cut_by_the_edge_is_padded() {
@@ -676,5 +1326,379 @@ mod tests {
         assert_eq!(size(900), "900 bytes");
         assert_eq!(size(2048), "2.0 KiB");
         assert_eq!(size(16 * 1024 * 1024), "16.0 MiB");
+    }
+
+    #[test]
+    fn a_size_is_cut_down_and_never_rounded_up() {
+        assert_eq!(size(1_048_575), "1023.9 KiB");
+        assert_eq!(size(1023), "1023 bytes");
+        assert_eq!(size(1024 + 1023), "1.9 KiB");
+        assert_eq!(size(2 * 1024 * 1024 - 1), "1.9 MiB");
+        assert_eq!(
+            size(u64::MAX),
+            format!("{}.9 MiB", u64::MAX / (1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_file_too_large_says_how_much_larger_and_a_floor_where_it_grew_while_read() {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let said = |bytes: u64, at_least: bool| {
+            not_shown(Some(&Content::TooLarge {
+                bytes,
+                limit: LIMIT,
+                at_least,
+            }))
+        };
+        assert_eq!(
+            said(LIMIT + 1, false),
+            "16777217 bytes — larger than the 16.0 MiB the Editor opens"
+        );
+        assert_eq!(
+            said(LIMIT + 1, true),
+            "≥ 16777217 bytes — larger than the 16.0 MiB the Editor opens"
+        );
+        assert_eq!(
+            said(20 * 1024 * 1024, false),
+            "20.0 MiB — larger than the 16.0 MiB the Editor opens"
+        );
+        assert_eq!(
+            not_shown(Some(&Content::TooManyLines { lines: 1_000_001 })),
+            "1000001 lines — more than the 1000000 the Editor opens"
+        );
+    }
+
+    fn head_of(held: &str, located: Located<'_>) -> String {
+        let mut buffer = super::super::Buffer::reading("a.txt");
+        buffer.content = Some(Content::of("a.txt", held.as_bytes().to_vec()));
+        text_of(&head(&buffer, false, located, &crate::theme::CYBER))
+    }
+
+    #[test]
+    fn the_head_says_an_empty_file_is_empty_and_counts_the_lines_of_any_other() {
+        assert_eq!(head_of("", Located::Untouched), "a.txt · empty");
+        assert_eq!(head_of("\n", Located::Untouched), "a.txt · 1 line");
+        assert_eq!(head_of("a\nb\n", Located::Untouched), "a.txt · 2 lines");
+    }
+
+    #[test]
+    fn the_head_says_where_the_sessions_changes_are_not_all_located() {
+        assert_eq!(
+            head_of("a\n", Located::Unlocated),
+            "a.txt · 1 line · changes not located"
+        );
+        let some = Located::At {
+            marks: &[],
+            whole: false,
+        };
+        assert_eq!(
+            head_of("a\n", some),
+            "a.txt · 1 line · some changes not located"
+        );
+        let all = Located::At {
+            marks: &[],
+            whole: true,
+        };
+        assert_eq!(head_of("a\n", all), "a.txt · 1 line");
+        assert_eq!(head_of("a\n", Located::Unread), "a.txt · 1 line");
+    }
+
+    #[test]
+    fn a_wide_glyph_under_the_cursor_at_the_right_edge_is_scrolled_into_view_whole() {
+        let mut buffer = super::super::Buffer::reading("a.txt");
+        buffer.content = Some(Content::of("a.txt", "ab界\n".as_bytes().to_vec()));
+        buffer.column = 2;
+        follow(&mut buffer, 1, 3);
+        assert_eq!(
+            buffer.view().1,
+            1,
+            "界 takes cells 2 and 3, the view's last two"
+        );
+    }
+
+    #[test]
+    fn the_foot_says_where_the_cursor_is_and_whether_it_follows_each_apart() {
+        let mut editor = super::super::Editor::default();
+        editor.list(&["a.txt".to_owned()], &[], 1);
+        editor.open("a.txt");
+        let foot = text_of(&foot(&editor, &Around::default(), 80, &crate::theme::CYBER));
+        assert!(foot.starts_with(" Ln 1, Col 1 · follow off · "), "{foot:?}");
+    }
+
+    use crate::files::Opened;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// An Editor over `list`, each of `open` opened and read as `held`, the
+    /// last one shown.
+    fn editor_over(list: &[&str], open: &[&str], held: &str) -> Editor {
+        let mut editor = Editor::default();
+        let files: Vec<String> = list.iter().map(|path| (*path).to_owned()).collect();
+        editor.list(&files, &[], 1);
+        for path in open {
+            editor.open(path);
+            land(
+                &mut editor,
+                path,
+                Content::of(path, held.as_bytes().to_vec()),
+            );
+        }
+        let _ = editor.take_asked();
+        editor
+    }
+
+    fn land(editor: &mut Editor, path: &str, content: Content) {
+        editor.opened(
+            Opened {
+                path: path.to_owned(),
+                content,
+            },
+            None,
+        );
+    }
+
+    /// One frame of `editor`, `width` by `height`, as the text it shows.
+    fn frame_of_editor(editor: &mut Editor, around: &Around, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("a test backend opens");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw(
+                    frame,
+                    area,
+                    editor,
+                    around,
+                    Moment::default(),
+                    &crate::theme::CYBER,
+                );
+            })
+            .expect("a test backend draws");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer.cell((x, y)).map_or(" ", |cell| cell.symbol()))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn drawn_now(editor: &mut Editor) -> String {
+        frame_of_editor(editor, &Around::default(), 120, 30)
+    }
+
+    #[test]
+    fn every_way_a_file_can_be_held_is_said_on_its_frame() {
+        let cases: [(Option<Content>, &str); 7] = [
+            (None, "Reading…"),
+            (Some(Content::Binary { bytes: 10 }), "Not text: 10 bytes"),
+            (
+                Some(Content::TooLarge {
+                    bytes: 20 * 1024 * 1024,
+                    limit: 16 * 1024 * 1024,
+                    at_least: true,
+                }),
+                "≥ 20.0 MiB — larger than the 16.0 MiB",
+            ),
+            (
+                Some(Content::TooManyLines { lines: 1_000_001 }),
+                "1000001 lines — more than the 1000000 the Editor opens",
+            ),
+            (
+                Some(Content::Unreadable("gone".to_owned())),
+                "Not read: gone",
+            ),
+            (
+                Some(Content::of("a.txt", b"a\r\nb\r\n".to_vec())),
+                "a.txt · 2 lines · CRLF",
+            ),
+            (Some(Content::of("a.txt", Vec::new())), "a.txt · empty"),
+        ];
+        for (content, said) in cases {
+            let mut editor = editor_over(&["a.txt"], &[], "");
+            editor.open("a.txt");
+            if let Some(content) = content {
+                land(&mut editor, "a.txt", content);
+            }
+            let frame = drawn_now(&mut editor);
+            assert!(frame.contains(said), "{said}:\n{frame}");
+        }
+        let mut nothing = Editor::default();
+        nothing.list(&[], &[], 1);
+        assert!(drawn_now(&mut nothing).contains("No files are listed here"));
+    }
+
+    #[test]
+    fn a_frame_says_where_the_sessions_changes_are_not_located() {
+        use niobe_core::diff::Hunk;
+        use niobe_core::event::{ChangeScope, Event};
+
+        let changed = |hunks: Vec<Hunk>| {
+            niobe_core::SessionState::replay(&[Event::FileChange {
+                path: "a.txt".to_owned(),
+                added: Some(1),
+                removed: Some(0),
+                hunks,
+                scope: ChangeScope::Project,
+            }])
+        };
+        let unsaid = changed(Vec::new());
+        let unheld = changed(vec![Hunk::created("x\n").expect("one line")]);
+        for (session, said) in [
+            (unsaid, "a.txt · 1 line · changes not located"),
+            (unheld, "a.txt · 1 line · some changes not located"),
+        ] {
+            let mut editor = editor_over(&["a.txt"], &["a.txt"], "y\n");
+            let marks =
+                super::super::Marks::build([], session.files(), &["a.txt"], |_| String::new());
+            editor.mark(marks, Vec::new(), 1);
+            let frame = drawn_now(&mut editor);
+            assert!(frame.contains(said), "{said}:\n{frame}");
+        }
+    }
+
+    #[test]
+    fn a_click_and_the_wheel_land_on_what_the_frame_drew_under_them() {
+        let held: String = (1..=50).map(|n| format!("line {n}\n")).collect();
+        let mut editor = editor_over(
+            &["src/a.rs", "src/b.rs", "c.rs"],
+            &["c.rs", "src/a.rs"],
+            &held,
+        );
+        let _ = drawn_now(&mut editor);
+        let tree = editor.drawn.tree.expect("the tree was drawn");
+        let (text, gutter) = editor.drawn.text.expect("the text was drawn");
+        let (tabs, names) = editor.drawn.tabs.clone().expect("the tabs were drawn");
+
+        // Rows: src/, src/a.rs, src/b.rs, c.rs.
+        editor.click(tree.x, tree.y + 3);
+        assert_eq!(editor.shown().map(Buffer::path), Some("c.rs"));
+        let _ = drawn_now(&mut editor);
+
+        editor.click(tabs.x + names[1].0, tabs.y);
+        assert_eq!(editor.shown().map(Buffer::path), Some("src/a.rs"));
+        let _ = drawn_now(&mut editor);
+
+        // The gutter is the mark's cell, two digits and a space.
+        assert_eq!(gutter, 4);
+        editor.click(text.x + gutter + 2, text.y + 2);
+        assert_eq!(editor.shown().map(Buffer::cursor), Some((2, 2)));
+        editor.click(text.x + 1, text.y + 1);
+        assert_eq!(
+            editor.shown().map(Buffer::cursor),
+            Some((1, 0)),
+            "a click in the gutter is the line's start"
+        );
+
+        editor.wheel(text.x + 5, text.y + 5, true, 3);
+        assert_eq!(editor.shown().map(|buffer| buffer.view().0), Some(3));
+        editor.wheel(tree.x, tree.y, true, 3);
+        assert_eq!(editor.tree_view().1, 3, "the tree's last row at its top");
+    }
+
+    #[test]
+    fn a_click_with_quick_open_up_closes_it_outside_its_box_and_opens_nothing_under_it() {
+        let mut editor = editor_over(&["a.rs", "b.rs"], &["a.rs"], "one\n");
+        editor.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        let _ = drawn_now(&mut editor);
+        let quick = editor.drawn.quick.expect("quick open was drawn");
+        let tree = editor.drawn.tree.expect("the tree was drawn");
+        editor.click(quick.x + 3, quick.y + 1);
+        assert!(editor.quick().is_some(), "a click in its box keeps it up");
+
+        assert!(!quick.contains((tree.x, tree.y + 1).into()));
+        editor.click(tree.x, tree.y + 1);
+        assert!(editor.quick().is_none());
+        assert_eq!(
+            editor.shown().map(Buffer::path),
+            Some("a.rs"),
+            "the row under the click was not opened"
+        );
+        editor.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        editor.wheel(tree.x, tree.y, true, 3);
+        assert_eq!(
+            editor.tree_view().1,
+            0,
+            "the wheel does not scroll under it"
+        );
+    }
+
+    #[test]
+    fn a_control_in_a_name_a_query_or_a_reason_is_shown_wherever_it_is_drawn() {
+        let named = "a\u{1b}b.rs";
+        let mut editor = editor_over(&[named, "c.rs"], &[named], "one\n");
+        let frame = drawn_now(&mut editor);
+        assert!(!frame.contains('\u{1b}'), "{frame}");
+        assert!(
+            frame.contains("a\u{241b}b.rs"),
+            "the tab and the head:\n{frame}"
+        );
+        assert!(
+            frame.matches("a\u{241b}b.rs").count() >= 3,
+            "the tree, the tab and the head:\n{frame}"
+        );
+
+        editor.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        editor.on_paste("x\u{7}y");
+        let frame = drawn_now(&mut editor);
+        assert!(
+            frame.contains("Find: x\u{2407}y"),
+            "the find foot:\n{frame}"
+        );
+        editor.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        editor.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        editor.on_paste("\u{1b}");
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("› \u{241b}"), "the query:\n{frame}");
+        assert!(frame.contains("a\u{241b}b.rs"), "a row:\n{frame}");
+        editor.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        editor.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        editor.on_paste(":1");
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("Go to line 1 of a\u{241b}b.rs"), "{frame}");
+
+        assert_eq!(
+            not_shown(Some(&Content::Unreadable("no\u{1b}[2J".to_owned()))),
+            "Not read: no\u{241b}[2J"
+        );
+    }
+
+    #[test]
+    fn a_frame_drawn_again_at_the_same_line_highlights_it_the_same_reading_nothing_above() {
+        let mut held = String::from("/*\n");
+        for n in 0..600 {
+            held.push_str(&format!("let x{n} = {n};\n"));
+        }
+        held.push_str("*/\n");
+        let mut buffer = super::super::Buffer::reading("a.rs");
+        buffer.content = Some(Content::of("a.rs", held.into_bytes()));
+        buffer.top = 300;
+        let row = |buffer: &mut Buffer| {
+            let mut highlighter = catch_up(buffer).expect("Rust is highlighted");
+            let line = buffer.lines()[300].clone();
+            highlighter.line(&shown(&line))
+        };
+        let first = row(&mut buffer);
+        assert_eq!(buffer.lexed_above(), 300 - crate::files::CHECKPOINT);
+        let second = row(&mut buffer);
+        assert_eq!(second, first);
+        assert_eq!(buffer.lexed_above(), 0, "resumed where the last frame was");
+
+        buffer.top = 310;
+        let _ = row(&mut buffer);
+        assert_eq!(
+            buffer.lexed_above(),
+            10,
+            "from the last frame's line, not the checkpoint"
+        );
+        let _ = buffer.landed(Content::of("a.rs", b"fn a() {}\n".to_vec()), None);
+        assert_eq!(
+            buffer.lexed, None,
+            "a file read again is highlighted afresh"
+        );
     }
 }

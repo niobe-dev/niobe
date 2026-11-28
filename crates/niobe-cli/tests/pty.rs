@@ -390,6 +390,15 @@ impl Terminal {
         }
     }
 
+    /// Esc on its own, and once the shell has drawn what it did, `keys`.
+    fn escaped_then(&self, keys: &[u8]) {
+        let before = self.mark();
+        self.write(b"\x1b");
+        self.drew_since(before);
+        std::thread::sleep(KEY_GAP);
+        self.write(keys);
+    }
+
     /// Waits until the shell has drawn anything after `from`, a
     /// [`Self::mark`], which it does once it has read what was typed.
     fn drew_since(&self, from: usize) {
@@ -1551,6 +1560,7 @@ fn a_clean_quit_hands_the_terminal_back() {
 /// back.
 #[test]
 fn f3_esc_3_and_ctrl_l_switch_between_the_session_and_the_editor() {
+    const F2: &[u8] = b"\x1bOQ";
     const F3: &[u8] = b"\x1bOR";
     const CTRL_L: &[u8] = b"\x0c";
     const EDITOR: &str = " Files ";
@@ -1563,13 +1573,28 @@ fn f3_esc_3_and_ctrl_l_switch_between_the_session_and_the_editor() {
     terminal.typed(F3);
     terminal.shows_since(mark, EDITOR);
     let mark = terminal.mark();
+    terminal.typed(F2);
+    terminal.shows_since(mark, OPENING_FRAME);
+    let mark = terminal.mark();
+    terminal.typed(F3);
+    terminal.shows_since(mark, EDITOR);
+    let mark = terminal.mark();
     terminal.typed(CTRL_L);
+    terminal.shows_since(mark, OPENING_FRAME);
+    // Esc and then the digit, each a key of its own, as a person presses
+    // them: the Esc read alone at the end of a read, and the digit after
+    // it the F-key. Sent in one write they would be Alt and the digit.
+    let mark = terminal.mark();
+    terminal.escaped_then(b"3");
+    terminal.shows_since(mark, EDITOR);
+    let mark = terminal.mark();
+    terminal.escaped_then(b"2");
     terminal.shows_since(mark, OPENING_FRAME);
     let mark = terminal.mark();
     terminal.typed(b"\x1b3");
     terminal.shows_since(mark, EDITOR);
     let mark = terminal.mark();
-    terminal.typed(b"\x1b2");
+    terminal.typed(CTRL_L);
     terminal.shows_since(mark, OPENING_FRAME);
     let mark = terminal.mark();
     terminal.typed(CTRL_L);

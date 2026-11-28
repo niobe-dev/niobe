@@ -22,15 +22,17 @@
 //! records it covers stop being owed for.
 
 use crate::decision;
+use crate::diff::{self, Hunk, Mark};
 use crate::goal::Goal;
 use crate::test_run::{self, FailedTests, TestCounts};
 use crate::work::{self, Work};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{
     AgentId, AgentOutcome, Billing, ChangeScope, CompactTrigger, Context, Event, McpServer, Mode,
     ModelOption, OPERATOR_SHELL, SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome,
-    Usage, UsageWindow, UsageWindows,
+    Touch, TouchKind, Usage, UsageWindow, UsageWindows,
 };
 
 /// Token and cost totals, summed from every [`Event::Usage`] in the stream.
@@ -443,6 +445,9 @@ pub struct FileChanges {
     /// line beside a file that has just changed should explain the change the
     /// operator watched, not one from ten turns ago.
     pub why: Option<String>,
+    /// Where the session's changes sit in the file now: see
+    /// [`FileChanges::marks`].
+    marks: Option<Vec<Mark>>,
 }
 
 impl FileChanges {
@@ -458,6 +463,156 @@ impl FileChanges {
     pub fn removed_stated(&self) -> bool {
         self.removed_unstated == 0
     }
+
+    /// Where the session's own changes sit in the file now, numbered as its
+    /// last change left it: each change's reported hunks carried through
+    /// every change after it ([`crate::diff::rebased`]).
+    ///
+    /// `None` once any change to the file did not say which lines it
+    /// changed, or said it in hunks that are no one change, and from then
+    /// on: what that change moved is not known, so no line the session marks
+    /// after it could be placed against the ones before. A change that said
+    /// it changed no line at all, such as a `Write` that left the file as it
+    /// was, moved nothing and leaves the marks as they were. [`FileChanges::added`]
+    /// and [`FileChanges::removed`] still count what each call said, apart
+    /// from this.
+    pub fn marks(&self) -> Option<&[Mark]> {
+        self.marks.as_deref()
+    }
+
+    /// Carries the marks through a change whose lines are `hunks`, which
+    /// said it added `added` lines and removed `removed`; leaves them as
+    /// they were where it said it changed no line, and unknown where it
+    /// named no lines and changed some.
+    fn mark(&mut self, hunks: &[Hunk], added: Option<u64>, removed: Option<u64>) {
+        self.marks = match (hunks.is_empty(), added, removed) {
+            (false, _, _) => self
+                .marks
+                .take()
+                .and_then(|marks| diff::rebased(&marks, hunks)),
+            // A `Write` that left the file as it was: it moved no line.
+            (true, Some(0), Some(0)) => self.marks.take(),
+            (true, _, _) => None,
+        };
+    }
+}
+
+/// What the fold keeps of a call while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlight {
+    /// The tool, as the backend spells it.
+    name: String,
+    /// Where the call's last start said it works, at most
+    /// [`Touch::MOST_PER_CALL`] of them, a touch whose path is longer than
+    /// [`Touch::MOST_BYTES`] left out.
+    touches: Vec<Touch>,
+    /// The sub-agent that made the call, where one did.
+    agent: Option<AgentId>,
+    /// The place the call's start took among the session's starts.
+    order: u64,
+}
+
+impl InFlight {
+    /// Whether this is a command the operator ran with `!`, which is not the
+    /// backend's and ends with a report of its own.
+    fn is_operators(&self) -> bool {
+        self.name == OPERATOR_SHELL
+    }
+
+    /// Whether a sub-agent in `running` made the call: it goes on past the
+    /// turn that spawned the agent, as the agent does.
+    fn is_agent_running(&self, running: &BTreeSet<AgentId>) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| running.contains(agent))
+    }
+}
+
+/// The tool calls that started and have not ended, by id, each with its
+/// tool's name: [`SessionState::in_flight_tools`].
+#[derive(Debug, Clone, Copy)]
+pub struct InFlightTools<'a>(&'a BTreeMap<ToolCallId, InFlight>);
+
+impl<'a> InFlightTools<'a> {
+    /// Each call with its tool's name, in the order of their ids.
+    pub fn iter(&self) -> InFlightNames<'a> {
+        InFlightNames(self.0.iter())
+    }
+
+    /// The calls' ids, in order.
+    pub fn keys(&self) -> impl Iterator<Item = &'a ToolCallId> + use<'a> {
+        self.0.keys()
+    }
+
+    /// The tool call `id` runs, where it is running. Generic over what the
+    /// id is borrowed as, as a map's lookup is.
+    pub fn get<Q>(&self, id: &Q) -> Option<&'a String>
+    where
+        ToolCallId: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.0.get(id).map(|call| &call.name)
+    }
+
+    /// Whether call `id` is running.
+    pub fn contains_key<Q>(&self, id: &Q) -> bool
+    where
+        ToolCallId: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.0.contains_key(id)
+    }
+
+    /// How many calls are running.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether no call is running.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<'a> IntoIterator for InFlightTools<'a> {
+    type Item = (&'a ToolCallId, &'a String);
+    type IntoIter = InFlightNames<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The calls running, each with its tool's name: [`InFlightTools::iter`].
+#[derive(Debug, Clone)]
+pub struct InFlightNames<'a>(std::collections::btree_map::Iter<'a, ToolCallId, InFlight>);
+
+impl<'a> Iterator for InFlightNames<'a> {
+    type Item = (&'a ToolCallId, &'a String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(id, call)| (id, &call.name))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+/// Where a call still running works: one of the [`Touch`]es its start named,
+/// with the call that named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenTouch<'a> {
+    /// The file or directory, as the touch names it.
+    pub path: &'a str,
+    /// What the call does there.
+    pub kind: TouchKind,
+    /// The call.
+    pub call: &'a ToolCallId,
+    /// The call's tool, as the backend spells it.
+    pub tool: &'a str,
+    /// The sub-agent that made the call, or `None` for the session's own.
+    pub agent: Option<&'a AgentId>,
 }
 
 /// A decision a reply stated, as the agent tells it.
@@ -632,6 +787,74 @@ struct TurnMark {
     five_hour: Option<UsageWindow>,
 }
 
+/// A count kept beside the fold that is no part of what it holds: two folds
+/// equal in everything else are equal whatever it reads, as a session read
+/// back from its record is the one it was live, however many events that
+/// took.
+#[derive(Debug, Clone, Copy, Default)]
+struct Revision(u64);
+
+impl PartialEq for Revision {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Whether `event` names where a call works, what the session changed or
+/// who is at work: what moves [`SessionState::touches_revision`] whatever
+/// else it does.
+fn moves_touches(event: &Event) -> bool {
+    match event {
+        Event::ToolCallStart { .. }
+        | Event::ToolCallEnd { .. }
+        | Event::FileChange { .. }
+        | Event::Cleared
+        | Event::UserMessage { .. }
+        | Event::CommandsHanded { .. }
+        | Event::TurnEnded
+        | Event::SessionLeft
+        | Event::AgentSpawn { .. }
+        | Event::AgentExit { .. }
+        | Event::PermissionRequest { .. }
+        | Event::PermissionResponse { .. }
+        | Event::PermissionWithdrawn { .. }
+        | Event::SessionMeta(_)
+        | Event::Error { .. } => true,
+        Event::PromptNotSent { .. }
+        | Event::Titled { .. }
+        | Event::AssistantDelta { .. }
+        | Event::AssistantMessage { .. }
+        | Event::Narration { .. }
+        | Event::TurnFollows
+        | Event::PromptTaken
+        | Event::Usage(_)
+        | Event::UsageWindows(_)
+        | Event::Billing { .. }
+        | Event::Account { .. }
+        | Event::ModelConfigured { .. }
+        | Event::Context(_)
+        | Event::CompactionStarted
+        | Event::CompactionEnded
+        | Event::Compacted { .. }
+        | Event::ModeSelected { .. }
+        | Event::ModeUnknown
+        | Event::ModelSelected { .. }
+        | Event::ModelRefused { .. }
+        | Event::TestRun { .. }
+        | Event::AgentProgress { .. }
+        | Event::BackgroundCommandStarted { .. }
+        | Event::BackgroundCommandEnded { .. }
+        | Event::Commands { .. }
+        | Event::McpServers { .. }
+        | Event::Models { .. }
+        | Event::TurnTotalDiffers { .. }
+        | Event::Notice { .. }
+        | Event::LimitReached { .. }
+        | Event::Looked
+        | Event::Goal { .. } => false,
+    }
+}
+
 /// Everything derivable from a session's events.
 ///
 /// Built by folding [`SessionState::apply`] over a stream, or in one go with
@@ -686,7 +909,21 @@ pub struct SessionState {
     /// than a request's measurement: a floor under the next prompt.
     context_floor: bool,
     tools: ToolTotals,
-    in_flight_tools: BTreeMap<ToolCallId, String>,
+    /// Every call that has started and not ended, and what the fold keeps of
+    /// it while it runs: one map, so that a call that ends or is cut takes
+    /// its agent and where it worked with it.
+    in_flight_tools: BTreeMap<ToolCallId, InFlight>,
+    /// How many calls have started, a start said again for a running call
+    /// being none: the place the next call to start takes, which orders the
+    /// calls in flight newest first. Never reset, a clear included, since the
+    /// calls a clear keeps running are older than any it starts.
+    starts: u64,
+    /// How often where the calls work, what the session changed or who is at
+    /// work has moved: see [`SessionState::touches_revision`]. Carried across
+    /// a clear, which moves it, and moved past what a state put back in this
+    /// one's place had reached ([`SessionState::keep_revision_ahead_of`]),
+    /// so that a reader never sees a number again.
+    touches: Revision,
     /// The calls cut short, until each ends: see [`SessionState::cut_calls`].
     cut_tools: BTreeSet<ToolCallId>,
     /// The calls whose end has been counted, so that an end said again for
@@ -739,8 +976,6 @@ pub struct SessionState {
     /// What each sub-agent last said, by agent: the why of a file that agent
     /// changes, which the session's own words are not.
     agents_said: BTreeMap<AgentId, String>,
-    /// The sub-agent that made each call still running, where one did.
-    agent_calls: BTreeMap<ToolCallId, AgentId>,
     /// The sub-agent that made the call that ended last, or `None` for the
     /// session's own. A file change arrives directly after the end of the call
     /// that made it, so this is whose change it is.
@@ -845,10 +1080,14 @@ impl SessionState {
             return;
         }
         let was_running = self.turn_running;
+        let shape = self.touch_shape();
         if self.opens_a_turn(event) {
             self.turn_running = true;
         }
         self.fold(event);
+        if moves_touches(event) || self.touch_shape() != shape {
+            self.touches.0 = self.touches.0.wrapping_add(1);
+        }
         // A turn after the error that ended the process is the session taken
         // up again in another, as `--resume` takes it: the error ended that
         // process and not the session, which is still counted as reporting it.
@@ -991,20 +1230,14 @@ impl SessionState {
             }
 
             Event::ToolCallStart {
-                id, name, agent, ..
+                id,
+                name,
+                agent,
+                touches,
+                ..
             } => {
-                // A start said again for a call already running is one call;
-                // one for a call that has ended starts it again.
-                self.ended_tools.remove(id);
-                if self
-                    .in_flight_tools
-                    .insert(id.clone(), name.clone())
-                    .is_none()
-                {
-                    bump(&mut self.tools.started);
-                }
-                if let Some(agent) = agent {
-                    self.agent_calls.insert(id.clone(), agent.clone());
+                self.call_started(id, name, agent.as_ref(), touches);
+                if agent.is_some() {
                     self.agent_worked();
                 }
             }
@@ -1052,7 +1285,8 @@ impl SessionState {
                         bump(&mut kind.stopped);
                     }
                 }
-                if self.in_flight_tools.remove(id).is_none() {
+                let open = self.in_flight_tools.remove(id);
+                if open.is_none() {
                     // A call that was cut short and has now ended: it ran to
                     // its end after the turn or the agent that left it
                     // running, so it is one call that finished, and not one
@@ -1064,7 +1298,7 @@ impl SessionState {
                         false => bump(&mut self.tools.unmatched_ends),
                     }
                 }
-                self.ended_by = self.agent_calls.remove(id);
+                self.ended_by = open.and_then(|call| call.agent);
             }
 
             Event::Usage(usage) => {
@@ -1165,10 +1399,10 @@ impl SessionState {
                 path,
                 added,
                 removed,
+                hunks,
                 scope,
-                ..
             } => match scope {
-                ChangeScope::Project => self.change_file(path, *added, *removed),
+                ChangeScope::Project => self.change_file(path, *added, *removed, hunks),
                 // The agent's own notes are not what is being built: the
                 // session's files and their line counts are the project's.
                 ChangeScope::AgentMemory => {
@@ -1221,11 +1455,9 @@ impl SessionState {
                 self.running_agents.remove(id);
                 self.ended_agents.insert(id.clone());
                 let cut: Vec<ToolCallId> = self
-                    .agent_calls
+                    .in_flight_tools
                     .iter()
-                    .filter(|(call, agent)| {
-                        *agent == id && self.in_flight_tools.contains_key(*call)
-                    })
+                    .filter(|(_, call)| call.agent.as_ref() == Some(id))
                     .map(|(call, _)| call.clone())
                     .collect();
                 self.cut_calls(cut);
@@ -1315,7 +1547,7 @@ impl SessionState {
         let cut: Vec<ToolCallId> = self
             .in_flight_tools
             .iter()
-            .filter(|(_, name)| name.as_str() != OPERATOR_SHELL)
+            .filter(|(_, call)| !call.is_operators())
             .map(|(id, _)| id.clone())
             .collect();
         self.cut_calls(cut);
@@ -1338,16 +1570,55 @@ impl SessionState {
         let cut: Vec<ToolCallId> = self
             .in_flight_tools
             .iter()
-            .filter(|(id, name)| {
-                name.as_str() != OPERATOR_SHELL
-                    && !self
-                        .agent_calls
-                        .get(*id)
-                        .is_some_and(|agent| self.running_agents.contains(agent))
+            .filter(|(_, call)| {
+                !call.is_operators() && !call.is_agent_running(&self.running_agents)
             })
             .map(|(id, _)| id.clone())
             .collect();
         self.cut_calls(cut);
+    }
+
+    /// Folds a call's start in. A start said again for a call already running
+    /// is one call, where its last start says it works, in the place its
+    /// first start took and under the agent either named; one for a call
+    /// that has ended starts it again, as the newest call.
+    fn call_started(
+        &mut self,
+        id: &ToolCallId,
+        name: &str,
+        agent: Option<&AgentId>,
+        touches: &[Touch],
+    ) {
+        self.ended_tools.remove(id);
+        let touches: Vec<Touch> = touches
+            .iter()
+            .filter(|touch| Touch::fits(&touch.path))
+            .take(Touch::MOST_PER_CALL)
+            .cloned()
+            .collect();
+        match self.in_flight_tools.get_mut(id) {
+            Some(call) => {
+                name.clone_into(&mut call.name);
+                call.touches = touches;
+                if let Some(agent) = agent {
+                    call.agent = Some(agent.clone());
+                }
+            }
+            None => {
+                let order = self.starts;
+                self.starts = self.starts.saturating_add(1);
+                bump(&mut self.tools.started);
+                self.in_flight_tools.insert(
+                    id.clone(),
+                    InFlight {
+                        name: name.to_owned(),
+                        touches,
+                        agent: agent.cloned(),
+                        order,
+                    },
+                );
+            }
+        }
     }
 
     /// Records each of `cut` as cut short: no end will arrive for it.
@@ -1359,7 +1630,6 @@ impl SessionState {
     fn cut_calls(&mut self, cut: Vec<ToolCallId>) {
         for id in cut {
             self.in_flight_tools.remove(&id);
-            self.agent_calls.remove(&id);
             self.cut_tools.insert(id);
             bump(&mut self.tools.interrupted);
         }
@@ -1467,24 +1737,9 @@ impl SessionState {
     fn started_over(&mut self) -> Self {
         let running_agents = std::mem::take(&mut self.running_agents);
         let pending_permissions = std::mem::take(&mut self.pending_permissions);
-        let in_flight_tools: BTreeMap<ToolCallId, String> = self
-            .in_flight_tools
-            .iter()
-            .filter(|(id, name)| {
-                name.as_str() == OPERATOR_SHELL
-                    || self
-                        .agent_calls
-                        .get(*id)
-                        .is_some_and(|agent| running_agents.contains(agent))
-            })
-            .map(|(id, name)| (id.clone(), name.clone()))
-            .collect();
-        let agent_calls: BTreeMap<ToolCallId, AgentId> = self
-            .agent_calls
-            .iter()
-            .filter(|(id, _)| in_flight_tools.contains_key(*id))
-            .map(|(id, agent)| (id.clone(), agent.clone()))
-            .collect();
+        let mut in_flight_tools = std::mem::take(&mut self.in_flight_tools);
+        in_flight_tools
+            .retain(|_, call| call.is_operators() || call.is_agent_running(&running_agents));
         let running = running_agents.len() as u64;
         Self {
             meta: self.meta.take(),
@@ -1512,7 +1767,8 @@ impl SessionState {
                 ..ToolTotals::default()
             },
             in_flight_tools,
-            agent_calls,
+            starts: self.starts,
+            touches: self.touches,
             turn_running: self.turn_running,
             // Open whether or not a turn was seen running: a conversation
             // read back from its own record opens on the clear, and the
@@ -1576,12 +1832,12 @@ impl SessionState {
         // background goes on after it, as its calls do, and the backend still
         // waits on what it asked. A reply left half-streamed is not the start
         // of the next one.
-        let agent_calls = &self.agent_calls;
+        let in_flight_tools = &self.in_flight_tools;
         let running_agents = &self.running_agents;
         self.pending_permissions.retain(|id| {
-            agent_calls
+            in_flight_tools
                 .get(id)
-                .is_some_and(|agent| running_agents.contains(agent))
+                .is_some_and(|call| call.is_agent_running(running_agents))
         });
         self.pending_assistant.clear();
         self.interrupt_what_the_turn_left();
@@ -1616,7 +1872,8 @@ impl SessionState {
         self.turn_running = false;
     }
 
-    /// Folds one file change in, against the file's running totals.
+    /// Folds one file change in, against the file's running totals and the
+    /// marks of where the session's changes sit in it.
     ///
     /// The "why" is taken here rather than carried on the event: the fold is
     /// what knows the order the stream arrived in, and every backend gets the
@@ -1625,7 +1882,13 @@ impl SessionState {
     /// made the call, because nothing else that agent says comes between a
     /// call and its result. Another agent's words can, while agents run at
     /// once, which is why each agent's are kept apart.
-    fn change_file(&mut self, path: &str, added: Option<u64>, removed: Option<u64>) {
+    fn change_file(
+        &mut self,
+        path: &str,
+        added: Option<u64>,
+        removed: Option<u64>,
+        hunks: &[Hunk],
+    ) {
         let said = match &self.ended_by {
             Some(agent) => self.agents_said.get(agent),
             None => self.last_assistant.as_ref(),
@@ -1647,6 +1910,7 @@ impl SessionState {
                     removed_unstated: 0,
                     changes: 0,
                     why: None,
+                    marks: Some(Vec::new()),
                 });
                 self.files.len() - 1
             }
@@ -1656,6 +1920,7 @@ impl SessionState {
             return;
         };
         bump(&mut file.changes);
+        file.mark(hunks, added, removed);
         match added {
             Some(lines) => file.added = file.added.saturating_add(lines),
             None => bump(&mut file.added_unstated),
@@ -1791,8 +2056,81 @@ impl SessionState {
     /// Tool calls that started and have not ended, by name. A fatal error
     /// leaves only the operator's own commands here: it cuts the backend's
     /// short ([`ToolTotals::interrupted`]).
-    pub fn in_flight_tools(&self) -> &BTreeMap<ToolCallId, String> {
-        &self.in_flight_tools
+    pub fn in_flight_tools(&self) -> InFlightTools<'_> {
+        InFlightTools(&self.in_flight_tools)
+    }
+
+    /// Where the calls still running work: every [`Touch`] the start of a
+    /// call in [`SessionState::in_flight_tools`] named, the newest call's
+    /// first and each call's in the order it named them — the first
+    /// [`Touch::MOST_PER_CALL`] of a call's, a path longer than
+    /// [`Touch::MOST_BYTES`] none of them. A call that ends or
+    /// is cut short works nowhere from then on, and a clear keeps only the
+    /// calls it keeps running, as it keeps the calls.
+    pub fn open_touches(&self) -> Vec<OpenTouch<'_>> {
+        let mut calls: Vec<(&ToolCallId, &InFlight)> = self.in_flight_tools.iter().collect();
+        calls.sort_by_key(|(_, call)| std::cmp::Reverse(call.order));
+        calls
+            .into_iter()
+            .flat_map(|(id, call)| {
+                call.touches.iter().map(move |touch| OpenTouch {
+                    path: &touch.path,
+                    kind: touch.kind,
+                    call: id,
+                    tool: &call.name,
+                    agent: call.agent.as_ref(),
+                })
+            })
+            .collect()
+    }
+
+    /// A number that moves whenever what [`SessionState::open_touches`],
+    /// [`SessionState::files`], the questions waiting, the turn or the
+    /// sub-agents running say may have moved — a call starting, ending or cut
+    /// short, a file changed, a question asked or answered, a turn starting or
+    /// ending, a sub-agent spawned or exiting, a clear — and at no other
+    /// event, so that a reader building something of those again only when it
+    /// moves passes over the words streaming between them.
+    ///
+    /// Only told apart from the last one read, never counted: two states
+    /// that hold the same compare equal whatever it reads.
+    pub fn touches_revision(&self) -> u64 {
+        self.touches.0
+    }
+
+    /// Moves [`SessionState::touches_revision`] past `seen`, the revision a
+    /// later state of the session had reached, for this state, kept from
+    /// before it, put back in its place — as a shell puts the session back
+    /// as it stood before a prompt the backend never took. A reader that
+    /// built something of that later state, or of any before it, reads this
+    /// one as moved, and the events folded from here move it to numbers no
+    /// reader has read; put back as it was, the state's next event would be
+    /// numbered as the later state's was.
+    pub fn keep_revision_ahead_of(&mut self, seen: u64) {
+        self.touches.0 = self.touches.0.max(seen).wrapping_add(1);
+    }
+
+    /// The newest call agent `agent` has in flight, by the order the calls
+    /// started — the session's own for `None` — never a command the operator
+    /// ran with `!`, which is not the agent's.
+    pub fn newest_in_flight(&self, agent: Option<&AgentId>) -> Option<&ToolCallId> {
+        self.in_flight_tools
+            .iter()
+            .filter(|(_, call)| call.agent.as_ref() == agent && !call.is_operators())
+            .max_by_key(|(_, call)| call.order)
+            .map(|(id, _)| id)
+    }
+
+    /// What [`SessionState::touches_revision`] watches besides the events
+    /// that name a call, a file or an agent: a call cut short by a turn's or
+    /// the process's end, or a question closed with the turn.
+    fn touch_shape(&self) -> (bool, usize, usize, usize) {
+        (
+            self.turn_running,
+            self.in_flight_tools.len(),
+            self.pending_permissions.len(),
+            self.running_agents.len(),
+        )
     }
 
     /// Whether the end of call `id` has been counted since it last started,
@@ -2098,6 +2436,7 @@ mod tests {
             input: "{}".to_owned(),
             summary: None,
             agent: Some(AgentId::new("toolu_agent")),
+            touches: Vec::new(),
         };
         for worked in [agent_said("reading"), calls] {
             let mut state = SessionState::replay(&billed);
@@ -2998,6 +3337,7 @@ mod tests {
             input: "fetch.ts".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
         assert_eq!(state.in_flight_tools().len(), 1);
 
@@ -3176,6 +3516,7 @@ mod tests {
             input: String::new(),
             summary: None,
             agent: agent.map(Into::into),
+            touches: Vec::new(),
         }
     }
 
@@ -3422,6 +3763,185 @@ mod tests {
             [&ToolCallId::from("live")]
         );
         assert_eq!(state.tools().interrupted, 1);
+    }
+
+    fn touching(id: &str, agent: Option<&str>, touches: &[(&str, TouchKind)]) -> Event {
+        Event::ToolCallStart {
+            id: id.into(),
+            name: "Read".to_owned(),
+            input: String::new(),
+            summary: None,
+            agent: agent.map(Into::into),
+            touches: touches
+                .iter()
+                .map(|(path, kind)| Touch {
+                    path: (*path).to_owned(),
+                    kind: *kind,
+                })
+                .collect(),
+        }
+    }
+
+    /// Each open touch as `(call, path)`, in the order the fold gives them.
+    fn open(state: &SessionState) -> Vec<(&str, &str)> {
+        state
+            .open_touches()
+            .iter()
+            .map(|touch| (touch.call.as_str(), touch.path))
+            .collect()
+    }
+
+    fn read_ended(id: &str) -> Event {
+        Event::ToolCallEnd {
+            id: id.into(),
+            name: "Read".to_owned(),
+            input: String::new(),
+            output: String::new(),
+            bytes: 0,
+            outcome: ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+        }
+    }
+
+    fn spawned(id: &str) -> Event {
+        Event::AgentSpawn {
+            id: id.into(),
+            parent: None,
+            kind: None,
+            label: "explorer".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_running_call_works_where_its_start_said_until_it_ends() {
+        let mut state = SessionState::new();
+        state.apply(&touching(
+            "t1",
+            Some("a1"),
+            &[("src/lib.rs", TouchKind::Edit), ("src", TouchKind::Search)],
+        ));
+
+        assert_eq!(
+            state.open_touches(),
+            [
+                OpenTouch {
+                    path: "src/lib.rs",
+                    kind: TouchKind::Edit,
+                    call: &ToolCallId::from("t1"),
+                    tool: "Read",
+                    agent: Some(&AgentId::from("a1")),
+                },
+                OpenTouch {
+                    path: "src",
+                    kind: TouchKind::Search,
+                    call: &ToolCallId::from("t1"),
+                    tool: "Read",
+                    agent: Some(&AgentId::from("a1")),
+                },
+            ]
+        );
+
+        state.apply(&read_ended("t1"));
+        assert!(state.open_touches().is_empty());
+    }
+
+    #[test]
+    fn the_newest_call_works_first_whatever_its_id() {
+        let mut state = SessionState::new();
+        for id in ["t3", "t1", "t2"] {
+            state.apply(&touching(id, None, &[(id, TouchKind::Read)]));
+        }
+
+        assert_eq!(open(&state), [("t2", "t2"), ("t1", "t1"), ("t3", "t3")]);
+    }
+
+    #[test]
+    fn a_start_said_again_works_where_it_last_said_once_and_keeps_its_place() {
+        let mut state = SessionState::new();
+        state.apply(&touching("t1", None, &[("a.rs", TouchKind::Read)]));
+        state.apply(&touching("t2", None, &[("b.rs", TouchKind::Read)]));
+        state.apply(&touching("t1", None, &[("c.rs", TouchKind::Edit)]));
+
+        assert_eq!(open(&state), [("t2", "b.rs"), ("t1", "c.rs")]);
+    }
+
+    #[test]
+    fn a_call_names_no_more_places_than_a_call_may() {
+        let many: Vec<String> = (0..1_000).map(|n| format!("f{n}.rs")).collect();
+        let touches: Vec<(&str, TouchKind)> = many
+            .iter()
+            .map(|path| (path.as_str(), TouchKind::Read))
+            .collect();
+        let state = SessionState::replay(&[touching("t1", None, &touches)]);
+
+        let open = open(&state);
+        assert_eq!(open.len(), Touch::MOST_PER_CALL);
+        assert_eq!(open.first(), Some(&("t1", "f0.rs")));
+    }
+
+    /// A log written by hand names what it likes, past what the backend
+    /// would have dropped: a path of 200,000 directories is no place a call
+    /// works, and takes no place of the calls that a call may name.
+    #[test]
+    fn a_touch_longer_than_a_touch_may_be_is_not_kept() {
+        let deep = format!("{}x.rs", "a/".repeat(200_000));
+        let longest = "b".repeat(4_096);
+        let mut touches = vec![(deep.as_str(), TouchKind::Edit)];
+        touches.extend((0..64).map(|_| ("c.rs", TouchKind::Read)));
+        touches[1] = (longest.as_str(), TouchKind::Read);
+        let state = SessionState::replay(&[touching("t1", None, &touches)]);
+
+        let open = open(&state);
+        assert_eq!(open.len(), Touch::MOST_PER_CALL);
+        assert!(open.first() == Some(&("t1", longest.as_str())));
+        assert!(open.iter().all(|(_, path)| path.len() <= 4_096));
+    }
+
+    #[test]
+    fn a_turn_end_drops_where_its_calls_worked_but_not_a_running_sub_agents() {
+        let mut state = SessionState::new();
+        state.apply(&spawned("a1"));
+        state.apply(&touching("t1", Some("a1"), &[("a.rs", TouchKind::Read)]));
+        state.apply(&touching("t2", None, &[("b.rs", TouchKind::Edit)]));
+
+        state.apply(&Event::TurnEnded);
+        assert_eq!(open(&state), [("t1", "a.rs")]);
+
+        state.apply(&Event::AgentExit {
+            id: "a1".into(),
+            outcome: AgentOutcome::Completed,
+        });
+        assert!(state.open_touches().is_empty());
+    }
+
+    #[test]
+    fn a_session_left_works_nowhere() {
+        let mut state = SessionState::new();
+        state.apply(&spawned("a1"));
+        state.apply(&touching("t1", Some("a1"), &[("a.rs", TouchKind::Read)]));
+        state.apply(&touching("t2", None, &[("b.rs", TouchKind::Edit)]));
+
+        state.apply(&Event::SessionLeft);
+
+        assert!(state.open_touches().is_empty());
+    }
+
+    #[test]
+    fn a_clear_keeps_where_a_running_sub_agent_works_and_a_later_call_is_newer() {
+        let mut state = SessionState::new();
+        state.apply(&spawned("a1"));
+        state.apply(&touching("t1", Some("a1"), &[("a.rs", TouchKind::Read)]));
+        state.apply(&touching("t2", None, &[("b.rs", TouchKind::Edit)]));
+
+        state.apply(&Event::Cleared);
+        assert_eq!(open(&state), [("t1", "a.rs")]);
+
+        state.apply(&touching("t0", None, &[("c.rs", TouchKind::Read)]));
+        assert_eq!(open(&state), [("t0", "c.rs"), ("t1", "a.rs")]);
     }
 
     #[test]
@@ -4230,6 +4750,121 @@ mod tests {
         }
     }
 
+    use crate::diff::Line;
+
+    fn changed_lines(path: &str, hunks: Vec<Hunk>) -> Event {
+        Event::FileChange {
+            path: path.to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks,
+            scope: ChangeScope::Project,
+        }
+    }
+
+    /// A line put after line `after` of a file, with that line as context.
+    fn inserted_after(after: u64) -> Hunk {
+        Hunk::checked(
+            after,
+            1,
+            after,
+            2,
+            vec![
+                Line::Context("kept".to_owned()),
+                Line::Added("new".to_owned()),
+            ],
+        )
+        .expect("one line before, two after")
+    }
+
+    /// The line [`inserted_after`] writes, put at line `at`.
+    fn new_at(at: u64) -> Mark {
+        Mark::Added {
+            start: at,
+            lines: vec![crate::diff::line_hash("new")],
+        }
+    }
+
+    fn marks_of<'a>(state: &'a SessionState, path: &str) -> Option<&'a [Mark]> {
+        state
+            .files()
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(FileChanges::marks)
+    }
+
+    /// A line put after line 4, then one after line 1: the first is pushed
+    /// down from line 5 to line 6, beside the new line 2.
+    #[test]
+    fn the_lines_a_session_added_to_a_file_are_marked_where_its_changes_left_them() {
+        let state = SessionState::replay(&[
+            changed_lines("src/lib.rs", vec![inserted_after(4)]),
+            changed_lines("src/lib.rs", vec![inserted_after(1)]),
+        ]);
+
+        assert_eq!(
+            marks_of(&state, "src/lib.rs"),
+            Some(&[new_at(2), new_at(6)][..])
+        );
+        let file = &state.files()[0];
+        assert_eq!((file.added, file.removed, file.changes), (2, 0, 2));
+    }
+
+    #[test]
+    fn a_change_that_did_not_say_which_lines_leaves_the_files_marks_unknown_for_good() {
+        let state = SessionState::replay(&[
+            changed_lines("src/lib.rs", vec![inserted_after(4)]),
+            changed("src/lib.rs", Some(1), Some(1)),
+            changed_lines("src/lib.rs", vec![inserted_after(1)]),
+        ]);
+        assert_eq!(marks_of(&state, "src/lib.rs"), None);
+
+        let first = SessionState::replay(&[changed("a.rs", None, None)]);
+        assert_eq!(marks_of(&first, "a.rs"), None);
+    }
+
+    /// A `Write` that left the file as it was says it changed no line and
+    /// carries no hunk: it moved nothing, so the marks stand.
+    #[test]
+    fn a_change_that_says_it_changed_no_line_keeps_the_files_marks() {
+        let state = SessionState::replay(&[
+            changed_lines("src/lib.rs", vec![inserted_after(4)]),
+            changed("src/lib.rs", Some(0), Some(0)),
+        ]);
+        assert_eq!(marks_of(&state, "src/lib.rs"), Some(&[new_at(5)][..]));
+
+        let unsaid = SessionState::replay(&[
+            changed_lines("src/lib.rs", vec![inserted_after(4)]),
+            changed("src/lib.rs", Some(0), None),
+        ]);
+        assert_eq!(marks_of(&unsaid, "src/lib.rs"), None);
+    }
+
+    #[test]
+    fn hunks_that_are_no_one_change_leave_the_files_marks_unknown() {
+        let state = SessionState::replay(&[
+            changed_lines("src/lib.rs", vec![inserted_after(4)]),
+            changed_lines("src/lib.rs", vec![inserted_after(8), inserted_after(1)]),
+        ]);
+        assert_eq!(marks_of(&state, "src/lib.rs"), None);
+    }
+
+    #[test]
+    fn each_file_is_marked_apart_and_a_clear_starts_the_marks_over() {
+        let mut state = SessionState::replay(&[
+            changed("a.rs", None, None),
+            changed_lines("b.rs", vec![inserted_after(1)]),
+        ]);
+        assert_eq!(marks_of(&state, "a.rs"), None);
+        assert_eq!(marks_of(&state, "b.rs"), Some(&[new_at(2)][..]));
+
+        state.apply(&Event::Cleared);
+        state.apply(&changed_lines("a.rs", vec![inserted_after(2)]));
+
+        assert_eq!(marks_of(&state, "a.rs"), Some(&[new_at(3)][..]));
+        assert_eq!(marks_of(&state, "b.rs"), None);
+    }
+
     #[test]
     fn a_change_to_the_agents_own_notes_is_left_out_of_the_files_the_session_changed() {
         let mut state = SessionState::new();
@@ -4524,6 +5159,7 @@ mod tests {
                 input: String::new(),
                 summary: None,
                 agent: agent.map(AgentId::new),
+                touches: Vec::new(),
             },
             Event::ToolCallEnd {
                 id: ToolCallId::new(id),
@@ -5382,6 +6018,7 @@ mod tests {
                 input: "{}".to_owned(),
                 summary: None,
                 agent: None,
+                touches: Vec::new(),
             },
         ] {
             let mut state = SessionState::replay(&[prompt(), Event::TurnEnded]);
@@ -6035,6 +6672,7 @@ mod tests {
                 input: "{}".to_owned(),
                 summary: None,
                 agent: None,
+                touches: Vec::new(),
             },
             Event::ToolCallEnd {
                 id: id.into(),
@@ -6180,5 +6818,104 @@ mod tests {
         let state = SessionState::replay(&[prompt(), goal_set(), Event::TurnEnded, Event::Cleared]);
         assert_eq!(state.goal(), None);
         assert!(SessionState::new().goal().is_none());
+    }
+
+    #[test]
+    fn where_the_calls_work_moves_its_revision_and_words_streaming_leave_it_be() {
+        let mut state = SessionState::new();
+        let mut last = state.touches_revision();
+        let mut moved = |state: &mut SessionState, event: Event| {
+            state.apply(&event);
+            let now = state.touches_revision();
+            let changed = now != last;
+            last = now;
+            changed
+        };
+        assert!(moved(&mut state, prompt()), "a turn starting");
+        assert!(
+            !moved(
+                &mut state,
+                Event::AssistantDelta {
+                    text: "thinking".to_owned()
+                }
+            ),
+            "a reply streaming"
+        );
+        assert!(
+            moved(&mut state, start("t1", "Read", None)),
+            "a call starting"
+        );
+        assert!(moved(&mut state, ended_ok("t1", "Read")), "a call ending");
+        assert!(
+            moved(
+                &mut state,
+                Event::FileChange {
+                    path: "a.rs".to_owned(),
+                    added: Some(1),
+                    removed: Some(0),
+                    hunks: Vec::new(),
+                    scope: crate::event::ChangeScope::Project,
+                }
+            ),
+            "a file changing"
+        );
+        assert!(
+            moved(
+                &mut state,
+                Event::AgentSpawn {
+                    id: "a1".into(),
+                    parent: None,
+                    kind: None,
+                    label: "look".to_owned(),
+                }
+            ),
+            "a sub-agent starting"
+        );
+        assert!(moved(&mut state, start("t2", "Read", Some("a1"))));
+        assert!(
+            moved(
+                &mut state,
+                Event::AgentExit {
+                    id: "a1".into(),
+                    outcome: crate::event::AgentOutcome::Completed,
+                }
+            ),
+            "a sub-agent ending"
+        );
+        assert!(moved(&mut state, start("t3", "Read", None)));
+        assert!(moved(&mut state, Event::TurnEnded), "the turn ending");
+        let before = state.touches_revision();
+        state.apply(&Event::Cleared);
+        assert_ne!(state.touches_revision(), before, "a clear");
+        assert_ne!(
+            state.touches_revision(),
+            SessionState::new().touches_revision(),
+            "a clear carries the revision on rather than starting it again"
+        );
+    }
+
+    #[test]
+    fn the_newest_call_in_flight_is_each_agents_own_by_start_and_never_the_operators() {
+        let mut state = SessionState::new();
+        state.apply(&prompt());
+        assert_eq!(state.newest_in_flight(None), None);
+        state.apply(&start("old", "Read", None));
+        state.apply(&start("sub", "Read", Some("a1")));
+        state.apply(&start("new", "Grep", None));
+        state.apply(&start("op1", OPERATOR_SHELL, None));
+        assert_eq!(state.newest_in_flight(None), Some(&ToolCallId::from("new")));
+        let agent = AgentId::new("a1");
+        assert_eq!(
+            state.newest_in_flight(Some(&agent)),
+            Some(&ToolCallId::from("sub"))
+        );
+        state.apply(&ended_ok("new", "Grep"));
+        assert_eq!(state.newest_in_flight(None), Some(&ToolCallId::from("old")));
+        state.apply(&ended_ok("old", "Read"));
+        assert_eq!(
+            state.newest_in_flight(None),
+            None,
+            "the operator's is not one"
+        );
     }
 }

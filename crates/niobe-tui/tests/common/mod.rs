@@ -61,6 +61,7 @@ fn read_started(id: &str, path: &str) -> Event {
         input: path.to_owned(),
         summary: Some(path.to_owned()),
         agent: None,
+        touches: Vec::new(),
     }
 }
 
@@ -237,6 +238,7 @@ fn session_events() -> Vec<Event> {
             input: "catalog/fetch.ts".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         },
         Event::PermissionRequest {
             id: "t2".into(),
@@ -334,6 +336,7 @@ fn session_events() -> Vec<Event> {
             input: "npm test -- fetch".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         },
         Event::ToolCallEnd {
             id: "t3".into(),
@@ -517,6 +520,7 @@ pub fn session_with_test_records(runs: &[TestRunRecord]) -> App {
                 input: "cargo test".to_owned(),
                 summary: Some("cargo test".to_owned()),
                 agent: None,
+                touches: Vec::new(),
             },
             Event::ToolCallEnd {
                 id: id.as_str().into(),
@@ -658,6 +662,7 @@ pub fn session_with_a_long_write() -> App {
         input: path.clone(),
         summary: Some(path.clone()),
         agent: None,
+        touches: Vec::new(),
     });
     app.apply(&Event::ToolCallEnd {
         id: "w1".into(),
@@ -746,6 +751,7 @@ pub fn session_with_two_agents_at_work() -> App {
         input: what.to_owned(),
         summary: Some(what.to_owned()),
         agent: by,
+        touches: Vec::new(),
     };
     let done = |id: &str, name: &str, what: &str, bytes| Event::ToolCallEnd {
         id: id.into(),

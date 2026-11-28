@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
+ ┌─────────────── Files ────────────────┐ ┏ useCatalog.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/                       ◆ ● │ ┃ web/hooks/useCatalog.ts · TypeScript · 12 lines · changed                 ┃
+ │ ▸ docs/                          ◆ ● │ ┃   1 import { useEffect, useState } from "react";                          ┃
+ │ ▸ server/                          ● │ ┃   2                                                                       ┃
+ │ ▸ tests/                           ● │ ┃   3 /* The catalogue, fetched once                                        ┃
+ │ ▾ web/                               │ ┃   4    and kept while the page is open. */                                ┃
+ │   ▸ components/          » explore ● │ ┃   5 export function useCatalog(url: string) {                             ┃
+ │   ▾ hooks/                           │ ┃ + 6     const [items, setItems] =                                         ┃
+ │       useCatalog.ts ✎ claude +2 −2 ● │ ┃ + 7         useState<string[]>([]);                                       ┃
+ │   ▸ styles/                        ● │ ┃   8     useEffect(() => {                                                 ┃
+ │ ▸ scripts/                         ● │ ┃   9         fetch(url).then((r) => r.json()).then(setItems);              ┃
+ │   CHANGELOG.md                     ● │ ┃  10     }, [url]);                                                        ┃
+ │                                      │ ┃ ‾11     return items;                                                     ┃
+ │                                      │ ┃  12 }                                                                     ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ │                                      │ ┃                                                                           ┃
+ └──────────────────────────────────────┘ ┃                                                                           ┃
+ ┌─────────────── Agents ───────────────┐ ┃                                                                           ┃
+ │ ✎ claude   …ks/useCatalog.ts  2m 57s │ ┃                                                                           ┃
+ │ · test                        2m 57s │ ┃                                                                           ┃
+ │ » explore  catalog/fetch.ts   1m 15s │ ┃                                                                           ┃
+ └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · follow off · ^P open · ^F find · Tab tree ━━━━━━━━━━━━━━━━━━┛
+EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

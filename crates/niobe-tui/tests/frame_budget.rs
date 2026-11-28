@@ -556,6 +556,7 @@ fn a_very_long_session_redraws_unchanged_in_a_fraction_of_a_frame() {
                 input: format!("{{\"command\":\"{command}\"}}"),
                 summary: Some((*command).to_owned()),
                 agent: None,
+                touches: Vec::new(),
             });
             app.apply(&Event::ToolCallEnd {
                 id: id.as_str().into(),
@@ -600,6 +601,7 @@ fn session_of_diffs() -> App {
             input: path.clone(),
             summary: Some(path.clone()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.as_str().into(),
@@ -1121,6 +1123,7 @@ fn write_of(written: &str) -> Vec<Event> {
             input: path.clone(),
             summary: Some(path.clone()),
             agent: None,
+            touches: Vec::new(),
         },
         Event::ToolCallEnd {
             id: "write".into(),
@@ -1374,6 +1377,7 @@ fn a_session_busy_with_sub_agents_redraws_inside_a_frame_budget() {
                 input: "{}".to_owned(),
                 summary: Some(format!("src/file{call}.rs")),
                 agent: Some(agent.clone()),
+                touches: Vec::new(),
             });
         }
     }
@@ -2137,6 +2141,242 @@ fn a_key_typed_into_quick_open_over_fifty_thousand_paths_lands_inside_a_frame_bu
     );
 }
 
+/// Calls at work at once over [`EDITOR_FILES`]: more than any session runs,
+/// each marking a file of the tree the Editor looks up for every row.
+const CALLS_AT_WORK: usize = 2_000;
+
+/// The sub-agents those calls are shared among.
+const AGENTS_AT_WORK: usize = 20;
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn two_thousand_calls_at_work_over_fifty_thousand_files_redraw_the_editor_inside_a_frame_budget() {
+    use niobe_core::{Touch, TouchKind};
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let files = app.repo().files.clone();
+    app.apply(&Event::UserMessage {
+        text: "go".to_owned(),
+    });
+    for n in 0..AGENTS_AT_WORK {
+        app.apply(&Event::AgentSpawn {
+            id: format!("worker-{n}").into(),
+            parent: None,
+            kind: Some(format!("worker{n}")),
+            label: format!("work on part {n}"),
+        });
+    }
+    let kinds = [TouchKind::Read, TouchKind::Search, TouchKind::Edit];
+    for n in 0..CALLS_AT_WORK {
+        let path = files[n * (files.len() / CALLS_AT_WORK)].clone();
+        app.apply(&Event::ToolCallStart {
+            id: format!("call-{n}").into(),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            summary: Some(path.clone()),
+            agent: (n % (AGENTS_AT_WORK + 1) != 0)
+                .then(|| format!("worker-{}", n % AGENTS_AT_WORK).into()),
+            touches: vec![Touch {
+                path,
+                kind: kinds[n % kinds.len()],
+            }],
+        });
+    }
+    // Every directory opened, so the rows on screen are files at work.
+    for _ in 0..40 {
+        app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains(" Agents "), "{frame}");
+    assert!(frame.contains('»'), "{frame}");
+
+    // A call starts or ends before every frame, so each one builds the
+    // marks again from the fold, as a busy session makes it.
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let id: niobe_core::ToolCallId = "toggled".into();
+            let event = match frame % 2 {
+                0 => Event::ToolCallStart {
+                    id,
+                    name: "Read".to_owned(),
+                    input: "{}".to_owned(),
+                    summary: Some(files[1].clone()),
+                    agent: None,
+                    touches: vec![Touch {
+                        path: files[1].clone(),
+                        kind: TouchKind::Read,
+                    }],
+                },
+                _ => Event::ToolCallEnd {
+                    id,
+                    name: "Read".to_owned(),
+                    input: String::new(),
+                    output: String::new(),
+                    bytes: 0,
+                    outcome: niobe_core::ToolOutcome::Ok,
+                    summary: None,
+                    exit_code: None,
+                    error: None,
+                    command: None,
+                    untrimmed: None,
+                },
+            };
+            let started = Instant::now();
+            app.apply(&event);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median Editor frame with {CALLS_AT_WORK} calls at work over {EDITOR_FILES} files, \
+         an event folded before each, took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// How many directories deep a path an agent names is, in
+/// [`a_call_naming_a_path_two_hundred_thousand_directories_deep_redraws_the_editor_inside_a_frame_budget`]:
+/// a path no system opens, which a model can name all the same.
+const DEEP_PATH_DIRECTORIES: usize = 200_000;
+
+/// The Editor while a call naming a path [`DEEP_PATH_DIRECTORIES`] deep
+/// starts or ends before every frame, a change the session made under the
+/// same path folded in first: every directory above it kept apart would be
+/// gigabytes, and a frame that built them would take minutes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_call_naming_a_path_two_hundred_thousand_directories_deep_redraws_the_editor_inside_a_frame_budget()
+ {
+    use niobe_core::{ChangeScope, Touch, TouchKind};
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let deep = format!("{}deep.rs", "a/".repeat(DEEP_PATH_DIRECTORIES));
+    app.apply(&Event::UserMessage {
+        text: "go".to_owned(),
+    });
+    app.apply(&Event::FileChange {
+        path: deep.clone(),
+        added: Some(1),
+        removed: Some(0),
+        hunks: Vec::new(),
+        scope: ChangeScope::Project,
+    });
+    let _ = screen(&mut app, 200, 60);
+
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let id: niobe_core::ToolCallId = "deep".into();
+            let event = match frame % 2 {
+                0 => Event::ToolCallStart {
+                    id,
+                    name: "Edit".to_owned(),
+                    input: "{}".to_owned(),
+                    summary: None,
+                    agent: None,
+                    touches: vec![Touch {
+                        path: deep.clone(),
+                        kind: TouchKind::Edit,
+                    }],
+                },
+                _ => Event::ToolCallEnd {
+                    id,
+                    name: "Edit".to_owned(),
+                    input: String::new(),
+                    output: String::new(),
+                    bytes: 0,
+                    outcome: niobe_core::ToolOutcome::Ok,
+                    summary: None,
+                    exit_code: None,
+                    error: None,
+                    command: None,
+                    untrimmed: None,
+                },
+            };
+            let started = Instant::now();
+            app.apply(&event);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median Editor frame with a call naming a path {DEEP_PATH_DIRECTORIES} directories \
+         deep folded before each took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// Events that move nothing the Editor marks folded between frames.
+const QUIET_EVENTS: usize = 2_000;
+
+/// The Editor of the two thousand calls at work, while the agent's words
+/// stream: [`QUIET_EVENTS`] fragments of its reply folded before each frame,
+/// none of which moves where a call works, so no frame builds the marks or
+/// the agents at work again.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn words_streaming_under_two_thousand_calls_at_work_redraw_the_editor_inside_a_frame_budget() {
+    use niobe_core::{Touch, TouchKind};
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let files = app.repo().files.clone();
+    app.apply(&Event::UserMessage {
+        text: "go".to_owned(),
+    });
+    for n in 0..CALLS_AT_WORK {
+        let path = files[n * (files.len() / CALLS_AT_WORK)].clone();
+        app.apply(&Event::ToolCallStart {
+            id: format!("call-{n}").into(),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            summary: Some(path.clone()),
+            agent: None,
+            touches: vec![Touch {
+                path,
+                kind: TouchKind::Read,
+            }],
+        });
+    }
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains(" Agents "), "{frame}");
+
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            for _ in 0..QUIET_EVENTS {
+                app.apply(&Event::AssistantDelta {
+                    text: "a word ".to_owned(),
+                });
+            }
+            let started = Instant::now();
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median Editor frame with {CALLS_AT_WORK} calls at work, {QUIET_EVENTS} fragments \
+         of a reply folded before each, took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A file as long as a generated parser, in a language the highlighter reads,
 /// with a block comment opened near its top and closed near its end, so a
 /// frame anywhere in it starts inside the comment.
@@ -2190,6 +2430,52 @@ fn a_hundred_thousand_line_file_in_the_editor_scrolls_inside_a_frame_budget() {
         median <= FRAME_BUDGET,
         "the median frame scrolling a 100,000-line file took {median:?}, over the \
          {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A key typed into the search of the file of [`hundred_thousand_line_source`]
+/// that matches nowhere in it, so each key reads every line: a line that
+/// cannot hold the query is passed over by its bytes before anything of it
+/// is laid out.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_the_editors_search_of_a_hundred_thousand_lines_lands_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    for asked in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            content: niobe_tui::Content::of(&asked, hundred_thousand_line_source().into_bytes()),
+            path: asked,
+        });
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    for c in "nowhere".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("not found"), "{frame}");
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            match frame % 2 {
+                0 => app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+                _ => app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+            }
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median key typed into the search of a 100,000-line file took {median:?}, over \
+         the {FRAME_BUDGET:?} budget"
     );
 }
 

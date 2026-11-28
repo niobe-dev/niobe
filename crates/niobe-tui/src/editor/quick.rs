@@ -41,25 +41,48 @@ pub(crate) fn lowered(path: &str) -> String {
     }
 }
 
-/// The places in `paths`, each [`lowered`], of the paths `query` matches, the
-/// best first and no more than [`SHOWN`] of them. An empty query matches
-/// every path, in the order they came.
-pub(crate) fn matching(paths: &[String], query: &str) -> Vec<usize> {
-    let query = lowered(query);
+/// What a query matched among the paths.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Matched {
+    /// The places of every path it matched, in the order of the list, which
+    /// a query that only grows is matched among: one that matches a longer
+    /// query matches this one. `None` where it matched every path.
+    pub(crate) all: Option<Vec<usize>>,
+    /// The places of those shown, best first, no more than [`SHOWN`].
+    pub(crate) shown: Vec<usize>,
+}
+
+/// What `query`, [`lowered`], matches of `paths`, each [`lowered`]: among
+/// the places `among` names where it names any, and every path otherwise.
+/// An empty query matches every path, shown in the order they came.
+///
+/// Only the best [`SHOWN`] are put in order, so a key typed over fifty
+/// thousand paths sorts fifty of them.
+pub(crate) fn matching(paths: &[String], among: Option<&[usize]>, query: &str) -> Matched {
     if query.is_empty() {
-        return (0..paths.len().min(SHOWN)).collect();
+        return Matched {
+            all: None,
+            shown: (0..paths.len().min(SHOWN)).collect(),
+        };
     }
-    let mut scored: Vec<(Rank, usize, usize)> = paths
-        .iter()
-        .enumerate()
-        .filter_map(|(at, path)| rank(path, &query).map(|rank| (rank, path.len(), at)))
-        .collect();
+    let scored_at = |at: usize| {
+        let path = paths.get(at)?;
+        rank(path, query).map(|rank| (rank, path.len(), at))
+    };
+    let mut scored: Vec<(Rank, usize, usize)> = match among {
+        Some(among) => among.iter().filter_map(|at| scored_at(*at)).collect(),
+        None => (0..paths.len()).filter_map(scored_at).collect(),
+    };
+    let all = scored.iter().map(|(_, _, at)| *at).collect();
+    if scored.len() > SHOWN {
+        scored.select_nth_unstable(SHOWN - 1);
+        scored.truncate(SHOWN);
+    }
     scored.sort_unstable();
-    scored
-        .into_iter()
-        .take(SHOWN)
-        .map(|(_, _, at)| at)
-        .collect()
+    Matched {
+        all: Some(all),
+        shown: scored.into_iter().map(|(_, _, at)| at).collect(),
+    }
 }
 
 /// How well a query matches a path: the lower, the better.
@@ -105,7 +128,8 @@ mod tests {
 
     fn found<'a>(list: &'a [String], query: &str) -> Vec<&'a str> {
         let lowered: Vec<String> = list.iter().map(|path| lowered(path)).collect();
-        matching(&lowered, query)
+        matching(&lowered, None, &super::lowered(query))
+            .shown
             .into_iter()
             .map(|at| list[at].as_str())
             .collect()
@@ -147,9 +171,34 @@ mod tests {
     #[test]
     fn an_empty_query_lists_the_paths_in_their_order_up_to_the_most_shown() {
         let list: Vec<String> = (0..SHOWN + 10).map(|n| format!("f{n}")).collect();
-        let shown = matching(&list, "");
+        let shown = matching(&list, None, "").shown;
         assert_eq!(shown.len(), SHOWN);
         assert_eq!(shown[..3], [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_query_that_grew_is_matched_among_what_it_matched_and_ranks_the_same() {
+        let list: Vec<String> = (0..500)
+            .map(|n| format!("src/part{n}/file{n}.rs"))
+            .collect();
+        let lowered: Vec<String> = list.iter().map(|path| lowered(path)).collect();
+        let first = matching(&lowered, None, "file1");
+        let among = first.all.as_deref();
+        let grown = matching(&lowered, among, "file12");
+        assert_eq!(grown, matching(&lowered, None, "file12"));
+        assert!(grown.shown.len() < first.shown.len());
+        assert_eq!(
+            grown.shown.first().map(|at| list[*at].as_str()),
+            Some("src/part12/file12.rs")
+        );
+    }
+
+    #[test]
+    fn a_path_outside_ascii_is_matched_by_its_letters_lowercased() {
+        let list = paths(&["docs/Ünïcode/Straße.md", "src/über.rs", "README.md"]);
+        assert_eq!(found(&list, "straße"), ["docs/Ünïcode/Straße.md"]);
+        assert_eq!(found(&list, "ÜBER"), ["src/über.rs"]);
+        assert_eq!(found(&list, "ünïc"), ["docs/Ünïcode/Straße.md"]);
     }
 
     #[test]

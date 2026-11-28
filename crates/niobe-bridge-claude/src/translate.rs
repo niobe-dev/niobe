@@ -112,13 +112,15 @@ use niobe_core::diff::{self, Hunk, Line};
 use niobe_core::event::{
     AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Context, Event,
     McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal, PermissionDecision,
-    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Usage, UsageWindow,
+    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch, Usage, UsageWindow,
     UsageWindows,
 };
 use niobe_core::goal::GoalReport;
+use niobe_core::path::relative_to;
 use niobe_core::proposal::{Action, Choice, Proposal, Question};
 use niobe_core::session::TestRunRecord;
 use niobe_core::test_run;
+use niobe_core::work::{self, Deed};
 
 use crate::conformance;
 use crate::goal;
@@ -2417,6 +2419,7 @@ impl Translator {
                 wire::Block::ToolUse { id, name, input } => {
                     let rendered = render(&input);
                     let summary = self.summary_of(&name, &input);
+                    let touches = self.touches_of(&name, &input);
                     self.tool_calls.insert(
                         id.clone(),
                         Call {
@@ -2443,6 +2446,7 @@ impl Translator {
                         input: rendered,
                         summary,
                         agent: agent.clone(),
+                        touches,
                     });
                 }
                 // A tool result never rides on an assistant message, and
@@ -2898,12 +2902,10 @@ impl Translator {
     /// as JSON. Arguments that say nothing (an empty object) give `None`.
     fn summary_of(&self, name: &str, input: &serde_json::Value) -> Option<String> {
         let field = |key| input.get(key).and_then(serde_json::Value::as_str);
-        let path = |key| field(key).map(|path| self.relative(path));
+        let path = || self.path_named(name, input);
         match name {
             "Bash" => field("command").map(first_line),
-            "Read" | "Edit" | "MultiEdit" | "Write" => path("file_path"),
-            "NotebookEdit" => path("notebook_path"),
-            "Grep" | "Glob" => field("pattern").map(|pattern| match path("path") {
+            "Grep" | "Glob" => field("pattern").map(|pattern| match path() {
                 Some(within) => format!("{pattern} in {within}"),
                 None => pattern.to_owned(),
             }),
@@ -2911,23 +2913,48 @@ impl Translator {
             "WebSearch" | "ToolSearch" => field("query").map(str::to_owned),
             "Skill" => field("skill").map(str::to_owned),
             _ if AGENT_TOOLS.contains(&name) => field("description").map(str::to_owned),
+            _ if path_argument(name).is_some() => path(),
             _ => scalars_of(input),
         }
     }
 
+    /// Where a call works, as the session reads its arguments: the path a
+    /// file tool names, read, searched or edited as [`work::deed`] says the
+    /// tool does. Empty for a tool that names no path or a call that left it
+    /// out — a search with no `path` searches where the CLI runs, which marks
+    /// nothing in particular — and never more than the one path a call
+    /// names, well inside [`Touch::MOST_PER_CALL`]. A path longer than
+    /// [`Touch::MOST_BYTES`] is no file the call can open, and touches
+    /// nothing.
+    fn touches_of(&self, name: &str, input: &serde_json::Value) -> Vec<Touch> {
+        let kind = work::deed(name).and_then(Deed::touch);
+        let path = self
+            .path_named(name, input)
+            .filter(|path| Touch::fits(path));
+        kind.zip(path)
+            .map(|(kind, path)| Touch { path, kind })
+            .into_iter()
+            .collect()
+    }
+
+    /// The path a file tool's call names, relative to where the session
+    /// runs. `None` for a tool [`path_argument`] does not know, and for a
+    /// call that names no path, or an empty one.
+    fn path_named(&self, name: &str, input: &serde_json::Value) -> Option<String> {
+        let key = path_argument(name)?;
+        let path = input.get(key).and_then(serde_json::Value::as_str)?;
+        (!path.is_empty()).then(|| self.relative(path))
+    }
+
     /// A path as the operator reads it: relative to where the session runs,
-    /// which is how `git` names the same file, and left as the CLI gave it
-    /// where it is somewhere else entirely.
+    /// as [`relative_to`] reads it, and left as the CLI gave it before
+    /// the CLI has said where the session runs. A directory that is not
+    /// UTF-8 holds no path the CLI names in UTF-8.
     fn relative(&self, path: &str) -> String {
-        let Some(cwd) = self.cwd.as_deref() else {
-            return path.to_owned();
-        };
-        Path::new(path)
-            .strip_prefix(cwd)
-            .ok()
-            .and_then(Path::to_str)
-            .unwrap_or(path)
-            .to_owned()
+        match self.cwd.as_deref().and_then(Path::to_str) {
+            Some(cwd) => relative_to(cwd, path),
+            None => path.to_owned(),
+        }
     }
 
     fn stream(&mut self, event: wire::StreamEvent, out: &mut Vec<Event>) {
@@ -5039,6 +5066,18 @@ fn first_line(command: &str) -> String {
     }
 }
 
+/// The argument a file tool names the path it works in by, as the CLI's
+/// tool schemas spell it: one table, read by the call's summary and by where
+/// it marks the session at work.
+fn path_argument(tool: &str) -> Option<&'static str> {
+    match tool {
+        "Read" | "Edit" | "MultiEdit" | "Write" => Some("file_path"),
+        "NotebookRead" | "NotebookEdit" => Some("notebook_path"),
+        "Grep" | "Glob" | "LS" => Some("path"),
+        _ => None,
+    }
+}
+
 /// Arguments of a tool nothing here knows, as `key: value` pairs: strings,
 /// numbers and booleans as they are, a list as its length, an object as `{…}`.
 ///
@@ -5657,6 +5696,7 @@ fn read_window(window: Option<wire::Window>) -> Option<UsageWindow> {
 mod tests {
     use std::sync::Mutex;
 
+    use niobe_core::event::TouchKind;
     use niobe_core::test_run::TestCounts;
 
     use super::*;
@@ -11203,6 +11243,7 @@ mod tests {
                 "fn draw in crates",
             ),
             ("Glob", r#"{"pattern":"**/*.rs"}"#, "**/*.rs"),
+            ("LS", r#"{"path":"/repo/src/"}"#, "src"),
             (
                 "WebFetch",
                 r#"{"url":"https://example.com/a","prompt":"read it"}"#,
@@ -11231,6 +11272,130 @@ mod tests {
                 "{name} {input}"
             );
         }
+    }
+
+    fn touches_of_call(line: &str) -> Vec<Touch> {
+        let mut translator = translator().in_dir("/repo");
+        translator
+            .line(line)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ToolCallStart { touches, .. } => Some(touches),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn touched(path: &str, kind: TouchKind) -> Vec<Touch> {
+        vec![Touch {
+            path: path.to_owned(),
+            kind,
+        }]
+    }
+
+    #[test]
+    fn a_file_tool_touches_the_path_it_names_as_the_session_reads_it() {
+        let cases = [
+            (
+                "Read",
+                r#"{"file_path":"/repo/crates/ui.rs"}"#,
+                touched("crates/ui.rs", TouchKind::Read),
+            ),
+            (
+                "Edit",
+                r#"{"file_path":"/repo/./src/../AGENTS.md","old_string":"a","new_string":"b"}"#,
+                touched("AGENTS.md", TouchKind::Edit),
+            ),
+            (
+                "MultiEdit",
+                r#"{"file_path":"/repo/src/lib.rs","edits":[]}"#,
+                touched("src/lib.rs", TouchKind::Edit),
+            ),
+            (
+                "Write",
+                r#"{"file_path":"/elsewhere/notes.txt","content":"x"}"#,
+                touched("/elsewhere/notes.txt", TouchKind::Edit),
+            ),
+            (
+                "NotebookEdit",
+                r#"{"notebook_path":"/repo/a.ipynb","new_source":"x"}"#,
+                touched("a.ipynb", TouchKind::Edit),
+            ),
+            (
+                "Grep",
+                r#"{"pattern":"fn draw","path":"/repo/crates/"}"#,
+                touched("crates", TouchKind::Search),
+            ),
+            (
+                "Glob",
+                r#"{"pattern":"**/*.rs","path":"/repo"}"#,
+                touched(".", TouchKind::Search),
+            ),
+            (
+                "LS",
+                r#"{"path":"/repo/src"}"#,
+                touched("src", TouchKind::Search),
+            ),
+        ];
+        for (name, input, expected) in cases {
+            assert_eq!(
+                touches_of_call(&call("t1", name, input)),
+                expected,
+                "{name} {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_that_names_no_path_touches_nothing() {
+        let cases = [
+            ("Grep", r#"{"pattern":"fn draw"}"#),
+            ("Glob", r#"{"pattern":"**/*.rs"}"#),
+            ("Read", r#"{"file_path":""}"#),
+            ("Read", r#"{"file_path":7}"#),
+            ("Bash", r#"{"command":"cat /repo/src/lib.rs"}"#),
+            (
+                "WebFetch",
+                r#"{"url":"https://example.com/a","prompt":"read it"}"#,
+            ),
+            ("mcp__docs__read", r#"{"file_path":"/repo/src/lib.rs"}"#),
+        ];
+        for (name, input) in cases {
+            assert_eq!(
+                touches_of_call(&call("t1", name, input)),
+                Vec::new(),
+                "{name} {input}"
+            );
+        }
+    }
+
+    /// A model names whatever path it likes, and every directory above a
+    /// touch is something the Editor keeps: one of 200,000 directories is
+    /// no file a repository holds, and is dropped here rather than carried.
+    #[test]
+    fn a_call_naming_a_path_longer_than_a_touch_holds_touches_nothing() {
+        let deep = format!("/repo/{}x.rs", "a/".repeat(200_000));
+        let input = serde_json::json!({ "file_path": deep }).to_string();
+
+        let touches = touches_of_call(&call("t1", "Read", &input));
+        assert!(touches.is_empty(), "{} touches", touches.len());
+        let longest = format!("/repo/{}", "b".repeat(4_096));
+        let input = serde_json::json!({ "file_path": longest }).to_string();
+        assert_eq!(
+            touches_of_call(&call("t1", "Read", &input)),
+            touched(&"b".repeat(4_096), TouchKind::Read),
+            "a path of the most bytes a touch holds is kept"
+        );
+    }
+
+    #[test]
+    fn a_sub_agents_call_touches_what_it_names_too() {
+        let line = r#"{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/repo/src/lib.rs"}}]}}"#;
+
+        assert_eq!(
+            touches_of_call(line),
+            touched("src/lib.rs", TouchKind::Read)
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod calls;
 pub mod clock;
 mod commit;
 mod compaction;
+mod counts;
 pub mod desktop;
 pub mod detail;
 mod doing;

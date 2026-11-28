@@ -927,6 +927,7 @@ mod tests {
                     input: "sleep 100".to_owned(),
                     summary: None,
                     agent: None,
+                    touches: Vec::new(),
                 },
                 at(5),
             ),

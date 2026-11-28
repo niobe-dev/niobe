@@ -25,7 +25,7 @@ use niobe_core::event::{
 };
 use niobe_core::goal::GoalReport;
 use niobe_core::permission::{Allowlist, Rule};
-use niobe_core::session::{DecisionRecord, SessionState, TestRunRecord};
+use niobe_core::session::{DecisionRecord, OpenTouch, SessionState, TestRunRecord};
 use ratatui_textarea::{Input, TextArea, WrapMode};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2822,6 +2822,7 @@ impl App {
             .map(|id| (id.clone(), self.tool_entries.get(id).map(|&(at, _)| at)))
             .collect();
         self.session.apply(event);
+        self.editor_heard(event);
         if was_running && !self.session.turn_running() {
             self.ended_stopped = std::mem::take(&mut self.stop_asked);
         }
@@ -3494,6 +3495,7 @@ impl App {
                 input,
                 summary,
                 agent,
+                touches: _,
             } => {
                 self.recorded.push((
                     id.clone(),
@@ -6787,19 +6789,13 @@ impl App {
             .iter()
             .map(|(key, what)| format!("{key:<14}{what}"))
             .collect();
+        let (first, last) = common_shortcut_rows();
         rows.extend(
-            [
-                ("Ctrl+L", "back to the view before this one"),
-                ("Esc", "stop the running turn"),
-                (
-                    "Esc, then",
-                    "a digit presses its F-key (0 is F10); a menu's letter opens the menu",
-                ),
-                ("Alt+letter", "open a menu"),
-                ("Ctrl+Z", "suspend"),
-                ("Ctrl+C", "close what is open; twice, quit"),
-            ]
-            .map(|(key, what)| format!("{key:<14}{what}")),
+            first
+                .into_iter()
+                .chain([("Ctrl+L", "back to the view before this one")])
+                .chain(last)
+                .map(|(key, what)| format!("{key:<14}{what}")),
         );
         rows.push(String::new());
         rows.extend(self.fkey_rows());
@@ -6827,20 +6823,19 @@ impl App {
 
     /// The keys the Session view answers to.
     fn session_shortcuts(&self) -> Sheet {
-        let mut keys: Vec<(&str, String)> = vec![
-            ("Esc", "stop the running turn".to_owned()),
-            (
-                "Esc, then",
-                "a digit presses its F-key (0 is F10); a menu's letter opens the menu".to_owned(),
-            ),
-            ("Alt+letter", "open a menu".to_owned()),
+        let (first, last) = common_shortcut_rows();
+        let mut keys: Vec<(&str, String)> = first
+            .into_iter()
+            .map(|(key, what)| (key, what.to_owned()))
+            .collect();
+        keys.extend([
             (
                 "Ctrl+L",
                 "the Editor, or back to the view before".to_owned(),
             ),
             ("Enter", "send the prompt".to_owned()),
             (self.newline_key(), "a new line in the prompt".to_owned()),
-        ];
+        ]);
         if self.sends_enter_for_shift_enter() {
             keys.push((
                 "Shift+Enter",
@@ -6895,12 +6890,8 @@ impl App {
             ("Ctrl+V", "attach the image on the clipboard".to_owned()),
             ("drag", "copy what it covers".to_owned()),
             ("click", "open a link".to_owned()),
-            ("Ctrl+Z", "suspend".to_owned()),
-            (
-                "Ctrl+C",
-                "stop the turn or close what is open; twice, quit".to_owned(),
-            ),
         ]);
+        keys.extend(last.map(|(key, what)| (key, what.to_owned())));
         let mut rows: Vec<String> = keys
             .into_iter()
             .map(|(key, what)| format!("{key:<12}{what}"))
@@ -7176,6 +7167,20 @@ impl App {
             Some(action) => self.perform_clicked(action),
             None => {}
         }
+    }
+
+    /// Where a question waiting on the operator is, while another view is
+    /// on screen: the Session view's key, and Ctrl+L, which goes back to it.
+    pub(crate) fn where_the_question_waits(&self) -> Option<String> {
+        self.asking()
+            .is_some()
+            .then(|| format!("a question waits — {}", self.keys_to_the_session()))
+    }
+
+    /// The keys that put the Session view on screen from another: its own,
+    /// as the keymap binds it, and Ctrl+L, which goes back to it.
+    fn keys_to_the_session(&self) -> String {
+        format!("{} or Ctrl+L", self.key_for(niobe_core::Bindable::Session))
     }
 
     /// Whether a permission question, or the question whether to trust the
@@ -8192,26 +8197,155 @@ impl App {
     /// nothing at all, so what is on screen is the last read that worked rather
     /// than an emptied pane.
     pub fn set_repo(&mut self, repo: Repo) {
-        if repo.files != self.repo.files {
+        let files_moved = repo.files != self.repo.files;
+        let working_moved = repo.working != self.repo.working;
+        if files_moved {
             self.mention_index = crate::mention::Files::new(&repo.files);
         }
-        if repo.working != self.repo.working {
+        if working_moved {
             self.tree = crate::tree::Tree::of(&repo.working);
         }
-        if repo.files != self.repo.files || repo.working != self.repo.working {
+        if files_moved || working_moved {
             self.listing = self.listing.wrapping_add(1);
         }
         self.repo = repo;
     }
 
     /// The Editor brought up to date with the repository's list of files and
-    /// its working tree, where either changed since it last was.
+    /// its working tree, and with where the fold's calls work, where any
+    /// moved since it last was: the marks and the agents at work are built
+    /// again only when [`SessionState::touches_revision`] moves or a file
+    /// is opened, never for the words streaming between.
     fn editor_listed(&mut self) -> &mut crate::editor::Editor {
         if self.editor.listed() != Some(self.listing) {
             self.editor
                 .list(&self.repo.files, &self.repo.working, self.listing);
         }
+        let revision = self.session.touches_revision();
+        if self.editor.marked() != Some(revision) {
+            let touches = self.session.open_touches();
+            let marks = self.editor_marks(&touches);
+            let agents = crate::editor::agents::at_work(
+                &self.session,
+                &touches,
+                self.turn_began_at,
+                self.agents
+                    .iter()
+                    .filter(|agent| agent.is_running())
+                    .map(|agent| (&agent.id, agent.at)),
+                |id| self.call_of(id),
+                |agent| self.tag_of(agent),
+            );
+            self.editor.mark(marks, agents, revision);
+        }
         &mut self.editor
+    }
+
+    /// What the fold says of the files the Editor shows: where each call at
+    /// work works, each change the session made and where those lines are
+    /// in the files open. An edit a question waits on has not started.
+    fn editor_marks(&self, touches: &[OpenTouch<'_>]) -> crate::editor::marks::Marks {
+        let asked = self.session.pending_permissions();
+        let touched = touches.iter().map(|touch| crate::editor::marks::Touched {
+            path: touch.path,
+            kind: touch.kind,
+            agent: touch.agent,
+            asked: asked.contains(touch.call),
+        });
+        crate::editor::marks::Marks::build(
+            touched,
+            self.session.files(),
+            &self.editor.open_paths(),
+            |agent| self.tag_of(agent),
+        )
+    }
+
+    /// What agent `agent` is called on a row it shares with what it does:
+    /// the session's own by the name its replies head with.
+    fn tag_of(&self, agent: Option<&AgentId>) -> String {
+        match agent {
+            Some(agent) => self.sub_agent_tag(agent),
+            None => self.agent_name(),
+        }
+    }
+
+    /// Call `id` as the transcript keeps it, with the tool its entry heads
+    /// with.
+    fn call_of(&self, id: &ToolCallId) -> Option<crate::editor::agents::CallOf<'_>> {
+        let &(at, index) = self.tool_entries.get(id)?;
+        let entry = self.entries.get(at)?;
+        Some((entry.head.as_str(), entry.calls.get(index)?))
+    }
+
+    /// What `event`, just folded, says of the files the Editor has open: a
+    /// change the session made to one, or a shell command that ended — a
+    /// call's, the operator's `!` or one the backend ran in the background —
+    /// which may have changed any of them.
+    ///
+    /// Every event is named, so a new one is decided on here rather than
+    /// passed over: one that can move a file the session was not told of
+    /// leaves the Editor showing what the file no longer holds.
+    fn editor_heard(&mut self, event: &Event) {
+        match event {
+            Event::FileChange {
+                path,
+                scope: niobe_core::ChangeScope::Project,
+                ..
+            } => self.editor.changed(path),
+            Event::ToolCallEnd { id, .. } if self.shell_calls.contains_key(id) => {
+                self.editor.moved_all();
+            }
+            Event::BackgroundCommandEnded { .. } => self.editor.moved_all(),
+            Event::FileChange {
+                scope: niobe_core::ChangeScope::AgentMemory,
+                ..
+            }
+            | Event::ToolCallEnd { .. }
+            | Event::ToolCallStart { .. }
+            | Event::BackgroundCommandStarted { .. }
+            | Event::Cleared
+            | Event::UserMessage { .. }
+            | Event::CommandsHanded { .. }
+            | Event::TurnEnded
+            | Event::SessionLeft
+            | Event::AgentSpawn { .. }
+            | Event::AgentExit { .. }
+            | Event::PermissionRequest { .. }
+            | Event::PermissionResponse { .. }
+            | Event::PermissionWithdrawn { .. }
+            | Event::SessionMeta(_)
+            | Event::Error { .. }
+            | Event::PromptNotSent { .. }
+            | Event::Titled { .. }
+            | Event::AssistantDelta { .. }
+            | Event::AssistantMessage { .. }
+            | Event::Narration { .. }
+            | Event::TurnFollows
+            | Event::PromptTaken
+            | Event::Usage(_)
+            | Event::UsageWindows(_)
+            | Event::Billing { .. }
+            | Event::Account { .. }
+            | Event::ModelConfigured { .. }
+            | Event::Context(_)
+            | Event::CompactionStarted
+            | Event::CompactionEnded
+            | Event::Compacted { .. }
+            | Event::ModeSelected { .. }
+            | Event::ModeUnknown
+            | Event::ModelSelected { .. }
+            | Event::ModelRefused { .. }
+            | Event::TestRun { .. }
+            | Event::AgentProgress { .. }
+            | Event::Commands { .. }
+            | Event::McpServers { .. }
+            | Event::Models { .. }
+            | Event::TurnTotalDiffers { .. }
+            | Event::Notice { .. }
+            | Event::LimitReached { .. }
+            | Event::Looked
+            | Event::Goal { .. } => {}
+        }
     }
 
     /// The view on screen.
@@ -8223,6 +8357,13 @@ impl App {
     /// The Session view coming back is what the operator was called back
     /// to, so a turn that ended while it was away is seen.
     fn show_screen(&mut self, screen: crate::screen::Screen) {
+        // The transcript's search is drawn on the Session view's bar and
+        // searches what it draws: left open, it would take the keys, the
+        // clicks and the pastes of a view that does not show it.
+        if self.screen == crate::screen::Screen::Session && screen != crate::screen::Screen::Session
+        {
+            self.close_find();
+        }
         if screen != self.screen {
             self.last_screen = Some(self.screen);
             self.screen = screen;
@@ -8265,9 +8406,30 @@ impl App {
         self.editor.take_asked()
     }
 
-    /// A file the Editor asked for, read.
+    /// The files open in the Editor that may have changed since they were
+    /// read, which the loop asks the reader for again. Only while the Editor
+    /// is on screen: one that moved while another view was up is read again
+    /// once the Editor is back.
+    pub fn take_file_refreshes(&mut self) -> Vec<String> {
+        match self.screen {
+            crate::screen::Screen::Editor => self.editor_listed().take_refreshes(),
+            crate::screen::Screen::Session => Vec::new(),
+        }
+    }
+
+    /// A file the Editor asked for, read, which lands at the last tick.
     pub fn set_opened(&mut self, opened: crate::files::Opened) {
-        self.editor.opened(opened);
+        let now = self.now;
+        self.editor_listed().opened(opened, now);
+    }
+
+    /// The moment the Editor is drawn at: the last tick, and the wall clock
+    /// read with it.
+    pub(crate) fn editor_moment(&self) -> crate::editor::Moment {
+        crate::editor::Moment {
+            now: self.now,
+            at: self.at,
+        }
     }
 
     /// The working tree's files as the directories they are in.
@@ -8740,6 +8902,7 @@ impl App {
             input: command.clone(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
         self.running_commands.push((id.clone(), command.clone()));
         self.commands.push((id, command));
@@ -10351,33 +10514,14 @@ impl App {
                     self.perform(action);
                 }
             }
-            // An Esc nothing else wanted leaves the composer as it is and
-            // makes the next digit an F-key, which is how the bar's actions
-            // are reached where the F-keys never arrive.
-            // With a turn running, it stops the turn instead, as it does in
-            // the CLI's own interface: stopping the agent is the more urgent
-            // of the two, and the F-keys are there again once the turn ends.
-            (KeyCode::Esc, _) if self.working() => {
-                self.focus = Focus::Session;
-                self.stop_turn();
-            }
-            // No turn runs for a prompt the backend holds, and Esc is how it
-            // is stopped all the same: the backend drops it unsent.
-            (KeyCode::Esc, _) if self.holds_prompts() => {
-                self.focus = Focus::Session;
-                self.drop_held();
-            }
-            // A recalled prompt is not the operator's until they edit it, and
-            // the draft it replaced is out of sight: Esc is the way back to it
-            // that does not depend on how far the walk went.
-            (KeyCode::Esc, _) if self.recalled().is_some() => {
-                self.focus = Focus::Session;
-                self.give_draft_back();
-            }
+            // An Esc nothing else wanted leaves the composer as it is: see
+            // [`App::on_unclaimed_esc`]. A recalled prompt is not the
+            // operator's until they edit it, and the draft it replaced is out
+            // of sight, so Esc is the way back to it that does not depend on
+            // how far the walk went.
             (KeyCode::Esc, _) => {
                 self.focus = Focus::Session;
-                self.escaped = true;
-                self.hint = Some(ESCAPED_HINT.to_owned());
+                self.on_unclaimed_esc();
             }
 
             // `!` runs a command where it would start a prompt: in a
@@ -10490,14 +10634,38 @@ impl App {
         if self.editor_listed().on_key(key) {
             return;
         }
-        match key.code {
-            KeyCode::Esc if self.working() => self.stop_turn(),
-            KeyCode::Esc if self.holds_prompts() => self.drop_held(),
-            KeyCode::Esc => {
-                self.escaped = true;
-                self.hint = Some(ESCAPED_HINT.to_owned());
-            }
-            _ => {}
+        if key.code == KeyCode::Esc {
+            self.on_unclaimed_esc();
+        }
+    }
+
+    /// Esc that nothing open took, in either view.
+    ///
+    /// With a question waiting in the Session view while another is on
+    /// screen, it says where the question is and stops nothing: the turn is
+    /// waiting on the answer, which is not on screen to be read. Otherwise a
+    /// turn running is stopped, as the CLI's own interface stops it — the
+    /// more urgent of what Esc does — and a prompt the backend holds is
+    /// dropped unsent; in the Session view a recalled prompt gives the draft
+    /// back; and otherwise the next digit is an F-key and the next letter a
+    /// menu, which is how the bar's actions are reached where the F-keys
+    /// never arrive.
+    fn on_unclaimed_esc(&mut self) {
+        let in_session = self.screen == crate::screen::Screen::Session;
+        if !in_session && self.asking().is_some() {
+            self.hint = Some(format!(
+                "Esc stops nothing while a question waits — {} goes to it",
+                self.keys_to_the_session()
+            ));
+        } else if self.working() {
+            self.stop_turn();
+        } else if self.holds_prompts() {
+            self.drop_held();
+        } else if in_session && self.recalled().is_some() {
+            self.give_draft_back();
+        } else {
+            self.escaped = true;
+            self.hint = Some(ESCAPED_HINT.to_owned());
         }
     }
 
@@ -11238,9 +11406,13 @@ impl App {
         taken_back
     }
 
-    /// Holds the session as it stood before a prompt again.
+    /// Holds the session as it stood before a prompt again, numbered past
+    /// what the session with the prompt reached, so that the Editor, which
+    /// may have marked that, builds its marks from this.
     fn put_back(&mut self, before: BeforePrompt) {
+        let seen = self.session.touches_revision();
         self.session = before.session;
+        self.session.keep_revision_ahead_of(seen);
         self.turn_began_at = before.turn_began_at;
         self.turn_began_with = before.turn_began_with;
         self.prompt_queued = before.prompt_queued;
@@ -12976,6 +13148,28 @@ fn within_quit_window(at: Option<Instant>, now: Option<Instant>) -> bool {
     }
 }
 
+/// A key and what it does, as a shortcuts sheet lists it.
+type Shortcut = (&'static str, &'static str);
+
+/// The keys every view answers to alike, as each view's shortcuts sheet
+/// lists them: those it opens with, and those it ends with.
+fn common_shortcut_rows() -> ([Shortcut; 3], [Shortcut; 2]) {
+    (
+        [
+            ("Esc", "stop the running turn"),
+            (
+                "Esc, then",
+                "a digit presses its F-key (0 is F10); a menu's letter opens the menu",
+            ),
+            ("Alt+letter", "open a menu"),
+        ],
+        [
+            ("Ctrl+Z", "suspend"),
+            ("Ctrl+C", "stop the turn or close what is open; twice, quit"),
+        ],
+    )
+}
+
 /// What the shell says once Esc has made the next key an F-key or a menu.
 const ESCAPED_HINT: &str = "Esc — a digit now presses its F-key (1 Help … 0 Quit), a letter \
                             opens its menu: N Niobe · S Session · C Context · M Model · V View · \
@@ -13181,6 +13375,7 @@ fn is_prompt(entry: &Entry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use niobe_core::TouchKind;
 
     /// A session read back with thousands of sub-agents is folded without
     /// naming every agent's rows again at every spawn, and each row still
@@ -13932,6 +14127,7 @@ mod tests {
             input: String::new(),
             summary: None,
             agent: Some(AgentId::new("toolu_a")),
+            touches: Vec::new(),
         });
         assert_eq!(app.entries()[0].agent.as_deref(), Some("review"));
 
@@ -13948,6 +14144,7 @@ mod tests {
             input: "catalog/fetch.ts".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
         assert!(app.entries()[0].streaming);
 
@@ -13986,6 +14183,7 @@ mod tests {
             input: "npm test".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: "t1".into(),
@@ -15065,6 +15263,7 @@ mod tests {
             input: "{}".to_owned(),
             summary: None,
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         app.apply(&Event::PermissionRequest {
             id: "t1".into(),
@@ -15877,6 +16076,7 @@ mod tests {
             input: "cargo test".to_owned(),
             summary: None,
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
 
         app.apply(&Event::AgentExit {
@@ -15917,6 +16117,7 @@ mod tests {
             input: "cargo test".to_owned(),
             summary: None,
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         app.apply(&Event::AgentExit {
             id: "a1".into(),
@@ -16775,6 +16976,7 @@ mod tests {
             input: r#"{"command":"ls"}"#.to_owned(),
             summary: None,
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         app.apply(&Event::PermissionRequest {
             id: "bg".into(),
@@ -18991,6 +19193,7 @@ mod tests {
             input: input.to_owned(),
             summary: summary.map(str::to_owned),
             agent: None,
+            touches: Vec::new(),
         }
     }
 
@@ -20067,6 +20270,7 @@ mod tests {
             input: String::new(),
             summary: None,
             agent: agent.map(AgentId::new),
+            touches: Vec::new(),
         };
         app.apply(&Event::UserMessage {
             text: "first".to_owned(),
@@ -21016,6 +21220,7 @@ mod tests {
             input: "sleep 100".to_owned(),
             summary: None,
             agent: None,
+            touches: Vec::new(),
         });
 
         app.resumed();
@@ -21051,6 +21256,7 @@ mod tests {
                     input: "sleep 100".to_owned(),
                     summary: None,
                     agent: None,
+                    touches: Vec::new(),
                 },
                 millis(5_000),
             ),
@@ -21232,6 +21438,7 @@ mod tests {
             input: "fetch.py".to_owned(),
             summary: None,
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         app.apply(&Event::TurnEnded);
         assert_eq!(
@@ -23010,6 +23217,7 @@ mod tests {
             input: format!("{{\"file_path\":\"{path}\"}}"),
             summary: Some(path.to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: id.into(),
@@ -23205,6 +23413,7 @@ mod tests {
             input: format!("{{\"command\":\"{command}\"}}"),
             summary: Some(command.to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
     }
 
@@ -23288,6 +23497,7 @@ mod tests {
             input: "{\"command\":\"cargo build\"}".to_owned(),
             summary: Some("cargo build".to_owned()),
             agent: None,
+            touches: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: "t1".into(),
@@ -23648,6 +23858,242 @@ mod tests {
         );
     }
 
+    /// The shell with the Editor on screen over `files`, `open` opened in it
+    /// and read as `held`.
+    fn editor_with(files: &[&str], open: &str, held: &str) -> App {
+        let mut app = app();
+        app.set_repo(Repo {
+            files: files.iter().map(|path| (*path).to_owned()).collect(),
+            ..Repo::default()
+        });
+        app.on_key(key(KeyCode::F(3)));
+        app.editor_mut().open(open);
+        for path in app.take_file_requests() {
+            app.set_opened(crate::files::Opened {
+                content: crate::files::Content::of(&path, held.as_bytes().to_vec()),
+                path,
+            });
+        }
+        app
+    }
+
+    fn touching(id: &str, path: &str, kind: TouchKind, agent: Option<&str>) -> Event {
+        Event::ToolCallStart {
+            id: id.into(),
+            name: "Edit".to_owned(),
+            input: String::new(),
+            summary: Some(path.to_owned()),
+            agent: agent.map(AgentId::new),
+            touches: vec![niobe_core::Touch {
+                path: path.to_owned(),
+                kind,
+            }],
+        }
+    }
+
+    /// A prompt the backend never took puts the session back as it stood
+    /// before it, and what is folded next is a state the Editor has not
+    /// marked, whichever it marked with the prompt in.
+    #[test]
+    fn a_prompt_taken_back_leaves_the_editor_no_stale_marks() {
+        let app = editor_with(&["src/a.rs"], "src/a.rs", "fn a() {}\n").attached();
+        let mut app = sent(app, "edit it");
+        assert!(app.editor_mut().marks().activity("src/a.rs").is_none());
+        assert!(
+            app.not_sent("the pipe closed"),
+            "the prompt was the last thing in"
+        );
+
+        app.apply(&touching("t1", "src/a.rs", TouchKind::Read, None));
+        assert_eq!(
+            app.editor_mut()
+                .marks()
+                .activity("src/a.rs")
+                .map(|activity| activity.doing),
+            Some(crate::editor::marks::Doing::Reading)
+        );
+    }
+
+    #[test]
+    fn a_call_the_turns_end_cut_short_is_no_longer_marked_in_the_editor() {
+        let mut app = editor_with(&["src/a.rs"], "src/a.rs", "fn a() {}\n");
+        app.apply(&Event::UserMessage {
+            text: "edit it".to_owned(),
+        });
+        app.apply(&touching("t1", "src/a.rs", TouchKind::Edit, None));
+        let doing = |app: &mut App| {
+            app.editor_mut()
+                .marks()
+                .activity("src/a.rs")
+                .map(|activity| activity.doing)
+        };
+        assert_eq!(doing(&mut app), Some(crate::editor::marks::Doing::Editing));
+        assert!(app.editor_mut().marks().is_under("src/"));
+
+        app.apply(&Event::TurnEnded);
+        assert_eq!(doing(&mut app), None, "the fold cut the call short");
+        assert!(!app.editor_mut().marks().is_under("src/"));
+    }
+
+    #[test]
+    fn the_agents_at_work_are_the_sessions_own_while_its_turn_runs_and_each_sub_agent_running() {
+        use crate::editor::agents::Glyph;
+
+        let mut app = editor_with(&["src/a.rs"], "src/a.rs", "fn a() {}\n");
+        assert!(app.editor_mut().agents().is_empty(), "no turn runs");
+        app.apply(&Event::UserMessage {
+            text: "look".to_owned(),
+        });
+        app.apply(&Event::AgentSpawn {
+            id: "a1".into(),
+            parent: None,
+            kind: Some("Explore".to_owned()),
+            label: "find the tests".to_owned(),
+        });
+        app.apply(&touching("t1", "src/a.rs", TouchKind::Read, Some("a1")));
+        let rows: Vec<(Glyph, String, String)> = app
+            .editor_mut()
+            .agents()
+            .iter()
+            .map(|row| (row.glyph, row.tag.clone(), row.doing.clone()))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            rows[0].0,
+            Glyph::Between,
+            "the session's own has no call open"
+        );
+        assert_eq!(
+            rows[1],
+            (
+                Glyph::At(crate::editor::marks::Doing::Reading),
+                app.sub_agent_tag(&"a1".into()),
+                "src/a.rs".to_owned()
+            )
+        );
+
+        app.apply(&Event::ToolCallStart {
+            id: "s1".into(),
+            name: "Bash".to_owned(),
+            input: r#"{"command":"cargo test"}"#.to_owned(),
+            summary: Some("cargo test".to_owned()),
+            agent: None,
+            touches: Vec::new(),
+        });
+        let main = app.editor_mut().agents()[0].clone();
+        assert_eq!(
+            (main.glyph, main.doing.as_str()),
+            (Glyph::Shell, "cargo test")
+        );
+
+        app.apply(&Event::TurnEnded);
+        let left: Vec<Glyph> = app
+            .editor_mut()
+            .agents()
+            .iter()
+            .map(|row| row.glyph)
+            .collect();
+        assert_eq!(
+            left,
+            [Glyph::At(crate::editor::marks::Doing::Reading)],
+            "the sub-agent runs on past the turn"
+        );
+    }
+
+    #[test]
+    fn a_file_the_session_changed_or_a_shell_command_may_have_is_read_again_only_on_screen() {
+        use crate::screen::Screen;
+
+        let mut app = editor_with(&["a.rs", "b.rs"], "a.rs", "one\n");
+        assert!(app.take_file_refreshes().is_empty());
+
+        app.apply(&Event::FileChange {
+            path: "a.rs".to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks: Vec::new(),
+            scope: niobe_core::ChangeScope::Project,
+        });
+        assert_eq!(app.take_file_refreshes(), ["a.rs"]);
+
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+        assert_eq!(app.screen(), Screen::Session);
+        app.apply(&Event::ToolCallStart {
+            id: "s1".into(),
+            name: "Bash".to_owned(),
+            input: r#"{"command":"touch a.rs"}"#.to_owned(),
+            summary: Some("touch a.rs".to_owned()),
+            agent: None,
+            touches: Vec::new(),
+        });
+        assert!(
+            app.take_file_refreshes().is_empty(),
+            "a shell call that has not ended"
+        );
+        app.apply(&Event::ToolCallEnd {
+            id: "s1".into(),
+            name: "Bash".to_owned(),
+            input: String::new(),
+            output: String::new(),
+            bytes: 0,
+            outcome: ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+        });
+        assert!(
+            app.take_file_refreshes().is_empty(),
+            "the Editor is not on screen"
+        );
+
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+        assert_eq!(app.screen(), Screen::Editor);
+        assert_eq!(
+            app.take_file_refreshes(),
+            ["a.rs"],
+            "held until it was shown"
+        );
+        assert!(app.take_file_refreshes().is_empty());
+    }
+
+    /// A shell command the backend ran in the background can write any
+    /// file as a call that ran it in the foreground can, and its end is said
+    /// long after its call's.
+    #[test]
+    fn a_background_commands_end_reads_the_files_open_again() {
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+        app.apply(&Event::BackgroundCommandStarted { id: "b1".into() });
+        assert!(app.take_file_refreshes().is_empty(), "it has not ended");
+
+        app.apply(&Event::BackgroundCommandEnded { id: "b1".into() });
+        assert_eq!(app.take_file_refreshes(), ["a.rs"]);
+    }
+
+    #[test]
+    fn a_file_open_whose_entry_in_the_working_tree_moved_between_reads_is_read_again() {
+        let mut app = editor_with(&["a.rs", "b.rs"], "a.rs", "one\n");
+        let working = |path: &str, added| Repo {
+            files: vec!["a.rs".to_owned(), "b.rs".to_owned()],
+            working: vec![WorkingFile {
+                path: path.to_owned(),
+                added: Some(added),
+                removed: Some(0),
+                new: false,
+            }],
+            ..Repo::default()
+        };
+        app.set_repo(working("b.rs", 1));
+        assert!(app.take_file_refreshes().is_empty(), "b.rs is not open");
+        app.set_repo(working("a.rs", 1));
+        assert_eq!(app.take_file_refreshes(), ["a.rs"]);
+        app.set_repo(working("a.rs", 1));
+        assert!(app.take_file_refreshes().is_empty(), "the same entry");
+        app.set_repo(working("a.rs", 2));
+        assert_eq!(app.take_file_refreshes(), ["a.rs"]);
+    }
+
     #[test]
     fn ctrl_l_goes_to_the_editor_first_and_then_back_and_forth() {
         use crate::screen::Screen;
@@ -23706,6 +24152,126 @@ mod tests {
             !app.session_wants_eyes(),
             "seen once the Session was on screen"
         );
+    }
+
+    #[test]
+    fn a_search_of_the_transcript_closes_when_the_editor_comes_up_and_leaves_its_keys_alone() {
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+        app.on_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+        let (scroll, follows) = (app.scroll(), app.follows_tail());
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(app.find.is_some(), "Ctrl+F opened a search");
+        app.on_key(key(KeyCode::F(3)));
+        assert!(app.find.is_none(), "the search stays with the Session view");
+        assert_eq!((app.scroll(), app.follows_tail()), (scroll, follows));
+        assert!(app.overlay().is_none());
+        app.on_paste("x");
+        assert_eq!(
+            app.editor.find().map(crate::editor::Find::query),
+            None,
+            "a paste with no search of the Editor's open goes nowhere"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.on_paste("one");
+        assert_eq!(
+            app.editor.find().map(crate::editor::Find::query),
+            Some("one"),
+            "the Editor's own search takes it"
+        );
+    }
+
+    #[test]
+    fn esc_in_the_editor_under_a_question_stops_nothing_and_says_where_the_question_is() {
+        let mut app = offering(&["clear"]);
+        submitted(&mut app, "go on");
+        app.take_produced();
+        app.apply(&prompt(Some("rm -rf build")));
+        app.on_key(key(KeyCode::F(3)));
+        app.on_key(key(KeyCode::Esc));
+        assert!(!app.take_interrupt(), "the turn waits on the question");
+        let hint = app.hint().unwrap_or_default().to_owned();
+        assert!(hint.contains("question"), "{hint}");
+        assert!(hint.contains("F2") && hint.contains("Ctrl+L"), "{hint}");
+        assert_eq!(
+            app.where_the_question_waits().as_deref(),
+            Some("a question waits — F2 or Ctrl+L")
+        );
+    }
+
+    #[test]
+    fn what_an_agent_at_work_runs_is_cut_to_its_most_when_its_row_is_built() {
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+        app.apply(&Event::UserMessage {
+            text: "go".to_owned(),
+        });
+        let command = format!("echo {}", "x".repeat(10_000));
+        app.apply(&Event::ToolCallStart {
+            id: "s1".into(),
+            name: "Bash".to_owned(),
+            input: serde_json::json!({ "command": command }).to_string(),
+            summary: Some(command.clone()),
+            agent: None,
+            touches: Vec::new(),
+        });
+        let doing = app.editor_mut().agents()[0].doing.clone();
+        assert!(doing.len() <= 4 * 1024, "{} bytes", doing.len());
+        assert!(doing.starts_with("echo xxx"), "{doing}");
+    }
+
+    #[test]
+    fn the_editors_marks_are_built_again_only_when_where_the_calls_work_moves() {
+        let mut app = editor_with(&["src/a.rs"], "src/a.rs", "fn a() {}\n");
+        app.apply(&Event::UserMessage {
+            text: "edit it".to_owned(),
+        });
+        app.apply(&touching("t1", "src/a.rs", TouchKind::Edit, None));
+        let marked = app.editor_mut().marked();
+        for _ in 0..3 {
+            app.apply(&Event::AssistantDelta {
+                text: "words ".to_owned(),
+            });
+        }
+        assert_eq!(app.editor_mut().marked(), marked, "a reply streaming");
+        app.apply(&touching("t2", "src/a.rs", TouchKind::Read, None));
+        assert_ne!(app.editor_mut().marked(), marked, "a call starting");
+    }
+
+    #[test]
+    fn a_clear_takes_the_sessions_marks_out_of_the_editor() {
+        let mut app = editor_with(&["src/a.rs"], "src/a.rs", "fn a() {}\n");
+        app.apply(&Event::UserMessage {
+            text: "edit it".to_owned(),
+        });
+        app.apply(&Event::FileChange {
+            path: "src/a.rs".to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks: Vec::new(),
+            scope: niobe_core::ChangeScope::Project,
+        });
+        app.apply(&Event::TurnEnded);
+        assert!(app.editor_mut().marks().counts("src/a.rs").is_some());
+        assert!(app.editor_mut().marks().is_under("src/"));
+        app.apply(&Event::Cleared);
+        assert_eq!(app.editor_mut().marks().counts("src/a.rs"), None);
+        assert!(!app.editor_mut().marks().is_under("src/"));
+    }
+
+    #[test]
+    fn alt_b_and_alt_f_reach_the_editor_and_open_no_menu() {
+        let mut app = editor_with(&["a.rs", "b.rs"], "a.rs", "one\n");
+        app.editor_mut().open("b.rs");
+        let shown = |app: &mut App| {
+            app.editor_mut()
+                .shown()
+                .map(|buffer| buffer.path().to_owned())
+        };
+        app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(shown(&mut app).as_deref(), Some("a.rs"));
+        assert!(app.menu.is_none(), "no menu opens with b");
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert_eq!(shown(&mut app).as_deref(), Some("b.rs"));
+        assert!(app.menu.is_none(), "no menu opens with f");
     }
 
     #[test]
@@ -26774,6 +27340,7 @@ mod tests {
             input: "{}".to_owned(),
             summary: Some("grep -rn mcp src".to_owned()),
             agent: Some("a1".into()),
+            touches: Vec::new(),
         });
         app.apply(&start("s2", "Bash", "{}", Some("cargo test")));
 

@@ -45,9 +45,50 @@ pub fn bytes(path: &Path) -> io::Result<Vec<u8>> {
 pub enum Held {
     /// Everything it holds.
     Bytes(Vec<u8>),
-    /// It holds more than the limit: as many bytes as it said it holds, or
-    /// as were read before the limit was passed, whichever is more.
-    Larger(u64),
+    /// It holds more than the limit.
+    Larger {
+        /// As many bytes as it said it holds; or, where it grew past the
+        /// limit while it was read, as many as were read before the limit
+        /// was passed.
+        bytes: u64,
+        /// Whether `bytes` is what was read of a file that grew, which it
+        /// holds at least, rather than the size it said.
+        at_least: bool,
+    },
+}
+
+/// Which file a handle or a path is: its device and inode, so that a file
+/// opened can be checked to be the one a path was found to lead to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+impl Identity {
+    /// Which file `metadata` is of.
+    ///
+    /// On a system that does not say — Windows, where the standard library
+    /// keeps a file's index behind an unstable interface — every file is
+    /// the same one, so a comparison there tells none apart.
+    #[cfg(unix)]
+    pub fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    /// Which file `metadata` is of: nothing here says, so every file is the
+    /// same one.
+    #[cfg(not(unix))]
+    pub fn of(_: &std::fs::Metadata) -> Self {
+        Self {
+            device: 0,
+            inode: 0,
+        }
+    }
 }
 
 /// The bytes of the file at `path`, on the terms [`text`] reads a file —
@@ -60,6 +101,28 @@ pub enum Held {
 pub fn up_to(path: &Path, limit: u64) -> io::Result<Held> {
     let file = open(path)?;
     let metadata = file.metadata()?;
+    read_up_to(file, &metadata, limit)
+}
+
+/// [`up_to`], but only where the file opened is `expected`: the one a caller
+/// found `path` to lead to, links followed, before it opened it.
+///
+/// A caller that checks where a path leads and then opens it leaves a moment
+/// between the two in which a link along the path can be changed to lead
+/// elsewhere; the file opened is refused, as `it changed while it was read`,
+/// where it is not the one the check found. Where the system does not say
+/// which file is which ([`Identity::of`]), nothing is refused.
+pub fn up_to_same(path: &Path, limit: u64, expected: Identity) -> io::Result<Held> {
+    let file = open(path)?;
+    let metadata = file.metadata()?;
+    if Identity::of(&metadata) != expected {
+        return Err(io::Error::other("it changed while it was read"));
+    }
+    read_up_to(file, &metadata, limit)
+}
+
+/// What `file`, opened and found to be `metadata`, holds up to `limit`.
+fn read_up_to(file: File, metadata: &std::fs::Metadata, limit: u64) -> io::Result<Held> {
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -67,15 +130,28 @@ pub fn up_to(path: &Path, limit: u64) -> io::Result<Held> {
         ));
     }
     if metadata.len() > limit {
-        return Ok(Held::Larger(metadata.len()));
+        return Ok(Held::Larger {
+            bytes: metadata.len(),
+            at_least: false,
+        });
     }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(held(bytes, metadata.len(), limit))
+}
+
+/// What `bytes`, read no further than one past `limit` from a file that
+/// said it held `said`, are: all of it, or a file that grew past the limit
+/// between its size being read and its bytes, which holds at least what was
+/// read.
+fn held(bytes: Vec<u8>, said: u64, limit: u64) -> Held {
     let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     match read > limit {
-        // The file grew between its size being read and its bytes.
-        true => Ok(Held::Larger(read.max(metadata.len()))),
-        false => Ok(Held::Bytes(bytes)),
+        true => Held::Larger {
+            bytes: read.max(said),
+            at_least: true,
+        },
+        false => Held::Bytes(bytes),
     }
 }
 
@@ -296,7 +372,46 @@ mod tests {
             up_to(&path, 100).expect("it reads"),
             Held::Bytes(vec![b'x'; 100])
         );
-        assert_eq!(up_to(&path, 99).expect("it is sized"), Held::Larger(100));
+        assert_eq!(
+            up_to(&path, 99).expect("it is sized"),
+            Held::Larger {
+                bytes: 100,
+                at_least: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_that_grew_past_the_limit_while_it_was_read_is_sized_as_at_least_what_was_read() {
+        assert_eq!(
+            held(vec![b'x'; 11], 8, 10),
+            Held::Larger {
+                bytes: 11,
+                at_least: true
+            }
+        );
+        assert_eq!(held(vec![b'x'; 10], 8, 10), Held::Bytes(vec![b'x'; 10]));
+    }
+
+    #[test]
+    fn a_file_read_as_the_one_a_path_led_to_is_refused_where_it_is_another() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (path, other) = (dir.path().join("a.rs"), dir.path().join("b.rs"));
+        std::fs::write(&path, "a").expect("the file is written");
+        std::fs::write(&other, "b").expect("the file is written");
+        let identity = |path: &Path| Identity::of(&std::fs::metadata(path).expect("it is there"));
+
+        assert_eq!(
+            up_to_same(&path, 10, identity(&path)).expect("the same file"),
+            Held::Bytes(b"a".to_vec())
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            up_to_same(&path, 10, identity(&other))
+                .expect_err("another file")
+                .to_string(),
+            "it changed while it was read"
+        );
     }
 
     #[cfg(unix)]

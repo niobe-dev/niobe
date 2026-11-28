@@ -1468,6 +1468,30 @@ fn the_help_says_how_a_key_is_rebound() {
     assert!(out.contains("[keys]"), "{out}");
     assert!(out.contains("mcp = \"f11\""), "{out}");
     assert!(out.contains("Ctrl+L goes back to the last view"), "{out}");
+    assert!(out.contains("Ctrl+S is reserved for the Editor"), "{out}");
+    assert!(
+        !out.contains("saves in the Editor"),
+        "the Editor saves nothing: {out}"
+    );
+}
+
+#[test]
+fn the_help_lists_the_editors_follow_key() {
+    let setup = Configured::new("", "");
+    let output = setup.run(&["--help"]);
+    let out = stdout(&output);
+
+    let editor = out
+        .split("IN THE EDITOR:")
+        .nth(1)
+        .expect("the help has an Editor section");
+    let section = editor.split("\n\n").next().unwrap_or_default();
+    assert!(
+        section
+            .lines()
+            .any(|line| line.trim_start().starts_with("f ") && line.contains("Follow the agents")),
+        "{section}"
+    );
 }
 
 /// A user config directory holding the theme file `text`, as `midnight`.
