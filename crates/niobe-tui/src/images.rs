@@ -30,6 +30,10 @@
 //! so its `[Image #1]` can be the number a draft's image has, and it is never
 //! sent with that draft's image.
 //!
+//! The clipboard's text, which Ctrl+V pastes into a file in the Editor, is
+//! asked for here too ([`Images::read_text`]), since what reads one reads
+//! the other.
+//!
 //! A fetch is never waited on: the clipboard is read by another program, and
 //! the loop has a terminal to draw on every tick. Its outcome arrives through
 //! [`Images::drain`], and until it has, the prompt it is for is not sent.
@@ -71,6 +75,16 @@ pub trait Images: std::fmt::Debug {
     /// Every fetch that has ended since the last call, in the order they
     /// ended. Never blocks.
     fn drain(&mut self) -> Vec<Fetched>;
+
+    /// Starts reading the text on the clipboard, which Ctrl+V in the Editor
+    /// pastes. Returns at once; the text, or why there is none, arrives
+    /// through [`Images::text_read`].
+    fn read_text(&mut self);
+
+    /// The text a read of the clipboard brought back, or why it could not,
+    /// for each read that has ended since the last call, oldest first.
+    /// Never blocks.
+    fn text_read(&mut self) -> Option<Result<String, String>>;
 }
 
 /// Nothing to fetch from: a recorded log being looked at rather than
@@ -78,11 +92,22 @@ pub trait Images: std::fmt::Debug {
 #[derive(Debug, Clone, Default)]
 pub struct NoImages {
     asked: Vec<Source>,
+    /// Reads of the clipboard's text asked for and not yet answered.
+    texts: usize,
 }
 
 impl Images for NoImages {
     fn fetch(&mut self, source: &Source) {
         self.asked.push(source.clone());
+    }
+
+    fn read_text(&mut self) {
+        self.texts = self.texts.saturating_add(1);
+    }
+
+    fn text_read(&mut self) -> Option<Result<String, String>> {
+        self.texts = self.texts.checked_sub(1)?;
+        Some(Err("this session cannot read the clipboard".to_owned()))
     }
 
     fn drain(&mut self) -> Vec<Fetched> {

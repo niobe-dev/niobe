@@ -158,12 +158,50 @@ fn readers_for(macos: bool, wayland: Option<&OsStr>, display: Option<&OsStr>) ->
     readers
 }
 
-/// The images the operator attaches, fetched on threads of their own.
+/// The programs this platform reads the clipboard's text with, in the order
+/// they are tried; a Linux one only where its display server is named, as
+/// [`readers_for`] says why.
+fn text_readers_for(macos: bool, wayland: Option<&OsStr>, display: Option<&OsStr>) -> Vec<Reader> {
+    if macos {
+        return vec![Reader::new("pbpaste", &[], Output::Bytes)];
+    }
+    let named = |var: Option<&OsStr>| var.is_some_and(|value| !value.is_empty());
+    let mut readers = Vec::new();
+    if named(wayland) {
+        readers.push(Reader::new(
+            "wl-paste",
+            &["--no-newline", "--type", "text"],
+            Output::Bytes,
+        ));
+    }
+    if named(display) {
+        readers.push(Reader::new(
+            "xclip",
+            &["-selection", "clipboard", "-o"],
+            Output::Bytes,
+        ));
+        readers.push(Reader::new(
+            "xsel",
+            &["--clipboard", "--output"],
+            Output::Bytes,
+        ));
+    }
+    readers
+}
+
+/// The most of the clipboard's text that is pasted, in bytes: what the
+/// Editor opens of a file.
+const MOST_TEXT: usize = 16 * 1024 * 1024;
+
+/// The images the operator attaches, and the clipboard's text Ctrl+V pastes
+/// in the Editor, fetched on threads of their own.
 #[derive(Debug)]
 pub struct Clipboard {
     fetcher: Fetcher,
     ended: Receiver<Fetched>,
     ends: Sender<Fetched>,
+    texts_read: Receiver<Result<String, String>>,
+    texts: Sender<Result<String, String>>,
 }
 
 /// Everything a fetch needs, cloned onto the thread that does it.
@@ -174,6 +212,8 @@ struct Fetcher {
     /// What `~` stands for, where it is known.
     home: Option<PathBuf>,
     readers: Vec<Reader>,
+    /// What reads the clipboard's text, in the order tried.
+    text_readers: Vec<Reader>,
     /// What shrinks an image too large to send, where this platform has
     /// something: it reads [`INPUT`] and writes [`FILE`].
     shrinker: Option<Reader>,
@@ -212,6 +252,11 @@ impl Clipboard {
             root: root.to_path_buf(),
             home,
             readers: platform_readers(),
+            text_readers: text_readers_for(
+                cfg!(target_os = "macos"),
+                std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+                std::env::var_os("DISPLAY").as_deref(),
+            ),
             shrinker: platform_shrinker(),
             patience: PATIENCE,
         })
@@ -219,10 +264,13 @@ impl Clipboard {
 
     fn with(fetcher: Fetcher) -> Self {
         let (ends, ended) = channel();
+        let (texts, texts_read) = channel();
         Self {
             fetcher,
             ended,
             ends,
+            texts_read,
+            texts,
         }
     }
 }
@@ -243,9 +291,61 @@ impl Images for Clipboard {
     fn drain(&mut self) -> Vec<Fetched> {
         self.ended.try_iter().collect()
     }
+
+    fn read_text(&mut self) {
+        let fetcher = self.fetcher.clone();
+        let texts = self.texts.clone();
+        let started = std::thread::Builder::new()
+            .name("clipboard".to_owned())
+            .spawn(move || {
+                // The receiver goes only with the session, and then nobody
+                // is waiting on the text.
+                let _ = texts.send(fetcher.text());
+            });
+        if let Err(error) = started {
+            let _ = self.texts.send(Err(format!(
+                "no thread could be started to read it: {error}"
+            )));
+        }
+    }
+
+    fn text_read(&mut self) -> Option<Result<String, String>> {
+        self.texts_read.try_recv().ok()
+    }
 }
 
 impl Fetcher {
+    /// The text on the clipboard, from the first reader that has some.
+    fn text(&self) -> Result<String, String> {
+        if self.text_readers.is_empty() {
+            return Err(
+                "neither WAYLAND_DISPLAY nor DISPLAY names a display whose clipboard to read"
+                    .to_owned(),
+            );
+        }
+        let mut installed = false;
+        for reader in &self.text_readers {
+            match read_with(reader, self.patience) {
+                Ok(Some(bytes)) => return text_of(bytes),
+                Ok(None) | Err(Unread::Failed) => installed = true,
+                Err(Unread::NotInstalled) => {}
+                Err(Unread::Refused(reason)) => return Err(reason),
+            }
+        }
+        if installed {
+            return Err("there is no text on the clipboard".to_owned());
+        }
+        let names = self
+            .text_readers
+            .iter()
+            .map(|reader| format!("`{}`", reader.program))
+            .collect::<Vec<_>>();
+        Err(format!(
+            "reading the clipboard needs {}, and none is installed",
+            names.join(" or ")
+        ))
+    }
+
     fn fetch(&self, source: &Source) -> Result<Image, String> {
         let bytes = match source {
             Source::Clipboard => self.clipboard()?,
@@ -313,6 +413,18 @@ impl Fetcher {
             ))
         }
     }
+}
+
+/// The clipboard's text in `bytes`, where they are text and no more than
+/// [`MOST_TEXT`] of it.
+fn text_of(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.len() > MOST_TEXT {
+        return Err(format!(
+            "it holds {} bytes, more than the {MOST_TEXT} a paste takes",
+            bytes.len()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| "what it holds is not text".to_owned())
 }
 
 /// Why a reader brought back no image, where it did not simply find none.
@@ -612,6 +724,7 @@ mod tests {
             root: root.to_path_buf(),
             home: Some(PathBuf::from("/home/me")),
             readers,
+            text_readers: Vec::new(),
             shrinker: None,
             patience: STAND_IN_PATIENCE,
         }
@@ -695,6 +808,78 @@ mod tests {
             .fetch(&Source::Clipboard)
             .expect("the second reader has one");
         assert_eq!(read.data(), PNG);
+    }
+
+    /// A fetcher whose clipboard's text is read by `readers` alone.
+    fn text_fetcher(readers: Vec<Reader>) -> Fetcher {
+        Fetcher {
+            text_readers: readers,
+            ..fetcher(Path::new("/repo"), Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_clipboards_text_is_read_from_the_first_reader_that_has_some_and_refused_where_not_text()
+    {
+        let read = text_fetcher(vec![
+            sh("exit 1", Output::Bytes),
+            sh("printf 'copied\\n'", Output::Bytes),
+        ])
+        .text();
+        assert_eq!(read, Ok("copied\n".to_owned()));
+
+        let empty = text_fetcher(vec![sh("true", Output::Bytes)]).text();
+        assert_eq!(empty, Err("there is no text on the clipboard".to_owned()));
+
+        let binary = text_fetcher(vec![sh("printf '\\377\\376'", Output::Bytes)]).text();
+        assert_eq!(binary, Err("what it holds is not text".to_owned()));
+
+        let missing = text_fetcher(vec![Reader::new(
+            "niobe-no-such-program",
+            &[],
+            Output::Bytes,
+        )])
+        .text();
+        assert_eq!(
+            missing,
+            Err(
+                "reading the clipboard needs `niobe-no-such-program`, and none is installed"
+                    .to_owned()
+            )
+        );
+        let nowhere = text_fetcher(Vec::new()).text();
+        assert!(nowhere.is_err_and(|why| why.contains("names a display")));
+    }
+
+    #[test]
+    fn the_clipboards_text_is_read_by_the_programs_of_the_display_named() {
+        let programs = |macos, wayland: Option<&str>, display: Option<&str>| {
+            text_readers_for(macos, wayland.map(OsStr::new), display.map(OsStr::new))
+                .into_iter()
+                .map(|reader| reader.program)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(programs(true, Some("w"), Some(":0")), ["pbpaste"]);
+        assert_eq!(programs(false, Some("wayland-1"), None), ["wl-paste"]);
+        assert_eq!(programs(false, None, Some(":0")), ["xclip", "xsel"]);
+        assert_eq!(programs(false, Some(""), Some("")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_text_read_is_handed_back_later_never_waited_on() {
+        let mut clipboard =
+            Clipboard::with(text_fetcher(vec![sh("printf 'later'", Output::Bytes)]));
+        clipboard.read_text();
+        let started = std::time::Instant::now();
+        let read = loop {
+            if let Some(read) = clipboard.text_read() {
+                break read;
+            }
+            assert!(started.elapsed() < STAND_IN_PATIENCE, "never handed back");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(read, Ok("later".to_owned()));
+        assert_eq!(clipboard.text_read(), None, "once");
     }
 
     #[test]

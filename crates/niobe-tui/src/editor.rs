@@ -112,7 +112,7 @@ pub(crate) const KEYS: [(&str, &str); 19] = [
     ),
     (
         "Ctrl+V",
-        "paste what was last cut or copied here; the terminal's own paste pastes the clipboard",
+        "paste the clipboard's text, or what was cut or copied here where it cannot be read",
     ),
     (
         "Tab Shift+Tab",
@@ -190,8 +190,13 @@ pub(crate) struct Editor {
     follow: Follow,
     /// The files to write, for the loop to hand the reader.
     saves: Vec<Save>,
-    /// What was last cut or copied here, which Ctrl+V pastes.
+    /// What was last cut or copied here, which Ctrl+V pastes where the
+    /// system's clipboard cannot be read.
     clipboard: Option<String>,
+    /// Whether Ctrl+V asked for the system's clipboard since the shell last
+    /// looked: it is read by another program, off the draw path, and pasted
+    /// once it is handed back.
+    asks_clipboard: bool,
     /// What the Editor has to say to the operator since this was last
     /// asked, which the shell puts on its bar.
     said: Option<String>,
@@ -922,10 +927,10 @@ impl Editor {
 
     /// Makes `edit` to the file shown, saying where it could not be made.
     fn apply(&mut self, edit: Edit) {
-        let clipboard = match edit {
-            Edit::Paste => self.clipboard.clone(),
-            _ => None,
-        };
+        if edit == Edit::Paste {
+            self.asks_clipboard = true;
+            return;
+        }
         let Some(buffer) = self.buffers.get_mut(self.current) else {
             return;
         };
@@ -981,10 +986,7 @@ impl Editor {
                 }
                 None => Some("Nothing is selected to cut"),
             },
-            Edit::Paste => match clipboard {
-                Some(text) => (!buffer.put_in(&text, false)).then_some(TOO_MANY_LINES),
-                None => Some(NOTHING_TO_PASTE),
-            },
+            Edit::Paste => None,
         };
         if let Some(said) = said {
             self.said = Some(said.to_owned());
@@ -1013,6 +1015,22 @@ impl Editor {
     /// What was cut or copied since this was last asked.
     pub(crate) fn take_copied(&mut self) -> Option<String> {
         self.copied.take()
+    }
+
+    /// Whether Ctrl+V asked for the system's clipboard since this was last
+    /// asked.
+    pub(crate) fn take_clipboard_ask(&mut self) -> bool {
+        std::mem::take(&mut self.asks_clipboard)
+    }
+
+    /// Ctrl+V where the system's clipboard could not be read: what was last
+    /// cut or copied here, pasted into the file being edited. Returns
+    /// whether there was anything to paste and somewhere to paste it.
+    pub(crate) fn paste_kept(&mut self) -> bool {
+        let Some(text) = self.clipboard.clone() else {
+            return false;
+        };
+        self.edits_shown() && self.on_paste(&text)
     }
 
     /// Whether the file shown has the keyboard and can be edited, with
@@ -1452,10 +1470,6 @@ enum Edit {
 /// Editor holds.
 const TOO_MANY_LINES: &str = "Not made: the file would hold more lines than the Editor opens";
 
-/// What the bar says where Ctrl+V has nothing to paste.
-const NOTHING_TO_PASTE: &str =
-    "Nothing cut or copied here yet: the terminal's own paste pastes the clipboard";
-
 /// Whether `key` is `f`, which follows the agents or stops.
 fn is_follow_key(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('f') && key.modifiers == KeyModifiers::NONE
@@ -1853,6 +1867,13 @@ mod tests {
         );
         editor.on_key(key(KeyCode::End));
         editor.on_key(ctrl('v'));
+        assert!(editor.take_clipboard_ask(), "Ctrl+V asks for the clipboard");
+        assert_eq!(
+            text_of(&editor),
+            " beta\n",
+            "and pastes nothing until it is read"
+        );
+        assert!(editor.paste_kept(), "what was cut here, where it cannot be");
         assert_eq!(text_of(&editor), " betaalpha\n");
         editor.on_key(key(KeyCode::Left));
         assert!(
@@ -1862,11 +1883,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_v_with_nothing_cut_here_says_where_the_clipboard_is() {
+    fn ctrl_v_with_nothing_cut_here_has_nothing_of_its_own_to_paste() {
         let mut editor = editing("a\n");
         editor.on_key(ctrl('v'));
+        assert!(editor.take_clipboard_ask());
+        assert!(!editor.paste_kept());
         assert_eq!(text_of(&editor), "a\n");
-        assert_eq!(editor.take_said().as_deref(), Some(NOTHING_TO_PASTE));
     }
 
     #[test]

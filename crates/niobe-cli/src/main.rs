@@ -2653,8 +2653,8 @@ IN THE EDITOR:
                            suspend niobe
     Ctrl+C, Ctrl+X         Copy or cut the selection to the clipboard; Ctrl+C
                            with nothing selected stops a turn as elsewhere
-    Ctrl+V                 Paste what was last cut or copied in the Editor;
-                           the terminal's own paste pastes the clipboard
+    Ctrl+V                 Paste the clipboard's text, or where it cannot be
+                           read, what was last cut or copied in the Editor
     Tab, Shift+Tab         Indent the lines selected, or put in the file's
                            indentation; outdent
     Ctrl+/                 Make the lines a comment, or code again

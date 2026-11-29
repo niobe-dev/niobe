@@ -1009,8 +1009,12 @@ fn whole_frame_owed(lent: bool, owed: &mut bool) -> bool {
     std::mem::take(owed) | lent
 }
 
-/// Hands where the operator asked for an image to `images`.
+/// Hands where the operator asked for an image to `images`, and a read of
+/// the clipboard's text where one was asked for.
 fn fetch_images(app: &mut App, images: &mut dyn Images) {
+    if app.take_clipboard_ask() {
+        images.read_text();
+    }
     for source in app.take_image_requests() {
         images.fetch(&source);
     }
@@ -1051,6 +1055,9 @@ fn hand_off(
 /// Attaches each image fetched since the last tick, or says why it could not
 /// be.
 fn fold_images(app: &mut App, images: &mut dyn Images) {
+    while let Some(read) = images.text_read() {
+        app.set_clipboard_text(read);
+    }
     for fetched in images.drain() {
         app.fetched(fetched);
     }
@@ -1947,6 +1954,10 @@ mod tests {
         image: Option<Image>,
         asked: Vec<Source>,
         waiting: Vec<Source>,
+        /// The text it holds, where it holds some.
+        text: Option<String>,
+        /// Reads of its text asked for and not yet handed back.
+        texts: usize,
     }
 
     impl Images for Clipboard {
@@ -1967,6 +1978,55 @@ mod tests {
                 })
                 .collect()
         }
+
+        fn read_text(&mut self) {
+            self.texts += 1;
+        }
+
+        fn text_read(&mut self) -> Option<Result<String, String>> {
+            self.texts = self.texts.checked_sub(1)?;
+            Some(
+                self.text
+                    .clone()
+                    .ok_or_else(|| "there is no text on the clipboard".to_owned()),
+            )
+        }
+    }
+
+    #[test]
+    fn ctrl_v_in_a_file_reads_the_clipboard_off_the_loop_and_pastes_its_text_a_tick_later() {
+        let mut app = App::new(Repo {
+            files: vec!["a.rs".to_owned()],
+            ..Repo::default()
+        });
+        app.on_key(key(KeyCode::F(3), KeyModifiers::NONE));
+        app.editor_mut().open("a.rs");
+        for path in app.take_file_requests() {
+            app.set_opened(crate::files::Opened {
+                version: None,
+                content: crate::files::Content::of(&path, b"one\n".to_vec()),
+                path,
+            });
+        }
+        let mut clipboard = Clipboard {
+            text: Some("copied ".to_owned()),
+            ..Clipboard::default()
+        };
+        app.on_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        fold_images(&mut app, &mut clipboard);
+        assert_eq!(
+            app.editor_mut().unsaved(),
+            Vec::<String>::new(),
+            "nothing yet"
+        );
+        fetch_images(&mut app, &mut clipboard);
+        assert_eq!(clipboard.texts, 1, "asked once");
+        fold_images(&mut app, &mut clipboard);
+        assert_eq!(
+            app.editor_mut().unsaved(),
+            ["a.rs"],
+            "pasted once it was read"
+        );
     }
 
     fn screenshot() -> Image {

@@ -1795,6 +1795,9 @@ pub struct App {
     /// The indexes of the repository's files, as [`App::set_repo`] last
     /// took them in.
     listed_files: std::sync::Arc<Listing>,
+    /// Whether the Editor asked for the clipboard's text since the loop last
+    /// looked.
+    clipboard_asked: bool,
     /// The view on screen.
     screen: crate::screen::Screen,
     /// The view on screen before this one, which Ctrl+L goes back to.
@@ -2642,6 +2645,7 @@ impl App {
             shell_calls: BTreeMap::new(),
             mention_index: crate::mention::Files::new(&repo.files),
             listed_files: std::sync::Arc::new(Listing::of(&repo.files)),
+            clipboard_asked: false,
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
@@ -10988,12 +10992,49 @@ impl App {
     }
 
     /// What the Editor has said since it was last heard, put on the bar,
-    /// and what it cut, handed to the clipboard.
+    /// what it cut, handed to the clipboard, and whether it asked for what
+    /// the clipboard holds.
     fn hear_editor(&mut self) {
         if let Some(said) = self.editor.take_said() {
             self.hint = Some(said);
         }
         self.hand_copied();
+        if self.editor.take_clipboard_ask() {
+            self.clipboard_asked = true;
+        }
+    }
+
+    /// Whether the clipboard's text was asked for since this was last asked:
+    /// what the loop has read off the draw path, and hands back through
+    /// [`App::set_clipboard_text`].
+    pub fn take_clipboard_ask(&mut self) -> bool {
+        std::mem::take(&mut self.clipboard_asked)
+    }
+
+    /// The clipboard's text, read as Ctrl+V in a file asked, or why it could
+    /// not be: pasted into the file being edited as a paste is, controls
+    /// left out, or else what was last cut or copied in the Editor, the bar
+    /// saying why.
+    pub fn set_clipboard_text(&mut self, read: Result<String, String>) {
+        let editing = self.screen == crate::screen::Screen::Editor
+            && self.overlay().is_none()
+            && self.editor.edits_shown();
+        match read {
+            Ok(text) if editing => self.on_paste(&text),
+            Ok(_) => self.hint = Some(NOT_PASTED_HINT.to_owned()),
+            Err(why) if editing && self.editor.paste_kept() => {
+                self.hear_editor();
+                self.hint = Some(format!(
+                    "The clipboard could not be read ({why}): pasted what was last cut or \
+                     copied here"
+                ));
+            }
+            Err(why) => {
+                self.hint = Some(format!(
+                    "The clipboard could not be read: {why}. The terminal's own paste pastes it"
+                ));
+            }
+        }
     }
 
     /// What the Editor last cut or copied, handed to the clipboard.
@@ -13556,6 +13597,10 @@ fn common_shortcut_rows() -> ([Shortcut; 3], [Shortcut; 2]) {
 const ESCAPED_HINT: &str = "Esc — a digit now presses its F-key (1 Help … 0 Quit), a letter \
                             opens its menu: N Niobe · S Session · C Context · M Model · V View · \
                             H Help";
+
+/// What the shell says of the clipboard's text read once no file is being
+/// edited to paste it into.
+const NOT_PASTED_HINT: &str = "Not pasted: no file is being edited now";
 
 /// What the shell says of an Esc pressed in a file being edited while a turn
 /// runs: one pressed there out of an editor's habit stops nothing.
@@ -24499,6 +24544,59 @@ mod tests {
         let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
         app.set_repo(read);
         assert_eq!(*app.listed_files, Listing::of(&files(&["a.rs", "b.rs"])));
+    }
+
+    /// The lines of the file the Editor shows, where it is text.
+    fn shown_lines(app: &App) -> Option<Vec<String>> {
+        match app.editor.shown()?.content()? {
+            crate::files::Content::Text(text) => Some(text.lines().to_vec()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn ctrl_v_in_a_file_pastes_the_clipboards_text_once_read_as_one_step_and_without_controls() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(app.take_clipboard_ask(), "the clipboard is asked for");
+        assert!(!app.take_clipboard_ask(), "once");
+        assert_eq!(shown_lines(&app), Some(vec!["xone".to_owned()]));
+
+        app.set_clipboard_text(Ok("a\u{1b}[31mb\nc".to_owned()));
+        assert_eq!(
+            shown_lines(&app),
+            Some(vec!["xa[31mb".to_owned(), "cone".to_owned()]),
+            "pasted at the cursor, the escape left out"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert_eq!(
+            shown_lines(&app),
+            Some(vec!["xone".to_owned()]),
+            "one step undoes it"
+        );
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_read_says_why_and_pastes_what_was_cut_here() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(app.take_clipboard_ask());
+        app.set_clipboard_text(Err("`pbpaste` is not installed".to_owned()));
+        let said = app.hint().expect("it says why").to_owned();
+        assert!(said.contains("`pbpaste` is not installed"), "{said}");
+        assert_eq!(shown_lines(&app), Some(vec!["xone".to_owned()]));
+
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        app.on_key(key(KeyCode::End));
+        app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(app.take_clipboard_ask());
+        app.set_clipboard_text(Err("no display".to_owned()));
+        assert_eq!(
+            shown_lines(&app),
+            Some(vec!["xonexone".to_owned()]),
+            "what was copied here is pasted instead"
+        );
     }
 
     #[test]
