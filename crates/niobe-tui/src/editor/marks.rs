@@ -286,6 +286,24 @@ impl Marks {
         self.found.insert(path.to_owned(), found);
     }
 
+    /// Carries what was found of the session's changes to the file at
+    /// `path` through `moved`, the edits made to its text since, `text` its
+    /// lines now.
+    ///
+    /// Only the lines an edit replaced are held against what the session
+    /// wrote there again; the rest move with the lines they marked. Holding
+    /// every line again would cost a key in a file the session wrote whole
+    /// in proportion to the file, and would hold the lines below a line
+    /// broken in two against the numbering they had before it.
+    pub(crate) fn moved(&mut self, path: &str, moved: &[Moved], text: &[String]) {
+        let Some(found) = self.found.get_mut(path) else {
+            return;
+        };
+        for edit in moved {
+            *found = carried(found, *edit, text);
+        }
+    }
+
     /// The file the newest call at work reads or changes.
     pub(crate) fn newest(&self) -> Option<&str> {
         self.newest.as_deref()
@@ -369,6 +387,142 @@ fn found_in(marks: &[Mark], text: &[String]) -> Found {
             whole,
         },
         false => Found { marks: kept, whole },
+    }
+}
+
+/// What one edit did to a file's lines: those from `first`, zero-based,
+/// `removed` of them — at least the one it started on — replaced by
+/// `inserted`, at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Moved {
+    pub(crate) first: usize,
+    pub(crate) removed: usize,
+    pub(crate) inserted: usize,
+}
+
+/// `found` carried through `moved`, `text` the file's lines after it: a mark
+/// above the lines replaced stays, one below moves with its line, and one on
+/// a line replaced is kept where a line the edit left holds what the session
+/// wrote, the first such after the last one kept, so a line an edit pushed
+/// down stays marked. A removal is kept only while every mark is.
+fn carried(found: &Found, moved: Moved, text: &[String]) -> Found {
+    let to_u64 = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    let first = to_u64(moved.first).saturating_add(1);
+    let last_before = to_u64(moved.first).saturating_add(to_u64(moved.removed.max(1)));
+    let last_after = to_u64(moved.first).saturating_add(to_u64(moved.inserted.max(1)));
+    let shifted = |line: u64| line.saturating_sub(last_before).saturating_add(last_after);
+    let mut left = Left::new(first, last_after, text);
+    let mut whole = found.whole;
+    let mut runs = Runs::default();
+    let mut removals = Vec::new();
+    for mark in &found.marks {
+        match mark {
+            Mark::Added { start, lines } => {
+                for (line, wrote) in (*start..).zip(lines) {
+                    let now = match line {
+                        line if line < first => Some(line),
+                        line if line > last_before => Some(shifted(line)),
+                        _ => left.holding(*wrote),
+                    };
+                    match now {
+                        Some(now) => runs.push(now, *wrote),
+                        None => {
+                            whole = false;
+                            runs.end();
+                        }
+                    }
+                }
+                runs.end();
+            }
+            Mark::RemovedAbove(above) if *above <= first => {
+                removals.push(Mark::RemovedAbove(*above));
+            }
+            Mark::RemovedAbove(above) if *above > last_before => {
+                removals.push(Mark::RemovedAbove(shifted(*above)));
+            }
+            Mark::RemovedAbove(_) => whole = false,
+        }
+    }
+    let mut marks = runs.done;
+    if whole {
+        marks.extend(removals);
+        marks.sort_by_key(|mark| match mark {
+            Mark::Added { start, .. } => *start,
+            Mark::RemovedAbove(above) => *above,
+        });
+    }
+    Found { marks, whole }
+}
+
+/// The lines an edit left, one-based from `first` to `last`, by the hash of
+/// what each holds, hashed only once a marked line is asked after, and
+/// handed out in the file's order: a line once matched, and every line above
+/// it, is not matched again.
+struct Left<'a> {
+    first: u64,
+    last: u64,
+    text: &'a [String],
+    by_hash: Option<HashMap<u64, Vec<u64>>>,
+    next: u64,
+}
+
+impl<'a> Left<'a> {
+    fn new(first: u64, last: u64, text: &'a [String]) -> Self {
+        Self {
+            first,
+            last,
+            text,
+            by_hash: None,
+            next: first,
+        }
+    }
+
+    /// The first line left at or after the last one handed out that holds
+    /// `wrote`, a line's hash.
+    fn holding(&mut self, wrote: u64) -> Option<u64> {
+        let (first, last, text) = (self.first, self.last, self.text);
+        let by_hash = self.by_hash.get_or_insert_with(|| {
+            let mut by_hash: HashMap<u64, Vec<u64>> = HashMap::new();
+            for line in first..=last {
+                let held = usize::try_from(line - 1).ok().and_then(|at| text.get(at));
+                if let Some(held) = held {
+                    by_hash.entry(diff::line_hash(held)).or_default().push(line);
+                }
+            }
+            by_hash
+        });
+        let lines = by_hash.get(&wrote)?;
+        let at = lines.partition_point(|line| *line < self.next);
+        let line = *lines.get(at)?;
+        self.next = line.saturating_add(1);
+        Some(line)
+    }
+}
+
+/// Added marks gathered a line at a time, each run of lines one after
+/// another one mark.
+#[derive(Default)]
+struct Runs {
+    done: Vec<Mark>,
+    open: Option<(u64, Vec<u64>)>,
+}
+
+impl Runs {
+    fn push(&mut self, line: u64, wrote: u64) {
+        if let Some((start, lines)) = &mut self.open
+            && start.saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX)) == line
+        {
+            lines.push(wrote);
+            return;
+        }
+        self.end();
+        self.open = Some((line, vec![wrote]));
+    }
+
+    fn end(&mut self) {
+        if let Some((start, lines)) = self.open.take() {
+            self.done.push(Mark::Added { start, lines });
+        }
     }
 }
 
@@ -663,6 +817,113 @@ mod tests {
         let shorter = found_in(&fold, &lines(&["a", "b"]));
         assert_eq!(shorter.marks, [wrote(2, &["b"])]);
         assert!(!shorter.whole, "a line past the file's end holds nothing");
+    }
+
+    fn held(marks: Vec<Mark>) -> Found {
+        Found { marks, whole: true }
+    }
+
+    #[test]
+    fn a_line_broken_above_the_sessions_lines_carries_every_mark_down_one() {
+        let found = held(vec![
+            wrote(2, &["b", "c"]),
+            Mark::RemovedAbove(5),
+            wrote(7, &["g"]),
+        ]);
+        let text = lines(&["", "a", "b", "c", "d", "e", "f", "g"]);
+        let broken = Moved {
+            first: 0,
+            removed: 1,
+            inserted: 2,
+        };
+        assert_eq!(
+            carried(&found, broken, &text),
+            held(vec![
+                wrote(3, &["b", "c"]),
+                Mark::RemovedAbove(6),
+                wrote(8, &["g"]),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_line_typed_into_is_the_sessions_no_longer_and_the_lines_around_it_stay() {
+        let found = held(vec![
+            wrote(2, &["b", "c"]),
+            Mark::RemovedAbove(5),
+            wrote(7, &["g"]),
+        ]);
+        let text = lines(&["a", "bx", "c", "d", "e", "f", "g"]);
+        let typed = Moved {
+            first: 1,
+            removed: 1,
+            inserted: 1,
+        };
+        assert_eq!(
+            carried(&found, typed, &text),
+            Found {
+                marks: vec![wrote(3, &["c"]), wrote(7, &["g"])],
+                whole: false,
+            },
+            "a removal is drawn only while every line holds what the session wrote"
+        );
+    }
+
+    #[test]
+    fn lines_joined_lose_their_marks_and_the_lines_below_move_up() {
+        let found = held(vec![wrote(2, &["b", "c"]), wrote(7, &["g"])]);
+        let text = lines(&["a", "bc", "d", "e", "f", "g"]);
+        let joined = Moved {
+            first: 1,
+            removed: 2,
+            inserted: 1,
+        };
+        assert_eq!(
+            carried(&found, joined, &text),
+            Found {
+                marks: vec![wrote(6, &["g"])],
+                whole: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_line_that_held_none_of_the_sessions_stays_unmarked_whatever_is_typed_into_it() {
+        let found = Found {
+            marks: vec![wrote(1, &["a"]), wrote(3, &["c"])],
+            whole: false,
+        };
+        let text = lines(&["a", "b", "c"]);
+        let edited = Moved {
+            first: 1,
+            removed: 1,
+            inserted: 1,
+        };
+        assert_eq!(
+            carried(&found, edited, &text).marks,
+            [wrote(1, &["a"]), wrote(3, &["c"])],
+            "line 2 was never the session's"
+        );
+        let mut marks = Marks::default();
+        marks
+            .lines
+            .insert("a.rs".to_owned(), Some(vec![wrote(1, &["a", "b"])]));
+        marks.found.insert(
+            "a.rs".to_owned(),
+            Found {
+                marks: vec![wrote(1, &["a"])],
+                whole: false,
+            },
+        );
+        marks.moved("a.rs", &[edited], &lines(&["a", "b"]));
+        assert_eq!(
+            marks.located("a.rs"),
+            Located::At {
+                marks: &[wrote(1, &["a"])],
+                whole: false
+            },
+            "what the found marks no longer hold is not found again from the fold"
+        );
     }
 
     #[test]

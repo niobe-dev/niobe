@@ -2486,6 +2486,66 @@ fn a_key_typed_into_a_file_of_megabytes_lands_inside_a_frame_budget() {
     );
 }
 
+/// A key typed into the file of [`hundred_thousand_line_source`] where the
+/// session wrote it whole, so every line of it carries the session's mark:
+/// what an edit moved is carried with it, never held against every line of
+/// the file again.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_a_file_the_session_wrote_whole_lands_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let source = hundred_thousand_line_source();
+    for asked in app.take_file_requests() {
+        app.apply(&Event::FileChange {
+            path: asked.clone(),
+            added: Some(source.lines().count() as u64),
+            removed: Some(0),
+            hunks: vec![niobe_core::diff::Hunk::created(&source).expect("lines written")],
+            scope: niobe_core::event::ChangeScope::Project,
+        });
+        app.set_opened(niobe_tui::Opened {
+            version: None,
+            content: niobe_tui::Content::of(&asked, source.clone().into_bytes()),
+            path: asked,
+        });
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_paste(":50000");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    let before = screen(&mut app, 200, 60);
+    assert!(
+        before.contains("+ 50000"),
+        "every line is the session's: {before}"
+    );
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            match frame % 2 {
+                0 => app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                _ => app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+            }
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("unsaved") || frame.contains('●'), "{frame}");
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame after a key typed into a file of a hundred thousand lines the session \
+         wrote whole took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A key typed into the search of the file of [`hundred_thousand_line_source`]
 /// that matches nowhere in it, so each key reads every line: a line that
 /// cannot hold the query is passed over by its bytes before anything of it

@@ -16,11 +16,12 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use crate::files::{self, Content, Version};
+use crate::files::{self, Content, Spot, Version};
 use crate::syntax::State;
 use crate::text;
 
 use super::edit::{History, Saving};
+use super::marks::Moved;
 
 /// How long the lines a file read again came out different are flashed.
 pub(crate) const FLASH: Duration = Duration::from_millis(1_500);
@@ -140,9 +141,38 @@ pub(crate) struct Buffer {
     pub(super) disk: Option<Disk>,
     /// Which edits the save on its way holds, where one is.
     pub(super) saving: Option<Saving>,
-    /// Whether an edit moved its lines since the session's changes to it
-    /// were last held against them.
-    pub(super) relocate: bool,
+    /// What its edits moved since the session's changes to it were last
+    /// held against its lines.
+    pub(super) relocate: Relocate,
+}
+
+/// What a buffer's edits owe the session's marks on it: nothing, the lines
+/// each edit moved, or — once its text was put back whole, or more edits
+/// were made than are worth carrying one by one — holding them against
+/// every line again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Relocate {
+    #[default]
+    Kept,
+    Moved(Vec<Moved>),
+    Whole,
+}
+
+impl Relocate {
+    /// The most edits carried one by one between two frames.
+    const MOST_MOVED: usize = 64;
+
+    /// What is owed once `moved` is owed too.
+    fn and(self, moved: Moved) -> Self {
+        match self {
+            Self::Kept => Self::Moved(vec![moved]),
+            Self::Moved(mut all) if all.len() < Self::MOST_MOVED => {
+                all.push(moved);
+                Self::Moved(all)
+            }
+            Self::Moved(_) | Self::Whole => Self::Whole,
+        }
+    }
 }
 
 /// What a file holds on disk, where that is not what its buffer was edited
@@ -175,7 +205,7 @@ impl Buffer {
             anchor: None,
             disk: None,
             saving: None,
-            relocate: false,
+            relocate: Relocate::Kept,
         }
     }
 
@@ -228,7 +258,7 @@ impl Buffer {
         self.anchor = None;
         self.lexed = None;
         self.flash = None;
-        self.relocate = true;
+        self.relocate = Relocate::Whole;
         self.line = self.line.min(self.lines().len().saturating_sub(1));
         snap_column(self);
     }
@@ -339,7 +369,19 @@ impl Buffer {
         self.history = History::default();
         self.anchor = None;
         self.disk = None;
+        self.relocate = Relocate::Kept;
         (before.is_some(), change)
+    }
+
+    /// Owes the session's marks on it the lines from `from` to `to`, as
+    /// they stood, replaced by those from `from` to `end`.
+    pub(super) fn moved(&mut self, from: Spot, to: Spot, end: Spot) {
+        let moved = Moved {
+            first: from.line,
+            removed: to.line.saturating_sub(from.line).saturating_add(1),
+            inserted: end.line.saturating_sub(from.line).saturating_add(1),
+        };
+        self.relocate = std::mem::take(&mut self.relocate).and(moved);
     }
 
     /// Puts the cursor at the start of line `line`, counted from 0, and the

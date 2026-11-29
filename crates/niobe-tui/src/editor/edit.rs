@@ -259,7 +259,7 @@ impl Buffer {
         self.line = end.line;
         self.column = self.column_at(end);
         self.follow_cursor = true;
-        self.relocate = true;
+        self.moved(from, to, end);
         if self.lexed.is_some_and(|(line, _)| from.line < line) {
             self.lexed = None;
         }
@@ -495,12 +495,13 @@ impl Buffer {
             return false;
         };
         let end = end_of(step.from, &step.inserted);
-        if text.replace(step.from, end, &step.removed).is_none() {
+        let Some((_, put_back)) = text.replace(step.from, end, &step.removed) else {
             self.history.done.push_back(step);
             return false;
-        }
+        };
         self.put(step.before);
         self.after_history();
+        self.moved(step.from, end, put_back);
         self.history.undone.push(step);
         true
     }
@@ -515,21 +516,20 @@ impl Buffer {
             return false;
         };
         let end = end_of(step.from, &step.removed);
-        if text.replace(step.from, end, &step.inserted).is_none() {
+        let Some((_, made)) = text.replace(step.from, end, &step.inserted) else {
             self.history.undone.push(step);
             return false;
-        }
+        };
         self.put(step.after);
         self.after_history();
+        self.moved(step.from, end, made);
         self.history.done.push_back(step);
         true
     }
 
-    /// What an undo or a redo leaves owed: its lines laid out again and the
-    /// session's changes held against them again.
+    /// What an undo or a redo leaves owed: its lines laid out again.
     fn after_history(&mut self) {
         self.lexed = None;
-        self.relocate = true;
     }
 
     /// What Tab puts in: a tab where the file's indented lines open with

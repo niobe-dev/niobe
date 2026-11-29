@@ -58,7 +58,7 @@ use crate::app::WorkingFile;
 use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
-use buffer::{find_in, push_capped, snap_column, step_glyph};
+use buffer::{Relocate, find_in, push_capped, snap_column, step_glyph};
 use marks::{Located, Marks, Under};
 
 pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
@@ -522,7 +522,9 @@ impl Editor {
             return;
         };
         let (read_before, change) = buffer.landed(opened.content, opened.version, now);
-        self.marks.locate(&buffer.path, buffer.text_lines(), None);
+        if !buffer.is_dirty() {
+            self.marks.locate(&buffer.path, buffer.text_lines(), None);
+        }
         if change {
             self.settle_change(at, true);
         }
@@ -774,8 +776,14 @@ impl Editor {
     /// against them again first: once a frame, not once a key.
     pub(crate) fn shown_with_marks(&mut self) -> Option<(&mut Buffer, Located<'_>, Option<&Find>)> {
         let buffer = self.buffers.get_mut(self.current)?;
-        if std::mem::take(&mut buffer.relocate) {
-            self.marks.locate(&buffer.path, buffer.text_lines(), None);
+        match std::mem::take(&mut buffer.relocate) {
+            Relocate::Kept => {}
+            Relocate::Moved(moved) => {
+                if let Some(text) = buffer.text_lines() {
+                    self.marks.moved(&buffer.path, &moved, text);
+                }
+            }
+            Relocate::Whole => self.marks.locate(&buffer.path, buffer.text_lines(), None),
         }
         let located = self.marks.located(&buffer.path);
         Some((buffer, located, self.find.as_ref()))
@@ -2127,6 +2135,47 @@ mod tests {
         assert!(
             editor.following(),
             "a key the Editor passes on is not its own"
+        );
+    }
+
+    #[test]
+    fn a_line_broken_above_the_sessions_lines_keeps_them_marked_where_they_moved() {
+        use niobe_core::diff::Hunk;
+        use niobe_core::event::{ChangeScope, Event};
+
+        let written = "one\ntwo\nthree\n";
+        let session = niobe_core::SessionState::replay(&[Event::FileChange {
+            path: "a.rs".to_owned(),
+            added: Some(3),
+            removed: Some(0),
+            hunks: vec![Hunk::created(written).expect("three lines")],
+            scope: ChangeScope::Project,
+        }]);
+        let mut editor = listed(&["a.rs"]);
+        editor.open("a.rs");
+        read(&mut editor, "a.rs", written);
+        editor.mark(
+            Marks::build([], session.files(), &["a.rs"], |_| "claude".to_owned()),
+            Vec::new(),
+            1,
+        );
+        editor.on_key(key(KeyCode::Enter));
+        editor.on_key(key(KeyCode::Up));
+        editor.on_key(key(KeyCode::Char('x')));
+
+        let (buffer, located, _) = editor.shown_with_marks().expect("a file is shown");
+        assert_eq!(buffer.lines(), ["x", "one", "two", "three"]);
+        let hash = niobe_core::diff::line_hash;
+        assert_eq!(
+            located,
+            Located::At {
+                marks: &[niobe_core::diff::Mark::Added {
+                    start: 2,
+                    lines: vec![hash("one"), hash("two"), hash("three")],
+                }],
+                whole: true,
+            },
+            "the line put in above is the operator's, the three below still the session's"
         );
     }
 

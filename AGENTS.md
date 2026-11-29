@@ -251,7 +251,8 @@ reviewers that encode both, for an agent working in this tree.
   file undone back to what was read is saved again; the text gives back every byte it was read
   from, its line ending and whether its last line ends, and after an edit its highlighting's
   checkpoints below it are read again on the way down to a line asked for, until one below every
-  edit reads as it did — Ctrl+S saving the file shown, a save refused for a change on disk kept
+  edit reads as it did, and the session's marks on it are carried through it, only the lines it
+  replaced held against what the session wrote again — Ctrl+S saving the file shown, a save refused for a change on disk kept
   beside the edits for the shell to ask whether to compare the two, write over the change or take
   it, a file with unsaved edits never closed to make room nor by one Ctrl+W, and quitting or
   opening another session with any asking first; Ctrl+B moving between the tree and the file, Tab
@@ -999,7 +1000,7 @@ Where tests live:
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
     16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
-    nowhere in it, its tree of 50,000 files redrawn and paged, a key typed into quick open over
+    nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged, a key typed into quick open over
     them, and 2,000 calls at work over them with an event folded before each frame, and with
     2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
