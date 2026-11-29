@@ -586,7 +586,9 @@ reviewers that encode both, for an agent working in this tree.
   the rest only counted, so a directory of junk is held at a bound rather than many times its
   size; a sub-agent's
   own messages — its calls, its edits, its model and its tokens — are read from the file the CLI
-  keeps for that agent beside the session's and folded in where the CLI's timestamps put them,
+  keeps for that agent beside the session's and folded in where the CLI's timestamps put them — two threads' changes to one file stamped the same
+  instant, whose order the stamps do not decide, leaving its lines unlocated rather than placed by
+  a guess —
   and its answer from the same file; a shell command the CLI ran in the
   background is running from its call's end, and ends, where the CLI says it did, as a notice
   naming the command, how it ended and the exit code the CLI's summary names, and where the

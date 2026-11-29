@@ -1315,6 +1315,10 @@ struct Fold {
     unread: usize,
     /// How many events the transcript is read to.
     most: usize,
+    /// The thread that last changed each file — `None` for the session's
+    /// own, or the call that spawned the sub-agent — and when the record it
+    /// came from was stamped: see [`Fold::unplace_unordered`].
+    changed_last: BTreeMap<String, (Option<String>, Option<SystemTime>)>,
 }
 
 /// How many records a transcript lists as not read whole, each with its own
@@ -1357,6 +1361,7 @@ impl Fold {
             asked_compaction: None,
             unread: 0,
             most: EVENTS,
+            changed_last: BTreeMap::new(),
         }
     }
 
@@ -1411,8 +1416,36 @@ impl Fold {
         let at = record.at.as_deref().and_then(stamp::parse);
         self.at = at;
         self.fold_record(record.line, parsed.record, agent);
+        self.unplace_unordered(start, agent, at);
         self.times.resize(start, None);
         self.times.resize(self.out.len(), at);
+    }
+
+    /// Leaves out where the lines are of each change from `start` on that
+    /// another thread — the session or a sub-agent — made to the same file
+    /// at an instant no later and no earlier than this one, `agent`'s at
+    /// `at`, or at one either did not stamp.
+    ///
+    /// Such changes are put in an order the stamps do not decide, which may
+    /// not be the order the live stream had them in. How many lines each
+    /// added and removed holds in either order; where they stand does not,
+    /// since each change is numbered against the file the one before it
+    /// left. A change with no lines leaves the file's lines unlocated from
+    /// there, which is what the fold shows rather than a guess.
+    fn unplace_unordered(&mut self, start: usize, agent: Option<&str>, at: Option<SystemTime>) {
+        for event in self.out.get_mut(start..).into_iter().flatten() {
+            let Event::FileChange { path, hunks, .. } = event else {
+                continue;
+            };
+            let this = (agent.map(str::to_owned), at);
+            if let Some((thread, when)) = self.changed_last.get(path.as_str())
+                && *thread != this.0
+                && (when.is_none() || at.is_none() || *when == at)
+            {
+                hunks.clear();
+            }
+            self.changed_last.insert(path.clone(), this);
+        }
     }
 
     fn fold_record(
@@ -4527,6 +4560,75 @@ mod tests {
             })
             .collect();
         assert_eq!(hunks, [1], "{events:?}");
+    }
+
+    /// Two sub-agents spawned in one message, each editing `/repo/notes.txt`
+    /// in its own file, the first agent's result stamped at `first` and the
+    /// second's at `second`: the session's events, folded.
+    fn two_agents_editing(first: &str, second: &str) -> Vec<Event> {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let spawn = |id: &str| {
+            format!(
+                r#"{{"type":"tool_use","id":"{id}","name":"Agent","input":{{"subagent_type":"quick-lookup","description":"edit","prompt":"Edit."}}}}"#
+            )
+        };
+        let session = format!(
+            r#"{{"type":"assistant","timestamp":"2026-09-19T11:00:00.000Z","message":{{"id":"m","model":"claude-opus-5","content":[{},{}]}}}}"#,
+            spawn("toolu_a"),
+            spawn("toolu_b")
+        );
+        std::fs::write(dir.path().join("s.jsonl"), session)
+            .expect("the temporary directory is writable");
+        let edit = |agent: &str, at: &str, hunk: &str| {
+            format!(
+                "{}\n{}\n",
+                format_args!(
+                    r#"{{"type":"assistant","timestamp":"2026-09-19T11:00:01.000Z","message":{{"id":"m_{agent}","model":"claude-haiku-4-5","content":[{{"type":"tool_use","id":"toolu_e{agent}","name":"Edit","input":{{"file_path":"/repo/notes.txt","old_string":"x","new_string":"y","replace_all":false}}}}]}}}}"#
+                ),
+                format_args!(
+                    r#"{{"type":"user","timestamp":"{at}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_e{agent}","content":"The file /repo/notes.txt has been updated successfully."}}]}},"toolUseResult":{{"filePath":"/repo/notes.txt","oldString":"x","newString":"y","structuredPatch":[{hunk}],"userModified":false,"replaceAll":false}}}}"#
+                )
+            )
+        };
+        let top =
+            r#"{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["+header"," alpha"]}"#;
+        let lower =
+            r#"{"oldStart":9,"oldLines":1,"newStart":9,"newLines":2,"lines":[" i","+after i"]}"#;
+        write_agent(dir.path(), "agent-a", "toolu_a", &edit("a", first, top));
+        write_agent(dir.path(), "agent-b", "toolu_b", &edit("b", second, lower));
+        events(&dir.path().join("s.jsonl"), "max", Path::new("/repo"))
+            .expect("the transcript reads")
+    }
+
+    /// Two agents' edits to one file stamped the same instant are put in an
+    /// order the stamps do not decide, which may not be the order the live
+    /// stream had them in, and where the session's lines now are depends on
+    /// that order: the file's lines read as not located rather than placed
+    /// by a guess. Stamped apart, they are placed as the stamps order them.
+    #[test]
+    fn two_agents_edits_to_one_file_stamped_the_same_instant_leave_its_lines_unlocated() {
+        let tied = two_agents_editing("2026-09-19T11:00:02.000Z", "2026-09-19T11:00:02.000Z");
+        let state = niobe_core::SessionState::replay(&tied);
+        let file = state
+            .files()
+            .iter()
+            .find(|file| file.path == "notes.txt")
+            .expect("the file is changed");
+        assert_eq!(
+            (file.added, file.removed),
+            (2, 0),
+            "the counts hold whatever the order"
+        );
+        assert_eq!(file.marks(), None, "{tied:?}");
+
+        let apart = two_agents_editing("2026-09-19T11:00:02.000Z", "2026-09-19T11:00:03.000Z");
+        let state = niobe_core::SessionState::replay(&apart);
+        let file = state
+            .files()
+            .iter()
+            .find(|file| file.path == "notes.txt")
+            .expect("the file is changed");
+        assert!(file.marks().is_some(), "{apart:?}");
     }
 
     /// Writes a session's file and one sub-agent's file beside it, spawned by
