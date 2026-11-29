@@ -733,6 +733,12 @@ fn fold_files(app: &mut App, files: &mut dyn Files) {
     while let Some(saved) = files.saved() {
         app.set_saved(saved);
     }
+    for path in app.take_head_requests() {
+        files.head(&path);
+    }
+    while let Some(headed) = files.headed() {
+        app.set_headed(headed);
+    }
 }
 
 /// Hands the app everything the terminal has for it.

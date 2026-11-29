@@ -525,7 +525,7 @@ fn draw_file(
     let changed = editor
         .shown()
         .is_some_and(|buffer| editor.is_changed(buffer.path()));
-    let Some((buffer, located, find)) = editor.shown_with_marks() else {
+    let Some((buffer, located, head_marks, find)) = editor.shown_with_marks() else {
         let hint = [
             Line::styled("No file is open", Style::new().fg(theme.dim)),
             Line::styled(
@@ -551,6 +551,7 @@ fn draw_file(
             .filter(|matcher| !matcher.is_empty()),
         focused,
         located,
+        head: head_marks,
         now: moment.now,
     };
     let gutter = draw_text(frame, body, buffer, seen, theme);
@@ -743,6 +744,8 @@ struct Seen<'a> {
     focused: bool,
     /// Where the session's changes to it are.
     located: Located<'a>,
+    /// Where the lines its last commit does not hold are.
+    head: &'a [Mark],
     /// The tick the frame is drawn at.
     now: Option<Instant>,
 }
@@ -761,6 +764,7 @@ fn draw_text(
         find,
         focused,
         located,
+        head,
         now,
     } = seen;
     let digits = buffer.lines().len().max(1).to_string().len();
@@ -801,7 +805,10 @@ fn draw_text(
                 true => Style::new().fg(theme.fg).bold(),
                 false => Style::new().fg(theme.dim),
             };
-            let (mark, mark_style) = gutter_mark(line_mark(marks, at + 1, count), theme);
+            let (mark, mark_style) = match line_mark(marks, at + 1, count) {
+                Some(session) => gutter_mark(Some(session), theme),
+                None => head_mark(line_mark(head, at + 1, count), theme),
+            };
             let flash = flashed.is_some_and(|flash| flash.holds(at));
             let (mark_style, number_style) = match flash {
                 // The number and the mark only: the line's own text keeps
@@ -956,6 +963,22 @@ fn gutter_mark(mark: Option<LineMark>, theme: &Theme) -> (&'static str, Style) {
         Some(LineMark::Added) => ("+", Style::new().fg(theme.add)),
         Some(LineMark::RemovedAbove) => ("‾", Style::new().fg(theme.del)),
         Some(LineMark::RemovedBelow) => ("_", Style::new().fg(theme.del)),
+        None => (" ", Style::new()),
+    }
+}
+
+/// What a line's mark cell draws for what its last commit does not hold,
+/// where the session marked nothing there: a bar beside a line added or
+/// rewritten since, and the session's own marks for lines taken out, dim.
+fn head_mark(mark: Option<LineMark>, theme: &Theme) -> (&'static str, Style) {
+    match mark {
+        Some(LineMark::Added) => ("│", Style::new().fg(theme.add)),
+        Some(LineMark::RemovedAbove) => {
+            ("‾", Style::new().fg(theme.del).add_modifier(Modifier::DIM))
+        }
+        Some(LineMark::RemovedBelow) => {
+            ("_", Style::new().fg(theme.del).add_modifier(Modifier::DIM))
+        }
         None => (" ", Style::new()),
     }
 }
@@ -1589,6 +1612,32 @@ mod tests {
 
     fn drawn_now(editor: &mut Editor) -> String {
         frame_of_editor(editor, &Around::default(), 120, 30)
+    }
+
+    #[test]
+    fn a_line_the_last_commit_does_not_hold_has_a_bar_and_lines_it_lost_a_dim_mark() {
+        use niobe_core::diff::line_hash;
+
+        let mut editor = editor_over(&["a.txt"], &["a.txt"], "alpha\nbeta\ngamma\n");
+        assert_eq!(
+            editor.take_head_requests(),
+            ["a.txt"],
+            "asked once it was read"
+        );
+        editor.headed(crate::files::Headed {
+            path: "a.txt".to_owned(),
+            marks: Ok(vec![
+                Mark::Added {
+                    start: 2,
+                    lines: vec![line_hash("beta")],
+                },
+                Mark::RemovedAbove(3),
+            ]),
+        });
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("┃ │2 beta "), "{frame}");
+        assert!(frame.contains("┃ ‾3 gamma "), "{frame}");
+        assert!(frame.contains("┃  1 alpha "), "{frame}");
     }
 
     #[test]

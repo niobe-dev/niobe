@@ -59,7 +59,7 @@ use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
 use buffer::{Relocate, find_in, push_capped, snap_column, step_glyph};
-use marks::{Located, Marks, Under};
+use marks::{Head, Located, Marks, Under};
 
 pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
@@ -199,6 +199,11 @@ pub(crate) struct Editor {
     clipboard: Option<String>,
     /// The lines Ctrl+K named as a mention since the shell last looked.
     mention: Option<String>,
+    /// The lines each file open holds that its last commit does not.
+    head: Head,
+    /// The files to ask the reader for their lines against the last commit,
+    /// for the loop to hand it.
+    heads: Vec<String>,
     /// The unsaved edits the session before kept, by path, each held until
     /// its file is read and then put over it: see [`Editor::recover`].
     recovering: HashMap<String, crate::files::Unsaved>,
@@ -566,6 +571,8 @@ impl Editor {
         }
         if !buffer.is_dirty() {
             self.marks.locate(&buffer.path, buffer.text_lines(), None);
+            self.head.locate(&buffer.path, buffer.text_lines());
+            self.heads.push(buffer.path.clone());
         }
         if change {
             self.settle_change(at, true);
@@ -613,7 +620,8 @@ impl Editor {
         }) else {
             return;
         };
-        self.buffers.remove(at);
+        let closed = self.buffers.remove(at);
+        self.head.forget(&closed.path);
         if at < self.current {
             self.current -= 1;
         }
@@ -819,19 +827,55 @@ impl Editor {
     ///
     /// Where an edit moved its lines since, the session's changes are held
     /// against them again first: once a frame, not once a key.
-    pub(crate) fn shown_with_marks(&mut self) -> Option<(&mut Buffer, Located<'_>, Option<&Find>)> {
+    pub(crate) fn shown_with_marks(
+        &mut self,
+    ) -> Option<(
+        &mut Buffer,
+        Located<'_>,
+        &[niobe_core::diff::Mark],
+        Option<&Find>,
+    )> {
         let buffer = self.buffers.get_mut(self.current)?;
         match std::mem::take(&mut buffer.relocate) {
             Relocate::Kept => {}
             Relocate::Moved(moved) => {
                 if let Some(text) = buffer.text_lines() {
                     self.marks.moved(&buffer.path, &moved, text);
+                    self.head.moved(&buffer.path, &moved, text);
                 }
             }
-            Relocate::Whole => self.marks.locate(&buffer.path, buffer.text_lines(), None),
+            Relocate::Whole => {
+                self.marks.locate(&buffer.path, buffer.text_lines(), None);
+                self.head.locate(&buffer.path, buffer.text_lines());
+            }
         }
         let located = self.marks.located(&buffer.path);
-        Some((buffer, located, self.find.as_ref()))
+        let head = self.head.marks(&buffer.path);
+        Some((buffer, located, head, self.find.as_ref()))
+    }
+
+    /// The files to ask the reader for their lines against the last commit,
+    /// since this was last asked.
+    pub(crate) fn take_head_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.heads)
+    }
+
+    /// What the reader found of a file's lines against the last commit: held
+    /// against the file's text where it is open and as the disk holds it,
+    /// and passed over otherwise, since what is on disk is what was diffed.
+    pub(crate) fn headed(&mut self, headed: crate::files::Headed) {
+        let Some(buffer) = self
+            .buffers
+            .iter()
+            .find(|buffer| buffer.path == headed.path)
+        else {
+            return;
+        };
+        if buffer.is_dirty() {
+            return;
+        }
+        let marks = headed.marks.unwrap_or_default();
+        self.head.found(&headed.path, marks, buffer.text_lines());
     }
 
     /// Says where the last frame drew the Editor's parts.
@@ -1218,6 +1262,8 @@ impl Editor {
                 if let Some(saving) = saving {
                     buffer.history.saved(saving);
                 }
+                // What the last commit does not hold moved with the write.
+                self.heads.push(saved.path.clone());
                 SaveNews::Written(saved.path)
             }
             Outcome::Changed { now, version } => {
@@ -1409,7 +1455,8 @@ impl Editor {
         }
         self.closing = None;
         if self.current < self.buffers.len() {
-            self.buffers.remove(self.current);
+            let closed = self.buffers.remove(self.current);
+            self.head.forget(&closed.path);
         }
         self.current = self.current.min(self.buffers.len().saturating_sub(1));
         self.find = None;
@@ -1783,6 +1830,59 @@ mod tests {
 
     fn shift(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn what_the_last_commit_does_not_hold_is_asked_after_a_read_and_a_save_and_moves_with_edits() {
+        use niobe_core::diff::{Mark, line_hash};
+
+        let mut editor = editing("one\ntwo\n");
+        assert_eq!(editor.take_head_requests(), ["a.rs"]);
+        editor.headed(crate::files::Headed {
+            path: "a.rs".to_owned(),
+            marks: Ok(vec![Mark::Added {
+                start: 2,
+                lines: vec![line_hash("two")],
+            }]),
+        });
+        editor.on_key(key(KeyCode::Enter));
+        let head = editor
+            .shown_with_marks()
+            .map(|(_, _, head, _)| head.to_vec());
+        assert_eq!(
+            head,
+            Some(vec![Mark::Added {
+                start: 3,
+                lines: vec![line_hash("two")],
+            }]),
+            "carried down with the line broken above it"
+        );
+
+        editor.headed(crate::files::Headed {
+            path: "a.rs".to_owned(),
+            marks: Ok(Vec::new()),
+        });
+        let head = editor
+            .shown_with_marks()
+            .map(|(_, _, head, _)| head.to_vec());
+        assert_eq!(
+            head.map(|marks| marks.len()),
+            Some(1),
+            "an answer for the disk is passed over while edits are unsaved"
+        );
+
+        editor.on_key(ctrl('s'));
+        let saves = editor.take_saves();
+        assert_eq!(saves.len(), 1);
+        editor.saved(Saved {
+            path: "a.rs".to_owned(),
+            outcome: Outcome::Written(Version::new("v2".to_owned())),
+        });
+        assert_eq!(
+            editor.take_head_requests(),
+            ["a.rs"],
+            "asked again once written"
+        );
     }
 
     #[test]
@@ -2348,7 +2448,7 @@ mod tests {
         editor.on_key(key(KeyCode::Up));
         editor.on_key(key(KeyCode::Char('x')));
 
-        let (buffer, located, _) = editor.shown_with_marks().expect("a file is shown");
+        let (buffer, located, _, _) = editor.shown_with_marks().expect("a file is shown");
         assert_eq!(buffer.lines(), ["x", "one", "two", "three"]);
         let hash = niobe_core::diff::line_hash;
         assert_eq!(
@@ -2460,7 +2560,7 @@ mod tests {
         let build =
             |open: &[&str]| Marks::build([], session.files(), open, |_| "claude".to_owned());
         editor.mark(build(&["a.rs"]), Vec::new(), 1);
-        let located = editor.shown_with_marks().map(|(_, located, _)| located);
+        let located = editor.shown_with_marks().map(|(_, located, _, _)| located);
         assert_eq!(
             located,
             Some(Located::At {
@@ -2470,7 +2570,7 @@ mod tests {
         );
 
         landed(&mut editor, "a.rs", "a\nx\nb\nc\nd\ny\ne\n", None);
-        let located = editor.shown_with_marks().map(|(_, located, _)| located);
+        let located = editor.shown_with_marks().map(|(_, located, _, _)| located);
         assert!(
             matches!(located, Some(Located::At { marks, whole: true }) if marks.len() == 2),
             "the file as the session left it holds every mark: {located:?}"

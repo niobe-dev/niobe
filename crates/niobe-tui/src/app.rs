@@ -8768,6 +8768,17 @@ impl App {
         self.editor.take_saves()
     }
 
+    /// The files the Editor asks the reader for their lines against the last
+    /// commit, since the loop last asked.
+    pub fn take_head_requests(&mut self) -> Vec<String> {
+        self.editor.take_head_requests()
+    }
+
+    /// What the reader found of a file's lines against the last commit.
+    pub fn set_headed(&mut self, headed: crate::files::Headed) {
+        self.editor.headed(headed);
+    }
+
     /// A file the Editor asked for, read, which lands at the last tick.
     pub fn set_opened(&mut self, opened: crate::files::Opened) {
         let now = self.now;

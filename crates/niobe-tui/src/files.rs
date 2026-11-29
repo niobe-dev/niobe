@@ -84,6 +84,15 @@ pub trait Files {
     /// this session was offered already. Called once, as the session ends,
     /// after the last frame: it may wait on the disk.
     fn keep(&mut self, unsaved: Vec<Unsaved>);
+
+    /// Asks which lines of the file at `path` the commit checked out does
+    /// not hold, as the file is on disk. Returns at once; the answer arrives
+    /// through [`Files::headed`].
+    fn head(&mut self, path: &str);
+
+    /// An answer to [`Files::head`] that arrived since the last call, or
+    /// `None`. Never blocks.
+    fn headed(&mut self) -> Option<Headed>;
 }
 
 /// What a reader says identifies the bytes of a file it read, so that a
@@ -114,6 +123,19 @@ pub struct Save {
     /// to go ahead; `None` where it was not there, which it must still not
     /// be.
     pub base: Option<Version>,
+}
+
+/// What a reader found of the lines a file holds that the commit checked
+/// out does not: the marks the Editor's gutter draws beside the session's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Headed {
+    /// The file's path, relative to the repository's root.
+    pub path: String,
+    /// Each run of lines added or rewritten since the commit, with the hash
+    /// of what each line holds, and each place lines were taken out — or
+    /// why they could not be read: no commit, no repository, a file git
+    /// does not track as such.
+    pub marks: Result<Vec<niobe_core::diff::Mark>, String>,
 }
 
 /// A file's text the Editor held unsaved as a session ended with nobody to
@@ -635,6 +657,7 @@ fn is_plain(line: &str) -> bool {
 pub struct Unfiled {
     asked: Vec<String>,
     saves: Vec<String>,
+    heads: Vec<String>,
 }
 
 impl Files for Unfiled {
@@ -664,6 +687,18 @@ impl Files for Unfiled {
     }
 
     fn keep(&mut self, _: Vec<Unsaved>) {}
+
+    fn head(&mut self, path: &str) {
+        self.heads.push(path.to_owned());
+    }
+
+    fn headed(&mut self) -> Option<Headed> {
+        let path = self.heads.pop()?;
+        Some(Headed {
+            path,
+            marks: Err("this session reads no repository".to_owned()),
+        })
+    }
 }
 
 #[cfg(test)]

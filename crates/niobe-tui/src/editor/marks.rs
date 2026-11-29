@@ -310,6 +310,63 @@ impl Marks {
     }
 }
 
+/// The lines each file open holds that the commit checked out does not, as
+/// the reader last found them on disk: held against the file's text, and
+/// carried through its edits, as the session's marks are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Head {
+    /// What the reader found of each file, as it found it.
+    read: HashMap<String, Vec<Mark>>,
+    /// What of that holds in each file's text now.
+    found: HashMap<String, Found>,
+}
+
+impl Head {
+    /// `marks`, the reader's answer for the file at `path`, held against
+    /// `text`, its lines.
+    pub(crate) fn found(&mut self, path: &str, marks: Vec<Mark>, text: Option<&[String]>) {
+        self.read.insert(path.to_owned(), marks);
+        self.locate(path, text);
+    }
+
+    /// What the reader found of `path` held against `text` again, its lines
+    /// read anew; forgotten where it is not text.
+    pub(crate) fn locate(&mut self, path: &str, text: Option<&[String]>) {
+        match (text, self.read.get(path)) {
+            (Some(text), Some(marks)) => {
+                let found = found_in(marks, text);
+                self.found.insert(path.to_owned(), found);
+            }
+            (None, _) | (_, None) => {
+                self.found.remove(path);
+            }
+        }
+    }
+
+    /// The marks of `path` carried through `moved`, the edits made since,
+    /// `text` its lines now.
+    pub(crate) fn moved(&mut self, path: &str, moved: &[Moved], text: &[String]) {
+        if let Some(found) = self.found.get_mut(path) {
+            for edit in moved {
+                *found = carried(found, *edit, text);
+            }
+        }
+    }
+
+    /// Where the lines of `path` the last commit does not hold are now.
+    pub(crate) fn marks(&self, path: &str) -> &[Mark] {
+        self.found
+            .get(path)
+            .map_or(&[], |found| found.marks.as_slice())
+    }
+
+    /// Forgets `path`, which is no longer open.
+    pub(crate) fn forget(&mut self, path: &str) {
+        self.read.remove(path);
+        self.found.remove(path);
+    }
+}
+
 /// Every directory that holds one of a set of paths at any depth, kept as
 /// the paths themselves, sorted: a directory holds one where a path opens
 /// with it, and the paths that do sit together in their order.

@@ -54,7 +54,7 @@ use std::time::SystemTime;
 
 use niobe_config::inside::{self, Found, Replaced};
 use niobe_config::read::{self, Held, Identity};
-use niobe_tui::{Content, Files, Opened, Outcome, Save, Saved, Version};
+use niobe_tui::{Content, Files, Headed, Opened, Outcome, Save, Saved, Version};
 
 /// The most the Editor opens of a file, in bytes: well past any source file
 /// a person reads, and small enough that a file's lines and its
@@ -77,6 +77,9 @@ pub struct Reader {
     /// What became of each save, on a queue of its own so that neither
     /// kind of answer is read off the other's.
     saves: Option<Receiver<Saved>>,
+    /// What was found of each file against the last commit, on a queue of
+    /// its own.
+    heads: Option<Receiver<Headed>>,
     /// Saves answered without writing, where no thread could start.
     unsaved: VecDeque<Saved>,
     /// The files asked for again and not yet answered.
@@ -92,6 +95,8 @@ pub struct Reader {
 enum Ask {
     Read(Read),
     Save(Save),
+    /// Which lines of the file the last commit does not hold.
+    Head(String),
 }
 
 /// A file to read, or to read again where it moved.
@@ -137,6 +142,7 @@ impl Reader {
             asking: None,
             answers: None,
             saves: None,
+            heads: None,
             unsaved: VecDeque::new(),
             refreshing: HashSet::new(),
             unread: VecDeque::new(),
@@ -150,6 +156,7 @@ impl Reader {
             let (asking, asked) = mpsc::channel::<Ask>();
             let (answered, answers) = mpsc::channel();
             let (written, saves) = mpsc::channel();
+            let (found, heads) = mpsc::channel();
             let root = self.root.clone();
             let started = (self.spawn)(Box::new(move || {
                 let mut seen = HashMap::new();
@@ -159,6 +166,10 @@ impl Reader {
                     let handed = match ask {
                         Ask::Save(save) => written.send(saved(&root, save, &mut seen)).is_ok(),
                         Ask::Read(read) => answered.send(answer(&root, read, &mut seen)).is_ok(),
+                        Ask::Head(path) => {
+                            let marks = crate::repo::head_marks(&root, &path);
+                            found.send(Headed { path, marks }).is_ok()
+                        }
                     };
                     if !handed {
                         break;
@@ -171,6 +182,7 @@ impl Reader {
             self.asking = Some(asking);
             self.answers = Some(answers);
             self.saves = Some(saves);
+            self.heads = Some(heads);
         }
         self.asking.as_ref()
     }
@@ -250,6 +262,18 @@ impl Files for Reader {
                 }
             }
         }
+    }
+
+    fn head(&mut self, path: &str) {
+        // Where no thread can start, nothing is found and the gutter shows
+        // the session's marks alone.
+        if let Some(queue) = self.queue() {
+            let _ = queue.send(Ask::Head(path.to_owned()));
+        }
+    }
+
+    fn headed(&mut self) -> Option<Headed> {
+        self.heads.as_ref()?.try_recv().ok()
     }
 
     fn keep(&mut self, unsaved: Vec<niobe_tui::Unsaved>) {
@@ -564,6 +588,47 @@ mod tests {
         assert_eq!(
             read(dir.path(), "link"),
             Content::Unreadable("it leads outside the repository".to_owned())
+        );
+    }
+
+    #[test]
+    fn what_the_last_commit_does_not_hold_is_answered_off_the_loop() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git runs");
+            assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        };
+        git(&["init", "-q", "--initial-branch=main", "."]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "A Test"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").expect("written");
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").expect("written");
+
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        reader.head("a.txt");
+        let started = Instant::now();
+        let headed = loop {
+            if let Some(headed) = reader.headed() {
+                break headed;
+            }
+            assert!(started.elapsed() < PATIENCE, "never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(headed.path, "a.txt");
+        assert_eq!(
+            headed.marks,
+            Ok(vec![niobe_core::diff::Mark::Added {
+                start: 2,
+                lines: vec![niobe_core::diff::line_hash("two")],
+            }])
         );
     }
 

@@ -1524,6 +1524,87 @@ fn changes(numstat: &str) -> Vec<Change> {
     changes
 }
 
+/// The lines the file at `path`, relative to `root`, holds that the commit
+/// checked out does not, as `git diff -U0` against `HEAD` reads them: each
+/// run of lines it added or rewrote, with the hash of what each holds, and
+/// each place lines were taken out with nothing put in their place, above
+/// the line that stands there now — the marks the Editor's gutter draws.
+///
+/// Run as the working tree's reads are, so nothing the repository
+/// configures runs — no external diff and no converter — and the path is
+/// handed over as a path, never a pattern. A path that is not a plain path
+/// inside the repository, a diff cut at what is read of one, or no commit to
+/// diff against, is an error.
+pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff::Mark>, String> {
+    let plain = Path::new(path)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if path.is_empty() || !plain {
+        return Err(format!("{path:?} is not a path in the repository"));
+    }
+    let (printed, cut) = bounded_git(
+        root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "-U0",
+            "HEAD",
+            "--",
+            path,
+        ],
+    )?;
+    if cut {
+        return Err("the difference from the last commit is longer than is read".to_owned());
+    }
+    Ok(marks_of_diff(&printed))
+}
+
+/// The marks of what `git diff -U0` printed: see [`head_marks`].
+fn marks_of_diff(printed: &str) -> Vec<niobe_core::diff::Mark> {
+    use niobe_core::diff::{Mark, line_hash};
+
+    let mut marks = Vec::new();
+    let mut added: Option<(u64, Vec<u64>)> = None;
+    let mut in_hunk = false;
+    let finish = |added: &mut Option<(u64, Vec<u64>)>, marks: &mut Vec<Mark>| {
+        if let Some((start, lines)) = added.take() {
+            match lines.is_empty() {
+                true => marks.push(Mark::RemovedAbove(start.saturating_add(1))),
+                false => marks.push(Mark::Added { start, lines }),
+            }
+        }
+    };
+    for line in printed.lines() {
+        if let Some(header) = line.strip_prefix("@@ ") {
+            finish(&mut added, &mut marks);
+            in_hunk = new_start_of(header).is_some_and(|start| {
+                added = Some((start, Vec::new()));
+                true
+            });
+        } else if in_hunk && let Some(text) = line.strip_prefix('+') {
+            if let Some((_, lines)) = added.as_mut() {
+                lines.push(line_hash(text));
+            }
+        } else if !line.starts_with(['-', '\\']) {
+            finish(&mut added, &mut marks);
+            in_hunk = false;
+        }
+    }
+    finish(&mut added, &mut marks);
+    marks
+}
+
+/// The first line of the new side of a hunk, from its header after `@@ `:
+/// `-4,0 +5 @@` is 5.
+fn new_start_of(header: &str) -> Option<u64> {
+    let new = header.split(' ').find_map(|part| part.strip_prefix('+'))?;
+    new.split(',').next()?.parse().ok()
+}
+
 /// Runs one `git` command in `root` and hands back what it printed.
 ///
 /// Shelled out to rather than linked: a git library is megabytes in a binary
@@ -2553,6 +2634,52 @@ mod tests {
             }],
             "with nothing committed, every file in the tree is new"
         );
+    }
+
+    /// `notes.txt` committed as a b c d e f g; then `b` rewritten as `B`,
+    /// `x` put after `d`, and `g` taken out. `git diff -U0` prints
+    /// `@@ -2 +2 @@` (-b +B), `@@ -4,0 +5 @@` (+x) and `@@ -7 +7,0 @@` (-g):
+    /// line 2 is B, line 5 is x, and the line after the new line 7 — the
+    /// file's end, 8 — has lines removed above it.
+    #[test]
+    fn the_lines_a_file_holds_that_its_last_commit_does_not_are_read_as_git_diffs_them() {
+        use niobe_core::diff::{Mark, line_hash};
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        run(work, &["init", "--initial-branch=main", "."]);
+        run(work, &["config", "user.email", "test@example.invalid"]);
+        run(work, &["config", "user.name", "A Test"]);
+        pin_the_config(work);
+        std::fs::write(work.join("notes.txt"), "a\nb\nc\nd\ne\nf\ng\n").expect("written");
+        run(work, &["add", "notes.txt"]);
+        run(work, &["commit", "-m", "first"]);
+        assert_eq!(
+            head_marks(work, "notes.txt"),
+            Ok(Vec::new()),
+            "as committed"
+        );
+
+        std::fs::write(work.join("notes.txt"), "a\nB\nc\nd\nx\ne\nf\n").expect("written");
+        assert_eq!(
+            head_marks(work, "notes.txt"),
+            Ok(vec![
+                Mark::Added {
+                    start: 2,
+                    lines: vec![line_hash("B")],
+                },
+                Mark::Added {
+                    start: 5,
+                    lines: vec![line_hash("x")],
+                },
+                Mark::RemovedAbove(8),
+            ])
+        );
+        assert!(
+            head_marks(work, ":(glob)*").is_ok_and(|marks| marks.is_empty()),
+            "a path is a path, never a pattern"
+        );
+        assert!(head_marks(work, "../outside").is_err());
     }
 
     /// A read says which commit it counted the tree against, so that two
