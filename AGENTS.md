@@ -398,7 +398,9 @@ reviewers that encode both, for an agent working in this tree.
   `┆` rather than the block's `│`, so the operator sees it is one line, and a block whose fence
   names a language highlighted in it — `syntax.rs` is that highlighter, one line at a time with
   what a line leaves open carried to the next as a `State`, so a view or an editor can pick up at
-  any line; `syntax/spec.rs` is a table per language — thirty-odd, Miri among them, as its
+  any line; `syntax/lexer.rs` passes over a character that can start nothing in the language —
+  a table of them made from its table, which a test holds to reading every line as trying every
+  character does — `syntax/spec.rs` is a table per language — thirty-odd, Miri among them, as its
   compiler's lexer tokenises it — that `syntax/lexer.rs` reads code by, `syntax/markup.rs` reads
   HTML and a diff, and `syntax/paint.rs` colours a cut piece of a line from the theme's `syntax`
   colours; it names token kinds and byte ranges and nothing of a terminal — `hunks.rs` draws a
@@ -688,7 +690,9 @@ reviewers that encode both, for an agent working in this tree.
   file — and
   the `git` reads of the working tree made on a thread of its own as the shell's `Watch`,
   each sent only where it differs from the last, with the shell's index of its files — the
-  Editor's tree of them and the paths `@` completes from, lowercased — built there, and again only
+  Editor's tree of them and the paths `@` completes from, lowercased — and of its working tree —
+  the Changes pane's tree of it, the Editor's map of each change and the directories holding one —
+  built there, and again only
   where the list of files changed (`Repo::indexed`), and each listing the commits on `HEAD` committed since the session began, newest first, read
   by committer date with `git log`, whose signature check, which runs the program the config
   names, is turned off; and a commit the operator opens read with `git show` on a thread of
@@ -1038,7 +1042,8 @@ Where tests live:
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
     16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
     nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
-    a list of them that gained or lost a file taken in, a search of them answered with a thousand lines listed and walked, a key typed into quick open over
+    a list of them that gained or lost a file taken in, a working tree of as many changed files
+    that moved taken in, a page of four-kilobyte lines of nothing but punctuation highlighted, a search of them answered with a thousand lines listed and walked, a key typed into quick open over
     them, and 2,000 calls at work over them with an event folded before each frame, and with
     2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median

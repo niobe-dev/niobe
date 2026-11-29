@@ -454,6 +454,7 @@ fn working_tree() -> Vec<WorkingFile> {
 fn read_repository() -> Repo {
     Repo {
         listing: None,
+        worked: None,
         name: "example-app".to_owned(),
         branch: Some("main".to_owned()),
         read: true,

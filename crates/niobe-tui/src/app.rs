@@ -92,6 +92,9 @@ pub struct Repo {
     /// repository built it there ([`Repo::indexed`]); the shell builds it
     /// itself otherwise. Built for another list of files, it is not used.
     pub listing: Option<std::sync::Arc<Listing>>,
+    /// What the shell indexes [`Repo::working`] by, built on the same terms
+    /// as [`Repo::listing`].
+    pub worked: Option<std::sync::Arc<Worked>>,
 }
 
 impl Repo {
@@ -100,7 +103,16 @@ impl Repo {
     #[must_use]
     pub fn indexed(mut self) -> Self {
         self.listing = Some(std::sync::Arc::new(Listing::of(&self.files)));
+        self.worked = Some(std::sync::Arc::new(Worked::of(&self.working)));
         self
+    }
+
+    /// Its working tree's index, where one was built for as many changes.
+    fn worked_of_its_changes(&self) -> Option<std::sync::Arc<Worked>> {
+        self.worked
+            .as_ref()
+            .filter(|worked| worked.files == self.working.len())
+            .cloned()
     }
 
     /// Its listing, where one was built for its files.
@@ -109,6 +121,34 @@ impl Repo {
             .as_ref()
             .filter(|listing| listing.files == self.files.len())
             .cloned()
+    }
+}
+
+/// The indexes the shell keeps of a repository's working tree: the Changes
+/// pane's tree of what it changed, and the Editor's map of each change and
+/// the directories that hold one.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Worked {
+    /// How many changes it was built of.
+    files: usize,
+    pub(crate) tree: std::sync::Arc<crate::tree::Tree>,
+    pub(crate) by_path: std::collections::HashMap<String, WorkingFile>,
+    pub(crate) under: crate::editor::marks::Under,
+}
+
+impl Worked {
+    /// The indexes of `working`.
+    pub fn of(working: &[WorkingFile]) -> Self {
+        let by_path: std::collections::HashMap<String, WorkingFile> = working
+            .iter()
+            .map(|file| (file.path.clone(), file.clone()))
+            .collect();
+        Self {
+            files: working.len(),
+            tree: std::sync::Arc::new(crate::tree::Tree::of(working)),
+            under: crate::editor::marks::Under::of(by_path.keys().map(String::as_str)),
+            by_path,
+        }
     }
 }
 
@@ -1820,7 +1860,10 @@ pub struct App {
     ended_unseen: bool,
     /// The working tree's files as the directories they are in, built once
     /// for each read that changed them rather than on every frame.
-    tree: crate::tree::Tree,
+    tree: std::sync::Arc<crate::tree::Tree>,
+    /// The indexes of the working tree, as [`App::set_repo`] last took them
+    /// in.
+    worked_index: std::sync::Arc<Worked>,
     /// Sections the operator has folded away, in whichever pane they belong
     /// to. One set, because a section is in exactly one pane.
     folded: std::collections::BTreeSet<Section>,
@@ -2659,7 +2702,8 @@ impl App {
             listing: 1,
             worked: 1,
             ended_unseen: false,
-            tree: crate::tree::Tree::of(&repo.working),
+            tree: std::sync::Arc::new(crate::tree::Tree::of(&repo.working)),
+            worked_index: std::sync::Arc::new(Worked::of(&repo.working)),
             repo,
             folded: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
@@ -8654,7 +8698,11 @@ impl App {
             self.listed_files = listing;
         }
         if working_moved {
-            self.tree = crate::tree::Tree::of(&repo.working);
+            let index = repo
+                .worked_of_its_changes()
+                .unwrap_or_else(|| std::sync::Arc::new(Worked::of(&repo.working)));
+            self.tree = index.tree.clone();
+            self.worked_index = index;
             self.worked = self.worked.wrapping_add(1);
         }
         if files_moved || working_moved {
@@ -8672,7 +8720,7 @@ impl App {
         if self.editor.listed() != Some(self.listing) {
             self.editor.list(
                 (&self.repo.files, &self.listed_files.tree),
-                (&self.repo.working, self.worked),
+                (&self.worked_index, self.worked),
                 self.listing,
             );
         }
@@ -8934,7 +8982,7 @@ impl App {
 
     /// The working tree's files as the directories they are in.
     pub(crate) fn tree(&self) -> &crate::tree::Tree {
-        &self.tree
+        self.tree.as_ref()
     }
 
     /// The profile the operator selected, if any.

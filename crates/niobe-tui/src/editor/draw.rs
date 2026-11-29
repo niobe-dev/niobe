@@ -1623,7 +1623,7 @@ mod tests {
                 &listed,
                 &std::sync::Arc::new(crate::tree::Tree::of(&listed)),
             ),
-            (&[], 1),
+            (&std::sync::Arc::default(), 1),
             1,
         );
         editor.open("a.txt");
@@ -1641,7 +1641,7 @@ mod tests {
         let files: Vec<String> = list.iter().map(|path| (*path).to_owned()).collect();
         editor.list(
             (&files, &std::sync::Arc::new(crate::tree::Tree::of(&files))),
-            (&[], 1),
+            (&std::sync::Arc::default(), 1),
             1,
         );
         for path in open {
@@ -1799,7 +1799,11 @@ mod tests {
             assert!(frame.contains(said), "{said}:\n{frame}");
         }
         let mut nothing = Editor::default();
-        nothing.list((&[], &std::sync::Arc::default()), (&[], 1), 1);
+        nothing.list(
+            (&[], &std::sync::Arc::default()),
+            (&std::sync::Arc::default(), 1),
+            1,
+        );
         assert!(drawn_now(&mut nothing).contains("No files are listed here"));
     }
 

@@ -14,6 +14,22 @@ use super::{HeredocWord, State, Token, TokenKind, Within};
 /// The tokens of `line` in the language `spec` describes, read from `state`,
 /// and the state the next line starts in.
 pub(super) fn line(spec: &Spec, line: &str, state: State) -> (Vec<Token>, State) {
+    read(spec, line, state, Some(openers(spec)))
+}
+
+/// [`line`], every character tried as the start of each thing the language
+/// writes, with no table of which can start one: what a test holds the
+/// table to.
+#[cfg(test)]
+pub(super) fn line_trying_every_character(
+    spec: &Spec,
+    line: &str,
+    state: State,
+) -> (Vec<Token>, State) {
+    read(spec, line, state, None)
+}
+
+fn read(spec: &Spec, line: &str, state: State, opens: Option<Openers>) -> (Vec<Token>, State) {
     let mut lexer = Lexer {
         spec,
         line,
@@ -23,6 +39,7 @@ pub(super) fn line(spec: &Spec, line: &str, state: State) -> (Vec<Token>, State)
         previous_word: None,
         heredoc: None,
         parens: Parens::default(),
+        opens,
     };
     lexer.resume();
     lexer.run();
@@ -52,6 +69,60 @@ struct Lexer<'a> {
     heredoc: Option<Within>,
     /// The `((` and `))` counted so far, which say whether a `<<` shifts.
     parens: Parens,
+    /// Which ASCII characters can start something in the language, where
+    /// the lexer has the table: any other is punctuation, passed over
+    /// without trying it as the start of each thing the language writes.
+    opens: Option<Openers>,
+}
+
+/// For each ASCII character, whether it can start something a language
+/// writes: a word, a number, a comment, a string, a directive, a sigil.
+type Openers = [bool; 128];
+
+/// Which ASCII characters can start something in `spec`: everything
+/// [`Lexer::token`] tries begins with one of them, so a character not among
+/// them is punctuation whatever follows it.
+fn openers(spec: &Spec) -> Openers {
+    let mut table = [false; 128];
+    let mut mark = |byte: u8| {
+        if let Some(entry) = table.get_mut(usize::from(byte)) {
+            *entry = true;
+        }
+    };
+    let firsts = spec
+        .line_comments
+        .iter()
+        .chain(spec.block_comments.iter().map(|(open, _)| open))
+        .chain(spec.quotes.iter().map(|quote| &quote.open))
+        .chain(spec.string_prefixes.iter());
+    for text in firsts {
+        if let Some(byte) = text.bytes().next() {
+            mark(byte);
+        }
+    }
+    for byte in spec.sigils.bytes().chain(spec.word_start_extra.bytes()) {
+        mark(byte);
+    }
+    for byte in (b'a'..=b'z').chain(b'A'..=b'Z').chain(b'0'..=b'9') {
+        mark(byte);
+    }
+    for byte in *b"_." {
+        mark(byte);
+    }
+    let features = [
+        (spec.hash != Hash::Nothing, b'#'),
+        (spec.heredocs, b'<'),
+        (spec.lifetimes, b'\''),
+        (spec.decorators, b'@'),
+        (spec.symbols, b':'),
+        (spec.sections, b'['),
+    ];
+    for (has, byte) in features {
+        if has {
+            mark(byte);
+        }
+    }
+    table
 }
 
 /// The `((` and `))` a line holds before [`Parens::scanned`], counted as
@@ -127,6 +198,16 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             let previous = self.previous_word.take();
+            let inert = self.opens.as_ref().is_some_and(|opens| {
+                u8::try_from(c)
+                    .ok()
+                    .and_then(|byte| opens.get(usize::from(byte)))
+                    .is_some_and(|opens| !opens)
+            });
+            if inert {
+                self.at += 1;
+                continue;
+            }
             if !self.token(c, previous) {
                 self.at += c.len_utf8();
             }
@@ -714,4 +795,44 @@ fn number_end(text: &str) -> usize {
         }
     }
     at.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::Language;
+    use crate::syntax::spec::Grammar;
+
+    /// What a language opens and closes things with, and punctuation that
+    /// opens nothing, to build lines of.
+    const PIECES: &[&str] = &[
+        "{", "}", "(", ")", "[", "]", ";", ",", "=", "+", "-", "*", "/", "%", "&", "|", "^", "!",
+        "?", "~", ">", "<", "\"", "'", "`", "\\", "#", "@", "$", ":", ".", "/*", "*/", "//", "--",
+        "(*", "*)", "{-", "-}", "{#", "{%", "<<EOF", "r#\"", "x", "fn", "let", "1", "é", " ", "\t",
+    ];
+
+    #[test]
+    fn passing_over_what_opens_nothing_reads_every_line_as_trying_every_character_does() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % u64::try_from(below).unwrap_or(1)).unwrap_or(0)
+        };
+        for language in Language::ALL {
+            let Grammar::Code(spec) = language.spec() else {
+                continue;
+            };
+            let (mut fast, mut slow) = (State::default(), State::default());
+            for _ in 0..400 {
+                let line: String = (0..next(40)).map(|_| PIECES[next(PIECES.len())]).collect();
+                let (tokens, after) = super::line(spec, &line, fast);
+                let (expected, expected_after) = line_trying_every_character(spec, &line, slow);
+                assert_eq!(tokens, expected, "{language:?}: {line:?}");
+                assert_eq!(after, expected_after, "{language:?}: {line:?}");
+                (fast, slow) = (after, expected_after);
+            }
+        }
+    }
 }

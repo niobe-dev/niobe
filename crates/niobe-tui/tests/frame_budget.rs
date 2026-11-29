@@ -2133,6 +2133,96 @@ fn a_search_of_the_repository_answered_with_a_thousand_lines_lists_them_inside_a
     );
 }
 
+/// A PHP file of lines each a brace repeated to the most the highlighter
+/// reads of a line — the grammar the lexers' linear check found dearest per
+/// byte — paged through a screen at a time, so every row on screen is a
+/// line not highlighted before.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_page_of_the_dearest_lines_to_highlight_is_drawn_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = running_session();
+    let mut repo = app.repo().clone();
+    repo.files = vec!["page.php".to_owned()];
+    app.set_repo(repo);
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Editor,
+    ));
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_paste("page.php");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let line = "{".repeat(niobe_tui::syntax::MAX_LINE_BYTES - 64);
+    let source: String = (0..2_000).map(|_| format!("{line}\n")).collect();
+    for asked in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            version: None,
+            content: niobe_tui::Content::of(&asked, source.clone().into_bytes()),
+            path: asked,
+        });
+    }
+    let _ = screen(&mut app, 200, 60);
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("page.php"), "{frame}");
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame paging through lines dearest to highlight took {median:?}, over the \
+         {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A read of the repository whose working tree of [`EDITOR_FILES`] changed
+/// files moved — one more line in one of them — handed to the shell with the
+/// Editor on screen, and the frame after it: what the shell keeps of the
+/// working tree built where it was read.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_working_tree_of_fifty_thousand_changed_files_that_moved_is_taken_in_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    let _ = screen(&mut app, 200, 60);
+    let listed = app.repo().clone();
+    let mut moved = listed.clone();
+    if let Some(file) = moved.working.first_mut() {
+        file.added = Some(2);
+    }
+    let reads = [
+        niobe_tui::app::Repo::indexed(moved),
+        niobe_tui::app::Repo::indexed(listed),
+    ];
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let read = reads[frame % 2].clone();
+            let started = Instant::now();
+            app.set_repo(read);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame after a working tree of fifty thousand files moved took {median:?}, \
+         over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A read of the repository whose list of [`EDITOR_FILES`] files gained or
 /// lost one, handed to the shell with the Editor on screen, and the frame
 /// after it: the list as the reader hands it over, its index built where

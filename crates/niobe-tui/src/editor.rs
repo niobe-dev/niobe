@@ -55,12 +55,11 @@ use std::collections::{BTreeSet, HashMap};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
-use crate::app::WorkingFile;
 use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
 use buffer::{Relocate, find_in, push_capped, snap_column, step_glyph};
-use marks::{Head, Located, Marks, Under};
+use marks::{Head, Located, Marks};
 
 pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
@@ -164,7 +163,7 @@ pub(crate) struct Editor {
     lowered: Option<Vec<String>>,
     /// The working tree's entry for each file it changed, as the last list
     /// said: a file open whose entry moves is read again.
-    working: HashMap<String, WorkingFile>,
+    working: std::sync::Arc<crate::app::Worked>,
     tree: std::sync::Arc<Tree>,
     unfolded: BTreeSet<String>,
     tree_cursor: usize,
@@ -182,10 +181,6 @@ pub(crate) struct Editor {
     /// Which change to the working tree it was last handed, as the shell
     /// counts them.
     worked: Option<u64>,
-    /// Every directory under which the working tree changed a file: what a
-    /// folded directory's `●` says, worked out once for each list rather
-    /// than for each row of each frame.
-    changed_dirs: Under,
     /// What the session's fold says of the files, as it last stood.
     marks: Marks,
     /// The agents at work, as the fold last stood.
@@ -323,7 +318,7 @@ impl Editor {
     pub(crate) fn list(
         &mut self,
         (files, tree): (&[String], &std::sync::Arc<Tree>),
-        (working, worked): (&[WorkingFile], u64),
+        (working, worked): (&std::sync::Arc<crate::app::Worked>, u64),
         listing: u64,
     ) {
         self.listed = Some(listing);
@@ -346,18 +341,15 @@ impl Editor {
     }
 
     /// Takes in what the working tree has changed: see [`Editor::list`].
-    fn work(&mut self, working: &[WorkingFile]) {
-        let working: HashMap<String, WorkingFile> = working
-            .iter()
-            .map(|file| (file.path.clone(), file.clone()))
-            .collect();
+    /// Only the files open are compared, against the index built where the
+    /// repository was read.
+    fn work(&mut self, working: &std::sync::Arc<crate::app::Worked>) {
         for buffer in &mut self.buffers {
-            if self.working.get(&buffer.path) != working.get(&buffer.path) {
+            if self.working.by_path.get(&buffer.path) != working.by_path.get(&buffer.path) {
                 buffer.owe_reread(false);
             }
         }
-        self.changed_dirs = Under::of(working.keys().map(String::as_str));
-        self.working = working;
+        self.working = working.clone();
     }
 
     /// Which change to the repository's list it was last handed.
@@ -372,13 +364,13 @@ impl Editor {
 
     /// Whether the working tree has changed the file at `path`.
     pub(crate) fn is_changed(&self, path: &str) -> bool {
-        self.working.contains_key(path)
+        self.working.by_path.contains_key(path)
     }
 
     /// Whether the working tree has changed a file under the directory
     /// `dir`, its path slash-ended.
     pub(crate) fn changes_under(&self, dir: &str) -> bool {
-        self.changed_dirs.holds(dir)
+        self.working.under.holds(dir)
     }
 
     /// Hands it what the fold says of the files and the agents at work, as
@@ -1723,6 +1715,7 @@ fn step(at: usize, down: bool, lines: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::WorkingFile;
     use crate::files::Version;
     use std::time::Instant;
 
@@ -1749,7 +1742,7 @@ mod tests {
         let listed = files(list);
         editor.list(
             (&listed, &std::sync::Arc::new(Tree::of(&listed))),
-            (&[], 1),
+            (&std::sync::Arc::default(), 1),
             1,
         );
         editor
@@ -1773,7 +1766,10 @@ mod tests {
         let listed = files(list);
         editor.list(
             (&listed, &std::sync::Arc::new(Tree::of(&listed))),
-            (working, listing),
+            (
+                &std::sync::Arc::new(crate::app::Worked::of(working)),
+                listing,
+            ),
             listing,
         );
     }

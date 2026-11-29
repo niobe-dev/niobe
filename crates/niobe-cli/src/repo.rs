@@ -768,6 +768,12 @@ fn indexed(mut repo: Repo, last: Option<&Repo>) -> Repo {
     match last {
         Some(last) if last.files == repo.files && last.listing.is_some() => {
             repo.listing = last.listing.clone();
+            repo.worked = match last.working == repo.working {
+                true => last.worked.clone(),
+                false => Some(std::sync::Arc::new(niobe_tui::app::Worked::of(
+                    &repo.working,
+                ))),
+            };
             repo
         }
         Some(_) | None => repo.indexed(),
@@ -883,6 +889,7 @@ fn read(
     };
     Ok(Repo {
         listing: None,
+        worked: None,
         name: name.to_owned(),
         branch: status.branch,
         read: true,
