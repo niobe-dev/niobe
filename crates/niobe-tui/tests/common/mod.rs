@@ -453,6 +453,7 @@ fn working_tree() -> Vec<WorkingFile> {
 /// than the pane can show.
 fn read_repository() -> Repo {
     Repo {
+        listing: None,
         name: "example-app".to_owned(),
         branch: Some("main".to_owned()),
         read: true,

@@ -88,6 +88,49 @@ pub struct Repo {
     /// the newest first, as the repository names them; empty where none
     /// were, or nobody has read it.
     pub commits: Vec<Commit>,
+    /// What the shell indexes [`Repo::files`] by, where whoever read the
+    /// repository built it there ([`Repo::indexed`]); the shell builds it
+    /// itself otherwise. Built for another list of files, it is not used.
+    pub listing: Option<std::sync::Arc<Listing>>,
+}
+
+impl Repo {
+    /// `self` with its [`Listing`] built, as a reader off the loop hands it
+    /// over: for fifty thousand files the tree alone takes 12 ms.
+    #[must_use]
+    pub fn indexed(mut self) -> Self {
+        self.listing = Some(std::sync::Arc::new(Listing::of(&self.files)));
+        self
+    }
+
+    /// Its listing, where one was built for its files.
+    fn listing_of_its_files(&self) -> Option<std::sync::Arc<Listing>> {
+        self.listing
+            .as_ref()
+            .filter(|listing| listing.files == self.files.len())
+            .cloned()
+    }
+}
+
+/// The indexes the shell keeps of a repository's list of files: the
+/// Editor's tree of them and each path lowercased for `@` to complete from.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// How many files it was built of.
+    files: usize,
+    pub(crate) tree: std::sync::Arc<crate::tree::Tree>,
+    pub(crate) mentions: std::sync::Arc<Vec<(String, usize)>>,
+}
+
+impl Listing {
+    /// The indexes of `files`.
+    pub fn of(files: &[String]) -> Self {
+        Self {
+            files: files.len(),
+            tree: std::sync::Arc::new(crate::tree::Tree::of(files)),
+            mentions: std::sync::Arc::new(crate::mention::lowered(files)),
+        }
+    }
 }
 
 /// A commit made since the session began, as the Changes pane lists it.
@@ -1749,6 +1792,9 @@ pub struct App {
     shell_calls: BTreeMap<ToolCallId, (String, Option<Stamp>, usize)>,
     /// The repository's files, indexed for the list under an `@` word.
     mention_index: crate::mention::Files,
+    /// The indexes of the repository's files, as [`App::set_repo`] last
+    /// took them in.
+    listed_files: std::sync::Arc<Listing>,
     /// The view on screen.
     screen: crate::screen::Screen,
     /// The view on screen before this one, which Ctrl+L goes back to.
@@ -1760,6 +1806,9 @@ pub struct App {
     /// built again only once the Editor is on screen, since for a large
     /// repository that is more than a frame's work.
     listing: u64,
+    /// How many times the working tree the repository was read with changed:
+    /// what the Editor takes it in again by.
+    worked: u64,
     /// Whether a turn sent from here ended while another view was on screen,
     /// and the Session view has not been on screen since.
     ended_unseen: bool,
@@ -2592,10 +2641,12 @@ impl App {
             shell_times: BTreeMap::new(),
             shell_calls: BTreeMap::new(),
             mention_index: crate::mention::Files::new(&repo.files),
+            listed_files: std::sync::Arc::new(Listing::of(&repo.files)),
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
             listing: 1,
+            worked: 1,
             ended_unseen: false,
             tree: crate::tree::Tree::of(&repo.working),
             repo,
@@ -8438,10 +8489,15 @@ impl App {
         let files_moved = repo.files != self.repo.files;
         let working_moved = repo.working != self.repo.working;
         if files_moved {
-            self.mention_index = crate::mention::Files::new(&repo.files);
+            let listing = repo
+                .listing_of_its_files()
+                .unwrap_or_else(|| std::sync::Arc::new(Listing::of(&repo.files)));
+            self.mention_index = crate::mention::Files::of_lowered(listing.mentions.clone());
+            self.listed_files = listing;
         }
         if working_moved {
             self.tree = crate::tree::Tree::of(&repo.working);
+            self.worked = self.worked.wrapping_add(1);
         }
         if files_moved || working_moved {
             self.listing = self.listing.wrapping_add(1);
@@ -8456,8 +8512,11 @@ impl App {
     /// is opened, never for the words streaming between.
     fn editor_listed(&mut self) -> &mut crate::editor::Editor {
         if self.editor.listed() != Some(self.listing) {
-            self.editor
-                .list(&self.repo.files, &self.repo.working, self.listing);
+            self.editor.list(
+                (&self.repo.files, &self.listed_files.tree),
+                (&self.repo.working, self.worked),
+                self.listing,
+            );
         }
         let revision = self.session.touches_revision();
         if self.editor.marked() != Some(revision) {
@@ -24416,6 +24475,30 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
         app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
         assert!(app.take_suspend());
+    }
+
+    #[test]
+    fn a_listing_built_for_other_files_is_not_taken_for_the_files_read() {
+        let files = |paths: &[&str]| -> Vec<String> {
+            paths.iter().map(|path| (*path).to_owned()).collect()
+        };
+        let stale = Repo {
+            files: files(&["a.rs"]),
+            ..Repo::default()
+        }
+        .indexed();
+        let read = Repo {
+            files: files(&["a.rs", "b.rs"]),
+            ..stale.clone()
+        };
+        assert_eq!(read.listing_of_its_files(), None);
+        assert_eq!(
+            stale.listing_of_its_files().as_deref(),
+            Some(&Listing::of(&files(&["a.rs"])))
+        );
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+        app.set_repo(read);
+        assert_eq!(*app.listed_files, Listing::of(&files(&["a.rs", "b.rs"])));
     }
 
     #[test]

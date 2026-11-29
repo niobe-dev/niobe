@@ -361,6 +361,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
     }));
     all.extend(check("repo", |p| {
         let mut app = App::new(Repo {
+            listing: None,
             name: format!("repo{p}"),
             branch: Some(format!("br{p}")),
             read: true,

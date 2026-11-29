@@ -652,7 +652,9 @@ reviewers that encode both, for an agent working in this tree.
   file there would leave the settings copy or an output for a commit, refused where it tracks a
   file — and
   the `git` reads of the working tree made on a thread of its own as the shell's `Watch`,
-  each sent only where it differs from the last, and each listing the commits on `HEAD` committed since the session began, newest first, read
+  each sent only where it differs from the last, with the shell's index of its files — the
+  Editor's tree of them and the paths `@` completes from, lowercased — built there, and again only
+  where the list of files changed (`Repo::indexed`), and each listing the commits on `HEAD` committed since the session began, newest first, read
   by committer date with `git log`, whose signature check, which runs the program the config
   names, is turned off; and a commit the operator opens read with `git show` on a thread of
   its own — who made it, its whole message, and each file it changed with the lines it gained
@@ -1000,7 +1002,8 @@ Where tests live:
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
     16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
-    nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged, a key typed into quick open over
+    nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
+    a list of them that gained or lost a file taken in, a key typed into quick open over
     them, and 2,000 calls at work over them with an event folded before each frame, and with
     2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median

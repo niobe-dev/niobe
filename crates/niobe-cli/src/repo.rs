@@ -736,7 +736,9 @@ fn keep_reading(
 
     loop {
         let began = Instant::now();
-        let sent = match read(root, (name, opened), &mut counts) {
+        let sent = match read(root, (name, opened), &mut counts)
+            .map(|repo| indexed(repo, last.as_ref()))
+        {
             Ok(repo) if last.as_ref() != Some(&repo) => {
                 let sent = reads.send(repo.clone());
                 last = Some(repo);
@@ -756,6 +758,19 @@ fn keep_reading(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+    }
+}
+
+/// `repo` with the shell's index of its files, built here rather than on
+/// the shell's loop — for fifty thousand files the tree alone takes 12 ms —
+/// and taken from `last`, the read before, where its files are the same.
+fn indexed(mut repo: Repo, last: Option<&Repo>) -> Repo {
+    match last {
+        Some(last) if last.files == repo.files && last.listing.is_some() => {
+            repo.listing = last.listing.clone();
+            repo
+        }
+        Some(_) | None => repo.indexed(),
     }
 }
 
@@ -867,6 +882,7 @@ fn read(
         None => Vec::new(),
     };
     Ok(Repo {
+        listing: None,
         name: name.to_owned(),
         branch: status.branch,
         read: true,
@@ -1752,6 +1768,25 @@ fn failed(args: &[&str], stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_whose_files_are_the_last_reads_keeps_its_index_and_another_is_indexed_anew() {
+        let repo = |files: &[&str]| Repo {
+            files: files.iter().map(|path| (*path).to_owned()).collect(),
+            ..Repo::default()
+        };
+        let last = indexed(repo(&["a.rs"]), None);
+        let first = last.listing.clone().expect("indexed");
+
+        let same = indexed(repo(&["a.rs"]), Some(&last));
+        let kept = same.listing.expect("indexed");
+        assert!(std::sync::Arc::ptr_eq(&kept, &first), "not built again");
+
+        let other = indexed(repo(&["a.rs", "b.rs"]), Some(&last));
+        let built = other.listing.expect("indexed");
+        assert_eq!(*built, niobe_tui::app::Listing::of(&other.files));
+        assert_ne!(*built, *first);
+    }
 
     /// A repository git made, with `.gitignore` ignoring `ignored/`.
     fn ignoring() -> tempfile::TempDir {

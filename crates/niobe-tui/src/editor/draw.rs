@@ -1508,7 +1508,15 @@ mod tests {
     #[test]
     fn the_foot_says_where_the_cursor_is_and_whether_it_follows_each_apart() {
         let mut editor = super::super::Editor::default();
-        editor.list(&["a.txt".to_owned()], &[], 1);
+        let listed = ["a.txt".to_owned()];
+        editor.list(
+            (
+                &listed,
+                &std::sync::Arc::new(crate::tree::Tree::of(&listed)),
+            ),
+            (&[], 1),
+            1,
+        );
         editor.open("a.txt");
         let foot = text_of(&foot(&editor, &Around::default(), 80, &crate::theme::CYBER));
         assert!(foot.starts_with(" Ln 1, Col 1 · follow off · "), "{foot:?}");
@@ -1522,7 +1530,11 @@ mod tests {
     fn editor_over(list: &[&str], open: &[&str], held: &str) -> Editor {
         let mut editor = Editor::default();
         let files: Vec<String> = list.iter().map(|path| (*path).to_owned()).collect();
-        editor.list(&files, &[], 1);
+        editor.list(
+            (&files, &std::sync::Arc::new(crate::tree::Tree::of(&files))),
+            (&[], 1),
+            1,
+        );
         for path in open {
             editor.open(path);
             land(
@@ -1616,7 +1628,7 @@ mod tests {
             assert!(frame.contains(said), "{said}:\n{frame}");
         }
         let mut nothing = Editor::default();
-        nothing.list(&[], &[], 1);
+        nothing.list((&[], &std::sync::Arc::default()), (&[], 1), 1);
         assert!(drawn_now(&mut nothing).contains("No files are listed here"));
     }
 

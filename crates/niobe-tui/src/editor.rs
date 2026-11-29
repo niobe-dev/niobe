@@ -156,7 +156,7 @@ pub(crate) struct Editor {
     /// The working tree's entry for each file it changed, as the last list
     /// said: a file open whose entry moves is read again.
     working: HashMap<String, WorkingFile>,
-    tree: Tree,
+    tree: std::sync::Arc<Tree>,
     unfolded: BTreeSet<String>,
     tree_cursor: usize,
     tree_top: usize,
@@ -170,6 +170,9 @@ pub(crate) struct Editor {
     /// Which change to the repository's list it was last handed, as the
     /// shell counts them.
     listed: Option<u64>,
+    /// Which change to the working tree it was last handed, as the shell
+    /// counts them.
+    worked: Option<u64>,
     /// Every directory under which the working tree changed a file: what a
     /// folded directory's `●` says, worked out once for each list rather
     /// than for each row of each frame.
@@ -273,13 +276,41 @@ pub(crate) struct Drawn {
 
 impl Editor {
     /// Hands it what the repository lists now: every file, and the working
-    /// tree's changes, as the shell's `listing`th change to them left them.
-    /// A file open whose entry in the working tree is not what the last list
-    /// said is to be read again: something wrote it, whether or not the
-    /// session did. The tree is built again only where the list of files
-    /// changed, and keeps its cursor on the row it was on.
-    pub(crate) fn list(&mut self, files: &[String], working: &[WorkingFile], listing: u64) {
+    /// tree's changes, as the shell's `listing`th change to them left them,
+    /// the working tree's as its `worked`th. A file open whose entry in the
+    /// working tree is not what the last list said is to be read again:
+    /// something wrote it, whether or not the session did. What is kept of
+    /// the working tree is built again only where it changed, and the tree of
+    /// files, `tree`, taken only where the list of files did, keeping its
+    /// cursor on the row it was on: for fifty thousand files each costs more
+    /// than a frame.
+    pub(crate) fn list(
+        &mut self,
+        (files, tree): (&[String], &std::sync::Arc<Tree>),
+        (working, worked): (&[WorkingFile], u64),
+        listing: u64,
+    ) {
         self.listed = Some(listing);
+        if self.worked != Some(worked) {
+            self.worked = Some(worked);
+            self.work(working);
+        }
+        if self.files == files {
+            return;
+        }
+        let under = self.row_path();
+        self.files = files.to_vec();
+        self.lowered = None;
+        self.tree = tree.clone();
+        self.tree_cursor = under.and_then(|path| self.row_of(&path)).unwrap_or(0).min(
+            self.tree
+                .visible_len(|dir| !self.unfolded.contains(dir))
+                .saturating_sub(1),
+        );
+    }
+
+    /// Takes in what the working tree has changed: see [`Editor::list`].
+    fn work(&mut self, working: &[WorkingFile]) {
         let working: HashMap<String, WorkingFile> = working
             .iter()
             .map(|file| (file.path.clone(), file.clone()))
@@ -291,18 +322,6 @@ impl Editor {
         }
         self.changed_dirs = Under::of(working.keys().map(String::as_str));
         self.working = working;
-        if self.files == files {
-            return;
-        }
-        let under = self.row_path();
-        self.files = files.to_vec();
-        self.lowered = None;
-        self.tree = Tree::of(&self.files);
-        self.tree_cursor = under.and_then(|path| self.row_of(&path)).unwrap_or(0).min(
-            self.tree
-                .visible_len(|dir| !self.unfolded.contains(dir))
-                .saturating_sub(1),
-        );
     }
 
     /// Which change to the repository's list it was last handed.
@@ -1551,7 +1570,12 @@ mod tests {
 
     fn listed(list: &[&str]) -> Editor {
         let mut editor = Editor::default();
-        editor.list(&files(list), &[], 1);
+        let listed = files(list);
+        editor.list(
+            (&listed, &std::sync::Arc::new(Tree::of(&listed))),
+            (&[], 1),
+            1,
+        );
         editor
     }
 
@@ -1566,6 +1590,16 @@ mod tests {
                 Node::File { at, .. } => editor.files[*at].clone(),
             })
             .collect()
+    }
+
+    /// `editor` handed `list` and `working` as the `listing`th list.
+    fn relist(editor: &mut Editor, list: &[&str], working: &[WorkingFile], listing: u64) {
+        let listed = files(list);
+        editor.list(
+            (&listed, &std::sync::Arc::new(Tree::of(&listed))),
+            (working, listing),
+            listing,
+        );
     }
 
     fn read(editor: &mut Editor, path: &str, held: &str) {
@@ -1958,13 +1992,14 @@ mod tests {
         assert!(editor.take_refreshes().is_empty(), "nothing moved yet");
 
         editor.changed("a.rs");
-        editor.list(&files(&["a.rs", "b.rs"]), &[working("a.rs")], 2);
+        relist(&mut editor, &["a.rs", "b.rs"], &[working("a.rs")], 2);
         editor.moved_all();
         assert_eq!(editor.take_refreshes(), ["a.rs"]);
         assert!(editor.take_refreshes().is_empty(), "asked for once");
 
-        editor.list(
-            &files(&["a.rs", "b.rs"]),
+        relist(
+            &mut editor,
+            &["a.rs", "b.rs"],
             &[working("a.rs"), working("b.rs")],
             3,
         );
@@ -2295,8 +2330,9 @@ mod tests {
     #[test]
     fn a_folded_directory_knows_a_change_under_it_at_any_depth() {
         let mut editor = listed(&["src/a/b.rs", "docs/x.md"]);
-        editor.list(
-            &files(&["src/a/b.rs", "docs/x.md"]),
+        relist(
+            &mut editor,
+            &["src/a/b.rs", "docs/x.md"],
             &[WorkingFile {
                 path: "src/a/b.rs".to_owned(),
                 added: Some(1),
@@ -2496,8 +2532,9 @@ mod tests {
     fn a_new_list_of_files_keeps_the_cursor_on_its_row_and_marks_the_changes() {
         let mut editor = listed(&["a.rs", "c.rs"]);
         editor.on_key(key(KeyCode::Down));
-        editor.list(
-            &files(&["a.rs", "b.rs", "c.rs"]),
+        relist(
+            &mut editor,
+            &["a.rs", "b.rs", "c.rs"],
             &[WorkingFile {
                 path: "b.rs".to_owned(),
                 added: Some(1),

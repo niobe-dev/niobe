@@ -159,6 +159,18 @@ pub(crate) fn byte_of_column(line: &str, column: usize) -> Option<usize> {
         .nth(column)
 }
 
+/// Each of `files` lowercased, with where its name starts in it.
+pub(crate) fn lowered(files: &[String]) -> Vec<(String, usize)> {
+    files
+        .iter()
+        .map(|path| {
+            let lower = path.to_lowercase();
+            let name = lower.rfind('/').map_or(0, |slash| slash + 1);
+            (lower, name)
+        })
+        .collect()
+}
+
 /// The listed files, lowercased once, and the last list ranked from them.
 ///
 /// A repository can list hundreds of thousands of files, and the list under
@@ -170,7 +182,7 @@ pub(crate) fn byte_of_column(line: &str, column: usize) -> Option<usize> {
 #[derive(Debug, Default)]
 pub(crate) struct Files {
     /// Each file's path lowercased, and where its name starts in it.
-    lowered: Vec<(String, usize)>,
+    lowered: std::sync::Arc<Vec<(String, usize)>>,
     /// The text last ranked for, and what it ranked: indices into the files.
     ranked: std::cell::RefCell<Option<(String, Vec<usize>)>>,
 }
@@ -178,14 +190,12 @@ pub(crate) struct Files {
 impl Files {
     /// The index of `files`.
     pub(crate) fn new(files: &[String]) -> Self {
-        let lowered = files
-            .iter()
-            .map(|path| {
-                let lower = path.to_lowercase();
-                let name = lower.rfind('/').map_or(0, |slash| slash + 1);
-                (lower, name)
-            })
-            .collect();
+        Self::of_lowered(std::sync::Arc::new(lowered(files)))
+    }
+
+    /// The index whose paths, lowercased, are `lowered`: what [`lowered`]
+    /// made of the files.
+    pub(crate) fn of_lowered(lowered: std::sync::Arc<Vec<(String, usize)>>) -> Self {
         Self {
             lowered,
             ranked: std::cell::RefCell::new(None),

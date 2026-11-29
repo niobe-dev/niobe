@@ -2079,6 +2079,53 @@ fn editor_over_a_large_repository() -> App {
     app
 }
 
+/// A read of the repository whose list of [`EDITOR_FILES`] files gained or
+/// lost one, handed to the shell with the Editor on screen, and the frame
+/// after it: the list as the reader hands it over, its index built where
+/// it was read, and the tree's cursor on the row it was on.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_list_of_fifty_thousand_files_that_changed_is_taken_in_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let before = screen(&mut app, 200, 60);
+    let listed = app.repo().clone();
+    let mut grown = listed.clone();
+    grown.files.push("vendor/zz-new.rs".to_owned());
+    let reads = [
+        niobe_tui::app::Repo::indexed(grown),
+        niobe_tui::app::Repo::indexed(listed),
+    ];
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let read = reads[frame % 2].clone();
+            let started = Instant::now();
+            app.set_repo(read);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    app.set_repo(reads[1].clone());
+    let after = screen(&mut app, 200, 60);
+    assert_eq!(
+        after, before,
+        "the tree's cursor stays on the row it was on"
+    );
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame after a list of fifty thousand files changed took {median:?}, over \
+         the {FRAME_BUDGET:?} budget"
+    );
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
 fn the_editors_tree_of_fifty_thousand_files_redraws_and_moves_inside_a_frame_budget() {
