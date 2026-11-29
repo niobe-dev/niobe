@@ -150,7 +150,10 @@ reviewers that encode both, for an agent working in this tree.
   off, which a file nobody trusted may do and may not undo), whether the agent is told with the
   next prompt which files the operator saved in the Editor (`hand_edits`, on the same terms), and
   whether the shell rings the bell and sends a
-  desktop notification when it calls the operator back (`[notify]`). `parse.rs` walks the spanned TOML document by hand so that an
+  desktop notification when it calls the operator back (`[notify]`), and whether the Changes
+  pane lists the branch's pull requests (`[changes] pull_requests`), off unless the user's
+  own file turns it on — a file laid over it may turn it off and never on, trusted or not,
+  since it is a network call. `parse.rs` walks the spanned TOML document by hand so that an
   invalid file is reported as its key and line; `write.rs` splices one rule into the `allow`
   array at the byte range the parser gives it, so the operator's comments and ordering survive,
   under a lock on the file's directory so two sessions adding rules at once both keep theirs;
@@ -227,7 +230,9 @@ reviewers that encode both, for an agent working in this tree.
   — a weekday beside it on another day — and subject without its conventional prefix, each a
   stop for the section cursor that Enter opens whole in a dialog, grouped as not pushed,
   pushed and merged into the branch the remote names its default, the last two folded until
-  opened — and at the foot of the
+  opened — and the branch's pull requests where the user's config asks for them, each by its
+  number, its state in a word and its title, the header counting the open and the merged,
+  saying why where `gh` could not read them — and at the foot of the
   transcript, under
   the working line or `still running` once no turn is, a branch for each thing at work: the shell
   commands running — the agent's calls the session waits on, the operator's `!` commands and the
@@ -648,7 +653,15 @@ reviewers that encode both, for an agent working in this tree.
   screen up, and every event it could not keep is reported — and the repository's config as the place a standing answer is kept, and where `niobe trust` shows what a repository's config would put in force, values included,
   and, once the operator agrees — on the terminal, asked only where the listing and the question fit on
   the terminal's screen at once, or with `--yes` — records that it may start a
-  backend with what it names. `commands.rs` runs the
+  backend with what it names. `pulls.rs` asks `gh pr list` for the checked-out branch's pull
+  requests where the user's config turns them on, on a thread of its own: only for a branch
+  whose upstream's remote is on `github.com`, by an owner and name GitHub allows, named with
+  `--repo` and run from the temporary directory so `gh` reads none of the clone's git config,
+  with no terminal and nothing to prompt on, in a process group of its own killed whole past
+  fifteen seconds, a mebibyte of its output read and the first line of why it failed shown;
+  again whenever the branch or how far it is ahead of its upstream moves and every two minutes
+  otherwise, its answer laid over the repository's next read. `gh` is the one entry in
+  `NETWORK_PROGRAMS` allowed on one line. `commands.rs` runs the
   operator's `!` commands, off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, and the clipboard's text the Editor pastes the same way, through `pbpaste`, `wl-paste`, or `xclip` or `xsel`, no more than 16 MiB of it and only as UTF-8, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame. `files.rs` reads the files the Editor opens, on a thread of its own, one after another, only where a path resolves, links followed, to a regular file inside the repository's root, without waiting on it and no further than 16 MiB, past which its size is shown, and reads one asked for again only where its length, its modification time or its inode moved since its last answer, answering nothing otherwise, and once while it waits to be read; the file opened by the directories on the way from the root, none followed where it is a link, so one changed for a link since the path was found is refused, and named by the SHA-256 of its bytes; and writes a file the Editor saves, in the order it was asked, only where the path, links followed, leads inside the root and under no `.git`, no larger than the 16 MiB it reads back, and only where the file still holds the bytes it was edited from, or is still not there where it was not, through `niobe-config`'s `inside.rs`, answering otherwise with what it holds now; where no thread can be started every file is answered as unread and every save refused rather than either done on the loop. Asked to search the repository, it runs `git --literal-pathspecs grep --untracked -I -n -z -F` for the query as a fixed string, on a thread of its own so no file waits behind it, keeps the lines `literal.rs` matches, at most a thousand, and reads the version of each file they are in; asked to replace, it writes each file, in the order saves are written, only where it is still that version (`repo::search`). Asked which lines of a file the commit checked out does not hold, the same thread runs `git --literal-pathspecs diff -U0 HEAD` for that one path, with no external diff or converter the repository configures, and reads its hunks into the marks the gutter draws (`repo::head_marks`). `recover.rs` keeps what the Editor held unsaved as a signal or a closed terminal ended the session — beside the user's config under `recover/`, one directory a repository named by the SHA-256 of its root, never in the repository, readable by the operator alone, each file written by the directories on the way without following a link — and hands it to the next session in that repository once, as it starts. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml` — a base theme and the colours laid over it,
   refused at their key and line, with a pairing drawn on its own colour or text under 3 to 1 — and
   registers them with the TUI's theme table before the arguments are read, from the user's
@@ -843,7 +856,10 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    file does not choose the default profile, its `[permissions]` rules answer no prompt, its
    `titles = "model"` and `hand_commands = true` turn nothing on, and it does not replace a
    profile the user's file defines, until the operator has trusted that file's contents.
-2. **No telemetry.** Network calls go only to configured providers and the CLIs. `cargo xtask
+2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
+   through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
+   requests on `github.com`, only where the user's own config turns `[changes] pull_requests`
+   on, which a repository's file, trusted or not, cannot (`niobe-cli/src/pulls.rs`). `cargo xtask
    layering` checks names and text, not behaviour. It reads the tree of crates the product is
    built from — every workspace member's normal and build dependencies, with every feature on
    and on every target; dev-dependencies are not in it — and fails on a crate that exists to

@@ -183,6 +183,18 @@ command, with how many bytes went. `hand_commands = false` at the top of a confi
 commands print from the agent. A repository's config can turn it off, and can turn it back on only
 once you have trusted it.
 
+```toml
+[changes]
+pull_requests = true
+```
+
+in your own `~/.config/niobe/config.toml` lists the checked-out branch's pull requests in the
+Changes pane — open, draft, merged or closed — under a header counting the open and the merged.
+They are asked of GitHub by the official `gh` CLI with its own sign-in, for a branch whose upstream
+is on `github.com`, once its upstream is known and again after each commit and push, and every two
+minutes otherwise. This is the one network call Niobe makes that is not a backend's, so it is off
+by default, and a repository's config can turn it off but never on, even once trusted.
+
 `trim = true` at the top of a config has the agent read a cargo command's output without cargo's
 build progress and the tests that passed. Every failure, panic, compiler error and `test result:`
 line is kept, and the whole output is written to `.niobe/trim/` and named under what the agent

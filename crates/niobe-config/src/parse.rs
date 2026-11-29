@@ -74,14 +74,15 @@ impl File<'_> {
                 "permissions" => config.allowed = self.permissions(value, &at)?,
                 "keys" => config.keys = self.keys(value, &at)?,
                 "notify" => config.notify = self.notify(value, &at)?,
+                "changes" => config.pull_requests = self.changes(value, &at)?,
                 "profiles" => config.profiles.extend(self.profiles(value, &at)?),
                 _ => {
                     return Err(self.invalid(
                         &key.span(),
                         &at,
                         "unknown key; expected `default_profile`, `theme`, `titles`, `terse`, \
-                         `decisions`, `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys` \
-                         or `notify`",
+                         `decisions`, `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys`, \
+                         `notify` or `changes`",
                     ));
                 }
             }
@@ -187,6 +188,26 @@ impl File<'_> {
             profiles.push((name.get_ref().to_string(), profile));
         }
         Ok(profiles)
+    }
+
+    /// The switches for what the Changes pane shows: whether it lists the
+    /// pull requests, where the table says.
+    fn changes(&self, value: &Spanned<DeValue<'_>>, at: &Key) -> Result<Option<bool>, ConfigError> {
+        let mut pull_requests = None;
+        for (key, value) in in_file_order(self.table(value, at)?) {
+            let at = at.child(key.get_ref());
+            match key.get_ref().as_ref() {
+                "pull_requests" => pull_requests = Some(self.boolean(value, &at)?),
+                _ => {
+                    return Err(self.invalid(
+                        &key.span(),
+                        &at,
+                        "unknown key; expected `pull_requests`",
+                    ));
+                }
+            }
+        }
+        Ok(pull_requests)
     }
 
     /// The switches for calling the operator back.

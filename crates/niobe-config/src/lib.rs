@@ -107,6 +107,16 @@
 //! notification = false
 //! ```
 //!
+//! and whether the Changes pane lists the checked-out branch's pull
+//! requests, which the official `gh` CLI asks GitHub for — a network call,
+//! so off unless the user's own file turns it on; a file laid over that one,
+//! a repository's, may turn it off and never on, trusted or not:
+//!
+//! ```toml
+//! [changes]
+//! pull_requests = true
+//! ```
+//!
 //! The theme, model and effort the operator last picked in the shell are not
 //! config: [`preferences`] keeps them in a file of Niobe's own beside the
 //! user's config, which a new shell reads over what the config says.
@@ -469,6 +479,7 @@ pub struct Config {
     hand_commands: Option<bool>,
     hand_edits: Option<bool>,
     trim: Option<bool>,
+    pull_requests: Option<bool>,
     keys: Keymap,
     notify: Notify,
     allowed: Allowlist,
@@ -616,14 +627,21 @@ impl Config {
 
     /// Reads the config files at `paths`, lowest precedence first, and lays
     /// each over the ones before it. Files that do not exist are skipped.
+    ///
+    /// The first file read is the base the rest are laid over, as the user's
+    /// is, rather than laid over nothing: what only the user's file may turn
+    /// on ([`Config::pull_requests`]) is turned on by it.
     pub fn load(paths: &[&Path]) -> Result<Self, ConfigError> {
-        let mut config = Self::default();
+        let mut config: Option<Self> = None;
         for path in paths {
             if let Some(layer) = Self::read(path)? {
-                config = config.overlay(layer);
+                config = Some(match config {
+                    Some(config) => config.overlay(layer),
+                    None => layer,
+                });
             }
         }
-        Ok(config)
+        Ok(config.unwrap_or_default())
     }
 
     /// This config with `over` laid on top of it.
@@ -682,6 +700,11 @@ impl Config {
         }
         if over.trim.is_some() {
             self.trim = over.trim;
+        }
+        // A network call is the user's own to turn on, in the file every
+        // other is laid over; a file laid over it may only take it back.
+        if over.pull_requests == Some(false) {
+            self.pull_requests = Some(false);
         }
         // A file that rebinds keys says what every rebound key is: bindings
         // laid together could put one key on two actions, so the later file's
@@ -914,6 +937,16 @@ impl Config {
     /// on ([`Config::untrusted`]), as with [`Config::hand_commands`].
     pub fn hand_edits(&self) -> bool {
         self.hand_edits.unwrap_or(true)
+    }
+
+    /// Whether the Changes pane lists the checked-out branch's pull requests,
+    /// which `gh` asks GitHub for: off unless the user's own file says
+    /// `pull_requests = true` under `[changes]`. A file laid over it — a
+    /// repository's, whether or not it is trusted — can turn it off and
+    /// cannot turn it on ([`Config::overlay`]), since what a clone names would
+    /// otherwise choose when Niobe goes on the network.
+    pub fn pull_requests(&self) -> bool {
+        self.pull_requests.unwrap_or(false)
     }
 
     /// Whether the agent reads a cargo command's output trimmed, which is off
@@ -1796,6 +1829,50 @@ backend = "codex"
         assert!(!laid.needs_trust(), "a switch for the bell is not gated");
     }
 
+    /// Asking GitHub for the branch's pull requests is a network call, which
+    /// only the user's own file turns on: a file laid over it — a
+    /// repository's, trusted or not — may turn it off and never on.
+    #[test]
+    fn only_the_users_own_file_turns_the_pull_requests_on() {
+        assert!(!parsed("").pull_requests(), "off until a file turns it on");
+        let user = parsed("[changes]\npull_requests = true\n");
+        assert!(user.pull_requests());
+
+        let repo = |text: &str| Config::parse(text, &path("repo")).expect("the config is valid");
+        let on = "[changes]\npull_requests = true\n";
+        assert!(!Config::default().overlay(repo(on)).pull_requests());
+        assert!(
+            !Config::default()
+                .overlay(repo(on).untrusted())
+                .pull_requests(),
+            "an untrusted file turned it on"
+        );
+        assert!(
+            !user
+                .clone()
+                .overlay(repo("[changes]\npull_requests = false\n"))
+                .pull_requests(),
+            "a file laid over the user's may turn it off"
+        );
+        assert!(user.clone().overlay(repo("")).pull_requests());
+        assert!(
+            !repo(on).untrusted().needs_trust(),
+            "trust cannot turn it on"
+        );
+    }
+
+    #[test]
+    fn a_changes_switch_that_is_not_a_boolean_or_not_a_switch_is_refused_at_its_line() {
+        assert_eq!(
+            invalid("[changes]\npull_requests = \"yes\"\n"),
+            "/configs/user/config.toml:2: changes.pull_requests: expected a boolean, found a string"
+        );
+        assert_eq!(
+            invalid("[changes]\nissues = true\n"),
+            "/configs/user/config.toml:2: changes.issues: unknown key; expected `pull_requests`"
+        );
+    }
+
     #[test]
     fn a_notify_switch_that_is_not_a_boolean_or_not_a_switch_is_refused_at_its_line() {
         assert_eq!(
@@ -1979,7 +2056,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 28] = [
+    const ONE_SETTING: [(&str, &str); 30] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -1998,6 +2075,8 @@ backend = "codex"
         ("keys", "[keys]\nmcp = \"F11\"\n"),
         ("notify", "[notify]\nbell = true\nnotification = true\n"),
         ("notify", "[notify]\nbell = false\nnotification = false\n"),
+        ("changes", "[changes]\npull_requests = true\n"),
+        ("changes", "[changes]\npull_requests = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (
@@ -2166,7 +2245,8 @@ backend = "codex"
             invalid("\ndefault = \"work\"\n"),
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
-             `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys` or `notify`"
+             `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys`, `notify` \
+             or `changes`"
         );
     }
 

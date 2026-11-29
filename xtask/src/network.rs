@@ -215,19 +215,28 @@ pub(crate) const NETWORK_MARKS: &[&str] = &[
 /// elsewhere, as a string compared against, is not running it.
 pub(crate) const NETWORK_PROGRAMS: &[&str] = &[
     "curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp", "sftp", "ftp",
-    "rsync", "security",
+    "rsync", "security", "gh",
 ];
 
 /// Lines a mark is allowed on, each by the file it is in and the line's text,
 /// trimmed: a test that builds the very path it proves is never read. An
 /// entry is a decision made here, where it can be read, as an addition to
 /// [`ALLOWED_CRATES`] is.
-pub(crate) const ALLOWED_MARKS: &[(&str, &str)] = &[(
-    // The memory files' test builds the credentials file's path to prove an
-    // import naming it is listed and never read.
-    "crates/niobe-bridge-claude/src/memory.rs",
-    "[\".credentials\", \"json\"].join(\".\")",
-)];
+pub(crate) const ALLOWED_MARKS: &[(&str, &str)] = &[
+    (
+        // The memory files' test builds the credentials file's path to prove
+        // an import naming it is listed and never read.
+        "crates/niobe-bridge-claude/src/memory.rs",
+        "[\".credentials\", \"json\"].join(\".\")",
+    ),
+    (
+        // `gh`, asked for the checked-out branch's pull requests on
+        // github.com, only where the user's own config turns
+        // `[changes] pull_requests` on (AGENTS.md §2.2).
+        "crates/niobe-cli/src/pulls.rs",
+        "let gh = Path::new(\"gh\");",
+    ),
+];
 
 /// Each code line of `source`, a file at `path`, that holds one of the
 /// [`NETWORK_MARKS`], spawns one of the [`NETWORK_PROGRAMS`] or opens a

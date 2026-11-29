@@ -401,9 +401,22 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
                 },
             ],
             merged_into: Some(format!("origin/{p}")),
+            pulls: niobe_tui::app::PullRequests::Read(vec![niobe_tui::app::PullRequest {
+                number: 7,
+                state: niobe_tui::app::PullState::Open,
+                title: format!("pull {p} titled"),
+            }]),
         });
         app.apply(&Event::UserMessage { text: "hi".into() });
         app
+    }));
+    all.extend(check("pull requests failed", |p| {
+        App::new(Repo {
+            read: true,
+            branch: Some("main".into()),
+            pulls: niobe_tui::app::PullRequests::Failed(format!("gh said {p}")),
+            ..Repo::default()
+        })
     }));
     all.extend(check("working tree file", |p| {
         App::new(Repo {

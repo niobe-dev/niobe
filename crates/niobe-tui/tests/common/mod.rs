@@ -471,6 +471,7 @@ fn read_repository() -> Repo {
         head: None,
         commits: Vec::new(),
         merged_into: None,
+        pulls: niobe_tui::app::PullRequests::Unasked,
     }
 }
 

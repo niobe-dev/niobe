@@ -5112,6 +5112,82 @@ fn a_group_with_no_commits_has_no_row() {
     assert!(!frame.contains("merged"), "{frame}");
 }
 
+/// The checked-out branch's pull requests are listed under the commits, each
+/// by its number, its state in a word and its title, with how many are open
+/// and merged on the section's header; nothing is drawn for them where they
+/// were never asked for, and where they could not be read, why.
+#[test]
+fn the_branchs_pull_requests_are_listed_with_their_state() {
+    use niobe_tui::app::{PullRequest, PullRequests, PullState};
+
+    let repo = |pulls| Repo {
+        name: "niobe".to_owned(),
+        branch: Some("feature".to_owned()),
+        read: true,
+        pulls,
+        ..Repo::default()
+    };
+    let unasked = screen(&mut App::new(repo(PullRequests::Unasked)), 120, 30);
+    assert!(!unasked.contains("Pull requests"), "{unasked}");
+
+    let pull = |number, state, title: &str| PullRequest {
+        number,
+        state,
+        title: title.to_owned(),
+    };
+    let mut app = App::new(repo(PullRequests::Read(vec![
+        pull(31, PullState::Open, "fix: the branch's own"),
+        pull(30, PullState::Draft, "half done"),
+        pull(27, PullState::Merged, "feat: landed earlier"),
+        pull(25, PullState::Closed, "abandoned"),
+    ])));
+    let frame = screen(&mut app, 120, 30);
+    let lines: Vec<&str> = frame.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("▾ Pull requests  2 open · 1 merged"))
+        .unwrap_or_else(|| panic!("no section for the pull requests:\n{frame}"));
+    assert!(
+        lines[header + 1].contains("  #31 open the branch's own"),
+        "{frame}"
+    );
+    assert!(
+        lines[header + 2].contains("  #30 draft half done"),
+        "{frame}"
+    );
+    assert!(
+        lines[header + 3].contains("  #27 merged landed earlier"),
+        "{frame}"
+    );
+    assert!(
+        lines[header + 4].contains("  #25 closed abandoned"),
+        "{frame}"
+    );
+    assert_snapshot("changes-pull-requests-120x30", &frame);
+
+    app.fold(Section::PullRequests);
+    let folded = screen(&mut app, 120, 30);
+    assert!(
+        folded.contains("▸ Pull requests  2 open · 1 merged"),
+        "{folded}"
+    );
+    assert!(!folded.contains("#31"), "{folded}");
+
+    let none = screen(&mut App::new(repo(PullRequests::Read(Vec::new()))), 120, 30);
+    assert!(none.contains("▾ Pull requests  none"), "{none}");
+    let asking = screen(&mut App::new(repo(PullRequests::Asking)), 120, 30);
+    assert!(asking.contains("▾ Pull requests  asking gh…"), "{asking}");
+    let failed = screen(
+        &mut App::new(repo(PullRequests::Failed("gh is not installed".to_owned()))),
+        120,
+        30,
+    );
+    assert!(
+        failed.contains("▾ Pull requests  gh is not installed"),
+        "{failed}"
+    );
+}
+
 /// The section cursor walks onto each commit the Changes pane lists, and
 /// Enter on one opens it whole in a dialog: saying it is being read until
 /// the repository answers, then what it answered, the lines its files gained

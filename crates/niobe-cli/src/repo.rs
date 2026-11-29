@@ -700,15 +700,18 @@ impl Watch for Watcher {
 ///
 /// The commits each read lists are those made since `began`: when the
 /// session the shell shows began, which for one resumed is long before the
-/// shell opened on it.
-pub fn watch(root: &Path, began: SystemTime) -> Watcher {
+/// shell opened on it. Where `pull_requests` — the user's config turning
+/// them on — each read carries the branch's pull requests as `gh` last
+/// answered for them ([`crate::pulls`]).
+pub fn watch(root: &Path, began: SystemTime, pull_requests: bool) -> Watcher {
     let (reads, from_reads) = channel();
     let (nudge, nudged) = channel();
     let root = root.to_path_buf();
     let name = describe(&root).name;
 
     let reading = root.clone();
-    std::thread::spawn(move || keep_reading(&reading, (&name, began), &reads, &nudged));
+    let pulls = pull_requests.then(|| crate::pulls::Pulls::start(&root));
+    std::thread::spawn(move || keep_reading(&reading, (&name, began), (&reads, &nudged), pulls));
     let (shown, read_shown) = channel();
 
     Watcher {
@@ -728,17 +731,21 @@ pub fn watch(root: &Path, began: SystemTime) -> Watcher {
 fn keep_reading(
     root: &Path,
     (name, opened): (&str, SystemTime),
-    reads: &Sender<Repo>,
-    nudged: &Receiver<()>,
+    (reads, nudged): (&Sender<Repo>, &Receiver<()>),
+    mut pulls: Option<crate::pulls::Pulls>,
 ) {
     let mut last: Option<Repo> = None;
     let mut counts = Counts::default();
 
     loop {
         let began = Instant::now();
-        let sent = match read(root, (name, opened), &mut counts)
-            .map(|repo| indexed(repo, last.as_ref()))
-        {
+        let sent = match read(root, (name, opened), &mut counts).map(|repo| {
+            let mut repo = indexed(repo, last.as_ref());
+            if let Some(pulls) = pulls.as_mut() {
+                repo.pulls = pulls.beside(&repo);
+            }
+            repo
+        }) {
             Ok(repo) if last.as_ref() != Some(&repo) => {
                 let sent = reads.send(repo.clone());
                 last = Some(repo);
@@ -903,6 +910,9 @@ fn read(
         files,
         commits,
         merged_into,
+        // Asked of `gh` on a thread of its own, and laid over each read by
+        // the thread that makes them (`Pulls::beside`).
+        pulls: niobe_tui::app::PullRequests::Unasked,
     })
 }
 
@@ -1062,6 +1072,71 @@ fn tracking(printed: &str, branch: Option<&str>) -> Tracking {
         .find(|(name, _)| *name == head)
         .map(|(_, points_at)| points_at);
     Tracking { upstream, default }
+}
+
+/// The repository on GitHub the checked-out `branch` is pushed to, as
+/// `github.com/<owner>/<name>`, and the branch its upstream is there, for
+/// `gh` to be asked about its pull requests; `None` where the branch has no
+/// upstream or its remote is not on `github.com`.
+///
+/// Read from the branch's upstream and the remote's address with
+/// `insteadOf` applied, as git pushes to it. Only `github.com`, and only an
+/// owner and name made of what GitHub allows in them: the address comes from
+/// the clone's config, and nothing it says may send `gh` to another host or
+/// hand it an argument.
+pub(crate) fn upstream_on_github(
+    root: &Path,
+    branch: &str,
+) -> Result<Option<(String, String)>, String> {
+    let printed = refs_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)%00%(upstream:remotename)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    let Some((upstream, remote)) = printed
+        .lines()
+        .next()
+        .and_then(|line| line.split_once('\0'))
+    else {
+        return Ok(None);
+    };
+    let Some(head) = upstream.strip_prefix(&format!("refs/remotes/{remote}/")) else {
+        return Ok(None);
+    };
+    if remote.is_empty() || remote.starts_with('-') || head.is_empty() {
+        return Ok(None);
+    }
+    let address = refs_git(root, &["remote", "get-url", remote])?;
+    Ok(github_repository(address.trim()).map(|repository| (repository, head.to_owned())))
+}
+
+/// `github.com/<owner>/<name>` for a remote at `address` on GitHub — any of
+/// `git@github.com:o/n.git`, `ssh://git@github.com/o/n`,
+/// `https://github.com/o/n.git` — and `None` for any other host, or for an
+/// owner or name holding what GitHub does not allow in one.
+fn github_repository(address: &str) -> Option<String> {
+    let (host, path) = match address.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => address.split_once(':')?,
+    };
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    let allowed = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['-', '.'])
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (allowed(owner) && allowed(name)).then(|| format!("github.com/{owner}/{name}"))
 }
 
 /// `--since=@<seconds>`: no earlier than `opened`.
@@ -2395,6 +2470,82 @@ mod tests {
         assert_eq!(read.merged_into.as_deref(), Some("origin/main"));
     }
 
+    /// A remote is read as a GitHub repository only where it is on
+    /// `github.com`, in any of the forms git takes its address in, and with
+    /// an owner and name GitHub allows.
+    #[test]
+    fn only_a_remote_on_github_com_names_a_repository_to_ask() {
+        for address in [
+            "git@github.com:niobe-dev/niobe.git",
+            "git@github.com:niobe-dev/niobe",
+            "ssh://git@github.com/niobe-dev/niobe.git",
+            "https://github.com/niobe-dev/niobe.git",
+            "https://someone@GitHub.com/niobe-dev/niobe/",
+        ] {
+            assert_eq!(
+                github_repository(address).as_deref(),
+                Some("github.com/niobe-dev/niobe"),
+                "{address}"
+            );
+        }
+        for address in [
+            "git@gitlab.com:niobe-dev/niobe.git",
+            "https://github.com.example.com/a/b",
+            "https://example.com/github.com/a/b",
+            "git@github.com:a/b/c",
+            "git@github.com:-x/b",
+            "git@github.com:a/b --repo=evil",
+            "git@github.com:a/..",
+            "/srv/git/niobe.git",
+            "",
+        ] {
+            assert_eq!(github_repository(address), None, "{address}");
+        }
+    }
+
+    /// The branch's upstream names the repository on GitHub and the branch
+    /// there to ask about, the remote's `insteadOf` applied; a branch with no
+    /// upstream, or one pushed somewhere else, names none.
+    #[test]
+    fn the_upstream_names_the_github_repository_and_branch_to_ask_about() {
+        let dir = repository();
+        let work = dir.path().join("work");
+        assert_eq!(upstream_on_github(&work, "main"), Ok(None), "not on GitHub");
+        let origin = dir.path().join("origin").display().to_string();
+        run(
+            &work,
+            &[
+                "config",
+                &format!("url.{origin}.insteadOf"),
+                "git@github.com:o/n.git",
+            ],
+        );
+        run(
+            &work,
+            &["remote", "set-url", "origin", "git@github.com:o/n.git"],
+        );
+        run(&work, &["push", "origin", "main:shipped"]);
+        run(
+            &work,
+            &["branch", "--set-upstream-to=origin/shipped", "main"],
+        );
+        assert_eq!(
+            upstream_on_github(&work, "main"),
+            Ok(None),
+            "insteadOf makes the address the local one"
+        );
+        run(
+            &work,
+            &["config", "--unset", &format!("url.{origin}.insteadOf")],
+        );
+        assert_eq!(
+            upstream_on_github(&work, "main"),
+            Ok(Some(("github.com/o/n".to_owned(), "shipped".to_owned())))
+        );
+        run(&work, &["checkout", "-b", "alone"]);
+        assert_eq!(upstream_on_github(&work, "alone"), Ok(None));
+    }
+
     /// With no remote at all, every commit is on this machine alone, and
     /// nothing names a branch to be merged into.
     #[test]
@@ -3176,7 +3327,7 @@ mod tests {
         let work = dir.path().join("work");
         std::fs::write(work.join("kept.txt"), "a\nb\nc\nd\n").expect("the file is written");
 
-        let mut watching = watch(&work, SystemTime::now());
+        let mut watching = watch(&work, SystemTime::now(), false);
         // Reading the repository starts `git` more than once; with three
         // copies of this binary running at once the slowest read measured came
         // back in 7.25 s, and one that never comes waits the same either way.
@@ -3202,7 +3353,7 @@ mod tests {
         commit_at(&work, "while it ran", now - 1_800, false);
         let began = SystemTime::UNIX_EPOCH + Duration::from_secs(now - 3_600);
 
-        let mut watching = watch(&work, began);
+        let mut watching = watch(&work, began, false);
         let read = within(&mut watching, Duration::from_secs(60)).expect("a read comes back");
 
         let subjects: Vec<&str> = read
@@ -3217,7 +3368,7 @@ mod tests {
     fn a_watch_on_a_directory_that_is_not_a_repository_hands_over_nothing() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
 
-        let mut watching = watch(dir.path(), SystemTime::now());
+        let mut watching = watch(dir.path(), SystemTime::now(), false);
 
         assert_eq!(
             within(&mut watching, Duration::from_secs(1)),
@@ -3286,7 +3437,11 @@ mod tests {
     /// of a real repository is going on behind them.
     #[test]
     fn asking_what_the_repository_looks_like_never_waits_for_the_answer() {
-        let mut watching = watch(Path::new(env!("CARGO_MANIFEST_DIR")), SystemTime::now());
+        let mut watching = watch(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            SystemTime::now(),
+            false,
+        );
 
         let began = Instant::now();
         for _ in 0..TICKS {

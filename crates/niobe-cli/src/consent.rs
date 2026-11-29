@@ -593,7 +593,7 @@ backend = "claude"
 
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 27] = [
+    const ONE_SETTING: [(&str, &str); 29] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -612,6 +612,8 @@ backend = "claude"
         ("keys", "[keys]\nmcp = \"F11\"\n"),
         ("notify", "[notify]\nbell = true\nnotification = true\n"),
         ("notify", "[notify]\nbell = false\nnotification = false\n"),
+        ("changes", "[changes]\npull_requests = true\n"),
+        ("changes", "[changes]\npull_requests = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (

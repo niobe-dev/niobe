@@ -42,8 +42,8 @@ use niobe_core::session::{SessionState, ToolTotals, Totals, WorkTotals};
 
 use crate::app::{
     Activity, Answer, App, Ask, AskFocus, Change, DialogDrawn, EFFORTS, EffortDial, Entry,
-    EntryKind, Focus, Overlay, Pane, Picker, PlanWindows, Purpose, Section, Standing, SubAgent,
-    tool_label,
+    EntryKind, Focus, Overlay, Pane, Picker, PlanWindows, PullRequest, PullRequests, PullState,
+    Purpose, Section, Standing, SubAgent, tool_label,
 };
 use crate::calls::Detail;
 use crate::clock::{self, Stamp};
@@ -7376,6 +7376,7 @@ fn changes_rows(app: &App, width: usize, theme: &Theme) -> PaneRows {
             rows.extend([branch_row(branch, repo, width, theme)]);
             working_tree_rows(app, repo, width, theme, &mut rows);
             commit_rows(app, repo, width, theme, &mut rows);
+            pull_request_rows(app, repo, width, theme, &mut rows);
         }
         None => rows.extend([Line::from(Span::styled(
             text::truncate(NOT_A_REPOSITORY, width),
@@ -7462,6 +7463,111 @@ fn commit_group_rows(
             commit_row(app, commit, width, theme),
         );
     }
+}
+
+/// The checked-out branch's pull requests, as `gh` answered for them: a row
+/// each of its number, its state in a word and its title, cut to fit, under a
+/// header counting the open and the merged. Nothing where they were never
+/// asked for; the header alone, saying so, while they are asked for, where
+/// there are none and where they could not be read.
+fn pull_request_rows(
+    app: &App,
+    repo: &crate::app::Repo,
+    width: usize,
+    theme: &Theme,
+    rows: &mut PaneRows,
+) {
+    // What the header has room for beside its marker and name, so that why
+    // they could not be read is cut to it rather than left off whole.
+    let room = width.saturating_sub(text::width("▸ Pull requests  "));
+    let said = |text: &str| said_dim(&text::truncate(text, room), theme);
+    let (summary, pulls) = match &repo.pulls {
+        PullRequests::Unasked => return,
+        PullRequests::Asking => (said("asking gh…"), &[][..]),
+        PullRequests::Failed(why) => (said(why), &[][..]),
+        PullRequests::Read(pulls) if pulls.is_empty() => (said("none"), &[][..]),
+        PullRequests::Read(pulls) => (pull_request_counts(pulls, theme), pulls.as_slice()),
+    };
+    let folded = app.folded(Section::PullRequests);
+    rows.header(
+        Section::PullRequests,
+        section_header(folded, "Pull requests", summary, width, theme),
+    );
+    if folded {
+        return;
+    }
+    rows.extend(
+        pulls
+            .iter()
+            .map(|pull| pull_request_row(pull, width, theme)),
+    );
+}
+
+/// A header's one figure, `text` in the dim colour.
+fn said_dim(text: &str, theme: &Theme) -> Vec<Figure> {
+    vec![Figure::lead(
+        0,
+        Span::styled(text.to_owned(), Style::new().fg(theme.dim)),
+    )]
+}
+
+/// `2 open · 1 merged`: how many of `pulls` are open, drafts among them, and
+/// how many merged; the closed are only listed.
+fn pull_request_counts(pulls: &[PullRequest], theme: &Theme) -> Vec<Figure> {
+    let open = pulls
+        .iter()
+        .filter(|pull| matches!(pull.state, PullState::Open | PullState::Draft))
+        .count();
+    let merged = pulls
+        .iter()
+        .filter(|pull| pull.state == PullState::Merged)
+        .count();
+    let figures: Vec<Figure> = [(open, "open", theme.add), (merged, "merged", theme.tool)]
+        .into_iter()
+        .filter(|(count, _, _)| *count > 0)
+        .enumerate()
+        .map(|(at, (count, word, colour))| {
+            let span = Span::styled(format!("{count} {word}"), Style::new().fg(colour));
+            match at {
+                0 => Figure::lead(0, span),
+                _ => Figure::after(" · ", 1, span),
+            }
+        })
+        .collect();
+    match figures.is_empty() {
+        true => said_dim("none open", theme),
+        false => figures,
+    }
+}
+
+/// `#31 open fix the branch's own`: one pull request's row.
+fn pull_request_row(pull: &PullRequest, width: usize, theme: &Theme) -> Line<'static> {
+    let (word, colour) = match pull.state {
+        PullState::Draft => ("draft", theme.dim),
+        PullState::Open => ("open", theme.add),
+        PullState::Merged => ("merged", theme.tool),
+        PullState::Closed => ("closed", theme.dim),
+    };
+    let number = text::truncate(
+        &format!("#{}", pull.number),
+        width.saturating_sub(ROW_INDENT.len()),
+    );
+    let word = text::truncate(
+        &format!(" {word}"),
+        width.saturating_sub(ROW_INDENT.len() + text::width(&number)),
+    );
+    let room =
+        width.saturating_sub(ROW_INDENT.len() + text::width(&number) + text::width(&word) + 1);
+    Line::from(vec![
+        Span::raw(ROW_INDENT),
+        Span::styled(number, Style::new().fg(theme.warn)),
+        Span::styled(word, Style::new().fg(colour)),
+        Span::raw(" "),
+        Span::styled(
+            text::truncate(unprefixed(&pull.title), room),
+            Style::new().fg(theme.fg),
+        ),
+    ])
 }
 
 /// What a group of commits is called: where they stand.

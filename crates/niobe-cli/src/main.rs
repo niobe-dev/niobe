@@ -37,6 +37,7 @@ mod preferences;
 mod prices;
 mod printable;
 mod profiles;
+mod pulls;
 mod reaper;
 mod recover;
 mod repo;
@@ -561,7 +562,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
     // Started with the shell and stopped with it: the thread behind it reads
     // the repository while the session runs, and a piped run never gets here.
-    let mut watching = repo::watch(&root, SystemTime::now());
+    let mut watching = repo::watch(&root, SystemTime::now(), loaded.config.pull_requests());
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
@@ -889,7 +890,11 @@ fn resume(
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
-    let mut watching = repo::watch(&root, began(stored.iter().map(|stored| stored.at)));
+    let mut watching = repo::watch(
+        &root,
+        began(stored.iter().map(|stored| stored.at)),
+        loaded.config.pull_requests(),
+    );
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
@@ -1153,7 +1158,11 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
-    let mut watching = repo::watch(&root, began(times.iter().flatten().copied()));
+    let mut watching = repo::watch(
+        &root,
+        began(times.iter().flatten().copied()),
+        loaded.config.pull_requests(),
+    );
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),

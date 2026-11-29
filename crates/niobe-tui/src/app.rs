@@ -94,6 +94,8 @@ pub struct Repo {
     /// branch, so that a commit on it is pushed and has nothing to be merged
     /// into.
     pub merged_into: Option<String>,
+    /// The checked-out branch's pull requests, where they are asked for.
+    pub pulls: PullRequests,
     /// What the shell indexes [`Repo::files`] by, where whoever read the
     /// repository built it there ([`Repo::indexed`]); the shell builds it
     /// itself otherwise. Built for another list of files, it is not used.
@@ -211,6 +213,47 @@ pub enum Standing {
     Pushed,
     /// On [`Repo::merged_into`], the branch the remote names its default.
     Merged,
+}
+
+/// The pull requests of the checked-out branch, as the official `gh` CLI
+/// answered for them: asked of GitHub only where the operator turned it on,
+/// so never a guess at what is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PullRequests {
+    /// Not asked for: the operator has not turned it on, or the branch has
+    /// no upstream on GitHub to have any.
+    #[default]
+    Unasked,
+    /// Asked for, and not answered yet.
+    Asking,
+    /// What `gh` answered, in its order: the newest first.
+    Read(Vec<PullRequest>),
+    /// Why they could not be read, in `gh`'s words or Niobe's.
+    Failed(String),
+}
+
+/// One pull request whose head is the checked-out branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    /// Its number in the repository, `#31`.
+    pub number: u64,
+    /// Where it stands.
+    pub state: PullState,
+    /// Its title, as written.
+    pub title: String,
+}
+
+/// Where a pull request stands, as GitHub says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    /// Open, and marked a draft.
+    Draft,
+    /// Open for review.
+    Open,
+    /// Merged.
+    Merged,
+    /// Closed without being merged.
+    Closed,
 }
 
 impl Standing {
@@ -348,6 +391,8 @@ pub enum Section {
     /// One of those commits, by its whole name: it folds nothing, and Enter
     /// on it opens it whole.
     Commit(String),
+    /// The checked-out branch's pull requests.
+    PullRequests,
     /// The sub-agents running now.
     SubAgents,
     /// The shell commands running now.
@@ -364,7 +409,8 @@ impl Section {
             | Section::Directory(_)
             | Section::Commits
             | Section::CommitGroup(_)
-            | Section::Commit(_) => Pane::Changes,
+            | Section::Commit(_)
+            | Section::PullRequests => Pane::Changes,
             Section::SubAgents | Section::Shells | Section::Tools => Pane::Activity,
         }
     }
@@ -380,6 +426,7 @@ impl Section {
             | Section::Directory(_)
             | Section::Commits
             | Section::Commit(_)
+            | Section::PullRequests
             | Section::SubAgents
             | Section::Shells
             | Section::Tools => false,
