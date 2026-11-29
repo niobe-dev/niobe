@@ -122,7 +122,7 @@ pub fn up_to_same(path: &Path, limit: u64, expected: Identity) -> io::Result<Hel
 }
 
 /// What `file`, opened and found to be `metadata`, holds up to `limit`.
-fn read_up_to(file: File, metadata: &std::fs::Metadata, limit: u64) -> io::Result<Held> {
+pub(crate) fn read_up_to(file: File, metadata: &std::fs::Metadata, limit: u64) -> io::Result<Held> {
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -164,7 +164,6 @@ fn held(bytes: Vec<u8>, said: u64, limit: u64) -> Held {
 /// it is never held whole.
 pub fn digest(path: &Path, limit: u64) -> io::Result<String> {
     use sha2::{Digest as _, Sha256};
-    use std::fmt::Write as _;
 
     let file = open(path)?;
     if !file.metadata()?.is_file() {
@@ -191,11 +190,23 @@ pub fn digest(path: &Path, limit: u64) -> io::Result<String> {
             format!("larger than {limit} bytes"),
         ));
     }
-    let mut hex = String::with_capacity(64);
-    for byte in hasher.finalize() {
+    Ok(hex_of(&hasher.finalize()))
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex, as [`digest`] gives a file's.
+pub fn digest_of(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    hex_of(&Sha256::digest(bytes))
+}
+
+/// `digest` in lowercase hex.
+fn hex_of(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
         let _ = write!(hex, "{byte:02x}");
     }
-    Ok(hex)
+    hex
 }
 
 /// The file's bytes, or an error that says why not; `too_large` ends the

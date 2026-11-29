@@ -137,6 +137,7 @@
 //! Depends on `niobe-core` and on no other workspace crate.
 
 mod error;
+pub mod inside;
 mod parse;
 pub mod preferences;
 pub mod read;

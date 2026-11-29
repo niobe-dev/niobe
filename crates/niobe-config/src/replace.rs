@@ -143,7 +143,7 @@ fn replace_staged(
 /// How many staging names are tried before giving up. Each one is random, so
 /// only a directory that already holds a file of every name tried can use
 /// them all up.
-const STAGING_ATTEMPTS: usize = 16;
+pub(crate) const STAGING_ATTEMPTS: usize = 16;
 
 /// Creates the file the new text is written to before it replaces `path`:
 /// beside it, so the rename never crosses a file system, and hidden, so a
@@ -187,7 +187,7 @@ fn staging(path: &Path, suffix: &str) -> io::Result<PathBuf> {
 /// A suffix nobody can predict, so a name cannot be planted ahead of the
 /// write. The standard library's hasher is keyed from the operating system's
 /// random source, which is all the randomness this needs.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     use std::hash::{BuildHasher as _, Hasher as _};
 
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
