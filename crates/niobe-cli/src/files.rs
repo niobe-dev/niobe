@@ -13,9 +13,11 @@
 //! A path is read only where it resolves, links followed, to a file inside
 //! the repository's root: the tree lists what git lists, and git lists a
 //! committed link to `/etc` or to a home directory's keys as readily as a
-//! file. The file opened must be the one the path was found to lead to — a
-//! link changed between the two is refused ([`read::up_to_same`]) — and a
-//! regular one, opened without waiting on it, so a FIFO or a device is
+//! file. The file is then opened by the directories on the way, each from
+//! the one above without following a link ([`inside::read`]), so a
+//! directory changed for a link since the path was found is refused rather
+//! than read through, and it must be a regular file, opened without waiting
+//! on it, so a FIFO or a device is
 //! refused rather than read; it is read no further than [`LIMIT`], past
 //! which its size is shown instead.
 //!
@@ -121,8 +123,9 @@ struct Seen {
 /// Where a path in the repository really is, links followed, and what that
 /// is, looked at as it was found.
 struct Inside {
-    path: PathBuf,
     metadata: std::fs::Metadata,
+    /// The root, links followed, and the file's path inside it.
+    relative: (PathBuf, PathBuf),
 }
 
 impl Reader {
@@ -404,12 +407,22 @@ fn seen_of(root: &Path, path: &str) -> Option<Seen> {
 /// What the file at `path`, relative to `root`, holds for the Editor, and
 /// which bytes those are where it was read whole.
 fn content(root: &Path, path: &str) -> (Content, Option<Version>) {
-    let inside = match within(root, path) {
-        Ok(inside) => inside,
+    content_after(root, path, || {})
+}
+
+/// [`content`], with `between` done once the path is found and before what
+/// is there is looked at: where a directory along it can be changed for a
+/// link.
+///
+/// The file is opened by the directories on the way, from the root, none
+/// followed where it is a link ([`inside::read`]), so one changed since the
+/// path was found is refused rather than read through.
+fn content_after(root: &Path, path: &str, between: impl FnOnce()) -> (Content, Option<Version>) {
+    let (root, relative) = match within_after(root, path, between) {
+        Ok(inside) => inside.relative,
         Err(why) => return (Content::Unreadable(why), None),
     };
-    let found = Identity::of(&inside.metadata);
-    match read::up_to_same(&inside.path, LIMIT, found) {
+    match inside::read(&root, &relative, LIMIT) {
         Ok(Held::Bytes(bytes)) => {
             let version = version_of(&bytes);
             (Content::of(path, bytes), Some(version))
@@ -429,13 +442,17 @@ fn content(root: &Path, path: &str) -> (Content, Option<Version>) {
 /// Where `path`, relative to `root`, really is, links followed, where that is
 /// inside `root`, and what is there; otherwise why it is not read.
 ///
-/// What is there is looked at without following a link, so a link put in
-/// the canonical path's place since it was found is a file other than the
-/// one opened through it. A directory along the path changed for a link in
-/// the moment between finding the path and looking at it is not caught:
-/// that is a narrower window than the one between finding and reading, and
-/// the system offers no portable way to close it.
+/// What is there is looked at without following a link. What says whether
+/// the file moved goes by the path; what is read goes by the directories on
+/// the way ([`content_after`]), so a directory changed for a link since is
+/// not read through.
 fn within(root: &Path, path: &str) -> Result<Inside, String> {
+    within_after(root, path, || {})
+}
+
+/// [`within`], with `between` done once the path is found and before what
+/// is there is looked at.
+fn within_after(root: &Path, path: &str, between: impl FnOnce()) -> Result<Inside, String> {
     let relative = Path::new(path);
     if relative.is_absolute() {
         return Err("not a path in the repository".to_owned());
@@ -450,10 +467,15 @@ fn within(root: &Path, path: &str) -> Result<Inside, String> {
     if !real.starts_with(&root) {
         return Err("it leads outside the repository".to_owned());
     }
+    between();
     let metadata = std::fs::symlink_metadata(&real).map_err(|error| error.to_string())?;
+    let relative = real
+        .strip_prefix(&root)
+        .map_err(|_| "it leads outside the repository".to_owned())?
+        .to_path_buf();
     Ok(Inside {
-        path: real,
         metadata,
+        relative: (root, relative),
     })
 }
 
@@ -537,6 +559,30 @@ mod tests {
             read(dir.path(), "link"),
             Content::Unreadable("it leads outside the repository".to_owned())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_changed_for_a_link_between_finding_the_path_and_reading_is_not_read_through() {
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(outside.path().join("lib.rs"), "theirs\n").expect("written");
+        let dir = repository();
+        let read_as_found = content_after(dir.path(), "src/lib.rs", || {});
+        assert!(
+            matches!(read_as_found.0, Content::Text(_)),
+            "{read_as_found:?}"
+        );
+
+        let (content, version) = content_after(dir.path(), "src/lib.rs", || {
+            std::fs::remove_dir_all(dir.path().join("src")).expect("removed");
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("src"))
+                .expect("the link is made");
+        });
+        assert!(
+            matches!(&content, Content::Unreadable(why) if why.contains("changed since the path was found")),
+            "{content:?}"
+        );
+        assert_eq!(version, None);
     }
 
     #[cfg(unix)]

@@ -15,6 +15,10 @@
 //! caller to decide whether the write goes ahead — so that a file someone
 //! else changed since it was read is not written over unseen.
 //!
+//! A file the Editor opens is read the same way ([`read`]), so a directory
+//! changed for a link between finding the path and opening the file is not
+//! read through either.
+//!
 //! Between that reading and the rename a write by someone else can still
 //! land and be replaced: nothing short of a lock every writer takes closes
 //! that, and the agent's tools take none. The window is the time a flushed
@@ -64,6 +68,16 @@ pub fn replace(
     replace_in(root, &dirs, name, bytes, limit, go_ahead)
 }
 
+/// What the file at `relative` under `root` holds, read up to `limit`
+/// bytes, on the terms [`replace`] looks at it: every directory on the way
+/// opened from the one above without following a link, and only a regular
+/// file read, without waiting on it. A file that is not there is
+/// [`io::ErrorKind::NotFound`].
+pub fn read(root: &Path, relative: &Path, limit: u64) -> io::Result<Held> {
+    let (dirs, name) = parts(relative)?;
+    read_in(root, &dirs, name, limit)
+}
+
 /// The directories of `relative`, and its file's name: each a name, and
 /// never `..`, `.` or a root.
 fn parts(relative: &Path) -> io::Result<(Vec<&std::ffi::OsStr>, &std::ffi::OsStr)> {
@@ -97,19 +111,7 @@ fn replace_in(
     limit: u64,
     go_ahead: impl FnOnce(&Found) -> bool,
 ) -> io::Result<Replaced> {
-    use rustix::fs::{Mode, OFlags};
-
-    let walk = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
-    let mut dir = rustix::fs::openat(rustix::fs::CWD, root, walk, Mode::empty())?;
-    for part in dirs {
-        dir =
-            rustix::fs::openat(&dir, *part, walk, Mode::empty()).map_err(|errno| match errno {
-                rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => io::Error::other(
-                    "a directory on the way is not one any more: it changed while it was saved",
-                ),
-                other => other.into(),
-            })?;
-    }
+    let dir = walk(root, dirs)?;
     let (found, mode) = look(&dir, name, limit)?;
     if !go_ahead(&found) {
         return Ok(Replaced::Kept(found));
@@ -127,6 +129,43 @@ fn replace_in(
     // been replaced either way.
     let _ = rustix::fs::fsync(&dir);
     Ok(Replaced::Written)
+}
+
+#[cfg(unix)]
+fn read_in(
+    root: &Path,
+    dirs: &[&std::ffi::OsStr],
+    name: &std::ffi::OsStr,
+    limit: u64,
+) -> io::Result<Held> {
+    let dir = walk(root, dirs)?;
+    match look(&dir, name, limit)? {
+        (Found::Held(held), _) => Ok(held),
+        (Found::Absent, _) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the file is not there",
+        )),
+    }
+}
+
+/// The last of `dirs` under `root`, each opened from the one above it
+/// without following a link.
+#[cfg(unix)]
+fn walk(root: &Path, dirs: &[&std::ffi::OsStr]) -> io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags};
+
+    let walk = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    let mut dir = rustix::fs::openat(rustix::fs::CWD, root, walk, Mode::empty())?;
+    for part in dirs {
+        dir =
+            rustix::fs::openat(&dir, *part, walk, Mode::empty()).map_err(|errno| match errno {
+                rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => io::Error::other(
+                    "a directory on the way is not one any more: it changed since the path was found",
+                ),
+                other => other.into(),
+            })?;
+    }
+    Ok(dir)
 }
 
 /// What `name` in `dir` is, and its permissions where it is a file: looked
@@ -155,7 +194,7 @@ fn look(
     let handle = rustix::fs::openat(dir, name, read, Mode::empty())?;
     let opened = rustix::fs::fstat(&handle)?;
     if (opened.st_dev, opened.st_ino) != (stat.st_dev, stat.st_ino) {
-        return Err(io::Error::other("it changed while it was saved"));
+        return Err(io::Error::other("it changed while it was looked at"));
     }
     let file = std::fs::File::from(handle);
     let metadata = file.metadata()?;
@@ -204,6 +243,21 @@ fn write_staged(
     }
     io::Write::write_all(&mut file, bytes)?;
     file.sync_all()
+}
+
+/// Where no directory can be opened as a handle, the read goes by the path,
+/// on [`crate::read::up_to`]'s terms.
+#[cfg(not(unix))]
+fn read_in(
+    root: &Path,
+    dirs: &[&std::ffi::OsStr],
+    name: &std::ffi::OsStr,
+    limit: u64,
+) -> io::Result<Held> {
+    let mut path = root.to_path_buf();
+    path.extend(dirs);
+    path.push(name);
+    crate::read::up_to(&path, limit)
 }
 
 /// Where no directory can be opened as a handle, the write goes by the
@@ -356,6 +410,49 @@ mod tests {
         for path in ["../a.rs", "src/../a.rs", "/etc/passwd", ""] {
             let done = replace(dir.path(), Path::new(path), b"x", 1024, |_| true);
             assert!(done.is_err(), "{path}: {done:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_by_the_directories_on_the_way_and_one_changed_for_a_link_is_refused() {
+        let dir = repository();
+        assert_eq!(
+            read(dir.path(), Path::new("src/a.rs"), 1024).expect("read"),
+            Held::Bytes(b"old\n".to_vec())
+        );
+        assert_eq!(
+            read(dir.path(), Path::new("src/a.rs"), 2).expect("read"),
+            Held::Larger {
+                bytes: 4,
+                at_least: false
+            }
+        );
+        let absent = read(dir.path(), Path::new("src/b.rs"), 1024).expect_err("not there");
+        assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+
+        let outside = tempfile::tempdir().expect("made");
+        std::fs::write(outside.path().join("a.rs"), "theirs\n").expect("written");
+        std::fs::remove_dir_all(dir.path().join("src")).expect("removed");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("src")).expect("linked");
+        let refused = read(dir.path(), Path::new("src/a.rs"), 1024);
+        assert!(refused.is_err(), "read through a link: {refused:?}");
+    }
+
+    #[test]
+    fn a_link_or_a_fifo_where_the_file_is_is_not_read_or_waited_on() {
+        let outside = tempfile::tempdir().expect("made");
+        std::fs::write(outside.path().join("secret"), "key\n").expect("written");
+        let dir = repository();
+        std::os::unix::fs::symlink(outside.path().join("secret"), dir.path().join("link"))
+            .expect("linked");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        for name in ["link", "pipe", "../a.rs", ""] {
+            let read = read(dir.path(), Path::new(name), 1024);
+            assert!(read.is_err(), "{name}: {read:?}");
         }
     }
 
