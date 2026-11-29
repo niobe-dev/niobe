@@ -66,6 +66,23 @@ pub(crate) fn written(path: &str) -> String {
     }
 }
 
+/// A mention of lines `first` to `last`, counted from one, of the file at
+/// `path`, as Claude Code reads one: `@path#L3-4`, or `@path#L3` for one
+/// line, inside the quotes where the path is written quoted,
+/// `@"dir with space/a.rs#L3-4"` — the CLI (2.1.332) reads the range off
+/// what the quotes hold, and attaches those lines alone. `None` where no
+/// form of mention names the path whole ([`nameable`]).
+pub(crate) fn of_lines(path: &str, first: usize, last: usize) -> Option<String> {
+    if !nameable(path) {
+        return None;
+    }
+    let lines = match first == last {
+        true => format!("#L{first}"),
+        false => format!("#L{first}-{last}"),
+    };
+    Some(format!("@{}", written(&format!("{path}{lines}"))))
+}
+
 /// Whether the CLI reads `@` and `path`, bare, as `path` and nothing less.
 /// It passes over a bare mention that opens with `"`, which it leaves to
 /// its reading of a quoted one.

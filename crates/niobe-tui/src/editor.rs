@@ -65,7 +65,7 @@ pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
 
 /// The keys the Editor answers to, as the shortcuts sheet lists them.
-pub(crate) const KEYS: [(&str, &str); 19] = [
+pub(crate) const KEYS: [(&str, &str); 20] = [
     (
         "Ctrl+B",
         "move the keyboard between the tree and the file; Tab from the tree",
@@ -119,6 +119,10 @@ pub(crate) const KEYS: [(&str, &str); 19] = [
         "indent, or put in the file's indentation; outdent",
     ),
     ("Ctrl+/", "make the lines a comment, or code again"),
+    (
+        "Ctrl+K",
+        "put the lines selected, or the cursor's, in the prompt as @path#L3-4, to ask about them",
+    ),
     (
         "Esc",
         "let go of the selection; in a file it stops no turn, from the tree it does",
@@ -193,6 +197,8 @@ pub(crate) struct Editor {
     /// What was last cut or copied here, which Ctrl+V pastes where the
     /// system's clipboard cannot be read.
     clipboard: Option<String>,
+    /// The lines Ctrl+K named as a mention since the shell last looked.
+    mention: Option<String>,
     /// The unsaved edits the session before kept, by path, each held until
     /// its file is read and then put over it: see [`Editor::recover`].
     recovering: HashMap<String, crate::files::Unsaved>,
@@ -652,6 +658,9 @@ impl Editor {
             }
             (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.close_current(),
             (KeyCode::Char('s'), KeyModifiers::CONTROL) => self.save_current(),
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) if self.side == Side::Buffer => {
+                self.name_lines();
+            }
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => self.switch_side(),
             (KeyCode::Left | KeyCode::Char('b'), KeyModifiers::ALT) => self.step_buffer(false),
             (KeyCode::Right | KeyCode::Char('f'), KeyModifiers::ALT) => self.step_buffer(true),
@@ -1056,6 +1065,39 @@ impl Editor {
                 })
             })
             .collect()
+    }
+
+    /// Ctrl+K: the lines selected in the file shown, or the cursor's line,
+    /// named as a mention the agent is handed those lines by, for the shell
+    /// to put in the prompt. A selection that ends at the start of a line
+    /// does not name that line.
+    fn name_lines(&mut self) {
+        let Some(buffer) = self.shown() else {
+            return;
+        };
+        if buffer.text_lines().is_none() {
+            self.said = Some("Ctrl+K names lines of a file that is text".to_owned());
+            return;
+        }
+        let (first, last) = match buffer.selected() {
+            Some((from, to)) if to.line > from.line && to.byte == 0 => (from.line, to.line - 1),
+            Some((from, to)) => (from.line, to.line),
+            None => (buffer.line, buffer.line),
+        };
+        match crate::mention::of_lines(&buffer.path, first + 1, last + 1) {
+            Some(mention) => self.mention = Some(mention),
+            None => {
+                self.said = Some(format!(
+                    "{} cannot be named so that the agent reads it whole",
+                    buffer.path
+                ));
+            }
+        }
+    }
+
+    /// The mention Ctrl+K made since this was last asked.
+    pub(crate) fn take_mention(&mut self) -> Option<String> {
+        self.mention.take()
     }
 
     /// Whether Ctrl+V asked for the system's clipboard since this was last
@@ -1741,6 +1783,51 @@ mod tests {
 
     fn shift(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn ctrl_k_names_the_lines_selected_or_the_cursors_as_the_cli_reads_a_mention() {
+        let mut editor = editing("one\ntwo\nthree\nfour\n");
+        editor.on_key(ctrl('k'));
+        assert_eq!(editor.take_mention().as_deref(), Some("@a.rs#L1"));
+        assert_eq!(editor.take_mention(), None, "once");
+
+        editor.on_key(key(KeyCode::Down));
+        editor.on_key(shift(KeyCode::Down));
+        editor.on_key(shift(KeyCode::End));
+        editor.on_key(ctrl('k'));
+        assert_eq!(editor.take_mention().as_deref(), Some("@a.rs#L2-3"));
+
+        editor.on_key(key(KeyCode::Home));
+        editor.on_key(shift(KeyCode::Down));
+        editor.on_key(ctrl('k'));
+        assert_eq!(
+            editor.take_mention().as_deref(),
+            Some("@a.rs#L3"),
+            "a selection that ends at the start of a line does not name that line"
+        );
+        assert_eq!(
+            text_of(&editor),
+            "one\ntwo\nthree\nfour\n",
+            "nothing changed"
+        );
+    }
+
+    #[test]
+    fn a_mention_of_a_path_the_cli_reads_quoted_carries_its_lines_inside_the_quotes() {
+        assert_eq!(
+            crate::mention::of_lines("dir with space/a b.rs", 3, 4).as_deref(),
+            Some("@\"dir with space/a b.rs#L3-4\"")
+        );
+        assert_eq!(
+            crate::mention::of_lines("a.rs", 7, 7).as_deref(),
+            Some("@a.rs#L7")
+        );
+        assert_eq!(
+            crate::mention::of_lines("odd#L2.rs", 1, 1),
+            None,
+            "a path the CLI would cut at its # is named in no form"
+        );
     }
 
     #[test]

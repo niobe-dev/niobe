@@ -2659,6 +2659,9 @@ IN THE EDITOR:
     Tab, Shift+Tab         Indent the lines selected, or put in the file's
                            indentation; outdent
     Ctrl+/                 Make the lines a comment, or code again
+    Ctrl+K                 Put the lines selected, or the cursor's, in the
+                           prompt as @path#L3-4 and show the Session, to ask
+                           about them; nothing is sent
     Esc                    Let go of the selection; in a file it stops no
                            turn, which Esc from the tree or the Session does
 

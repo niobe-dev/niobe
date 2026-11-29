@@ -11046,6 +11046,27 @@ impl App {
         if self.editor.take_clipboard_ask() {
             self.clipboard_asked = true;
         }
+        if let Some(mention) = self.editor.take_mention() {
+            self.mention_in_the_prompt(&mention);
+        }
+    }
+
+    /// Ctrl+K in the Editor: `mention`, the lines it named, put in the prompt
+    /// where its cursor is, apart from the words around it, and the Session
+    /// view brought up to ask about them. Nothing is sent.
+    fn mention_in_the_prompt(&mut self, mention: &str) {
+        let ratatui_textarea::DataCursor(row, column) = self.composer.cursor();
+        let before = self
+            .composer
+            .lines()
+            .get(row)
+            .and_then(|line| line.chars().nth(column.wrapping_sub(1)));
+        let apart = match before {
+            Some(c) if !c.is_whitespace() => format!(" {mention} "),
+            Some(_) | None => format!("{mention} "),
+        };
+        self.show_screen(crate::screen::Screen::Session);
+        self.insert_into_composer(&apart);
     }
 
     /// Whether the clipboard's text was asked for since this was last asked:
@@ -24702,6 +24723,20 @@ mod tests {
                 "{base}: said changed on disk only where it moved on from the edits' base"
             );
         }
+    }
+
+    #[test]
+    fn ctrl_k_in_a_file_puts_its_lines_in_the_prompt_and_shows_the_session_sending_nothing() {
+        let mut app = editor_unsaved();
+        app.on_key(key(KeyCode::F(2)));
+        for c in "look at".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::F(3)));
+        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.screen(), crate::screen::Screen::Session);
+        assert_eq!(app.composer().lines(), ["look at @a.rs#L1 "]);
+        assert_eq!(app.take_produced(), [], "nothing is sent");
     }
 
     #[test]

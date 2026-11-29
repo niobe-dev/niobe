@@ -263,7 +263,10 @@ reviewers that encode both, for an agent working in this tree.
   again holding it, unsaved, beside what the file holds where that moved on; Ctrl+B moving between the tree and the file, Tab
   indenting in the file, `f` following the agents from the tree, Ctrl+Z undoing in the file and
   suspending elsewhere, Ctrl+C copying a selection and otherwise doing what it does in every
-  view, and keys a terminal hands over together put into the file as one paste; Ctrl+P
+  view, and keys a terminal hands over together put into the file as one paste, Ctrl+K putting the lines
+  selected, or the cursor's, in the prompt as the mention `@path#L3-4` the CLI attaches those
+  lines alone for — quoted inside, `@"a b.rs#L3-4"`, where the path is — and showing the Session,
+  sending nothing; Ctrl+P
   opening one by a few letters of its path in a dialog, ranked in `editor/quick.rs`, the best
   fifty put in order and a query that grew matched among what it matched, and Ctrl+F finding in
   one — `editor/buffer.rs` the cursor's moves by glyphs and the search, by characters with case
