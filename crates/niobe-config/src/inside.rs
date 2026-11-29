@@ -142,7 +142,7 @@ fn replace_in(
         return Err(error);
     }
     match there {
-        Some(stat) if in_place(u64::from(stat.st_nlink), stat.st_uid, me) => {
+        Some(stat) if in_place(stat.st_nlink > 1, stat.st_uid, me) => {
             match write_in_place(&dir, name, &stat, bytes, &staged) {
                 Ok(()) => unstage(),
                 Err(Unwritten::Untouched(error)) => {
@@ -165,13 +165,13 @@ fn replace_in(
     Ok(Replaced::Written)
 }
 
-/// Whether a file with `links` names, owned by `owner`, is written in place
-/// rather than replaced by a new file renamed over it, the process being
-/// `me`: a new file would leave its other names holding the old bytes, and
+/// Whether a file with other names than this one, where `other_names`,
+/// owned by `owner`, is written in place rather than replaced by a new file
+/// renamed over it, the process being `me`: a new file would leave its other names holding the old bytes, and
 /// would be `me`'s rather than its owner's.
 #[cfg(unix)]
-fn in_place(links: u64, owner: u32, me: u32) -> bool {
-    links > 1 || owner != me
+fn in_place(other_names: bool, owner: u32, me: u32) -> bool {
+    other_names || owner != me
 }
 
 /// `bytes` written over what `name` in `dir` holds, the file `there` looked
@@ -586,12 +586,15 @@ mod tests {
     fn a_file_is_written_in_place_only_where_renaming_would_part_it_from_a_link_or_its_owner() {
         let me = 501;
         assert!(
-            !in_place(1, me, me),
+            !in_place(false, me, me),
             "its only link, and ours: renamed over"
         );
-        assert!(in_place(2, me, me), "another link would keep the old bytes");
         assert!(
-            in_place(1, 0, me),
+            in_place(true, me, me),
+            "another link would keep the old bytes"
+        );
+        assert!(
+            in_place(false, 0, me),
             "a file of someone else's would become ours"
         );
     }
