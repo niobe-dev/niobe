@@ -820,6 +820,67 @@ fn tidied(marks: Vec<Mark>) -> Vec<Mark> {
     tidied
 }
 
+/// The hunks of a file that held `before` and holds `after`: one hunk over
+/// the lines from the first that differs to the last, each line between
+/// that both share as context, numbered as git numbers a hunk — a side
+/// with no lines starts at the line before it. Empty where nothing differs.
+///
+/// `None` where either text is binary, or the two differ too much to
+/// compare in a moment, as [`lines_changed`] says.
+pub fn file_hunks(before: &str, after: &str) -> Option<Vec<Hunk>> {
+    if is_binary(before) || is_binary(after) {
+        return None;
+    }
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let new: Vec<&str> = after.split_inclusive('\n').collect();
+    let head = common_prefix(&old, &new);
+    let tail = common_suffix(&old[head..], &new[head..]);
+    let middle = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    if middle.0.is_empty() && middle.1.is_empty() {
+        return Some(Vec::new());
+    }
+    let script = edit_script(middle.0, middle.1)?;
+    let (mut removed, mut added) = (middle.0.iter(), middle.1.iter());
+    let mut lines = Vec::new();
+    let mut run: (Vec<Line>, Vec<Line>) = (Vec::new(), Vec::new());
+    for step in script {
+        match step {
+            Step::Keep => {
+                lines.append(&mut run.0);
+                lines.append(&mut run.1);
+                added.next();
+                lines.extend(removed.next().map(|l| context(l)));
+            }
+            Step::Remove => run.0.extend(removed.next().map(|l| Line::Removed(bare(l)))),
+            Step::Add => run.1.extend(added.next().map(|l| Line::Added(bare(l)))),
+        }
+    }
+    lines.append(&mut run.0);
+    lines.append(&mut run.1);
+    let head = head as u64;
+    let (old_len, new_len) = (middle.0.len() as u64, middle.1.len() as u64);
+    let start = |len: u64| match len {
+        0 => head,
+        _ => head.saturating_add(1),
+    };
+    Hunk::checked(start(old_len), old_len, start(new_len), new_len, lines).map(|hunk| vec![hunk])
+}
+
+/// `marks` carried through a change to the file that was not the session's
+/// own — the operator's save — `hunks` its lines: each line a mark covers
+/// that the change kept moved to where it now stands, one it removed no
+/// longer marked, and none of the change's own lines marked, since the
+/// session wrote none of them.
+///
+/// `None` where the hunks are not one change to one file, as [`rebased`]
+/// says.
+pub fn carried(marks: &[Mark], hunks: &[Hunk]) -> Option<Vec<Mark>> {
+    let change = Change::of(hunks)?;
+    Some(tidied(
+        marks.iter().flat_map(|mark| change.carry(mark)).collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1517,5 +1578,48 @@ mod tests {
         assert_eq!(mark.wrote(4), Some(line_hash("y")));
         assert_eq!(mark.wrote(5), None);
         assert_eq!(Mark::RemovedAbove(3).wrote(3), None);
+    }
+
+    #[test]
+    fn the_hunk_of_two_whole_texts_is_numbered_as_git_numbers_it_and_counts_as_it_counts() {
+        let before = "a\nb\nc\nd\ne\n";
+        let after = "a\nB\nc\nd\nx\ne\n";
+        let hunks = file_hunks(before, after).expect("comparable");
+        assert_eq!(hunks.len(), 1);
+        assert_eq!((hunks[0].old_start(), hunks[0].new_start()), (2, 2));
+        assert_eq!(hunks_changed(&hunks), lines_changed(before, after));
+        assert_eq!(hunks_changed(&hunks), Some((2, 1)));
+        assert_eq!(file_hunks(before, before), Some(Vec::new()));
+
+        let appended = file_hunks("a\n", "a\nb\n").expect("comparable");
+        assert_eq!((appended[0].old_start(), appended[0].new_start()), (1, 2));
+        let emptied = file_hunks("a\n", "").expect("comparable");
+        assert_eq!((emptied[0].old_start(), emptied[0].new_start()), (1, 0));
+        assert_eq!(file_hunks("a\0", "b"), None, "binary");
+    }
+
+    #[test]
+    fn marks_carried_through_someone_elses_change_move_and_mark_none_of_its_lines() {
+        let session = vec![Mark::Added {
+            start: 4,
+            lines: vec![line_hash("d")],
+        }];
+        let before = "a\nb\nc\nd\n";
+        let after = "top\na\nb\nc\nd\n";
+        let hunks = file_hunks(before, after).expect("comparable");
+        assert_eq!(
+            carried(&session, &hunks),
+            Some(vec![Mark::Added {
+                start: 5,
+                lines: vec![line_hash("d")],
+            }]),
+            "the session's line moved down; the line put in above is not marked"
+        );
+        let rewrote = file_hunks(before, "a\nb\nc\nD\n").expect("comparable");
+        assert_eq!(
+            carried(&session, &rewrote),
+            Some(Vec::new()),
+            "rewritten, no longer the session's"
+        );
     }
 }

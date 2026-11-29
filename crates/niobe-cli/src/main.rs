@@ -489,6 +489,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
                 .with_decisions_asked(loaded.config.decisions())
                 .with_commands_handed(loaded.config.hand_commands())
+                .with_edits_handed(loaded.config.hand_edits())
                 .with_theme(chosen_theme(asked, &loaded, &root)?),
         ),
         &loaded,
@@ -2649,7 +2650,10 @@ IN THE EDITOR:
     Home, End              The start or end of the line; with Ctrl, of the file
     Shift+arrows           Select; Ctrl+A selects the whole file, and a drag
                            of the mouse what it covers
-    Ctrl+S                 Save the file
+    Ctrl+S                 Save the file, only over what it was read as; the
+                           session records the save as yours, and the agent
+                           is told of it with the next prompt, which
+                           hand_edits = false in a config turns off
     Ctrl+Z, Ctrl+Y         Undo, and do again; in the file, Ctrl+Z does not
                            suspend niobe
     Ctrl+C, Ctrl+X         Copy or cut the selection to the clipboard; Ctrl+C

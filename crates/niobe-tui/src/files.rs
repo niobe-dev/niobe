@@ -196,6 +196,8 @@ pub struct Replaced {
     pub path: String,
     /// Written, with how many occurrences were replaced; or not, and why.
     pub outcome: Result<usize, String>,
+    /// What the write changed in the file, where it was written.
+    pub changed: Option<Changed>,
 }
 
 /// What a reader found of the lines a file holds that the commit checked
@@ -232,6 +234,53 @@ pub struct Saved {
     pub path: String,
     /// Whether it was written.
     pub outcome: Outcome,
+    /// What the write changed in the file, where it was written.
+    pub changed: Option<Changed>,
+}
+
+/// What a write the operator asked for changed in a file: the lines it
+/// added and removed, and the hunk they make, as the bytes before and after
+/// compare — what the session records of the operator's save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    /// Lines added; `None` where the two could not be compared.
+    pub added: Option<u64>,
+    /// Lines removed; `None` where the two could not be compared.
+    pub removed: Option<u64>,
+    /// The hunk; empty where the two could not be compared.
+    pub hunks: Vec<niobe_core::diff::Hunk>,
+}
+
+impl Changed {
+    /// The most lines either side of a save may hold to be compared.
+    pub const MOST_LINES: usize = 200_000;
+
+    /// What replacing `before`, a file's bytes, with `after` changed: by
+    /// [`niobe_core::diff`]'s line arithmetic, where both are text.
+    ///
+    /// A side of more than [`Changed::MOST_LINES`] lines is not compared,
+    /// and its counts are unknown: the comparison holds each line of both
+    /// sides in memory, which for a file of short lines is many times its
+    /// size.
+    pub fn of(before: &[u8], after: &[u8]) -> Self {
+        let lines = |bytes: &[u8]| bytes.iter().filter(|byte| **byte == b'\n').count();
+        let comparable = lines(before) <= Self::MOST_LINES && lines(after) <= Self::MOST_LINES;
+        let texts = std::str::from_utf8(before)
+            .ok()
+            .zip(std::str::from_utf8(after).ok())
+            .filter(|_| comparable);
+        let hunks = texts.and_then(|(before, after)| niobe_core::diff::file_hunks(before, after));
+        let counts = match hunks.as_deref() {
+            Some([]) => Some((0, 0)),
+            Some(hunks) => niobe_core::diff::hunks_changed(hunks),
+            None => None,
+        };
+        Self {
+            added: counts.map(|(added, _)| added),
+            removed: counts.map(|(_, removed)| removed),
+            hunks: hunks.unwrap_or_default(),
+        }
+    }
 }
 
 /// Whether a save was written, and if not, why.
@@ -756,6 +805,7 @@ impl Files for Unfiled {
     fn saved(&mut self) -> Option<Saved> {
         let path = self.saves.pop()?;
         Some(Saved {
+            changed: None,
             path,
             outcome: Outcome::Refused("this session writes no files".to_owned()),
         })
@@ -796,6 +846,7 @@ impl Files for Unfiled {
     fn replaced(&mut self) -> Option<Replaced> {
         let path = self.replaces.pop()?;
         Some(Replaced {
+            changed: None,
             path,
             outcome: Err("this session writes no files".to_owned()),
         })
@@ -805,6 +856,39 @@ impl Files for Unfiled {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_save_changed_is_counted_by_its_lines_whatever_their_endings() {
+        let crlf = Changed::of(b"a\r\nb\r\n", b"a\r\nB\r\n");
+        assert_eq!((crlf.added, crlf.removed), (Some(1), Some(1)));
+        let made = Changed::of(b"", b"one\ntwo\n");
+        assert_eq!(
+            (made.added, made.removed),
+            (Some(2), Some(0)),
+            "a file not there before"
+        );
+        let unended = Changed::of(b"a\nb", b"a\nb\n");
+        assert_eq!(
+            (unended.added, unended.removed),
+            (Some(1), Some(1)),
+            "a last line that gained its break"
+        );
+        let binary = Changed::of(b"a\0", b"b\0");
+        assert_eq!(
+            (binary.added, binary.removed, binary.hunks.len()),
+            (None, None, 0)
+        );
+        let not_text = Changed::of(b"\xff\n", b"a\n");
+        assert_eq!(not_text.added, None);
+    }
+
+    #[test]
+    fn a_save_of_more_lines_than_are_compared_is_counted_as_unknown_rather_than_held_whole() {
+        let many = "x\n".repeat(Changed::MOST_LINES + 1);
+        let changed = Changed::of(many.as_bytes(), b"x\n");
+        assert_eq!((changed.added, changed.removed), (None, None));
+        assert!(changed.hunks.is_empty());
+    }
 
     fn text(path: &str, held: &str) -> Text {
         match Content::of(path, held.as_bytes().to_vec()) {

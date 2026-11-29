@@ -223,6 +223,14 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             scope: niobe_core::event::ChangeScope::Project,
         }])
     }));
+    all.extend(check("operator-edit", |p| {
+        with(vec![Event::OperatorEdit {
+            path: format!("src/{p}.rs"),
+            added: Some(1),
+            removed: None,
+            hunks: Vec::new(),
+        }])
+    }));
     all.extend(check("permission", |p| {
         with(vec![Event::PermissionRequest {
             id: "perm".into(),
@@ -978,6 +986,7 @@ fn editor_conflict(p: &str) -> App {
     app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
     for save in app.take_file_saves() {
         app.set_saved(niobe_tui::Saved {
+            changed: None,
             outcome: niobe_tui::Outcome::Changed {
                 now: niobe_tui::Content::of(&save.path, format!("{p}\ntheirs {p}\n").into_bytes()),
                 version: Some(niobe_tui::Version::new(format!("v{p}"))),

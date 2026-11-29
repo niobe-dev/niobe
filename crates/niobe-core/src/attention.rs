@@ -41,6 +41,7 @@ impl Attention {
 
             Event::UserMessage { .. }
             | Event::CommandsHanded { .. }
+            | Event::OperatorEdit { .. }
             | Event::TurnEnded
             | Event::SessionLeft
             | Event::TestRun { .. }
@@ -99,6 +100,7 @@ impl Attention {
             | Event::LimitReached { .. }
             | Event::TurnFollows
             | Event::PromptTaken
+            | Event::EditsHanded { .. }
             | Event::Looked => Self::Routine,
         }
     }

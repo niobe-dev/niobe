@@ -1855,6 +1855,7 @@ mod tests {
 
     fn written(path: &str, version: &str) -> Saved {
         Saved {
+            changed: None,
             path: path.to_owned(),
             outcome: Outcome::Written(Version::new(version.to_owned())),
         }
@@ -1907,6 +1908,7 @@ mod tests {
         let saves = editor.take_saves();
         assert_eq!(saves.len(), 1);
         editor.saved(Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: Outcome::Written(Version::new("v2".to_owned())),
         });
@@ -2017,6 +2019,7 @@ mod tests {
         let _ = editor.take_said();
         let _ = editor.take_refreshes();
         editor.replaced(crate::files::Replaced {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: Ok(1),
         });
@@ -2129,6 +2132,7 @@ mod tests {
         let _ = editor.take_saves();
         let theirs = Content::of("a.rs", b"one\ntheirs\n".to_vec());
         let news = editor.saved(Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: Outcome::Changed {
                 now: theirs,
@@ -2155,6 +2159,7 @@ mod tests {
             "over what the file holds now, and nothing newer"
         );
         let _ = editor.saved(Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: Outcome::Refused("disk full".to_owned()),
         });

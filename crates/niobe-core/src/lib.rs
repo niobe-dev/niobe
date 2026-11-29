@@ -36,8 +36,8 @@ pub use keys::{Bindable, Chord, Keymap, KeymapError};
 pub use permission::{Allowlist, Rule, RuleError};
 pub use proposal::{Action, Answered, Choice, Proposal, Question, wants_to_talk};
 pub use session::{
-    FileChanges, InFlightTools, OpenTouch, Owed, SessionState, TestRunRecord, ToolTotals, Totals,
-    TurnRecord, WorkTotals,
+    FileChanges, InFlightTools, OpenTouch, OperatorSave, Owed, SessionState, TestRunRecord,
+    ToolTotals, Totals, TurnRecord, WorkTotals,
 };
 pub use test_run::{FailedTests, TestCounts};
 

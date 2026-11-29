@@ -627,6 +627,20 @@ fn close_out(
     send_produced(app, journal, backend, rules);
 }
 
+/// `prompt` as the backend is sent it: with the files the operator saved
+/// since the agent was last told after it, where the shell has any to tell
+/// ([`App::edits_note`]). The record keeps the prompt as typed, and the saves
+/// as the events they were.
+///
+/// A command — a prompt that opens with `/` — is sent as typed: words after
+/// it would be its arguments, and `/clear` or `/compact` would read them so.
+fn told(app: &App, prompt: &str) -> String {
+    match app.edits_note() {
+        Some(note) if !prompt.starts_with('/') => format!("{prompt}\n\n{note}"),
+        Some(_) | None => prompt.to_owned(),
+    }
+}
+
 /// Sends the agent what the operator's commands did, as a turn, where the
 /// shell has commands to hand and a turn can start: recorded and folded in
 /// once the backend has it, as what the backend says is, so that a hand-off
@@ -853,10 +867,18 @@ fn send_produced(
         // produces is a record of what happened here, and the backend has no
         // use for what it did not ask for.
         match &event {
-            SessionEvent::UserMessage { text } => match backend.send(text, &images) {
+            SessionEvent::UserMessage { text } => match backend.send(&told(app, text), &images) {
                 Ok(Sent::Taken) => {
                     journal.append(&event);
                     app.sent_to_backend(text);
+                    // Told only once a prompt carrying the words was taken
+                    // in, and recorded so: one the backend holds can still
+                    // be dropped, and the words told twice cost less than
+                    // never.
+                    if let Some(handed) = app.edits_handed().filter(|_| !text.starts_with('/')) {
+                        journal.append(&handed);
+                        app.apply(&handed);
+                    }
                 }
                 // Kept once the backend says it handed it on, or as one that
                 // reached no backend where it says it did not.
@@ -908,7 +930,11 @@ fn send_produced(
             // Taken from the shell with `take_handed` and sent by
             // `hand_commands` instead, once the backend can start a turn:
             // the shell never produces it.
-            SessionEvent::CommandsHanded { .. }
+            // A record of the operator's save: what the agent is told of it
+            // rides on the next prompt sent.
+            SessionEvent::OperatorEdit { .. }
+            | SessionEvent::EditsHanded { .. }
+            | SessionEvent::CommandsHanded { .. }
             | SessionEvent::SessionMeta(_)
             | SessionEvent::PromptNotSent { .. }
             | SessionEvent::Looked
@@ -2078,6 +2104,95 @@ mod tests {
         assert_eq!(clipboard.asked, [Source::Clipboard]);
         assert_eq!(backend.sent, ["[Image #1] look"]);
         assert_eq!(backend.images, [vec![screenshot()]]);
+    }
+
+    #[test]
+    fn the_next_prompt_sent_tells_the_agent_of_the_operators_saves_and_the_record_keeps_it_as_typed()
+     {
+        let mut app = App::new(Repo::default()).attached();
+        let mut backend = Attached::default();
+        let mut journal = Kept::default();
+        app.set_saved(crate::files::Saved {
+            path: "notes.txt".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v".to_owned())),
+            changed: Some(crate::files::Changed::of(b"a\n", b"a\nb\n")),
+        });
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        for c in "go on".chars() {
+            app.on_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.sent.len(), 1);
+        assert!(
+            backend.sent[0].starts_with("go on\n\n(Since your last turn"),
+            "{:?}",
+            backend.sent
+        );
+        assert!(
+            backend.sent[0].contains("notes.txt (+1 −0)"),
+            "{:?}",
+            backend.sent
+        );
+        assert!(journal.events.contains(&SessionEvent::UserMessage {
+            text: "go on".to_owned()
+        }));
+        assert!(journal.events.iter().any(
+            |event| matches!(event, SessionEvent::OperatorEdit { path, .. } if path == "notes.txt")
+        ));
+
+        for c in "again".chars() {
+            app.on_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert_eq!(
+            backend.sent.last().map(String::as_str),
+            Some("again"),
+            "told once"
+        );
+    }
+
+    /// The shell attached, after a save of `notes.txt` the agent is to be
+    /// told of.
+    fn after_a_save() -> App {
+        let mut app = App::new(Repo::default()).attached();
+        app.set_saved(crate::files::Saved {
+            path: "notes.txt".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v".to_owned())),
+            changed: Some(crate::files::Changed::of(b"a\n", b"a\nb\n")),
+        });
+        app
+    }
+
+    #[test]
+    fn a_command_after_a_save_is_sent_as_typed_and_the_next_prompt_carries_the_words() {
+        let app = after_a_save();
+        assert_eq!(
+            told(&app, "/compact"),
+            "/compact",
+            "a command's words are its arguments"
+        );
+        assert_eq!(told(&app, "/goal fix it"), "/goal fix it");
+        assert!(told(&app, "go on").starts_with("go on\n\n(Since your last turn"));
+    }
+
+    #[test]
+    fn a_prompt_the_backend_only_holds_leaves_the_words_for_the_next_one_it_takes() {
+        let mut app = after_a_save();
+        let mut backend = Attached {
+            hold: true,
+            ..Attached::default()
+        };
+        send_produced(&mut app, &mut Kept::default(), &mut backend, &mut Forgotten);
+        typed(&mut app, "first");
+        send_produced(&mut app, &mut Kept::default(), &mut backend, &mut Forgotten);
+        assert!(backend.sent[0].contains("notes.txt"), "{:?}", backend.sent);
+        assert!(
+            app.edits_note().is_some(),
+            "a held prompt can still be dropped"
+        );
     }
 
     #[test]

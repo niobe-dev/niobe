@@ -69,6 +69,12 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             "true, which sends the agent what your ! commands print".to_owned(),
         ));
     }
+    if withheld.withholds_hand_edits() {
+        rows.push(row(
+            "hand_edits",
+            "true, which tells the agent which files you saved in the Editor".to_owned(),
+        ));
+    }
     for (name, profile) in config.profiles() {
         if replaces.contains(name) {
             rows.push(row(name, "replaces your profile of this name".to_owned()));
@@ -587,7 +593,7 @@ backend = "claude"
 
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 25] = [
+    const ONE_SETTING: [(&str, &str); 27] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -598,6 +604,8 @@ backend = "claude"
         ("decisions", "decisions = false\n"),
         ("hand_commands", "hand_commands = true\n"),
         ("hand_commands", "hand_commands = false\n"),
+        ("hand_edits", "hand_edits = true\n"),
+        ("hand_edits", "hand_edits = false\n"),
         ("trim", "trim = true\n"),
         ("trim", "trim = false\n"),
         ("permissions", "[permissions]\nallow = [\"Edit\"]\n"),

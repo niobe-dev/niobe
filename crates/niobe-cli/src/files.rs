@@ -256,6 +256,7 @@ impl Files for Reader {
             .is_some_and(|queue| queue.send(Ask::Save(save)).is_ok());
         if !sent {
             self.unsaved.push_back(Saved {
+                changed: None,
                 path,
                 outcome: Outcome::Refused(NO_THREAD.to_owned()),
             });
@@ -329,6 +330,7 @@ impl Files for Reader {
         if !sent {
             self.unreplaced
                 .extend(refused.into_iter().map(|path| niobe_tui::Replaced {
+                    changed: None,
                     path,
                     outcome: Err(NO_THREAD.to_owned()),
                 }));
@@ -378,7 +380,10 @@ fn answer(root: &Path, read: Read, seen: &mut HashMap<String, Seen>) -> Reply {
 /// what it was edited from. A file written is what the next ask for it is
 /// measured against, so the write the Editor made is not read back to it.
 fn saved(root: &Path, save: Save, seen: &mut HashMap<String, Seen>) -> Saved {
-    let outcome = write(root, &save).unwrap_or_else(Outcome::Refused);
+    let (outcome, changed) = match write(root, &save) {
+        Ok((outcome, changed)) => (outcome, changed),
+        Err(why) => (Outcome::Refused(why), None),
+    };
     if matches!(outcome, Outcome::Written(_)) {
         match seen_of(root, &save.path) {
             Some(now) => seen.insert(save.path.clone(), now),
@@ -386,6 +391,7 @@ fn saved(root: &Path, save: Save, seen: &mut HashMap<String, Seen>) -> Saved {
         };
     }
     Saved {
+        changed,
         path: save.path,
         outcome,
     }
@@ -393,7 +399,10 @@ fn saved(root: &Path, save: Save, seen: &mut HashMap<String, Seen>) -> Saved {
 
 /// `save` written under `root`, or what the file holds now where that is not
 /// what it was edited from; or why it was not, in words the operator reads.
-fn write(root: &Path, save: &Save) -> Result<Outcome, String> {
+/// What writing `save` came to, and what it changed in the file where it
+/// was written: worked out from the bytes the file held as the write went
+/// ahead over them, which are what the operator's save replaced.
+fn write(root: &Path, save: &Save) -> Result<(Outcome, Option<niobe_tui::Changed>), String> {
     if u64::try_from(save.bytes.len()).unwrap_or(u64::MAX) > LIMIT {
         return Err(format!(
             "it would be larger than the {} MiB the Editor opens",
@@ -401,25 +410,37 @@ fn write(root: &Path, save: &Save) -> Result<Outcome, String> {
         ));
     }
     let (root, relative) = writable(root, &save.path)?;
+    let mut before: Vec<u8> = Vec::new();
     let replaced = inside::replace(&root, &relative, &save.bytes, LIMIT, |found| {
+        if let Found::Held(Held::Bytes(held)) = found {
+            before.clone_from(held);
+        }
         version_found(found) == Some(save.base.clone())
     })
     .map_err(|error| error.to_string())?;
-    match replaced {
-        Replaced::Written => Ok(Outcome::Written(version_of(&save.bytes))),
-        Replaced::Kept(Found::Absent) => Ok(Outcome::Changed {
+    let outcome = match replaced {
+        Replaced::Written => {
+            return Ok((
+                Outcome::Written(version_of(&save.bytes)),
+                Some(niobe_tui::Changed::of(&before, &save.bytes)),
+            ));
+        }
+        Replaced::Kept(Found::Absent) => Outcome::Changed {
             now: Content::Unreadable("it is not there any more".to_owned()),
             version: None,
-        }),
-        Replaced::Kept(Found::Held(Held::Bytes(bytes))) => Ok(Outcome::Changed {
+        },
+        Replaced::Kept(Found::Held(Held::Bytes(bytes))) => Outcome::Changed {
             version: Some(version_of(&bytes)),
             now: Content::of(&save.path, bytes),
-        }),
-        Replaced::Kept(Found::Held(Held::Larger { .. })) => Err(format!(
-            "it is larger than the {} MiB the Editor opens now",
-            LIMIT / (1024 * 1024)
-        )),
-    }
+        },
+        Replaced::Kept(Found::Held(Held::Larger { .. })) => {
+            return Err(format!(
+                "it is larger than the {} MiB the Editor opens now",
+                LIMIT / (1024 * 1024)
+            ));
+        }
+    };
+    Ok((outcome, None))
 }
 
 /// Which version `found` is, as a save's base names it: `Some(None)` where
@@ -494,12 +515,20 @@ fn replace_in(
         .files
         .into_iter()
         .map(|(path, version)| {
-            let outcome = replace_one(root, &path, &replace.query, &replace.with, &version);
-            if outcome.is_ok() {
+            let done = replace_one(root, &path, &replace.query, &replace.with, &version);
+            if done.is_ok() {
                 // Read again at the next ask, whatever its stamp says.
                 seen.remove(&path);
             }
-            niobe_tui::Replaced { path, outcome }
+            let (outcome, changed) = match done {
+                Ok((count, changed)) => (Ok(count), changed),
+                Err(why) => (Err(why), None),
+            };
+            niobe_tui::Replaced {
+                path,
+                outcome,
+                changed,
+            }
         })
         .collect()
 }
@@ -510,7 +539,7 @@ fn replace_one(
     query: &str,
     with: &str,
     version: &Version,
-) -> Result<usize, String> {
+) -> Result<(usize, Option<niobe_tui::Changed>), String> {
     let (root, relative) = writable(root, path)?;
     let bytes = match inside::read(&root, &relative, LIMIT).map_err(|error| error.to_string())? {
         Held::Bytes(bytes) => bytes,
@@ -522,7 +551,7 @@ fn replace_one(
     let text = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_owned())?;
     let (new, count) = niobe_core::literal::replaced(text, query, with);
     if count == 0 {
-        return Ok(0);
+        return Ok((0, None));
     }
     if u64::try_from(new.len()).unwrap_or(u64::MAX) > LIMIT {
         return Err("it would be larger than the Editor opens".to_owned());
@@ -532,7 +561,7 @@ fn replace_one(
     })
     .map_err(|error| error.to_string())?;
     match written {
-        Replaced::Written => Ok(count),
+        Replaced::Written => Ok((count, Some(niobe_tui::Changed::of(&bytes, new.as_bytes())))),
         Replaced::Kept(_) => Err(CHANGED_SINCE_SEARCHED.to_owned()),
     }
 }
@@ -1144,6 +1173,50 @@ mod tests {
         }
     }
 
+    /// `notes.txt` committed as a b c d, saved as a B c d e: git's
+    /// `--numstat` counts `2 1` — B and e added, b removed — and so does
+    /// what the save says it changed.
+    #[test]
+    fn what_a_save_changed_is_counted_as_git_counts_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git runs");
+            assert!(ran.status.success(), "git {args:?}: {ran:?}");
+            String::from_utf8_lossy(&ran.stdout).into_owned()
+        };
+        git(&["init", "-q", "--initial-branch=main", "."]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "A Test"]);
+        std::fs::write(dir.path().join("notes.txt"), "a\nb\nc\nd\n").expect("written");
+        git(&["add", "notes.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "notes.txt");
+        reader.save(edit("notes.txt", b"a\nB\nc\nd\ne\n", read));
+        let started = Instant::now();
+        let saved = loop {
+            if let Some(saved) = reader.saved() {
+                break saved;
+            }
+            assert!(started.elapsed() < PATIENCE, "the save was never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let changed = saved.changed.expect("written, so what it changed is said");
+        assert_eq!((changed.added, changed.removed), (Some(2), Some(1)));
+        assert_eq!(git(&["diff", "--numstat"]).trim(), "2\t1\tnotes.txt");
+        assert_eq!(
+            niobe_core::diff::hunks_changed(&changed.hunks),
+            Some((2, 1))
+        );
+    }
+
     #[test]
     fn a_save_from_the_version_read_is_written_and_is_not_read_back_as_a_change() {
         let dir = repository();
@@ -1293,6 +1366,7 @@ mod tests {
         assert_eq!(
             reader.saved(),
             Some(Saved {
+                changed: None,
                 path: "src/lib.rs".to_owned(),
                 outcome: Outcome::Refused(NO_THREAD.to_owned()),
             })

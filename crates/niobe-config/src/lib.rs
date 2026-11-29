@@ -81,6 +81,14 @@
 //! hand_commands = false
 //! ```
 //!
+//! and whether the agent is told, with the next prompt sent, which files the
+//! operator saved in the shell's Editor; on unless a file turns it off, which
+//! a file nobody trusted may do and may not undo:
+//!
+//! ```toml
+//! hand_edits = false
+//! ```
+//!
 //! and whether a cargo command's output reaches the agent without cargo's
 //! progress and the tests that passed, the whole of it kept under `.niobe/` —
 //! off unless a file turns it on:
@@ -459,6 +467,7 @@ pub struct Config {
     terse: Option<bool>,
     decisions: Option<bool>,
     hand_commands: Option<bool>,
+    hand_edits: Option<bool>,
     trim: Option<bool>,
     keys: Keymap,
     notify: Notify,
@@ -475,6 +484,9 @@ pub struct Config {
     /// Whether a file that has not been trusted says `hand_commands = true`,
     /// which is not in force.
     withheld_hand_commands: bool,
+    /// Whether a file that has not been trusted says `hand_edits = true`,
+    /// which is not in force.
+    withheld_hand_edits: bool,
     /// The file this config's `[permissions]` rules were read from, where it
     /// is one file that has some, which is what a withheld rule is named by.
     rules_from: Option<PathBuf>,
@@ -648,6 +660,7 @@ impl Config {
         }
         self.withheld_model_titles |= over.withheld_model_titles;
         self.withheld_hand_commands |= over.withheld_hand_commands;
+        self.withheld_hand_edits |= over.withheld_hand_edits;
         self.rules_from = None;
         if over.theme.is_some() {
             self.theme = over.theme;
@@ -663,6 +676,9 @@ impl Config {
         }
         if over.hand_commands.is_some() {
             self.hand_commands = over.hand_commands;
+        }
+        if over.hand_edits.is_some() {
+            self.hand_edits = over.hand_edits;
         }
         if over.trim.is_some() {
             self.trim = over.trim;
@@ -723,6 +739,12 @@ impl Config {
             self.hand_commands = None;
             self.withheld_hand_commands = true;
         }
+        // Which files the operator saved, and what each save changed, reach
+        // a model on the same terms.
+        if self.hand_edits == Some(true) {
+            self.hand_edits = None;
+            self.withheld_hand_edits = true;
+        }
         self.untrusted = true;
         self
     }
@@ -743,6 +765,8 @@ impl Config {
             || self.withheld_model_titles
             || self.hand_commands == Some(true)
             || self.withheld_hand_commands
+            || self.hand_edits == Some(true)
+            || self.withheld_hand_edits
     }
 
     /// Whether this config says anything about which profile a session runs
@@ -770,6 +794,13 @@ impl Config {
     /// anything they can read, and it would reach a model.
     pub fn withholds_hand_commands(&self) -> bool {
         self.withheld_hand_commands
+    }
+
+    /// Whether a file that has not been trusted says `hand_edits = true`,
+    /// which it may not turn on: which files the operator saved, and what
+    /// each save changed, would reach a model.
+    pub fn withholds_hand_edits(&self) -> bool {
+        self.withheld_hand_edits
     }
 
     /// Whether `over` defines a profile this config defines too, which it
@@ -873,6 +904,16 @@ impl Config {
     /// decide that a model reads it.
     pub fn hand_commands(&self) -> bool {
         self.hand_commands.unwrap_or(true)
+    }
+
+    /// Whether the agent is told, with the next prompt sent, which files the
+    /// operator saved in the shell's Editor and what each save changed,
+    /// which is on unless a config says `hand_edits = false`.
+    ///
+    /// A file that has not been trusted can turn it off and cannot turn it
+    /// on ([`Config::untrusted`]), as with [`Config::hand_commands`].
+    pub fn hand_edits(&self) -> bool {
+        self.hand_edits.unwrap_or(true)
     }
 
     /// Whether the agent reads a cargo command's output trimmed, which is off
@@ -1813,6 +1854,30 @@ backend = "codex"
     }
 
     #[test]
+    fn the_operators_saves_are_told_until_a_file_turns_it_off_and_an_untrusted_one_only_turns_it_off()
+     {
+        assert!(parsed("").hand_edits());
+        assert!(!parsed("hand_edits = false\n").hand_edits());
+        assert!(invalid("hand_edits = \"no\"\n").contains("hand_edits"));
+
+        let off = Config::parse("hand_edits = false\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(
+            !parsed("").overlay(off).hand_edits(),
+            "an untrusted file turns it off"
+        );
+
+        let on = Config::parse("hand_edits = true\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(on.withholds_hand_edits());
+        assert!(on.needs_trust());
+        let user_off = parsed("hand_edits = false\n").overlay(on);
+        assert!(!user_off.hand_edits(), "and cannot turn it back on");
+    }
+
+    #[test]
     fn commands_are_handed_to_the_agent_until_a_file_turns_it_off_and_the_later_file_wins() {
         assert!(parsed("").hand_commands());
         assert!(!parsed("hand_commands = false\n").hand_commands());
@@ -1914,7 +1979,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 26] = [
+    const ONE_SETTING: [(&str, &str); 28] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -1925,6 +1990,8 @@ backend = "codex"
         ("decisions", "decisions = false\n"),
         ("hand_commands", "hand_commands = true\n"),
         ("hand_commands", "hand_commands = false\n"),
+        ("hand_edits", "hand_edits = true\n"),
+        ("hand_edits", "hand_edits = false\n"),
         ("trim", "trim = true\n"),
         ("trim", "trim = false\n"),
         ("permissions", "[permissions]\nallow = [\"Edit\"]\n"),
@@ -2099,7 +2166,7 @@ backend = "codex"
             invalid("\ndefault = \"work\"\n"),
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
-             `hand_commands`, `trim`, `profiles`, `permissions`, `keys` or `notify`"
+             `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys` or `notify`"
         );
     }
 

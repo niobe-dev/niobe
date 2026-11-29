@@ -186,8 +186,17 @@ fn one_of_each() -> Vec<Event> {
             path: text("src/a.rs"),
             added: Some(1),
             removed: Some(1),
-            hunks: vec![hunk],
+            hunks: vec![hunk.clone()],
             scope: ChangeScope::AgentMemory,
+        },
+        Event::OperatorEdit {
+            path: text("src/a.rs"),
+            added: Some(1),
+            removed: Some(1),
+            hunks: vec![hunk],
+        },
+        Event::EditsHanded {
+            paths: vec![text("src/a.rs")],
         },
         Event::TestRun {
             id: ToolCallId::new("t1"),
@@ -336,6 +345,8 @@ fn every_variant_is_listed() {
             Event::ModelConfigured { .. } => "model_configured",
             Event::Account { .. } => "account",
             Event::FileChange { .. } => "file_change",
+            Event::OperatorEdit { .. } => "operator_edit",
+            Event::EditsHanded { .. } => "edits_handed",
             Event::TestRun { .. } => "test_run",
             Event::AgentSpawn { .. } => "agent_spawn",
             Event::AgentProgress { .. } => "agent_progress",
@@ -355,7 +366,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 47, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 49, "every variant has one value: {seen:?}");
 }
 
 #[test]

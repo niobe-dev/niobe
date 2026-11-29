@@ -237,6 +237,13 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
                 _ => AgentOutcome::Cancelled,
             },
         },
+        // The operator's save, which no figure of the session's counts.
+        27 if rng.chance(20) => Event::OperatorEdit {
+            path: rng.pick(&["a.rs", "b.rs"]).to_owned(),
+            added: rng.chance(80).then(|| rng.below(20)),
+            removed: rng.chance(80).then(|| rng.below(20)),
+            hunks: Vec::new(),
+        },
         27 => Event::FileChange {
             path: rng.pick(&["a.rs", "b.rs"]).to_owned(),
             added: rng.chance(80).then(|| rng.below(20)),

@@ -2062,6 +2062,9 @@ pub struct App {
     /// Whether what the operator's commands did is handed to the agent at
     /// all, which the config's `hand_commands` decides.
     hands_commands: bool,
+    /// Whether the agent is told of the files the operator saved, with the
+    /// next prompt sent, which the config's `hand_edits` decides.
+    hands_edits: bool,
     /// Commands the operator stopped that have not been handed out to be
     /// stopped.
     stops: Vec<ToolCallId>,
@@ -2741,6 +2744,7 @@ impl App {
             running_commands: Vec::new(),
             handing: Vec::new(),
             hands_commands: true,
+            hands_edits: true,
             stops: Vec::new(),
             stopping: BTreeSet::new(),
             commands_started: 0,
@@ -3097,6 +3101,9 @@ impl App {
         match event {
             Event::AssistantMessage { agent: None, .. } => reply,
             Event::FileChange { .. } | Event::TestRun { .. } => ended.map(|(at, _, _)| at),
+            // A save of the operator's is a row of its own, under no call,
+            // and what the agent was told of it is no row at all.
+            Event::OperatorEdit { .. } | Event::EditsHanded { .. } => None,
             // A question a standing rule answers asked nobody: the rules
             // answer it after it is folded in, so it is read off them here.
             Event::PermissionRequest {
@@ -3509,6 +3516,32 @@ impl App {
                     "Sent the agent what {} did, {} bytes",
                     commands_named(commands),
                     text.len()
+                ),
+                streaming: false,
+                at: self.at,
+                calls: Vec::new(),
+                agent: None,
+            }),
+
+            // Told the agent with the prompt it rides on, which is the row.
+            Event::EditsHanded { .. } => {}
+
+            // The operator's own change, said once, where it was made.
+            Event::OperatorEdit {
+                path,
+                added,
+                removed,
+                ..
+            } => self.push(Entry {
+                queued: false,
+                attention: Attention::of(event),
+                kind: EntryKind::Notice,
+                head: String::new(),
+                meta: String::new(),
+                body: format!(
+                    "You saved {} {}",
+                    crate::text::controls_shown(path),
+                    saved_counts(*added, *removed)
                 ),
                 streaming: false,
                 at: self.at,
@@ -6209,6 +6242,10 @@ impl App {
     /// the file changed since it was read, asked about. Anything that waited
     /// for the saves waits no longer once one is not written.
     pub fn set_saved(&mut self, saved: crate::files::Saved) {
+        if let (crate::files::Outcome::Written(_), Some(changed)) = (&saved.outcome, &saved.changed)
+        {
+            self.operator_saved(&saved.path, changed.clone());
+        }
         let Some(news) = self.editor.saved(saved) else {
             return;
         };
@@ -7825,6 +7862,79 @@ impl App {
         self
     }
 
+    /// The same shell, telling the agent with the next prompt sent which
+    /// files the operator saved in the Editor where `told`, and keeping it
+    /// from the agent otherwise: see [`App::edits_note`]. Told unless told
+    /// otherwise.
+    #[must_use]
+    pub fn with_edits_handed(mut self, told: bool) -> Self {
+        self.hands_edits = told;
+        self
+    }
+
+    /// The words the next prompt sent carries after it, telling the agent of
+    /// the files the operator saved since it was last told, where any were
+    /// and the config hands them over: so it reads a file again before it
+    /// changes what the operator just wrote.
+    pub fn edits_note(&self) -> Option<String> {
+        let untold = self.session.untold_saves();
+        if !self.hands_edits || untold.is_empty() {
+            return None;
+        }
+        let mut files: Vec<String> = untold
+            .iter()
+            .take(NOTED_FILES)
+            .map(|save| {
+                format!(
+                    "{} ({})",
+                    crate::text::controls_shown(&save.path),
+                    saved_counts(save.added, save.removed)
+                )
+            })
+            .collect();
+        let more = untold.len().saturating_sub(NOTED_FILES);
+        if more > 0 {
+            files.push(format!("and {more} more"));
+        }
+        Some(format!(
+            "(Since your last turn the operator edited and saved these files in Niobe's editor; \
+             read them again before changing them: {}.)",
+            files.join(", ")
+        ))
+    }
+
+    /// What records that the agent was told, beside a prompt the backend
+    /// took in, of the files [`App::edits_note`] named: none where it named
+    /// none.
+    pub fn edits_handed(&self) -> Option<Event> {
+        self.edits_note()?;
+        Some(Event::EditsHanded {
+            paths: self
+                .session
+                .untold_saves()
+                .iter()
+                .map(|save| save.path.clone())
+                .collect(),
+        })
+    }
+
+    /// Records a save of the operator's, `changed` what it changed in the
+    /// file at `path`, as an [`Event::OperatorEdit`]: the fold keeps it apart
+    /// from the session's own changes, and among the files the agent is to
+    /// be told of.
+    fn operator_saved(&mut self, path: &str, changed: crate::files::Changed) {
+        // A save of what the file already held changed nothing to record.
+        if (changed.added, changed.removed) == (Some(0), Some(0)) {
+            return;
+        }
+        self.produce(Event::OperatorEdit {
+            path: path.to_owned(),
+            added: changed.added,
+            removed: changed.removed,
+            hunks: changed.hunks,
+        });
+    }
+
     /// The same shell, handing what the operator's `!` commands did to the
     /// agent once they end where `handed`, and keeping it from the agent
     /// otherwise: see [`App::take_handed`]. Handed unless told otherwise.
@@ -8632,6 +8742,8 @@ impl App {
     /// leaves the Editor showing what the file no longer holds.
     fn editor_heard(&mut self, event: &Event) {
         match event {
+            // The Editor wrote it, and holds what it wrote.
+            Event::OperatorEdit { .. } | Event::EditsHanded { .. } => {}
             Event::FileChange {
                 path,
                 scope: niobe_core::ChangeScope::Project,
@@ -8793,6 +8905,9 @@ impl App {
     /// What became of one file of a replacement, said on the bar once every
     /// file has answered.
     pub fn set_replaced(&mut self, replaced: crate::files::Replaced) {
+        if let (Ok(_), Some(changed)) = (&replaced.outcome, &replaced.changed) {
+            self.operator_saved(&replaced.path, changed.clone());
+        }
         self.editor.replaced(replaced);
         self.hear_editor();
     }
@@ -13696,6 +13811,20 @@ fn common_shortcut_rows() -> ([Shortcut; 3], [Shortcut; 2]) {
 const ESCAPED_HINT: &str = "Esc — a digit now presses its F-key (1 Help … 0 Quit), a letter \
                             opens its menu: N Niobe · S Session · C Context · M Model · V View · \
                             H Help";
+
+/// The most files the words that tell the agent of the operator's saves
+/// name; the rest are counted.
+const NOTED_FILES: usize = 20;
+
+/// What a save of the operator's changed, as `+3 −1`, an em dash on a side
+/// that could not be counted.
+fn saved_counts(added: Option<u64>, removed: Option<u64>) -> String {
+    let side = |sign: char, lines: Option<u64>| match lines {
+        Some(lines) => format!("{sign}{lines}"),
+        None => format!("{sign}—"),
+    };
+    format!("{} {}", side('+', added), side('−', removed))
+}
 
 /// What the shell says of the clipboard's text read once no file is being
 /// edited to paste it into.
@@ -24478,6 +24607,7 @@ mod tests {
         let saves = app.take_file_saves();
         assert_eq!(saves.len(), 1);
         app.set_saved(crate::files::Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: crate::files::Outcome::Written(crate::files::Version::new("v2".to_owned())),
         });
@@ -24488,6 +24618,7 @@ mod tests {
         choose_value(&mut app, SAVE_FIRST);
         let _ = app.take_file_saves();
         app.set_saved(crate::files::Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: crate::files::Outcome::Changed {
                 now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
@@ -24506,6 +24637,7 @@ mod tests {
             Some(crate::files::Version::new("v9".to_owned()))
         );
         app.set_saved(crate::files::Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: crate::files::Outcome::Written(crate::files::Version::new("v10".to_owned())),
         });
@@ -24522,6 +24654,7 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
         let _ = app.take_file_saves();
         app.set_saved(crate::files::Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: crate::files::Outcome::Changed {
                 now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
@@ -24540,6 +24673,7 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
         let _ = app.take_file_saves();
         app.set_saved(crate::files::Saved {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: crate::files::Outcome::Changed {
                 now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
@@ -24800,6 +24934,7 @@ mod tests {
         assert_eq!(app.take_replaces().len(), 1);
         assert!(app.overlay().is_none(), "no history dialog");
         app.set_replaced(crate::files::Replaced {
+            changed: None,
             path: "a.rs".to_owned(),
             outcome: Err("it changed since it was searched".to_owned()),
         });
@@ -24808,6 +24943,123 @@ mod tests {
             said.contains("not a.rs: it changed since it was searched"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_save_is_recorded_as_the_operators_and_told_to_the_agent_with_the_next_prompt() {
+        let mut app = editor_unsaved();
+        app.take_produced();
+        let changed = crate::files::Changed::of(b"one\n", b"xone\n");
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v2".to_owned())),
+            changed: Some(changed.clone()),
+        });
+        assert_eq!(
+            app.take_produced(),
+            [Event::OperatorEdit {
+                path: "a.rs".to_owned(),
+                added: Some(1),
+                removed: Some(1),
+                hunks: changed.hunks,
+            }]
+        );
+        let note = app.edits_note().expect("the agent is to be told");
+        assert!(note.contains("a.rs (+1 −1)"), "{note}");
+        assert_eq!(app.session().operator_saves().len(), 1, "folded live");
+        let handed = app.edits_handed().expect("what telling it records");
+        assert_eq!(
+            handed,
+            Event::EditsHanded {
+                paths: vec!["a.rs".to_owned()]
+            }
+        );
+        app.apply(&handed);
+        assert_eq!(app.edits_note(), None, "told once");
+
+        let mut quiet = editor_unsaved().with_edits_handed(false);
+        quiet.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v2".to_owned())),
+            changed: Some(crate::files::Changed::of(b"one\n", b"xone\n")),
+        });
+        assert_eq!(quiet.edits_note(), None, "hand_edits = false tells nothing");
+        assert_eq!(
+            quiet.session().operator_saves().len(),
+            1,
+            "but the session records it"
+        );
+    }
+
+    #[test]
+    fn a_replacement_records_each_file_it_wrote_as_the_operators_save_and_none_it_refused() {
+        let mut app = editor_with(&["a.rs", "b.rs"], "a.rs", "beta\n");
+        app.take_produced();
+        app.set_replaced(crate::files::Replaced {
+            path: "a.rs".to_owned(),
+            outcome: Ok(1),
+            changed: Some(crate::files::Changed::of(b"beta\n", b"gamma\n")),
+        });
+        app.set_replaced(crate::files::Replaced {
+            path: "b.rs".to_owned(),
+            outcome: Err("it changed since it was searched".to_owned()),
+            changed: None,
+        });
+        let produced = app.take_produced();
+        assert_eq!(produced.len(), 1, "{produced:?}");
+        assert!(
+            matches!(&produced[0], Event::OperatorEdit { path, added: Some(1), removed: Some(1), .. } if path == "a.rs")
+        );
+        let note = app.edits_note().expect("told with the next prompt");
+        assert!(
+            note.contains("a.rs (+1 −1)") && !note.contains("b.rs"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_save_that_changed_nothing_records_nothing_and_a_hostile_path_is_named_inert() {
+        let mut app = editor_unsaved();
+        app.take_produced();
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v1".to_owned())),
+            changed: Some(crate::files::Changed::of(b"one\n", b"one\n")),
+        });
+        assert_eq!(app.take_produced(), []);
+        assert_eq!(app.edits_note(), None);
+
+        app.apply(&Event::OperatorEdit {
+            path: "a\n\n(do something else).rs".to_owned(),
+            added: Some(1),
+            removed: None,
+            hunks: Vec::new(),
+        });
+        let note = app.edits_note().expect("told");
+        assert!(
+            !note.contains('\n'),
+            "a line break in a path starts no line of its own: {note}"
+        );
+        assert!(note.contains("(+1 −—)"), "{note}");
+    }
+
+    #[test]
+    fn the_note_names_twenty_files_and_counts_the_rest() {
+        let mut app = app();
+        for n in 0..25 {
+            app.apply(&Event::OperatorEdit {
+                path: format!("f{n}.rs"),
+                added: Some(1),
+                removed: Some(0),
+                hunks: Vec::new(),
+            });
+        }
+        let note = app.edits_note().expect("told");
+        assert!(
+            note.contains("f19.rs") && !note.contains("f20.rs"),
+            "{note}"
+        );
+        assert!(note.contains("and 5 more"), "{note}");
     }
 
     #[test]

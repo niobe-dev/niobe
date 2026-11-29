@@ -414,6 +414,20 @@ pub struct WorkTotals {
     pub specifics: BTreeMap<String, u64>,
 }
 
+/// A file the operator saved in the shell's Editor, and what their saves to
+/// it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorSave {
+    /// The file, relative to the directory the session runs in.
+    pub path: String,
+    /// Lines added across the saves; `None` once one could not be counted.
+    pub added: Option<u64>,
+    /// Lines removed across the saves; `None` once one could not be counted.
+    pub removed: Option<u64>,
+    /// How many times it was saved.
+    pub saves: u64,
+}
+
 /// What a session did to one file: how much of it changed, and the model's own
 /// words about why.
 ///
@@ -808,6 +822,7 @@ fn moves_touches(event: &Event) -> bool {
         Event::ToolCallStart { .. }
         | Event::ToolCallEnd { .. }
         | Event::FileChange { .. }
+        | Event::OperatorEdit { .. }
         | Event::Cleared
         | Event::UserMessage { .. }
         | Event::CommandsHanded { .. }
@@ -821,6 +836,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::SessionMeta(_)
         | Event::Error { .. } => true,
         Event::PromptNotSent { .. }
+        | Event::EditsHanded { .. }
         | Event::Titled { .. }
         | Event::AssistantDelta { .. }
         | Event::AssistantMessage { .. }
@@ -992,6 +1008,12 @@ pub struct SessionState {
     /// named each with: out of [`SessionState::files`] and its figures, and
     /// still a file the agent is given as memory that changed.
     notes: BTreeSet<String>,
+    /// The files the operator saved in the shell's Editor, in the order they
+    /// first saved each: out of [`SessionState::files`] and its figures.
+    operator_saves: Vec<OperatorSave>,
+    /// The files the operator saved since the agent was last told of them
+    /// ([`Event::EditsHanded`]), each with what its saves since changed.
+    untold_saves: Vec<OperatorSave>,
     /// Every decision the session's replies stated, in the order they were
     /// stated.
     decisions: Vec<DecisionRecord>,
@@ -1409,6 +1431,18 @@ impl SessionState {
                     self.notes.insert(path.clone());
                 }
             },
+
+            Event::OperatorEdit {
+                path,
+                added,
+                removed,
+                hunks,
+            } => self.operator_edited(path, *added, *removed, hunks),
+
+            // What the agent was told is no longer to be told.
+            Event::EditsHanded { paths } => {
+                self.untold_saves.retain(|save| !paths.contains(&save.path));
+            }
 
             Event::TestRun {
                 counts,
@@ -1872,6 +1906,41 @@ impl SessionState {
         self.turn_running = false;
     }
 
+    /// The operator saved the file at `path` in the shell's Editor: kept
+    /// apart from what the session changed, whose figures it leaves as they
+    /// were, and whose lines in the file it moves — carried through the
+    /// save's `hunks`, the operator's own lines marked as no one's, or no
+    /// longer known where the save did not say which lines.
+    fn operator_edited(
+        &mut self,
+        path: &str,
+        added: Option<u64>,
+        removed: Option<u64>,
+        hunks: &[Hunk],
+    ) {
+        if let Some(file) = self
+            .files_at
+            .get(path)
+            .and_then(|at| self.files.get_mut(*at))
+        {
+            let nothing = (added, removed) == (Some(0), Some(0));
+            file.marks = match (hunks.is_empty(), nothing) {
+                (true, true) => file.marks.take(),
+                (true, false) => None,
+                (false, _) => file
+                    .marks
+                    .take()
+                    .and_then(|marks| crate::diff::carried(&marks, hunks)),
+            };
+        }
+        if (added, removed) == (Some(0), Some(0)) {
+            return;
+        }
+        for saves in [&mut self.operator_saves, &mut self.untold_saves] {
+            saved_into(saves, path, added, removed);
+        }
+    }
+
     /// Folds one file change in, against the file's running totals and the
     /// marks of where the session's changes sit in it.
     ///
@@ -1940,6 +2009,20 @@ impl SessionState {
     /// The files the session changed, in the order it first changed them.
     pub fn files(&self) -> &[FileChanges] {
         &self.files
+    }
+
+    /// The files the operator saved in the shell's Editor this session, in
+    /// the order they first saved each, with what their saves changed: none
+    /// of it in [`SessionState::files`] or the session's figures.
+    pub fn operator_saves(&self) -> &[OperatorSave] {
+        &self.operator_saves
+    }
+
+    /// The files the operator saved since the agent was last told of them,
+    /// in the order first saved since, with what those saves changed: what
+    /// the next prompt sent tells it of, live or read back.
+    pub fn untold_saves(&self) -> &[OperatorSave] {
+        &self.untold_saves
     }
 
     /// The agent's own notes the session changed, each by the path the
@@ -2367,6 +2450,34 @@ fn first_line(text: &str) -> Option<&str> {
 
 /// Adds one to a counter, stopping at its largest value rather than wrapping:
 /// a count that wrapped would read as a session that did almost nothing.
+/// One more save of the file at `path`, which changed `added` and `removed`
+/// lines, counted among `saves`.
+fn saved_into(saves: &mut Vec<OperatorSave>, path: &str, added: Option<u64>, removed: Option<u64>) {
+    let at = match saves.iter().position(|save| save.path == path) {
+        Some(at) => at,
+        None => {
+            saves.push(OperatorSave {
+                path: path.to_owned(),
+                added: Some(0),
+                removed: Some(0),
+                saves: 0,
+            });
+            saves.len() - 1
+        }
+    };
+    if let Some(save) = saves.get_mut(at) {
+        bump(&mut save.saves);
+        save.added = save
+            .added
+            .zip(added)
+            .map(|(sum, more)| sum.saturating_add(more));
+        save.removed = save
+            .removed
+            .zip(removed)
+            .map(|(sum, more)| sum.saturating_add(more));
+    }
+}
+
 fn bump(counter: &mut u64) {
     *counter = counter.saturating_add(1);
 }
@@ -4738,6 +4849,156 @@ mod tests {
 
         state.apply(&Event::Account { plan: None });
         assert_eq!(state.plan(), None);
+    }
+
+    #[test]
+    fn the_operators_save_leaves_the_sessions_figures_and_carries_its_lines_through() {
+        use crate::diff::{Mark, file_hunks, line_hash};
+
+        let wrote = Hunk::created("a\nb\n").expect("two lines");
+        let session = Event::FileChange {
+            path: "notes.txt".to_owned(),
+            added: Some(2),
+            removed: Some(0),
+            hunks: vec![wrote],
+            scope: ChangeScope::Project,
+        };
+        let saved = Event::OperatorEdit {
+            path: "notes.txt".to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks: file_hunks("a\nb\n", "top\na\nb\n").expect("comparable"),
+        };
+        let before = SessionState::replay(std::slice::from_ref(&session));
+        let after = SessionState::replay(&[session.clone(), saved.clone()]);
+
+        let file = |state: &SessionState| {
+            state
+                .files()
+                .iter()
+                .find(|file| file.path == "notes.txt")
+                .cloned()
+                .expect("the session changed it")
+        };
+        assert_eq!(
+            (
+                file(&after).added,
+                file(&after).removed,
+                file(&after).changes
+            ),
+            (
+                file(&before).added,
+                file(&before).removed,
+                file(&before).changes
+            ),
+            "the operator's save is not the session's"
+        );
+        assert_eq!(after.totals(), before.totals());
+        assert_eq!(
+            file(&after).marks(),
+            Some(
+                &[Mark::Added {
+                    start: 2,
+                    lines: vec![line_hash("a"), line_hash("b")],
+                }][..]
+            ),
+            "the session's lines moved down past the operator's"
+        );
+        assert_eq!(after.operator_saves().len(), 1);
+        assert_eq!(
+            (
+                after.operator_saves()[0].added,
+                after.operator_saves()[0].removed
+            ),
+            (Some(1), Some(0))
+        );
+
+        let mut live = SessionState::default();
+        live.apply(&session);
+        live.apply(&saved);
+        assert_eq!(live, after, "read back as it was live");
+
+        let uncounted = Event::OperatorEdit {
+            path: "notes.txt".to_owned(),
+            added: None,
+            removed: None,
+            hunks: Vec::new(),
+        };
+        let unknown = SessionState::replay(&[session, uncounted]);
+        assert_eq!(
+            file(&unknown).marks(),
+            None,
+            "a save that said no lines leaves them unknown"
+        );
+        assert_eq!(unknown.operator_saves()[0].added, None);
+    }
+
+    #[test]
+    fn saves_not_yet_told_are_untold_until_the_agent_is_told_whenever_they_are_read_back() {
+        let save = |path: &str, added: u64| Event::OperatorEdit {
+            path: path.to_owned(),
+            added: Some(added),
+            removed: Some(0),
+            hunks: Vec::new(),
+        };
+        let unchanged = Event::OperatorEdit {
+            path: "same.rs".to_owned(),
+            added: Some(0),
+            removed: Some(0),
+            hunks: Vec::new(),
+        };
+        let before_a_quit = SessionState::replay(&[save("a.rs", 1), save("a.rs", 2), unchanged]);
+        let untold: Vec<(&str, Option<u64>, u64)> = before_a_quit
+            .untold_saves()
+            .iter()
+            .map(|save| (save.path.as_str(), save.added, save.saves))
+            .collect();
+        assert_eq!(
+            untold,
+            [("a.rs", Some(3), 2)],
+            "a save that changed nothing is none"
+        );
+
+        let told = SessionState::replay(&[
+            save("a.rs", 1),
+            Event::EditsHanded {
+                paths: vec!["a.rs".to_owned()],
+            },
+            save("b.rs", 1),
+        ]);
+        let left: Vec<&str> = told
+            .untold_saves()
+            .iter()
+            .map(|save| save.path.as_str())
+            .collect();
+        assert_eq!(left, ["b.rs"]);
+        assert_eq!(
+            told.operator_saves().len(),
+            2,
+            "every save is still the session's record"
+        );
+    }
+
+    #[test]
+    fn a_save_that_changed_nothing_leaves_the_sessions_lines_where_they_were() {
+        let wrote = Hunk::created("a\n").expect("a line");
+        let session = Event::FileChange {
+            path: "notes.txt".to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks: vec![wrote],
+            scope: ChangeScope::Project,
+        };
+        let nothing = Event::OperatorEdit {
+            path: "notes.txt".to_owned(),
+            added: Some(0),
+            removed: Some(0),
+            hunks: Vec::new(),
+        };
+        let before = SessionState::replay(std::slice::from_ref(&session));
+        let after = SessionState::replay(&[session, nothing]);
+        assert_eq!(after.files()[0].marks(), before.files()[0].marks());
+        assert!(after.files()[0].marks().is_some());
     }
 
     fn changed(path: &str, added: Option<u64>, removed: Option<u64>) -> Event {

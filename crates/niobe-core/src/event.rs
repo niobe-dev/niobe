@@ -1260,6 +1260,34 @@ pub enum Event {
         scope: ChangeScope,
     },
 
+    /// The operator saved a file in the shell's Editor: what it held when
+    /// the Editor read it, made what they wrote — their change, not the
+    /// agent's, which the session's figures leave out and, unless
+    /// `hand_edits` is off, the agent is told of with the next prompt sent.
+    ///
+    /// Recorded by the shell once the file is written, so a session read
+    /// back shows the save where it was made.
+    OperatorEdit {
+        /// The file, relative to the directory the session runs in.
+        path: String,
+        /// Lines added, where the two texts could be compared.
+        added: Option<u64>,
+        /// Lines removed, where the two texts could be compared.
+        removed: Option<u64>,
+        /// The lines that changed, as one hunk over the file; empty where
+        /// the two texts could not be compared.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hunks: Vec<crate::diff::Hunk>,
+    },
+
+    /// The agent was told, after a prompt it took in, which files the
+    /// operator saved since it was last told: what crossed beside the
+    /// prompt, which the record keeps as it was typed.
+    EditsHanded {
+        /// The files it was told of.
+        paths: Vec<String>,
+    },
+
     /// A shell command the session ran was a test run, and this is what it
     /// reported.
     ///
@@ -1513,6 +1541,8 @@ impl Event {
             | Event::ModelSelected { .. }
             | Event::ModelRefused { .. }
             | Event::FileChange { .. }
+            | Event::OperatorEdit { .. }
+            | Event::EditsHanded { .. }
             | Event::TestRun { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
@@ -1573,6 +1603,8 @@ impl Event {
             | Event::ModelSelected { .. }
             | Event::ModelRefused { .. }
             | Event::FileChange { .. }
+            | Event::OperatorEdit { .. }
+            | Event::EditsHanded { .. }
             | Event::TestRun { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }

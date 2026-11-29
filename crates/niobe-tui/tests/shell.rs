@@ -9683,6 +9683,7 @@ fn an_edited_file_says_it_is_unsaved_and_changed_on_disk_and_draws_its_selection
     press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     for save in app.take_file_saves() {
         app.set_saved(niobe_tui::Saved {
+            changed: None,
             outcome: niobe_tui::Outcome::Changed {
                 now: niobe_tui::Content::of(&save.path, b"export {};\n".to_vec()),
                 version: Some(niobe_tui::Version::new("theirs".to_owned())),

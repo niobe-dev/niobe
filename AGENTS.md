@@ -46,7 +46,13 @@ reviewers that encode both, for an agent working in this tree.
 
 - **`crates/niobe-core/`** — the shared vocabulary. `event.rs` is the event model, the one type
   every backend produces into, where a file change says whether it was the project's or one of
-  the notes the agent keeps for itself, which the session's figures leave out, and a call's start
+  the notes the agent keeps for itself, which the session's figures leave out, a save the operator
+  made in the shell's Editor is an `OperatorEdit` of its own — its counts and the hunk `diff.rs`'s
+  `file_hunks` makes of the bytes before and after — which the fold keeps apart from the
+  session's files and figures (`operator_saves`) and carries the session's line marks through
+  (`diff::carried`), none of the operator's lines marked as the session's — and an
+  `EditsHanded` records that the agent was told of them beside a prompt it took in, from which the
+  fold keeps the saves not yet told (`untold_saves`), live and read back alike — and a call's start
   says where it works — each file or directory it reads, searches or edits, a `Touch` of a
   `TouchKind`, read off its arguments by the backend; `path.rs` is a path as the operator reads it,
   relative to where the session runs (`relative_to`) — `src/lib.rs`, `.` for that directory, and a
@@ -141,7 +147,8 @@ reviewers that encode both, for an agent working in this tree.
   turns it off, from any file for the same reason),
   whether the agent reads cargo's output trimmed (`trim`, the same), whether what the
   operator's `!` commands did is sent to the agent (`hand_commands`, on unless a file turns it
-  off, which a file nobody trusted may do and may not undo), and
+  off, which a file nobody trusted may do and may not undo), whether the agent is told with the
+  next prompt which files the operator saved in the Editor (`hand_edits`, on the same terms), and
   whether the shell rings the bell and sends a
   desktop notification when it calls the operator back (`[notify]`). `parse.rs` walks the spanned TOML document by hand so that an
   invalid file is reported as its key and line; `write.rs` splices one rule into the `allow`
@@ -259,7 +266,9 @@ reviewers that encode both, for an agent working in this tree.
   from, its line ending and whether its last line ends, and after an edit its highlighting's
   checkpoints below it are read again on the way down to a line asked for, until one below every
   edit reads as it did, and the session's marks on it are carried through it, only the lines it
-  replaced held against what the session wrote again — Ctrl+S saving the file shown, a save refused for a change on disk kept
+  replaced held against what the session wrote again — Ctrl+S saving the file shown, a save written recorded as the operator's own change
+  and, unless `hand_edits` is off, named with its counts after the next prompt the backend takes in — no more than twenty, the
+  rest counted, never after a command — the record keeping the prompt as typed, a save refused for a change on disk kept
   beside the edits for the shell to ask whether to compare the two, write over the change or take
   it, a file with unsaved edits never closed to make room nor by one Ctrl+W, and quitting or
   opening another session with any asking first, and what is unsaved as a signal or a closed
