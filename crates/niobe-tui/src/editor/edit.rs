@@ -64,6 +64,17 @@ pub(crate) struct History {
     made: u64,
 }
 
+impl History {
+    /// A history with nothing to undo whose text the file on disk does not
+    /// hold: edits recovered over a file that changed since they were made.
+    pub(crate) fn unsaved() -> Self {
+        Self {
+            clean: None,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for History {
     fn default() -> Self {
         Self {

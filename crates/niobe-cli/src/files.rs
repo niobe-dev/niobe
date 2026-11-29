@@ -251,6 +251,12 @@ impl Files for Reader {
             }
         }
     }
+
+    fn keep(&mut self, unsaved: Vec<niobe_tui::Unsaved>) {
+        // The session is over and the terminal is about to be handed back:
+        // there is nobody to tell, and the next session finds what was kept.
+        let _ = crate::recover::keep(&self.root, &unsaved);
+    }
 }
 
 /// What the thread says to `read`, against what it last read of each file:

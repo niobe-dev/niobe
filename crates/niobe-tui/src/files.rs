@@ -77,6 +77,13 @@ pub trait Files {
     /// A save asked for that has been answered since the last call, or
     /// `None`. Never blocks.
     fn saved(&mut self) -> Option<Saved>;
+
+    /// Keeps `unsaved`, the files the Editor held unsaved edits to as the
+    /// session ended without the operator choosing to lose them, where the
+    /// next session finds them; and forgets whatever was kept before, which
+    /// this session was offered already. Called once, as the session ends,
+    /// after the last frame: it may wait on the disk.
+    fn keep(&mut self, unsaved: Vec<Unsaved>);
 }
 
 /// What a reader says identifies the bytes of a file it read, so that a
@@ -88,6 +95,11 @@ impl Version {
     /// The version a reader names `said`.
     pub fn new(said: String) -> Self {
         Self(said)
+    }
+
+    /// What the reader said it is, to keep it by.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -101,6 +113,20 @@ pub struct Save {
     /// The version it was edited from, which it must still be for the save
     /// to go ahead; `None` where it was not there, which it must still not
     /// be.
+    pub base: Option<Version>,
+}
+
+/// A file's text the Editor held unsaved as a session ended with nobody to
+/// ask whether to keep it — a signal, a closed terminal — kept for the next
+/// session to offer back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsaved {
+    /// The file's path, relative to the repository's root.
+    pub path: String,
+    /// What the Editor held for it, as a save would have written it.
+    pub bytes: Vec<u8>,
+    /// The version of the file the edits were made over, where it was read
+    /// whole: a file that no longer is that version changed since.
     pub base: Option<Version>,
 }
 
@@ -636,6 +662,8 @@ impl Files for Unfiled {
             outcome: Outcome::Refused("this session writes no files".to_owned()),
         })
     }
+
+    fn keep(&mut self, _: Vec<Unsaved>) {}
 }
 
 #[cfg(test)]

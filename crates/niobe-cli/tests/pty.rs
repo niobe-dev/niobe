@@ -1690,6 +1690,81 @@ fn a_file_edited_in_the_editor_is_saved_whole_and_a_quit_with_an_edit_unsaved_as
     );
 }
 
+/// A file edited and left unsaved when a SIGTERM ends the session, with
+/// nobody to ask: the file on disk is as it was, and the next session in
+/// the repository opens it holding the edits, unsaved, and says so.
+#[test]
+fn unsaved_edits_a_sigterm_ended_the_session_on_are_offered_back_by_the_next_one() {
+    const F3: &[u8] = b"\x1bOR";
+    const CTRL_P: &[u8] = b"\x10";
+    const DOWN: &[u8] = b"\x1b[B";
+    let dir = tempfile::tempdir().expect("a temporary directory can be created");
+    let root = std::fs::canonicalize(dir.path()).expect("the directory resolves");
+    let ran = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .output()
+        .expect("git runs");
+    assert!(ran.status.success(), "git init: {ran:?}");
+    let notes = root.join("notes.txt");
+    std::fs::write(&notes, "one\ntwo\n").expect("the file is written");
+
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_on(&slave, &root);
+    terminal.shows(OPENING_FRAME);
+    let mark = terminal.mark();
+    terminal.typed(F3);
+    terminal.shows_since(mark, "notes.txt");
+    let mark = terminal.mark();
+    terminal.typed(CTRL_P);
+    terminal.shows_since(mark, "Open file");
+    terminal.typed(b"notes");
+    let mark = terminal.mark();
+    terminal.typed(b"\r");
+    terminal.shows_since(mark, "two");
+    let mark = terminal.mark();
+    terminal.typed(b"zero ");
+    terminal.shows_since(mark, "unsaved");
+    signal(&shell, Signal::TERM);
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+    assert!(status.success(), "a SIGTERM ended the shell with {status}");
+    assert_handed_back(&drawn, cooked, "a SIGTERM with an edit unsaved");
+    assert_eq!(
+        std::fs::read_to_string(&notes).expect("the file is there"),
+        "one\ntwo\n",
+        "nothing was written to the file"
+    );
+
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_on(&slave, &root);
+    // What the bar says in place of the opening words.
+    terminal.shows("ended");
+    let mark = terminal.mark();
+    terminal.typed(F3);
+    // The cursor, at the start of the line, is drawn over the `z`.
+    terminal.shows_since(mark, "ero one");
+    terminal.shows("unsaved");
+    assert_eq!(
+        std::fs::read_to_string(&notes).expect("the file is there"),
+        "one\ntwo\n",
+        "offered back, not written"
+    );
+    let mark = terminal.mark();
+    terminal.typed(CTRL_Q);
+    terminal.shows_since(mark, "without");
+    terminal.typed(DOWN);
+    terminal.typed(b"\r");
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+    assert!(status.success(), "the quit ended with {status}");
+    assert_handed_back(&drawn, cooked, "a quit without saving what came back");
+    assert_eq!(
+        std::fs::read_to_string(&notes).expect("the file is there"),
+        "one\ntwo\n"
+    );
+}
+
 /// Quits a shell started on a terminal of `size` rows and columns, and
 /// asserts that it ended cleanly and handed the terminal back.
 ///

@@ -38,6 +38,7 @@ mod prices;
 mod printable;
 mod profiles;
 mod reaper;
+mod recover;
 mod repo;
 mod rules;
 mod sessions;
@@ -562,7 +563,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let mut watching = repo::watch(&root, SystemTime::now());
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
-        app,
+        app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),
@@ -890,7 +891,7 @@ fn resume(
     let mut watching = repo::watch(&root, began(stored.iter().map(|stored| stored.at)));
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
-        app,
+        app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),
@@ -1154,7 +1155,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let mut watching = repo::watch(&root, began(times.iter().flatten().copied()));
     let mut started = Started::beside(&root, backend);
     let ended = niobe_tui::run(
-        app,
+        app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),

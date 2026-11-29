@@ -1798,6 +1798,9 @@ pub struct App {
     /// Whether the Editor asked for the clipboard's text since the loop last
     /// looked.
     clipboard_asked: bool,
+    /// Whether the operator chose to quit without saving what the Editor
+    /// held, so that nothing of it is kept for the next session.
+    discarded: bool,
     /// The view on screen.
     screen: crate::screen::Screen,
     /// The view on screen before this one, which Ctrl+L goes back to.
@@ -2646,6 +2649,7 @@ impl App {
             mention_index: crate::mention::Files::new(&repo.files),
             listed_files: std::sync::Arc::new(Listing::of(&repo.files)),
             clipboard_asked: false,
+            discarded: false,
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
@@ -6139,9 +6143,44 @@ impl App {
                 self.leave_once_saved = Some(leaving);
                 self.leave_if_saved();
             }
-            DISCARD => self.go_on(leaving),
+            DISCARD => {
+                self.discarded = true;
+                self.go_on(leaving);
+            }
             _ => {}
         }
+    }
+
+    /// What the Editor holds unsaved as the session ends, to keep for the
+    /// next one — nothing where the operator chose to quit without saving.
+    pub fn unsaved_to_keep(&self) -> Vec<crate::files::Unsaved> {
+        match self.discarded {
+            true => Vec::new(),
+            false => self.editor.unsaved_texts(),
+        }
+    }
+
+    /// The shell, opening the files the session before ended with unsaved
+    /// edits to — `unsaved` — in the Editor, each holding those edits once
+    /// it is read.
+    #[must_use]
+    pub fn recovering(mut self, unsaved: Vec<crate::files::Unsaved>) -> Self {
+        if unsaved.is_empty() {
+            return self;
+        }
+        self.hint = Some(format!(
+            "The last session ended with unsaved edits to {} — they are open in the Editor, \
+             {}",
+            match unsaved.len() {
+                1 => unsaved
+                    .first()
+                    .map_or_else(String::new, |kept| kept.path.clone()),
+                n => format!("{n} files"),
+            },
+            self.keys_to_the_editor()
+        ));
+        self.editor.recover(unsaved);
+        self
     }
 
     /// Goes on with what waited for every save, once none is on its way and
@@ -7474,6 +7513,11 @@ impl App {
     /// as the keymap binds it, and Ctrl+L, which goes back to it.
     fn keys_to_the_session(&self) -> String {
         format!("{} or Ctrl+L", self.key_for(niobe_core::Bindable::Session))
+    }
+
+    /// The keys that bring the Editor up, as the bar names them.
+    fn keys_to_the_editor(&self) -> String {
+        format!("{} or Ctrl+L", self.key_for(niobe_core::Bindable::Editor))
     }
 
     /// Whether a permission question, or the question whether to trust the
@@ -24597,6 +24641,67 @@ mod tests {
             Some(vec!["xonexone".to_owned()]),
             "what was copied here is pasted instead"
         );
+    }
+
+    #[test]
+    fn what_is_unsaved_as_the_session_ends_is_kept_unless_the_operator_chose_to_lose_it() {
+        let mut app = editor_unsaved();
+        assert_eq!(
+            app.unsaved_to_keep(),
+            [crate::files::Unsaved {
+                path: "a.rs".to_owned(),
+                bytes: b"xone\n".to_vec(),
+                base: Some(crate::files::Version::new("v1".to_owned())),
+            }]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.should_quit(), "quit without saving");
+        assert_eq!(app.unsaved_to_keep(), [], "nothing kept of what was let go");
+    }
+
+    #[test]
+    fn edits_kept_by_the_session_before_are_back_over_the_file_unsaved_once_it_is_read() {
+        let kept = |base: &str| crate::files::Unsaved {
+            path: "a.rs".to_owned(),
+            bytes: b"mine\n".to_vec(),
+            base: Some(crate::files::Version::new(base.to_owned())),
+        };
+        for (base, changed) in [("v1", false), ("v0", true)] {
+            let mut app = app();
+            app.set_repo(Repo {
+                files: vec!["a.rs".to_owned()],
+                ..Repo::default()
+            });
+            let mut app = app.recovering(vec![kept(base)]);
+            assert!(
+                app.hint().is_some_and(|said| said.contains("a.rs")),
+                "{:?}",
+                app.hint()
+            );
+            for path in app.take_file_requests() {
+                app.set_opened(crate::files::Opened {
+                    version: Some(crate::files::Version::new("v1".to_owned())),
+                    content: crate::files::Content::of(&path, b"theirs\n".to_vec()),
+                    path,
+                });
+            }
+            app.on_key(key(KeyCode::F(3)));
+            assert_eq!(shown_lines(&app), Some(vec!["mine".to_owned()]), "{base}");
+            assert_eq!(
+                app.editor.unsaved(),
+                ["a.rs"],
+                "{base}: unsaved, the file untouched"
+            );
+            assert_eq!(
+                app.editor
+                    .shown()
+                    .is_some_and(|buffer| buffer.disk().is_some()),
+                changed,
+                "{base}: said changed on disk only where it moved on from the edits' base"
+            );
+        }
     }
 
     #[test]

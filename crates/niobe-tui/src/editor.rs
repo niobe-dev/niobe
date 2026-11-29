@@ -193,6 +193,9 @@ pub(crate) struct Editor {
     /// What was last cut or copied here, which Ctrl+V pastes where the
     /// system's clipboard cannot be read.
     clipboard: Option<String>,
+    /// The unsaved edits the session before kept, by path, each held until
+    /// its file is read and then put over it: see [`Editor::recover`].
+    recovering: HashMap<String, crate::files::Unsaved>,
     /// Whether Ctrl+V asked for the system's clipboard since the shell last
     /// looked: it is read by another program, off the draw path, and pasted
     /// once it is handed back.
@@ -546,6 +549,15 @@ impl Editor {
             return;
         };
         let (read_before, change) = buffer.landed(opened.content, opened.version, now);
+        if let Some(kept) = self.recovering.remove(&buffer.path)
+            && buffer.recover(&kept.bytes, kept.base)
+        {
+            self.said = Some(format!(
+                "{}: the unsaved edits the last session ended with are back — Ctrl+S saves \
+                 them, Ctrl+W twice closes the file without them",
+                buffer.path
+            ));
+        }
         if !buffer.is_dirty() {
             self.marks.locate(&buffer.path, buffer.text_lines(), None);
         }
@@ -1015,6 +1027,35 @@ impl Editor {
     /// What was cut or copied since this was last asked.
     pub(crate) fn take_copied(&mut self) -> Option<String> {
         self.copied.take()
+    }
+
+    /// Opens each of `unsaved`, the files the session before held unsaved
+    /// edits to as it ended, and once each is read puts those edits over
+    /// it, unsaved: see [`Buffer::recover`].
+    pub(crate) fn recover(&mut self, unsaved: Vec<crate::files::Unsaved>) {
+        for kept in unsaved.into_iter().take(MOST_OPEN) {
+            self.open(&kept.path);
+            self.recovering.insert(kept.path.clone(), kept);
+        }
+    }
+
+    /// The text of every file it holds unsaved edits to, as a save would
+    /// write it, and the version each was edited over.
+    pub(crate) fn unsaved_texts(&self) -> Vec<crate::files::Unsaved> {
+        self.buffers
+            .iter()
+            .filter(|buffer| buffer.is_dirty())
+            .filter_map(|buffer| {
+                let Some(Content::Text(text)) = buffer.content() else {
+                    return None;
+                };
+                Some(crate::files::Unsaved {
+                    path: buffer.path.clone(),
+                    bytes: text.bytes(),
+                    base: buffer.version.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Whether Ctrl+V asked for the system's clipboard since this was last

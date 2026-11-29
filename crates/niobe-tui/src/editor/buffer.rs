@@ -373,6 +373,40 @@ impl Buffer {
         (before.is_some(), change)
     }
 
+    /// Holds `bytes`, the text the session before held unsaved for it, made
+    /// over the file's version `base`, in place of what it was just read as:
+    /// unsaved, byte for byte, and where the file is no longer `base`, beside
+    /// what it holds now, which it says changed on disk. Returns whether
+    /// there was anything to hold: not where it is not text, the bytes are
+    /// not text or are what it holds.
+    pub(super) fn recover(&mut self, bytes: &[u8], base: Option<Version>) -> bool {
+        let Some(Content::Text(text)) = self.content.as_ref() else {
+            return false;
+        };
+        if text.bytes() == bytes || std::str::from_utf8(bytes).is_err() {
+            return false;
+        }
+        let recovered = files::Content::of(&self.path, bytes.to_vec());
+        let Some(read) = self.content.replace(recovered) else {
+            return false;
+        };
+        if base.is_none() || base != self.version {
+            let version = std::mem::replace(&mut self.version, base);
+            self.disk = Some(Disk {
+                content: read,
+                version,
+            });
+        }
+        self.history = History::unsaved();
+        self.anchor = None;
+        self.lexed = None;
+        self.flash = None;
+        self.relocate = Relocate::Whole;
+        self.line = self.line.min(self.lines().len().saturating_sub(1));
+        snap_column(self);
+        true
+    }
+
     /// Owes the session's marks on it the lines from `from` to `to`, as
     /// they stood, replaced by those from `from` to `end`.
     pub(super) fn moved(&mut self, from: Spot, to: Spot, end: Spot) {

@@ -538,6 +538,8 @@ fn event_loop<B: Backend<Error = io::Error>>(
     })();
 
     close_out(app, shell, watch, journal, backend, rules);
+    // After the last frame: what is kept may wait on the disk.
+    files.keep(app.unsaved_to_keep());
     keep_preferences(app, preferences);
     looped?;
 
