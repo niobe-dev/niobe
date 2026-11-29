@@ -407,10 +407,15 @@ reviewers that encode both, for an agent working in this tree.
   what a line leaves open carried to the next as a `State`, so a view or an editor can pick up at
   any line; `syntax/lexer.rs` passes over a character that can start nothing in the language —
   a table of them made from its table, which a test holds to reading every line as trying every
-  character does — `syntax/spec.rs` is a table per language — thirty-odd, Miri among them, as its
-  compiler's lexer tokenises it — that `syntax/lexer.rs` reads code by, `syntax/markup.rs` reads
-  HTML and a diff, and `syntax/paint.rs` colours a cut piece of a line from the theme's `syntax`
-  colours; it names token kinds and byte ranges and nothing of a terminal — `hunks.rs` draws a
+  character does — `syntax/spec.rs` is a table per language — nearly forty, Miri among them, as
+  its compiler's lexer tokenises it — that `syntax/lexer.rs` reads code by, `syntax/markup.rs`
+  reads HTML and a diff, `syntax/markdown.rs` reads Markdown — what opens a line, a heading, a
+  list's or a quote's mark, a rule, then its code, emphasis and links, each closed on its line
+  by a search that starts where the last of its kind stopped, a line that opens with a tag as
+  HTML, and a fence's code in the language its label names, what that code leaves open carried
+  in the `State` beside the fence — and `syntax/paint.rs` colours a cut piece of a line from the
+  theme's `syntax` colours, Markdown's emphasis in the weight or slant it asks for; it names
+  token kinds and byte ranges and nothing of a terminal — `hunks.rs` draws a
   file change under the call that made it as the lines that changed, highlighted in the file's
   language where the theme washes a changed line, the file before and after read apart,
   cut at twenty rows until Ctrl+T opens every cut diff in place,

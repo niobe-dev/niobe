@@ -50,7 +50,7 @@ fn read(spec: &Spec, line: &str, state: State, opens: Option<Openers>) -> (Vec<T
         (Within::Code, Some(heredoc)) => heredoc,
         (within, _) => within,
     };
-    (lexer.tokens, State { within })
+    (lexer.tokens, State::within(within))
 }
 
 struct Lexer<'a> {

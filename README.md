@@ -89,7 +89,8 @@ it has run and what it is doing. A command the backend moved to the background s
 under `still running`, after the turn that started it ends.
 
 F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, in a tree beside
-the file open, highlighted in its language. Enter in the tree opens a directory or a file, Ctrl+P
+the file open, highlighted in its language — a Markdown file's fenced code in the language each
+fence names. Enter in the tree opens a directory or a file, Ctrl+P
 opens one by a few letters of its path, `:42` there goes to a line, and Ctrl+F finds in the file.
 The file is edited where it is drawn — typed into, Shift and the arrows selecting, Ctrl+Z and Ctrl+Y
 undoing and doing again, Ctrl+C, Ctrl+X and Ctrl+V copying, cutting and pasting, Tab indenting and

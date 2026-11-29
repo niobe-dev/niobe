@@ -970,6 +970,34 @@ mod tests {
         assert_reads_as_from_the_top(&mut file);
     }
 
+    #[test]
+    fn a_markdown_file_is_read_as_markdown_and_its_fence_as_code_past_every_checkpoint() {
+        // A fence opened above and closed below the checkpoints between: a
+        // highlighter that started fresh at one would read the fenced
+        // shell's comments as headings.
+        let mut held = String::from("# Notes\n\n```sh\n");
+        for n in 0..(CHECKPOINT * 3) {
+            held.push_str(&format!("# step {n}\necho \"{n}\" # it's *done*\n"));
+        }
+        held.push_str("```\n\nSee **this**.\n");
+        let mut file = text("docs/README.md", &held);
+        assert_eq!(file.language(), Some(Language::Markdown));
+        let deep = 3 + CHECKPOINT * 2;
+        let lines = file.lines().to_vec();
+        let (mut near, start) = file.highlighter_near(deep).expect("a language");
+        for before in lines.get(start..deep).expect("in the file") {
+            let _ = near.line(&shown(before));
+        }
+        let comment = shown(&lines[deep]);
+        assert!(comment.starts_with("# step"), "{comment}");
+        assert_eq!(
+            near.line(&comment).first().map(|token| token.kind),
+            Some(crate::syntax::TokenKind::Comment),
+            "a shell comment in the fence, not a heading"
+        );
+        assert_reads_as_from_the_top(&mut file);
+    }
+
     /// Every line of `file`, read by a highlighter caught up from the
     /// checkpoint [`Text::highlighter_near`] gives, reads as it does read by
     /// one that started at the top.

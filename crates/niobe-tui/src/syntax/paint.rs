@@ -5,33 +5,40 @@
 //! colour over the style of what holds the line — a reply's code block, a
 //! diff's row — and the rest in that style alone.
 
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use super::{Token, TokenKind};
 use crate::theme::Theme;
 
-/// The colour `theme` draws a token of `kind` in.
-pub(crate) fn colour(kind: TokenKind, theme: &Theme) -> Color {
+/// How `theme` draws a token of `kind` over `base`: in a colour of its own,
+/// and, for Markdown's prose, in the weight or slant the text asked for —
+/// emphasis keeps the colour of what holds it, since it is still prose.
+pub(crate) fn style(kind: TokenKind, base: Style, theme: &Theme) -> Style {
     let syntax = &theme.syntax;
+    let colour = |colour: Color| base.fg(colour);
     match kind {
-        TokenKind::Keyword => syntax.keyword,
-        TokenKind::Type => syntax.type_name,
-        TokenKind::Function => syntax.function,
-        TokenKind::Property => syntax.property,
-        TokenKind::String => syntax.string,
-        TokenKind::Number => syntax.number,
-        TokenKind::Constant => syntax.constant,
-        TokenKind::Comment => syntax.comment,
-        TokenKind::Attribute => syntax.attribute,
-        TokenKind::Inserted => theme.add,
-        TokenKind::Deleted => theme.del,
+        TokenKind::Keyword => colour(syntax.keyword),
+        TokenKind::Type => colour(syntax.type_name),
+        TokenKind::Function => colour(syntax.function),
+        TokenKind::Property => colour(syntax.property),
+        TokenKind::String => colour(syntax.string),
+        TokenKind::Number => colour(syntax.number),
+        TokenKind::Constant => colour(syntax.constant),
+        TokenKind::Comment => colour(syntax.comment),
+        TokenKind::Attribute => colour(syntax.attribute),
+        TokenKind::Inserted => colour(theme.add),
+        TokenKind::Deleted => colour(theme.del),
+        TokenKind::Heading => colour(syntax.keyword).add_modifier(Modifier::BOLD),
+        TokenKind::Strong => base.add_modifier(Modifier::BOLD),
+        TokenKind::Emphasis => base.add_modifier(Modifier::ITALIC),
+        TokenKind::Link => colour(syntax.function).add_modifier(Modifier::UNDERLINED),
     }
 }
 
 /// `piece` — the text `source` holds from byte `from`, as a caller cut it to
 /// fit a row — as spans: what `tokens`, read from `source`, cover in their
-/// colours over `base`, and the rest in `base`.
+/// [`style`] over `base`, and the rest in `base`.
 ///
 /// A caller can draw a piece that is not quite what the source holds there:
 /// a line cut short and ended with `…`. Only as much of it as the source
@@ -71,7 +78,7 @@ fn coloured(
         if start > at {
             spans.push(Span::styled(source.get(at..start)?.to_owned(), base));
         }
-        let style = base.fg(colour(token.kind, theme));
+        let style = style(token.kind, base, theme);
         spans.push(Span::styled(source.get(start..stop)?.to_owned(), style));
         at = stop;
     }
@@ -157,6 +164,29 @@ mod tests {
             drawn(&spans("é", &[], 1, "x", base, &theme)),
             vec![("x".to_owned(), Some(theme.fg))],
             "a start inside a character is not sliced"
+        );
+    }
+
+    #[test]
+    fn markdown_emphasis_keeps_the_text_colour_and_a_heading_and_a_link_take_their_own() {
+        let theme = CYBER_TRUE;
+        let base = Style::new().fg(theme.fg);
+        let strong = style(TokenKind::Strong, base, &theme);
+        assert_eq!(strong.fg, Some(theme.fg));
+        assert!(strong.add_modifier.contains(Modifier::BOLD));
+        let emphasis = style(TokenKind::Emphasis, base, &theme);
+        assert_eq!(emphasis.fg, Some(theme.fg));
+        assert!(emphasis.add_modifier.contains(Modifier::ITALIC));
+        let heading = style(TokenKind::Heading, base, &theme);
+        assert_eq!(heading.fg, Some(theme.syntax.keyword));
+        assert!(heading.add_modifier.contains(Modifier::BOLD));
+        let link = style(TokenKind::Link, base, &theme);
+        assert_eq!(link.fg, Some(theme.syntax.function));
+        assert!(link.add_modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(
+            style(TokenKind::String, base, &theme).add_modifier,
+            Modifier::empty(),
+            "code is drawn in its colour alone"
         );
     }
 

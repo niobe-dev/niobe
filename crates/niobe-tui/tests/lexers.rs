@@ -17,7 +17,8 @@
 use niobe_tui::syntax::{Highlighter, Language, MAX_LINE_BYTES, Token};
 
 /// What a grammar opens, closes and escapes things with, in every language
-/// the highlighter reads, and the characters a line can hold that are not
+/// the highlighter reads — Markdown's fences, marks and links among them —
+/// and the characters a line can hold that are not
 /// one cell wide.
 const PIECES: &[&str] = &[
     "\"",
@@ -125,6 +126,23 @@ const PIECES: &[&str] = &[
     "<!",
     "]]>",
     "<![CDATA[",
+    "```",
+    "~~~",
+    "```rust",
+    "````",
+    "**",
+    "__",
+    "_",
+    "](",
+    "![",
+    "> ",
+    "# ",
+    "- [x] ",
+    "1. ",
+    "https://",
+    "<https://",
+    "\\*",
+    "[^1]: ",
 ];
 
 /// A seeded generator, so a failure is replayed by its seed alone.

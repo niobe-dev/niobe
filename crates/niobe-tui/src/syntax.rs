@@ -24,11 +24,16 @@
 //! pass over the line, with no dependency and nothing loaded first, which is
 //! what a shell that lays its transcript out again on every resize can pay.
 //!
+//! Markdown is read by a reader of its own ([`markdown`]), a line's blocks
+//! and then its spans, and the code a fence opens in the language the fence
+//! names, the fence carried in the [`State`] beside what that code left open.
+//!
 //! What a token is drawn in is the theme's ([`paint`]): this module names
 //! kinds and byte ranges, and nothing here knows of a colour or a terminal.
 
 mod language;
 mod lexer;
+mod markdown;
 mod markup;
 pub(crate) mod paint;
 mod spec;
@@ -65,6 +70,15 @@ pub enum TokenKind {
     Inserted,
     /// A line a diff removes.
     Deleted,
+    /// A Markdown heading, its marks and its words.
+    Heading,
+    /// Markdown's strong emphasis: `**bold**`.
+    Strong,
+    /// Markdown's emphasis: `*slanted*`.
+    Emphasis,
+    /// A link's words, or an address written as one: `[docs]`,
+    /// `<https://…>`.
+    Link,
 }
 
 /// A run of a line that is one kind of thing: its bytes and what they are.
@@ -80,7 +94,7 @@ pub struct Token {
 }
 
 /// What a line left open for the next: the comment, string or heredoc a
-/// line ended inside, or nothing.
+/// line ended inside, and the Markdown fence it is inside, or nothing.
 ///
 /// Two lines that start in equal states are read the same way, which is what
 /// an editor that keeps each line's state relies on to stop reading again
@@ -88,6 +102,37 @@ pub struct Token {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct State {
     within: Within,
+    /// The Markdown code fence the line is inside, where it is: what
+    /// [`State::within`] then says is what the fenced code left open.
+    fence: Option<Fence>,
+}
+
+impl State {
+    /// A line left inside `within` and no fence: what every reader but
+    /// Markdown's leaves.
+    const fn within(within: Within) -> Self {
+        Self {
+            within,
+            fence: None,
+        }
+    }
+
+    /// The same state inside `fence`.
+    const fn with_fence(self, fence: Option<Fence>) -> Self {
+        Self { fence, ..self }
+    }
+}
+
+/// A Markdown code fence that is open: what closes it and what its code is
+/// written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Fence {
+    /// The character the fence is made of: `` ` `` or `~`.
+    mark: u8,
+    /// How many of them opened it, which as many or more close.
+    length: u8,
+    /// The language its label names, where the highlighter reads it.
+    language: Option<Language>,
 }
 
 /// What a line ended inside.
@@ -183,16 +228,25 @@ impl Highlighter {
             true => (cut_at_boundary(line, MAX_LINE_BYTES), true),
             false => (line, false),
         };
-        let (tokens, state) = match self.language.spec() {
-            spec::Grammar::Code(spec) => lexer::line(spec, read, self.state),
-            spec::Grammar::Markup => markup::line(read, self.state),
-            spec::Grammar::Diff => (markup::diff_line(read), State::default()),
-        };
+        let (tokens, state) = read_line(self.language, read, self.state);
+        // What a capped line left open is not known, but a Markdown fence
+        // is closed only by a line of its marks, which the cut part says.
         self.state = match capped {
-            true => State::default(),
+            true => State::within(Within::Code).with_fence(state.fence),
             false => state,
         };
         tokens
+    }
+}
+
+/// The tokens of `line` in `language`, read from `state`, and the state the
+/// next line starts in.
+fn read_line(language: Language, line: &str, state: State) -> (Vec<Token>, State) {
+    match language.spec() {
+        spec::Grammar::Code(spec) => lexer::line(spec, line, state),
+        spec::Grammar::Markup => markup::line(line, state),
+        spec::Grammar::Diff => (markup::diff_line(line), State::default()),
+        spec::Grammar::Markdown => markdown::line(line, state),
     }
 }
 
@@ -639,6 +693,145 @@ mod tests {
         let mut nested = Highlighter::new(Language::Miri);
         nested.line("/* a /* nested */ comment");
         assert_ne!(nested.state(), State::default(), "Miri nests its comments");
+    }
+
+    /// Asserts that each `(text, kind)` of `expect` is a token of `lines`
+    /// read in order in `language`.
+    fn reads_as(language: Language, lines: &[&str], expect: &[(&str, TokenKind)]) {
+        let mut highlighter = Highlighter::new(language);
+        let tokens: Vec<_> = lines
+            .iter()
+            .flat_map(|line| shown(line, &highlighter.line(line)))
+            .collect();
+        for (text, kind) in expect {
+            assert!(
+                tokens.contains(&((*text).to_owned(), *kind)),
+                "{language:?}: {text} as {kind:?} in {tokens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_files_read_their_words_variables_and_comments() {
+        reads_as(
+            Language::CMake,
+            &[
+                "#[[ a block",
+                "comment ]] IF(WIN32)",
+                "add_executable(app ${SOURCES} \"main.cpp\") # why",
+                "set(FLAG ON)",
+            ],
+            &[
+                ("comment ]]", TokenKind::Comment),
+                ("IF", TokenKind::Keyword),
+                ("add_executable", TokenKind::Function),
+                ("${SOURCES}", TokenKind::Property),
+                ("\"main.cpp\"", TokenKind::String),
+                ("# why", TokenKind::Comment),
+                ("ON", TokenKind::Constant),
+            ],
+        );
+        reads_as(
+            Language::Groovy,
+            &[
+                "plugins { id 'java' }",
+                "def version = \"\"\"1.0",
+                "\"\"\" // done",
+                "class Task extends DefaultTask {}",
+            ],
+            &[
+                ("'java'", TokenKind::String),
+                ("def", TokenKind::Keyword),
+                ("\"\"\"1.0", TokenKind::String),
+                ("\"\"\"", TokenKind::String),
+                ("// done", TokenKind::Comment),
+                ("Task", TokenKind::Type),
+                ("DefaultTask", TokenKind::Type),
+            ],
+        );
+    }
+
+    #[test]
+    fn terraform_reads_its_blocks_keys_and_both_comments() {
+        reads_as(
+            Language::Hcl,
+            &[
+                "resource \"aws_s3_bucket\" \"logs\" { # store",
+                "  bucket-name = var.name // why",
+                "  count = 2",
+                "  force_destroy = true",
+            ],
+            &[
+                ("resource", TokenKind::Keyword),
+                ("\"aws_s3_bucket\"", TokenKind::String),
+                ("# store", TokenKind::Comment),
+                ("bucket-name", TokenKind::Property),
+                ("// why", TokenKind::Comment),
+                ("2", TokenKind::Number),
+                ("true", TokenKind::Constant),
+            ],
+        );
+    }
+
+    #[test]
+    fn schemas_read_their_types_fields_and_directives() {
+        reads_as(
+            Language::GraphQl,
+            &[
+                "type User @key(fields: \"id\") { # who",
+                "  id: ID!",
+                "  posts(first: Int = 10): [Post] }",
+                "query Q($n: Int) { user { id } }",
+            ],
+            &[
+                ("type", TokenKind::Keyword),
+                ("User", TokenKind::Type),
+                ("@key", TokenKind::Attribute),
+                ("\"id\"", TokenKind::String),
+                ("# who", TokenKind::Comment),
+                ("id", TokenKind::Property),
+                ("ID", TokenKind::Type),
+                ("10", TokenKind::Number),
+                ("$n", TokenKind::Property),
+            ],
+        );
+        reads_as(
+            Language::Protobuf,
+            &[
+                "syntax = \"proto3\";",
+                "message User { repeated string names = 1; } // who",
+                "service Users { rpc Get(Req) returns (User); }",
+            ],
+            &[
+                ("syntax", TokenKind::Keyword),
+                ("\"proto3\"", TokenKind::String),
+                ("message", TokenKind::Keyword),
+                ("User", TokenKind::Type),
+                ("repeated", TokenKind::Keyword),
+                ("string", TokenKind::Type),
+                ("// who", TokenKind::Comment),
+                ("Get", TokenKind::Function),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_ignore_list_reads_only_its_comments_and_leaves_its_quotes_plain() {
+        let (lines, state) = read_lines(
+            Language::Ignore,
+            &["# build output", "target/", "don't/*.log", "!keep#this"],
+        );
+        assert_eq!(
+            lines,
+            vec![
+                vec![("# build output".to_owned(), TokenKind::Comment)],
+                vec![],
+                vec![],
+                vec![],
+            ]
+        );
+        assert_eq!(state, State::default());
+        assert_eq!(Language::Ignore.line_comment(), Some("#"));
     }
 
     #[test]

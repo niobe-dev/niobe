@@ -34,11 +34,14 @@ const LEAST: Duration = Duration::from_micros(100);
 const RATIO: f64 = 8.0;
 
 /// The pieces repeated: what each grammar's strings, comments, raw strings,
-/// tags, heredocs, interpolations and escapes open with or are made of.
+/// tags, heredocs, interpolations and escapes open with or are made of, and
+/// Markdown's spans, which a reader that searched ahead from every mark
+/// would read in quadratic time.
 const PIECES: &[&str] = &[
     "\"", "'", "`", "\\", "\"\\", "/*", "*/", "//", "#", "--", "<!--", "<", "</a", "<a b=\"",
     "r#\"", "r##", "\"\"\"", "'''", "${", "$(", "{", "(*", "{-", "--[[", "#|", "<<EOF ", "0x",
-    "1.", "a", "é", "日", " ", "\t", "<?", "{%", "@@ ", "+", "\\\\", "'\\'",
+    "1.", "a", "é", "日", " ", "\t", "<?", "{%", "@@ ", "+", "\\\\", "'\\'", "*a", "a*", "_a",
+    "**a", "[", "[a](", "[a][", "![", "`a", "``a`", "<ab:", "https://", "\\`", "> ", "```",
 ];
 
 fn read(language: Language, line: &str, passes: u32) -> Duration {

@@ -19,6 +19,8 @@ pub(super) enum Grammar {
     Markup,
     /// A unified diff, read a whole line at a time.
     Diff,
+    /// Markdown, its blocks and spans, and the code its fences hold.
+    Markdown,
 }
 
 /// A way a language writes a string: what opens it, what closes it, whether
@@ -2013,6 +2015,224 @@ pub(super) const MAKE: Spec = Spec {
     word_start_extra: ".",
     sigils: "$",
     keys: Keys::Colon,
+    ..BASE
+};
+
+pub(super) const CMAKE: Spec = Spec {
+    line_comments: HASH,
+    block_comments: &[("#[[", "]]")],
+    quotes: &[quote("\"", true, true)],
+    keywords: &[
+        "if",
+        "elseif",
+        "else",
+        "endif",
+        "foreach",
+        "endforeach",
+        "while",
+        "endwhile",
+        "function",
+        "endfunction",
+        "macro",
+        "endmacro",
+        "block",
+        "endblock",
+        "return",
+        "break",
+        "continue",
+        "and",
+        "or",
+        "not",
+        "defined",
+    ],
+    constants: &[
+        "on", "off", "true", "false", "yes", "no", "notfound", "ignore",
+    ],
+    function_intros: &["function", "macro"],
+    case_insensitive: true,
+    sigils: "$",
+    ..BASE
+};
+
+/// Groovy, as a Gradle build and a Jenkins pipeline write it: Java's words
+/// and `def`, `as`, `in` and `trait`, and strings in triple quotes.
+pub(super) const GROOVY: Spec = Spec {
+    line_comments: SLASHES,
+    block_comments: C_BLOCK,
+    quotes: &[
+        quote("\"\"\"", true, true),
+        quote("'''", true, true),
+        quote("\"", true, false),
+        quote("'", true, false),
+    ],
+    keywords: &[
+        "abstract",
+        "as",
+        "assert",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "continue",
+        "def",
+        "default",
+        "do",
+        "else",
+        "enum",
+        "extends",
+        "final",
+        "finally",
+        "for",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "interface",
+        "new",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "static",
+        "super",
+        "switch",
+        "synchronized",
+        "throw",
+        "throws",
+        "trait",
+        "try",
+        "var",
+        "while",
+    ],
+    types: &[
+        "boolean", "byte", "char", "double", "float", "int", "long", "short", "void",
+    ],
+    constants: &["true", "false", "null", "this", "it"],
+    type_intros: &["class", "interface", "enum", "trait"],
+    capitals_are_types: true,
+    decorators: true,
+    ..BASE
+};
+
+/// HashiCorp's configuration language, as Terraform writes it. Its
+/// heredocs are not read as a shell's: `<<-EOT` closes at its word after any
+/// indentation, and a shell's only after tabs, so a shell's reading would run
+/// the string past the end of every indented one. Read as code, a heredoc's
+/// body colours what its own lines hold, which ends with each.
+pub(super) const HCL: Spec = Spec {
+    line_comments: &["#", "//"],
+    block_comments: C_BLOCK,
+    quotes: &[quote("\"", true, false)],
+    keywords: &[
+        "resource",
+        "data",
+        "variable",
+        "output",
+        "locals",
+        "module",
+        "provider",
+        "terraform",
+        "backend",
+        "dynamic",
+        "lifecycle",
+        "moved",
+        "import",
+        "check",
+        "removed",
+        "for",
+        "in",
+        "if",
+    ],
+    types: &[
+        "string", "number", "bool", "list", "map", "set", "object", "tuple", "any",
+    ],
+    constants: &["true", "false", "null"],
+    word_extra: "-",
+    keys: Keys::Equals,
+    ..BASE
+};
+
+pub(super) const GRAPHQL: Spec = Spec {
+    line_comments: HASH,
+    quotes: &[quote("\"\"\"", true, true), quote("\"", true, false)],
+    keywords: &[
+        "query",
+        "mutation",
+        "subscription",
+        "fragment",
+        "on",
+        "type",
+        "interface",
+        "union",
+        "enum",
+        "input",
+        "scalar",
+        "schema",
+        "extend",
+        "directive",
+        "implements",
+        "repeatable",
+    ],
+    types: &["Int", "Float", "String", "Boolean", "ID"],
+    constants: &["true", "false", "null"],
+    type_intros: &["type", "interface", "union", "enum", "input", "scalar"],
+    capitals_are_types: true,
+    calls_are_functions: false,
+    decorators: true,
+    sigils: "$",
+    keys: Keys::Colon,
+    ..BASE
+};
+
+pub(super) const PROTOBUF: Spec = Spec {
+    line_comments: SLASHES,
+    block_comments: C_BLOCK,
+    quotes: &[quote("\"", true, false), quote("'", true, false)],
+    keywords: &[
+        "syntax",
+        "edition",
+        "package",
+        "import",
+        "option",
+        "message",
+        "enum",
+        "service",
+        "rpc",
+        "returns",
+        "stream",
+        "repeated",
+        "optional",
+        "required",
+        "oneof",
+        "map",
+        "reserved",
+        "extend",
+        "extensions",
+        "to",
+        "max",
+        "weak",
+        "public",
+    ],
+    types: &[
+        "double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64", "fixed32",
+        "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes",
+    ],
+    constants: &["true", "false"],
+    function_intros: &["rpc"],
+    type_intros: &["message", "enum", "service"],
+    capitals_are_types: true,
+    calls_are_functions: false,
+    ..BASE
+};
+
+/// A list of paths to leave alone: a comment from a `#` that opens a line,
+/// and a pattern's words and quotes plain, since `don't/` is a path.
+pub(super) const IGNORE: Spec = Spec {
+    line_comments: HASH,
+    comment_after_blank: true,
+    calls_are_functions: false,
     ..BASE
 };
 

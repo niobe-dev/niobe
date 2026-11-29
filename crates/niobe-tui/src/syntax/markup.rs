@@ -64,9 +64,7 @@ pub(super) fn line(line: &str, state: State) -> (Vec<Token>, State) {
                 None => {
                     return (
                         tokens,
-                        State {
-                            within: Within::Comment { which: 0, depth: 1 },
-                        },
+                        State::within(Within::Comment { which: 0, depth: 1 }),
                     );
                 }
             }
@@ -97,7 +95,7 @@ pub(super) fn line(line: &str, state: State) -> (Vec<Token>, State) {
         }
         at += c.len_utf8();
     }
-    (tokens, State { within })
+    (tokens, State::within(within))
 }
 
 // Searched with a named function rather than a char array: a `[char; N]`
