@@ -53,6 +53,12 @@ pub enum Replaced {
 /// `limit` bytes. A file that is there keeps its permissions; one that is
 /// not is made, as the process makes files.
 ///
+/// The bytes are staged in a new file beside it, flushed, and renamed over
+/// it — but where the file has other names, which a new file would leave
+/// holding the old bytes, or another owner, whose file a new one would stop
+/// being, they are then written over it in place, and the staged copy, of
+/// use only to a write cut short, removed.
+///
 /// `root` is the directory, its links followed already, and `relative` the
 /// file's path inside it, every part a name: a link along it, a directory
 /// changed for one, is refused, and so is anything there but a regular file
@@ -112,23 +118,108 @@ fn replace_in(
     go_ahead: impl FnOnce(&Found) -> bool,
 ) -> io::Result<Replaced> {
     let dir = walk(root, dirs)?;
-    let (found, mode) = look(&dir, name, limit)?;
+    let (found, there) = look(&dir, name, limit)?;
     if !go_ahead(&found) {
         return Ok(Replaced::Kept(found));
     }
     let (staged, file) = stage_in(&dir, name)?;
-    let written = write_staged(file, mode, bytes)
-        .and_then(|()| rustix::fs::renameat(&dir, &staged, &dir, name).map_err(io::Error::from));
-    if let Err(error) = written {
+    let unstage = || {
+        let _ = rustix::fs::unlinkat(&dir, &staged, rustix::fs::AtFlags::empty());
+    };
+    // The copy was made by this process, so it is owned as what the process
+    // makes is: what a file renamed over the old one would be owned by.
+    let me = match rustix::fs::fstat(&file) {
+        Ok(made) => made.st_uid,
+        Err(errno) => {
+            unstage();
+            return Err(errno.into());
+        }
+    };
+    if let Err(error) = write_staged(file, there.map(|stat| stat.st_mode & 0o7777), bytes) {
         // The staged file is ours and half of something; the error the
         // operator needs is the write's.
-        let _ = rustix::fs::unlinkat(&dir, &staged, rustix::fs::AtFlags::empty());
+        unstage();
         return Err(error);
     }
-    // The rename is only durable once the directory entry is; the file has
-    // been replaced either way.
+    match there {
+        Some(stat) if in_place(u64::from(stat.st_nlink), stat.st_uid, me) => {
+            match write_in_place(&dir, name, &stat, bytes, &staged) {
+                Ok(()) => unstage(),
+                Err(Unwritten::Untouched(error)) => {
+                    unstage();
+                    return Err(error);
+                }
+                Err(Unwritten::Partly(error)) => return Err(error),
+            }
+        }
+        Some(_) | None => {
+            if let Err(error) = rustix::fs::renameat(&dir, &staged, &dir, name) {
+                unstage();
+                return Err(error.into());
+            }
+        }
+    }
+    // The rename, and the copy's removal, are only durable once the
+    // directory is; the file has been replaced either way.
     let _ = rustix::fs::fsync(&dir);
     Ok(Replaced::Written)
+}
+
+/// Whether a file with `links` names, owned by `owner`, is written in place
+/// rather than replaced by a new file renamed over it, the process being
+/// `me`: a new file would leave its other names holding the old bytes, and
+/// would be `me`'s rather than its owner's.
+#[cfg(unix)]
+fn in_place(links: u64, owner: u32, me: u32) -> bool {
+    links > 1 || owner != me
+}
+
+/// `bytes` written over what `name` in `dir` holds, the file `there` looked
+/// at, once the whole of them is flushed in the copy `staged` beside it: a
+/// write cut short leaves part of them in the file and all of them in the
+/// copy, which the error names and which is kept for it.
+#[cfg(unix)]
+fn write_in_place(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    there: &rustix::fs::Stat,
+    bytes: &[u8],
+    staged: &std::ffi::OsStr,
+) -> Result<(), Unwritten> {
+    use rustix::fs::{Mode, OFlags};
+
+    let write = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let handle = rustix::fs::openat(dir, name, write, Mode::empty())
+        .map_err(|errno| Unwritten::Untouched(errno.into()))?;
+    let opened = rustix::fs::fstat(&handle).map_err(|errno| Unwritten::Untouched(errno.into()))?;
+    if (opened.st_dev, opened.st_ino) != (there.st_dev, there.st_ino) {
+        return Err(Unwritten::Untouched(io::Error::other(
+            "it changed while it was saved",
+        )));
+    }
+    let mut file = std::fs::File::from(handle);
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    io::Write::write_all(&mut file, bytes)
+        .and_then(|()| file.set_len(len))
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            Unwritten::Partly(io::Error::new(
+                error.kind(),
+                format!(
+                    "written only in part ({error}); the whole of it is in {}",
+                    staged.to_string_lossy()
+                ),
+            ))
+        })
+}
+
+/// Why a file was not written in place, and whether any of it was.
+#[cfg(unix)]
+enum Unwritten {
+    /// Nothing of it was written: the copy beside it is of no use.
+    Untouched(io::Error),
+    /// Part of it may have been: the copy holds all of it.
+    Partly(io::Error),
 }
 
 #[cfg(unix)]
@@ -168,15 +259,15 @@ fn walk(root: &Path, dirs: &[&std::ffi::OsStr]) -> io::Result<rustix::fd::OwnedF
     Ok(dir)
 }
 
-/// What `name` in `dir` is, and its permissions where it is a file: looked
-/// at without following a link, and read through a handle checked to be
-/// the file looked at.
+/// What `name` in `dir` is, and what was seen of it where it is a file:
+/// looked at without following a link, and read through a handle checked
+/// to be the file looked at.
 #[cfg(unix)]
 fn look(
     dir: &rustix::fd::OwnedFd,
     name: &std::ffi::OsStr,
     limit: u64,
-) -> io::Result<(Found, Option<rustix::fs::RawMode>)> {
+) -> io::Result<(Found, Option<rustix::fs::Stat>)> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
     let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -199,7 +290,7 @@ fn look(
     let file = std::fs::File::from(handle);
     let metadata = file.metadata()?;
     let held = crate::read::read_up_to(file, &metadata, limit)?;
-    Ok((Found::Held(held), Some(stat.st_mode & 0o7777)))
+    Ok((Found::Held(held), Some(stat)))
 }
 
 /// A file of our own beside `name` in `dir`, made new under a name nobody
@@ -454,6 +545,55 @@ mod tests {
             let read = read(dir.path(), Path::new(name), 1024);
             assert!(read.is_err(), "{name}: {read:?}");
         }
+    }
+
+    #[test]
+    fn a_file_with_another_link_is_written_in_place_so_both_hold_the_new_bytes() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = repository();
+        let path = dir.path().join("src/a.rs");
+        std::fs::hard_link(&path, dir.path().join("twin.rs")).expect("linked");
+        let inode = std::fs::metadata(&path).expect("there").ino();
+
+        let done = replace(dir.path(), Path::new("src/a.rs"), b"new\n", 1024, |_| true);
+        assert_eq!(done.expect("written"), Replaced::Written);
+        assert_eq!(std::fs::read(&path).expect("read"), b"new\n");
+        assert_eq!(
+            std::fs::read(dir.path().join("twin.rs")).expect("read"),
+            b"new\n",
+            "the other link holds what was saved too"
+        );
+        assert_eq!(std::fs::metadata(&path).expect("there").ino(), inode);
+        assert_eq!(listing(&dir.path().join("src")), ["a.rs"], "no copy left");
+    }
+
+    #[test]
+    fn a_shorter_text_written_in_place_leaves_nothing_of_the_longer_one() {
+        let dir = repository();
+        let path = dir.path().join("src/a.rs");
+        std::fs::write(&path, "a much longer old text\n").expect("written");
+        std::fs::hard_link(&path, dir.path().join("twin.rs")).expect("linked");
+
+        replace(dir.path(), Path::new("src/a.rs"), b"short\n", 1024, |_| {
+            true
+        })
+        .expect("written");
+        assert_eq!(std::fs::read(&path).expect("read"), b"short\n");
+    }
+
+    #[test]
+    fn a_file_is_written_in_place_only_where_renaming_would_part_it_from_a_link_or_its_owner() {
+        let me = 501;
+        assert!(
+            !in_place(1, me, me),
+            "its only link, and ours: renamed over"
+        );
+        assert!(in_place(2, me, me), "another link would keep the old bytes");
+        assert!(
+            in_place(1, 0, me),
+            "a file of someone else's would become ours"
+        );
     }
 
     #[test]

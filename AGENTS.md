@@ -155,7 +155,9 @@ reviewers that encode both, for an agent working in this tree.
   following a link, so a directory changed for a link since the path was found is refused rather
   than written through, what the file holds read there and handed to the caller to say whether the
   write goes ahead over it, and the new bytes staged under a name nobody can guess, flushed and
-  renamed into place in that directory, the file's permissions kept, and reads a file the Editor
+  renamed into place in that directory, the file's permissions kept — or, where the file has
+  another name or another owner, which a new file would part it from, written over it in place
+  once that copy is flushed — and reads a file the Editor
   opens by the same directories (`inside::read`);
   `preferences.rs` is the theme last picked in the shell, in each repository and anywhere, the
   mode each repository's tool calls were last gated in, and
