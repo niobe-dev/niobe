@@ -74,7 +74,9 @@ draws what you send as a messenger does, on the right in a bubble of its own, an
 give a question the agent asks stays there the same way, with the question quoted in it.
 
 On a terminal at least 100 columns wide, a column beside the session shows what it stands at.
-Usage has the plan's windows or the money, the tokens by model and the context. Changes has the
+Usage has the plan's windows or the money, the tokens by model and the context. Under each
+window is how long it has until it resets, how fast it has been used since it began, and whether
+it lasts to the reset at that pace or when it would run out, marked `~` as an estimate. Changes has the
 branch, the commits made since niobe opened — those not pushed listed, the pushed and the merged
 each folded to a row that counts them — and the working tree as a tree of its directories,
 each of which Enter folds once Tab has put the keyboard in the pane. The View menu hides and shows each.

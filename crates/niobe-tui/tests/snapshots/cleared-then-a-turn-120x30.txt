@@ -1,10 +1,11 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ > where was I? ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
  ┃                                                           ▄▄▄▄▄▄▄▄▄▄▄▄▄▄  ┃ │ 5h         15% ▓░░░░░░░ resets 16:40 │
- ┃                                                            where was I?   ┃ │ ──────────────────────────────────── │
- ┃                                                           ▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │ sonnet-5  100% ▓▓▓▓▓▓▓▓▓▓▓▓   600    │
- ┃                                                                           ┃ │ cache hit   0% ░░░░░░░░░░░░     0    │
- ┃ ◆ A new conversation.                                                     ┃ └──────────────────────────────────────┘
+ ┃                                                            where was I?   ┃ │    in 2h 59m · ~7.7%/h · lasts       │
+ ┃                                                           ▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │ ──────────────────────────────────── │
+ ┃                                                                           ┃ │ sonnet-5  100% ▓▓▓▓▓▓▓▓▓▓▓▓   600    │
+ ┃ ◆ A new conversation.                                                     ┃ │ cache hit   0% ░░░░░░░░░░░░     0    │
+ ┃                                                                           ┃ └──────────────────────────────────────┘
  ┃                                                                           ┃ ┌────────────── Changes ───────────────┐
  ┃                                                                           ┃ │ ⎇ main ↑3                            █
  ┃                                                                           ┃ │ ▾ Working tree  +≥977 −≥259          █
@@ -15,7 +16,7 @@
  ┃                                                                           ┃ │     fetch.ts                +149 −12 █
  ┃                                                                           ┃ │     etag.ts                  +88 −41 █
  ┃                                                                           ┃ │   ▾ docs/                            █
- ┃                                                                           ┃ │     ▾ adr/                           █
+ ┃                                                                           ┃ │     ▾ adr/                           │
  ┃                                                                           ┃ │       0004-etags.md          +34  −1 │
  ┃                                                                           ┃ │     ▾ diagrams/                      │
  ┃                                                                           ┃ │       cache.png                —   — │
@@ -23,8 +24,7 @@
  ┃                                                                           ┃ │   ▾ server/                          │
  ┃                                                                           ┃ │     ▾ handlers/                      │
  ┃                                                                           ┃ │       manifest.ts            +97  −4 │
- ┃                                                                           ┃ │       health.ts               +3 −19 │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ middleware/                    │
- ┃  —  >  Ask for a change · @ file          Shift+Tab mode · Ctrl+J newline ┃ │       etag.ts                +41 −37 │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │       health.ts               +3 −19 │
+ ┃  —  >  Ask for a change · @ file          Shift+Tab mode · Ctrl+J newline ┃ │     ▾ middleware/                    │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

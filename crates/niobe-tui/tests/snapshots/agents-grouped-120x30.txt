@@ -1,30 +1,30 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┌── > add etag support to the catalog fetcher so we stop re-downloading… ───┐ ┌─────────────── Usage ────────────────┐
  │ ▾ Agent ×2             deep-reasoner: Review fetch.py, deep-reaso…  240 B │ │ 5h         62% ▓▓░░ resets 16:40     │
- │   ├ deep-reasoner: Review fetch.py                                  120 B │ │ 7d         18% ▓░░░ resets Tue 15:00 │
- │   └ deep-reasoner: Review cache.py                                  120 B │ │ ──────────────────────────────────── │
- │                                                                           │ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- │ ▾ deep1                Review fetch.py                            2 calls │ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- │ ⚙ Read                 catalog/fetch.py                            4.0 kB │ │ ──────────────────────────────────── │
- │                                                                           │ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- │ ↳ deep1                                                                   │ └──────────────────────────────────────┘
- │   The etag is stored but never compared on the 304 path.                  │ ┏━━━━━━━━━━━━━━ Changes ━━━━━━━━━━━━━━━┓
+ │   ├ deep-reasoner: Review fetch.py                                  120 B │ │    in 2h 59m · ~31%/h · out ~14:52   │
+ │   └ deep-reasoner: Review cache.py                                  120 B │ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ │                                                                           │ │    in 4d 1h · ~6.1%/d · lasts        │
+ │ ▾ deep1                Review fetch.py                            2 calls │ │ ──────────────────────────────────── │
+ │ ⚙ Read                 catalog/fetch.py                            4.0 kB │ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ │                                                                           │ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ │ ↳ deep1                                                                   │ │ ──────────────────────────────────── │
+ │   The etag is stored but never compared on the 304 path.                  │ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ │                                                                           │ └──────────────────────────────────────┘
+ │ ⚙ Read                 catalog/etag.py                             1.3 kB │ ┏━━━━━━━━━━━━━━ Changes ━━━━━━━━━━━━━━━┓
  │                                                                           │ ┃ ⎇ main ↑3                            █
- │ ⚙ Read                 catalog/etag.py                             1.3 kB │ ┃ ▾ Working tree  +≥977 −≥259          █
- │                                                                           │ ┃   ▾ catalog/                         █
- │ ▾ deep2                Review cache.py                             1 call │ ┃     ▾ cache/                         █
- │ ↳ deep2                                                                   │ ┃       lru.ts                 +31  −9 █
- │   Let me check how eviction is triggered.                                 █ ┃       index.ts               +12  −0 █
- │                                                                           █ ┃     fetch.ts                +149 −12 █
- │ ⚙ Read                 catalog/cache.py                            2.8 kB █ ┃     etag.ts                  +88 −41 ┃
+ │ ▾ deep2                Review cache.py                             1 call │ ┃ ▾ Working tree  +≥977 −≥259          █
+ │ ↳ deep2                                                                   │ ┃   ▾ catalog/                         █
+ │   Let me check how eviction is triggered.                                 █ ┃     ▾ cache/                         █
+ │                                                                           █ ┃       lru.ts                 +31  −9 █
+ │ ⚙ Read                 catalog/cache.py                            2.8 kB █ ┃       index.ts               +12  −0 █
+ │                                                                           █ ┃     fetch.ts                +149 −12 ┃
+ │ ◆ Both reviewers are working.                                             █ ┃     etag.ts                  +88 −41 ┃
  │                                                                           █ ┃   ▾ docs/                            ┃
- │ ◆ Both reviewers are working.                                             █ ┃     ▾ adr/                           ┃
- │                                                                           █ ┃       0004-etags.md          +34  −1 ┃
- │ still running                                                             │ ┃     ▾ diagrams/                      ┃
- │   ├ [•_•] test  Cover tests/fetc… ▸ Reading tests/stream.rs sonnet 1m 42s │ ┃       cache.png                —   — ┃
- │   ├ [•_•] deep1 Review fetch.py                              2 calls · 0s │ ┃     caching.md               +64 −22 ┃
- │   └ [•_•] deep2 Review cache.py                               1 call · 0s │ ┃   ▾ server/                          ┃
- │ ───────────────────────────────────────────────────────────────────────── │ ┃     ▾ handlers/                      ┃
- │  ask  >  Ask for a change · @ file · Ctrl+F find         Shift+Tab cycles │ ┃       manifest.ts            +97  −4 ┃
+ │ still running                                                             │ ┃     ▾ adr/                           ┃
+ │   ├ [•_•] test  Cover tests/fetc… ▸ Reading tests/stream.rs sonnet 1m 42s │ ┃       0004-etags.md          +34  −1 ┃
+ │   ├ [•_•] deep1 Review fetch.py                              2 calls · 0s │ ┃     ▾ diagrams/                      ┃
+ │   └ [•_•] deep2 Review cache.py                               1 call · 0s │ ┃       cache.png                —   — ┃
+ │ ───────────────────────────────────────────────────────────────────────── │ ┃     caching.md               +64 −22 ┃
+ │  ask  >  Ask for a change · @ file · Ctrl+F find         Shift+Tab cycles │ ┃   ▾ server/                          ┃
  └───────────────────────────────────────────────────────────────────────────┘ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

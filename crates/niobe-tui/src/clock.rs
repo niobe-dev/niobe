@@ -374,6 +374,21 @@ pub fn ago(duration: Duration) -> String {
     }
 }
 
+/// `4d 6h`, `2h 14m`, `47m`: how long is left before something comes around,
+/// in the two coarsest units that say anything.
+///
+/// Seconds are left out — a window is hours wide, and a countdown to the
+/// second in a pane is a number that redraws for nothing — and every unit is
+/// cut down, never rounded up, so what is left never reads as more than it is.
+pub fn left(duration: Duration) -> String {
+    let minutes = duration.as_secs() / 60;
+    match (minutes / 1_440, (minutes / 60) % 24, minutes % 60) {
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    }
+}
+
 /// `16:40`, `Tue 09:00`: when something still to come comes around.
 ///
 /// Today's is a clock time alone — a window four hours out is read against
@@ -434,6 +449,16 @@ mod tests {
             LocalTime::new(0, 0).map(|t| t.to_string()).as_deref(),
             Some("00:00")
         );
+    }
+
+    #[test]
+    fn time_left_reads_in_the_two_units_that_say_anything() {
+        let left = |seconds| left(Duration::from_secs(seconds));
+        assert_eq!(left(0), "0m");
+        assert_eq!(left(59), "0m");
+        assert_eq!(left(2 * 3_600 + 14 * 60), "2h 14m");
+        assert_eq!(left(2 * 86_400 + 12 * 3_600 + 59 * 60), "2d 12h");
+        assert_eq!(left(4 * 86_400 + 6 * 3_600 + 30 * 60), "4d 6h");
     }
 
     #[test]

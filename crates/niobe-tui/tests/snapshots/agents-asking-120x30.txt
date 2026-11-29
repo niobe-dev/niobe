@@ -1,30 +1,30 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃                               Review fetch.py and cache.py in parallel.   ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃                                                                           ┃ │ ──────────────────────────────────── │
- ┃ ▾ Agent ×2       deep-reasoner: Review fetch.py, deep-reasoner: R…  240 B ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   ├ deep-reasoner: Review fetch.py                                  120 B ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃   └ deep-reasoner: Review cache.py                                  120 B ┃ │ ──────────────────────────────────── │
+ ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃ ▾ Agent ×2       deep-reasoner: Review fetch.py, deep-reasoner: R…  240 B ┃ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃   ├ deep-reasoner: Review fetch.py                                  120 B ┃ │ ──────────────────────────────────── │
+ ┃   └ deep-reasoner: Review cache.py                                  120 B ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ◆ Both reviewers are working.                                             ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃ ◆ Both reviewers are working.                                             ┃ └──────────────────────────────────────┘
+ ┃ ! denied  deep1 › Bash · curl -sI localhost:8080                          ┃ └──────────────────────────────────────┘
  ┃                                                                           ┃ ┌────────────── Changes ───────────────┐
- ┃ ! denied  deep1 › Bash · curl -sI localhost:8080                          ┃ │ ⎇ main ↑3                            █
- ┃                                                                           ┃ │ ▾ Working tree  +≥977 −≥259          █
- ┃   ┌─ ? deep2 asks ─────────────────────────────────────── blocks turn 1 ┐ ┃ │   ▾ catalog/                         █
- ┃   │ to run Bash                                                         │ ┃ │     ▾ cache/                         █
- ┃   │ python3 probe.py                                                    │ █ │       lru.ts                 +31  −9 █
- ┃   │                                                                     │ █ │       index.ts               +12  −0 █
- ┃   │ ▶ 1. Allow once                                      this call only │ █ │     fetch.ts                +149 −12 █
- ┃   │   2. Always allow Bash                             niobe saves Bash │ █ │     etag.ts                  +88 −41 │
- ┃   │   3. Always allow this target    niobe saves Bash(python3 probe.py) │ █ │   ▾ docs/                            │
- ┃   │   4. Deny                                     the call does not run │ █ │     ▾ adr/                           │
- ┃   │                                                                     │ █ │       0004-etags.md          +34  −1 │
- ┃   │ ↑↓ move · 1-4 jump · Enter confirm · Tab type your own              │ █ │     ▾ diagrams/                      │
- ┃   │ Esc decide later                                                    │ █ │       cache.png                —   — │
- ┃   └─────────────────────────────────────────────────────────────────────┘ █ │     caching.md               +64 −22 │
- ┃                                                                           █ │   ▾ server/                          │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                      │
- ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       manifest.ts            +97  −4 │
+ ┃   ┌─ ? deep2 asks ─────────────────────────────────────── blocks turn 1 ┐ ┃ │ ⎇ main ↑3                            █
+ ┃   │ to run Bash                                                         │ ┃ │ ▾ Working tree  +≥977 −≥259          █
+ ┃   │ python3 probe.py                                                    │ █ │   ▾ catalog/                         █
+ ┃   │                                                                     │ █ │     ▾ cache/                         █
+ ┃   │ ▶ 1. Allow once                                      this call only │ █ │       lru.ts                 +31  −9 █
+ ┃   │   2. Always allow Bash                             niobe saves Bash │ █ │       index.ts               +12  −0 █
+ ┃   │   3. Always allow this target    niobe saves Bash(python3 probe.py) │ █ │     fetch.ts                +149 −12 │
+ ┃   │   4. Deny                                     the call does not run │ █ │     etag.ts                  +88 −41 │
+ ┃   │                                                                     │ █ │   ▾ docs/                            │
+ ┃   │ ↑↓ move · 1-4 jump · Enter confirm · Tab type your own              │ █ │     ▾ adr/                           │
+ ┃   │ Esc decide later                                                    │ █ │       0004-etags.md          +34  −1 │
+ ┃   └─────────────────────────────────────────────────────────────────────┘ █ │     ▾ diagrams/                      │
+ ┃                                                                           █ │       cache.png                —   — │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     caching.md               +64 −22 │
+ ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │   ▾ server/                          │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

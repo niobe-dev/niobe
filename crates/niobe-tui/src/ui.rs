@@ -49,6 +49,7 @@ use crate::calls::Detail;
 use crate::clock::{self, Stamp};
 use crate::counts::count;
 use crate::meter::meter;
+use crate::pace::{self, Outlook};
 use crate::prices::Prices;
 use crate::text;
 use crate::theme::{Theme, Track};
@@ -5664,7 +5665,7 @@ fn usage_label_widest(app: &App) -> usize {
     let windows = match app.plan_windows() {
         PlanWindows::None => 0,
         PlanWindows::Awaited => text::width("5h"),
-        PlanWindows::Reported(windows) | PlanWindows::Carried { windows, .. } => [
+        PlanWindows::Reported { windows, .. } | PlanWindows::Carried { windows, .. } => [
             (windows.five_hour.is_some(), "5h"),
             (windows.seven_day.is_some(), "7d"),
             (extra(&windows).is_some(), "extra"),
@@ -5703,7 +5704,7 @@ fn usage_figure_columns(app: &App) -> usize {
     let windows = match app.plan_windows() {
         PlanWindows::None => 0,
         PlanWindows::Awaited => SHARE_COLUMNS,
-        PlanWindows::Reported(windows) | PlanWindows::Carried { windows, .. } => {
+        PlanWindows::Reported { windows, .. } | PlanWindows::Carried { windows, .. } => {
             let reported = [windows.five_hour, windows.seven_day]
                 .into_iter()
                 .flatten()
@@ -5770,22 +5771,28 @@ pub(crate) fn window_share(utilization: f64) -> String {
     )
 }
 
-/// How many rows the plan's windows take: one per window a backend reported,
-/// one more where the plan has started spending beyond its flat fee, and one
-/// that dates windows carried over from an earlier session; or, while they are
-/// awaited, a row for each window and one saying when they come.
+/// How many rows the plan's windows take: one per window a backend reported
+/// and one under each of those whose reset the pane names, one more where the
+/// plan has started spending beyond its flat fee, and one that dates windows
+/// carried over from an earlier session; or, while they are awaited, a row for
+/// each window and one saying when they come.
 ///
 /// The pane is sized from this before it is drawn, so it has to agree with
 /// [`window_lines`] exactly; a test holds the two together.
 fn window_rows(app: &App) -> usize {
     let levels = |windows: UsageWindows| {
-        usize::from(windows.five_hour.is_some())
-            + usize::from(windows.seven_day.is_some())
+        let window = |window: Option<UsageWindow>| {
+            window.map_or(0, |window| {
+                1 + usize::from(reset_clause(app, &window).is_some())
+            })
+        };
+        window(windows.five_hour)
+            + window(windows.seven_day)
             + usize::from(extra(&windows).is_some())
     };
     match app.plan_windows() {
         PlanWindows::None => 0,
-        PlanWindows::Reported(windows) => levels(windows),
+        PlanWindows::Reported { windows, .. } => levels(windows),
         PlanWindows::Carried { windows, .. } => levels(windows) + 1,
         PlanWindows::Awaited => AWAITED.len() + 1,
     }
@@ -5828,7 +5835,7 @@ fn reset_clause(app: &App, window: &UsageWindow) -> Option<String> {
 
 /// The plan's windows, which on a flat-rate plan are what a budget is: a
 /// meter for each one a backend reported, the share beside it, and when it
-/// comes back.
+/// comes back, with how long that is and how fast it is going under it.
 ///
 /// Before this session's backend has reported them, the levels an earlier
 /// session recorded stand in, under a line saying when they were recorded;
@@ -5839,9 +5846,9 @@ fn window_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let said = |text: &str| Line::from(Span::styled(text::truncate(text, width), dim));
     match app.plan_windows() {
         PlanWindows::None => Vec::new(),
-        PlanWindows::Reported(windows) => level_lines(app, &windows, width, theme),
+        PlanWindows::Reported { windows, at } => level_lines(app, &windows, at, width, theme),
         PlanWindows::Carried { windows, at } => {
-            let mut lines = level_lines(app, &windows, width, theme);
+            let mut lines = level_lines(app, &windows, at, width, theme);
             lines.push(said(&carried_said(app, at)));
             lines
         }
@@ -5863,7 +5870,9 @@ fn window_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
 }
 
 /// A meter for each window `windows` holds, the share beside it and when it
-/// comes back, and the row that says the plan is spending beyond its fee.
+/// comes back, the line under it that says how long that is and how fast the
+/// window is going, and the row that says the plan is spending beyond its fee.
+/// `read` is when the levels were read, which is what a pace is taken at.
 ///
 /// A window no backend reported is not a window at zero — it draws no row at
 /// all. The meter shrinks before the reset time does: how much of a window is
@@ -5872,22 +5881,25 @@ fn window_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
 fn level_lines(
     app: &App,
     windows: &UsageWindows,
+    read: Option<Stamp>,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let reported: Vec<(&str, UsageWindow, Option<String>)> =
-        [("5h", windows.five_hour), ("7d", windows.seven_day)]
-            .into_iter()
-            .filter_map(|(label, window)| window.map(|window| (label, window)))
-            .map(|(label, window)| {
-                let clause = reset_clause(app, &window);
-                (label, window, clause)
-            })
-            .collect();
+    let reported: Vec<(&str, u64, UsageWindow, Option<String>)> = [
+        ("5h", pace::FIVE_HOURS, windows.five_hour),
+        ("7d", pace::SEVEN_DAYS, windows.seven_day),
+    ]
+    .into_iter()
+    .filter_map(|(label, span, window)| window.map(|window| (label, span, window)))
+    .map(|(label, span, window)| {
+        let clause = reset_clause(app, &window);
+        (label, span, window, clause)
+    })
+    .collect();
 
     let clause_columns = reported
         .iter()
-        .filter_map(|(_, _, clause)| clause.as_deref().map(text::width))
+        .filter_map(|(_, _, _, clause)| clause.as_deref().map(text::width))
         .max()
         .unwrap_or(0);
     let labels = usage_label_column(app, width);
@@ -5896,24 +5908,29 @@ fn level_lines(
         .min(METER_CELLS);
 
     let dim = Style::new().fg(theme.dim);
-    let mut lines: Vec<Line<'static>> = reported
-        .into_iter()
-        .map(|(label, window, clause)| {
-            if !window.utilization.is_finite() {
-                return unmeasured_line(usage_label(label, labels), clause, cells, dim);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (label, span, window, clause) in reported {
+        let outlook = clause
+            .is_some()
+            .then(|| outlook_line(app, &window, span, read, width, theme))
+            .flatten();
+        lines.push(match window.utilization.is_finite() {
+            false => unmeasured_line(usage_label(label, labels), clause, cells, dim),
+            true => {
+                let (filled, track) = meter(window.utilization, cells);
+                let style = window_style(&window, theme);
+                Line::from(vec![
+                    Span::styled(usage_label(label, labels), dim),
+                    Span::styled(window_share(window.utilization), style.bold()),
+                    Span::raw(SHARE_GAP),
+                    Span::styled(filled, style),
+                    Span::styled(track, dim),
+                    Span::styled(clause.unwrap_or_default(), dim),
+                ])
             }
-            let (filled, track) = meter(window.utilization, cells);
-            let style = window_style(&window, theme);
-            Line::from(vec![
-                Span::styled(usage_label(label, labels), dim),
-                Span::styled(window_share(window.utilization), style.bold()),
-                Span::raw(SHARE_GAP),
-                Span::styled(filled, style),
-                Span::styled(track, dim),
-                Span::styled(clause.unwrap_or_default(), dim),
-            ])
-        })
-        .collect();
+        });
+        lines.extend(outlook);
+    }
 
     // What the extra costs is a figure no backend reports: the CLI says that
     // the plan is spending beyond its flat fee and never how much, so the
@@ -5935,6 +5952,98 @@ fn level_lines(
     }
 
     lines
+}
+
+/// How far in from the pane's edge the line under a window's row starts: past
+/// the window's own two-cell label and a column of gap, so it reads as that
+/// window's, and with as much of the pane left as a narrow pane can give.
+const OUTLOOK_INDENT: usize = 3;
+
+/// What stands between the parts of the line under a window's row.
+const OUTLOOK_GAP: &str = " · ";
+
+/// The line under a window's row: how long until it resets and, where its
+/// pace can be read, how fast it is being used and what that comes to —
+/// `in 2h 59m · ~31%/h · out ~14:52`, `in 4d 1h · ~6.1%/d · lasts`.
+///
+/// The countdown is the backend's reset against the shell's clock; the pace
+/// and what it comes to are [`pace::pace`]'s estimate from the share as it
+/// was read at `read`, which no backend reports, so the pace and the moment
+/// it runs out carry `~`, and `lasts` stands after the pace it rests on. A
+/// window whose pace would use it up before it resets says when in the
+/// theme's warning colour, and one used up already says so in its error
+/// colour, as its meter is drawn.
+///
+/// Where the pane is too narrow for all of it, the pace goes first and then
+/// what it comes to: how long is left is a measurement, and the rest is a
+/// guess at it. `None` where the row above names no reset — there is nothing
+/// to count down to — which is what [`window_rows`] counts by.
+fn outlook_line(
+    app: &App,
+    window: &UsageWindow,
+    span: u64,
+    read: Option<Stamp>,
+    width: usize,
+    theme: &Theme,
+) -> Option<Line<'static>> {
+    let now = app.stamp()?;
+    let left = app.moment(window.resets_at?)?.since(now)?;
+    let dim = Style::new().fg(theme.dim);
+    let countdown = (format!("in {}", clock::left(left)), dim);
+    let read_at = read
+        .and_then(|read| read.at().duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_secs());
+    let paced = read_at.and_then(|read_at| pace::pace(*window, span, read_at));
+    let parts: Vec<(String, Style)> = match paced {
+        None => vec![countdown],
+        Some(paced) => {
+            let outlook = match paced.outlook() {
+                Outlook::Lasts => ("lasts".to_owned(), dim),
+                Outlook::RunsOut(at) => {
+                    let when = app
+                        .moment(at)
+                        .and_then(|at| clock::upcoming(now, at))
+                        .unwrap_or_else(|| "now".to_owned());
+                    (format!("out ~{when}"), Style::new().fg(theme.warn))
+                }
+                Outlook::Spent => ("used up".to_owned(), Style::new().fg(theme.del)),
+            };
+            vec![countdown, (paced.rate(), dim), outlook]
+        }
+    };
+    let room = width.saturating_sub(OUTLOOK_INDENT);
+    let fitted = outlook_fitted(parts, room);
+    let mut spans = vec![Span::raw(" ".repeat(OUTLOOK_INDENT.min(width)))];
+    for (at, (part, style)) in fitted.into_iter().enumerate() {
+        if at > 0 {
+            spans.push(Span::styled(OUTLOOK_GAP, dim));
+        }
+        spans.push(Span::styled(part, style));
+    }
+    Some(Line::from(spans))
+}
+
+/// The parts of the line under a window's row that fit in `room` columns:
+/// all of them, or without the second — the pace — or the first alone, cut to
+/// the room where even that is too wide.
+fn outlook_fitted(mut parts: Vec<(String, Style)>, room: usize) -> Vec<(String, Style)> {
+    let wide = |parts: &[(String, Style)]| {
+        parts
+            .iter()
+            .map(|(part, _)| text::width(part))
+            .sum::<usize>()
+            + text::width(OUTLOOK_GAP) * parts.len().saturating_sub(1)
+    };
+    if parts.len() == 3 && wide(&parts) > room {
+        parts.remove(1);
+    }
+    if parts.len() > 1 && wide(&parts) > room {
+        parts.truncate(1);
+    }
+    if let Some((first, _)) = parts.first_mut() {
+        *first = text::truncate(first, room);
+    }
+    parts
 }
 
 /// A window's row where nothing measured its level — one carried from an
@@ -10389,7 +10498,9 @@ mod tests {
             rows_of(&app, 66),
             vec![
                 "5h  51% ▓▓▓▓▓▓░░░░░░ resets 16:40".to_owned(),
+                "   in 2h 59m".to_owned(),
                 "7d  71% ▓▓▓▓▓▓▓▓▓░░░ resets Tue 09:00".to_owned(),
+                "   in 3d 19h".to_owned(),
             ]
         );
     }
@@ -10534,6 +10645,126 @@ mod tests {
         }
     }
 
+    /// A session on a plan whose backend reported `windows` at 13:41 on
+    /// [`A_FRIDAY`], as a live one does: the loop has read its clock before
+    /// the report is folded, so the levels are dated and carry a pace.
+    fn read_live(windows: UsageWindows) -> App {
+        let clock = crate::clock::Clock::fixed(0).expect("UTC is an offset");
+        let mut app = App::new(crate::app::Repo {
+            name: "niobe".to_owned(),
+            branch: None,
+            ..Default::default()
+        })
+        .with_clock(clock.clone());
+        let now = clock
+            .at(std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(A_FRIDAY + 13 * 3_600 + 41 * 60));
+        app.tick(std::time::Instant::now(), Some(now));
+        app.apply(&niobe_core::event::Event::UsageWindows(windows));
+        app.tick(std::time::Instant::now(), Some(now));
+        app
+    }
+
+    /// The 5h window began at 11:40, five hours before it resets: 62% in
+    /// 121 minutes is 30.7% an hour, and the other 38% goes in 74 minutes
+    /// more, at 14:55. The 7d window began a week before Tuesday 15:00, 70
+    /// hours and 41 minutes ago: 18% in 2.945 days is 6.1% a day, which
+    /// leaves 13.4 days for the rest, past the reset.
+    #[test]
+    fn a_window_says_how_long_is_left_how_fast_it_goes_and_whether_it_lasts() {
+        let app = read_live(UsageWindows {
+            five_hour: Some(window(0.62, Some(A_FRIDAY + 16 * 3_600 + 40 * 60))),
+            seven_day: Some(window(0.18, Some(A_FRIDAY + 4 * 86_400 + 15 * 3_600))),
+            using_overage: false,
+            overage: niobe_core::event::Overage::Unreported,
+        });
+
+        assert_eq!(
+            rows_of(&app, 66),
+            vec![
+                "5h  62% ▓▓▓▓▓▓▓░░░░░ resets 16:40".to_owned(),
+                "   in 2h 59m · ~31%/h · out ~14:55".to_owned(),
+                "7d  18% ▓▓░░░░░░░░░░ resets Tue 15:00".to_owned(),
+                "   in 4d 1h · ~6.1%/d · lasts".to_owned(),
+            ]
+        );
+        assert_eq!(window_rows(&app), 4);
+    }
+
+    /// Running out before the reset is the warning, drawn as a window running
+    /// low is; used up is drawn as a window run out is. The rest stays dim.
+    #[test]
+    fn running_out_is_drawn_as_a_warning_and_used_up_as_run_out() {
+        let theme = Theme::default();
+        let styled = |app: &App, said: &str| {
+            window_lines(app, 66, &theme)
+                .iter()
+                .flat_map(|line| line.spans.clone())
+                .find(|span| span.content == said)
+                .map(|span| span.style)
+        };
+        let five_hour = |used: f64| {
+            read_live(UsageWindows {
+                five_hour: Some(window(used, Some(A_FRIDAY + 16 * 3_600 + 40 * 60))),
+                seven_day: None,
+                using_overage: false,
+                overage: niobe_core::event::Overage::Unreported,
+            })
+        };
+
+        let warn = Some(Style::new().fg(theme.warn));
+        let dim = Some(Style::new().fg(theme.dim));
+        assert_eq!(styled(&five_hour(0.62), "out ~14:55"), warn);
+        assert_eq!(styled(&five_hour(0.62), "~31%/h"), dim);
+        assert_eq!(styled(&five_hour(0.62), "in 2h 59m"), dim);
+        assert_eq!(styled(&five_hour(0.2), "lasts"), dim);
+        assert_eq!(
+            styled(&five_hour(1.0), "used up"),
+            Some(Style::new().fg(theme.del))
+        );
+    }
+
+    /// The narrowest pane is thirty-two columns inside its border: the pace
+    /// goes before what it comes to, and how long is left goes last.
+    #[test]
+    fn a_narrow_pane_gives_up_the_pace_then_the_outlook_then_cuts_the_countdown() {
+        let parts = || {
+            ["in 4d 1h", "~6.1%/d", "out ~Mon 11:00"]
+                .map(|part| (part.to_owned(), Style::new()))
+                .to_vec()
+        };
+        let said = |room: usize| {
+            outlook_fitted(parts(), room)
+                .into_iter()
+                .map(|(part, _)| part)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(said(35), ["in 4d 1h", "~6.1%/d", "out ~Mon 11:00"]);
+        assert_eq!(said(34), ["in 4d 1h", "out ~Mon 11:00"]);
+        assert_eq!(said(25), ["in 4d 1h", "out ~Mon 11:00"]);
+        assert_eq!(said(24), ["in 4d 1h"]);
+        assert_eq!(said(8), ["in 4d 1h"]);
+        assert_eq!(text::width(&said(5)[0]), 5);
+        let app = read_live(UsageWindows {
+            five_hour: Some(window(0.62, Some(A_FRIDAY + 16 * 3_600 + 40 * 60))),
+            seven_day: Some(window(0.97, Some(A_FRIDAY + 3 * 86_400 + 11 * 3_600))),
+            using_overage: false,
+            overage: niobe_core::event::Overage::Unreported,
+        });
+        // The line under a window — every second row — fits at every width;
+        // the window's own row from the narrowest pane the shell draws.
+        for width in 0..=52 {
+            for (at, row) in rows_of(&app, width).into_iter().enumerate() {
+                let under = at % 2 == 1;
+                assert!(
+                    text::width(&row) <= width || (!under && width < 32),
+                    "{row:?} in {width}"
+                );
+            }
+        }
+    }
+
     /// The right-hand column is thirty-nine columns wide at a hundred and
     /// twenty, and the reset time is what the row is for: the meter gives up
     /// cells until the row fits, and a row still too wide for the pane is one
@@ -10557,9 +10788,9 @@ mod tests {
             }
         }
         assert!(
-            rows_of(&app, 39)
-                .iter()
-                .all(|row| row.contains("resets") || row.contains("extra")),
+            rows_of(&app, 39).iter().all(|row| row.contains("resets")
+                || row.contains("extra")
+                || row.starts_with("   in ")),
             "the reset time was dropped before the meter gave up a cell"
         );
     }
@@ -10580,11 +10811,13 @@ mod tests {
             rows_of(&app, 66),
             vec![
                 "5h  37% ▓▓▓▓░░░░░░░░ resets 16:40".to_owned(),
+                "   in 2h 59m · ~27%/h · out ~15:21".to_owned(),
                 "7d  12% ▓░░░░░░░░░░░ resets Tue 09:00".to_owned(),
+                "   in 3d 19h · ~3.8%/d · lasts".to_owned(),
                 "as of 13:02, before this session".to_owned(),
             ]
         );
-        assert_eq!(window_rows(&app), 3);
+        assert_eq!(window_rows(&app), 5);
     }
 
     #[test]
@@ -10627,6 +10860,7 @@ mod tests {
             vec![
                 "5h   —".to_owned(),
                 "7d   —               resets Tue 09:00".to_owned(),
+                "   in 3d 19h".to_owned(),
                 "as of 13:02, before this session".to_owned(),
             ]
         );
@@ -10634,7 +10868,7 @@ mod tests {
             rows.iter().all(|row| !row.contains('%')),
             "a reset window drew a level: {rows:?}"
         );
-        assert_eq!(window_rows(&app), 3);
+        assert_eq!(window_rows(&app), 4);
     }
 
     /// A window at its limit still names when it comes back, in the column the
@@ -10701,7 +10935,9 @@ mod tests {
             rows_of(&app, 66),
             vec![
                 "5h  37% ▓▓▓▓░░░░░░░░ resets 16:40".to_owned(),
+                "   in 2h 59m · ~27%/h · out ~15:21".to_owned(),
                 "7d   —               resets Tue 09:00".to_owned(),
+                "   in 3d 19h".to_owned(),
                 "as of 13:02, before this session".to_owned(),
             ]
         );
@@ -10760,10 +10996,11 @@ mod tests {
             vec![
                 "5h   —".to_owned(),
                 "7d   —               resets Thu 09:00".to_owned(),
+                "   in 5d 19h".to_owned(),
                 "as of Tue 13:02, before this session".to_owned(),
             ]
         );
-        assert_eq!(window_rows(&app), 3);
+        assert_eq!(window_rows(&app), 4);
     }
 
     /// A record whose events carry no times, as a log replayed on a terminal
@@ -10818,7 +11055,10 @@ mod tests {
         };
         app.apply(&niobe_core::event::Event::UsageWindows(live));
 
-        assert_eq!(app.plan_windows(), PlanWindows::Reported(live));
+        assert!(matches!(
+            app.plan_windows(),
+            PlanWindows::Reported { windows, .. } if windows == live
+        ));
         assert_eq!(rows_of(&app, 66), vec!["5h   5% ▓░░░░░░░░░░░".to_owned()]);
     }
 

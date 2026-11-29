@@ -1,40 +1,40 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃    1 + export const etag01 = "W/\"0001\"";                                ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃    2 + export const etag02 = "W/\"0002\"";                                ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃    3 + export const etag03 = "W/\"0003\"";                                ┃ │ ──────────────────────────────────── │
- ┃    4 + export const etag04 = "W/\"0004\"";                                ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃    5 + export const etag05 = "W/\"0005\"";                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃    6 + export const etag06 = "W/\"0006\"";                                ┃ │ ──────────────────────────────────── │
- ┃    7 + export const etag07 = "W/\"0007\"";                                ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃    8 + export const etag08 = "W/\"0008\"";                                ┃ └──────────────────────────────────────┘
- ┃    9 + export const etag09 = "W/\"0009\"";                                ┃ ┌────────────── Changes ───────────────┐
- ┃   10 + export const etag10 = "W/\"0010\"";                                ┃ │ ⎇ main ↑3                            █
- ┃   11 + export const etag11 = "W/\"0011\"";                                ┃ │ ▾ Working tree  +≥977 −≥259          █
- ┃   12 + export const etag12 = "W/\"0012\"";                                ┃ │   ▾ catalog/                         █
- ┃   13 + export const etag13 = "W/\"0013\"";                                ┃ │     ▾ cache/                         █
- ┃   14 + export const etag14 = "W/\"0014\"";                                ┃ │       lru.ts                 +31  −9 █
- ┃   15 + export const etag15 = "W/\"0015\"";                                ┃ │       index.ts               +12  −0 █
- ┃   16 + export const etag16 = "W/\"0016\"";                                ┃ │     fetch.ts                +149 −12 █
- ┃   17 + export const etag17 = "W/\"0017\"";                                ┃ │     etag.ts                  +88 −41 █
- ┃   18 + export const etag18 = "W/\"0018\"";                                ┃ │   ▾ docs/                            █
- ┃   19 + export const etag19 = "W/\"0019\"";                                ┃ │     ▾ adr/                           █
- ┃   20 + export const etag20 = "W/\"0020\"";                                █ │       0004-etags.md          +34  −1 █
- ┃   21 + export const etag21 = "W/\"0021\"";                                █ │     ▾ diagrams/                      █
- ┃   22 + export const etag22 = "W/\"0022\"";                                █ │       cache.png                —   — █
- ┃   23 + export const etag23 = "W/\"0023\"";                                █ │     caching.md               +64 −22 █
- ┃   24 + export const etag24 = "W/\"0024\"";                                █ │   ▾ server/                          █
- ┃   25 + export const etag25 = "W/\"0025\"";                                █ │     ▾ handlers/                      █
- ┃   26 + export const etag26 = "W/\"0026\"";                                █ │       manifest.ts            +97  −4 █
- ┃   27 + export const etag27 = "W/\"0027\"";                                █ │       health.ts               +3 −19 █
- ┃   28 + export const etag28 = "W/\"0028\"";                                █ │     ▾ middleware/                    █
- ┃   29 + export const etag29 = "W/\"0029\"";                                █ │       etag.ts                +41 −37 │
- ┃   30 + export const etag30 = "W/\"0030\"";                                █ │     index.ts                  +8  −6 │
- ┃   ▴ the last 10 rows are shown · Ctrl+T hides them                        █ │   ▾ tests/                           │
- ┃                                                                           █ │     ▾ fixtures/                      │
- ┃ still running                                                             ┃ │       …st_not_modified.json  +97  −0 │
- ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │     etag.test.ts            +122  −8 │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     fetch.test.ts            +76 −14 │
- ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │     helpers.ts                +5  −2 │
+ ┃    2 + export const etag02 = "W/\"0002\"";                                ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃    3 + export const etag03 = "W/\"0003\"";                                ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃    4 + export const etag04 = "W/\"0004\"";                                ┃ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃    5 + export const etag05 = "W/\"0005\"";                                ┃ │ ──────────────────────────────────── │
+ ┃    6 + export const etag06 = "W/\"0006\"";                                ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃    7 + export const etag07 = "W/\"0007\"";                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃    8 + export const etag08 = "W/\"0008\"";                                ┃ │ ──────────────────────────────────── │
+ ┃    9 + export const etag09 = "W/\"0009\"";                                ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃   10 + export const etag10 = "W/\"0010\"";                                ┃ └──────────────────────────────────────┘
+ ┃   11 + export const etag11 = "W/\"0011\"";                                ┃ ┌────────────── Changes ───────────────┐
+ ┃   12 + export const etag12 = "W/\"0012\"";                                ┃ │ ⎇ main ↑3                            █
+ ┃   13 + export const etag13 = "W/\"0013\"";                                ┃ │ ▾ Working tree  +≥977 −≥259          █
+ ┃   14 + export const etag14 = "W/\"0014\"";                                ┃ │   ▾ catalog/                         █
+ ┃   15 + export const etag15 = "W/\"0015\"";                                ┃ │     ▾ cache/                         █
+ ┃   16 + export const etag16 = "W/\"0016\"";                                ┃ │       lru.ts                 +31  −9 █
+ ┃   17 + export const etag17 = "W/\"0017\"";                                ┃ │       index.ts               +12  −0 █
+ ┃   18 + export const etag18 = "W/\"0018\"";                                ┃ │     fetch.ts                +149 −12 █
+ ┃   19 + export const etag19 = "W/\"0019\"";                                ┃ │     etag.ts                  +88 −41 █
+ ┃   20 + export const etag20 = "W/\"0020\"";                                █ │   ▾ docs/                            █
+ ┃   21 + export const etag21 = "W/\"0021\"";                                █ │     ▾ adr/                           █
+ ┃   22 + export const etag22 = "W/\"0022\"";                                █ │       0004-etags.md          +34  −1 █
+ ┃   23 + export const etag23 = "W/\"0023\"";                                █ │     ▾ diagrams/                      █
+ ┃   24 + export const etag24 = "W/\"0024\"";                                █ │       cache.png                —   — █
+ ┃   25 + export const etag25 = "W/\"0025\"";                                █ │     caching.md               +64 −22 █
+ ┃   26 + export const etag26 = "W/\"0026\"";                                █ │   ▾ server/                          █
+ ┃   27 + export const etag27 = "W/\"0027\"";                                █ │     ▾ handlers/                      █
+ ┃   28 + export const etag28 = "W/\"0028\"";                                █ │       manifest.ts            +97  −4 │
+ ┃   29 + export const etag29 = "W/\"0029\"";                                █ │       health.ts               +3 −19 │
+ ┃   30 + export const etag30 = "W/\"0030\"";                                █ │     ▾ middleware/                    │
+ ┃   ▴ the last 10 rows are shown · Ctrl+T hides them                        █ │       etag.ts                +41 −37 │
+ ┃                                                                           █ │     index.ts                  +8  −6 │
+ ┃ still running                                                             ┃ │   ▾ tests/                           │
+ ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │     ▾ fixtures/                      │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │       …st_not_modified.json  +97  −0 │
+ ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │     etag.test.ts            +122  −8 │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

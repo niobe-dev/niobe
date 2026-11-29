@@ -461,7 +461,10 @@ reviewers that encode both, for an agent working in this tree.
   compaction leaves, with what it shrank the context from and to; the end of a turn draws
   nothing, the next prompt's bubble being where the next turn starts. `usage.rs` is the arithmetic under the Usage
   pane's breakdown — each model's share in whole percent that add up to 100, what each model
-  is called in a row and what the cache saved — `meter.rs` the two-tone bar every share in that
+  is called in a row and what the cache saved — `pace.rs` how fast a plan's window has been
+  used since it began, from its share as it was read and its reset less the window's length, and
+  whether at that pace it lasts to the reset or when it runs out, which the line under each window
+  says beside how long is left, marked as an estimate — `meter.rs` the two-tone bar every share in that
   pane is drawn with, `tree.rs` hangs the working tree's files, or every file the repository
   lists, in a tree of their directories, a directory holding nothing but another joined with it into one node, each a
   section the cursor walks to and Enter folds to a row of its files' count and lines, `scene.rs` is the animation the session pane shows while nothing has happened in it since it

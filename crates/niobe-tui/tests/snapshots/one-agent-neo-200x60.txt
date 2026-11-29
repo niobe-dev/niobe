@@ -1,9 +1,11 @@
  Niobe  Session  Context  Model  View  Help                                                   example-app                                                                opus-5  ○ not attached  13:41
  ╔══════════════════════════════════════════════ only deep2's entries · s in a side pane shows all ══════════════════════════════════════════════╗ ┌───────────────────── Usage ──────────────────────┐
  ║ ↳ deep2  deep-reasoner: Review cache.py                                                                                                       ║ │ 5h         62% ▓▓▓▓▓▓▓░░░░░ resets 16:40         │
- ║   Let me check how eviction is triggered.                                                                                                     ║ │ 7d         18% ▓▓░░░░░░░░░░ resets Tue 15:00     │
+ ║   Let me check how eviction is triggered.                                                                                                     ║ │    in 2h 59m · ~31%/h · out ~14:52               │
+ ║                                                                                                                                               ║ │ 7d         18% ▓▓░░░░░░░░░░ resets Tue 15:00     │
+ ║ ⚙ Read deep2 catalog/cache.py                                                                                                          2.8 kB ║ │    in 4d 1h · ~6.1%/d · lasts                    │
  ║                                                                                                                                               ║ │ ──────────────────────────────────────────────── │
- ║ ⚙ Read deep2 catalog/cache.py                                                                                                          2.8 kB ║ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
+ ║                                                                                                                                               ║ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  ║                                                                                                                                               ║ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
  ║                                                                                                                                               ║ │ ──────────────────────────────────────────────── │
  ║                                                                                                                                               ║ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
@@ -48,9 +50,7 @@
  ║                                                                                                                                               ║ │     seed.ts                              +22  −5 │
  ║                                                                                                                                               ║ │     verify.ts                             +9 −11 │
  ║                                                                                                                                               ║ │   CHANGELOG.md                            +0  −0 │
- ║                                                                                                                                               ║ │   …n => tests/fixtures/manifest.v2.json   +6  −3 │
- ║                                                                                                                                               ║ │                                                  │
- ║ still running                                                                                                                                 ║ │                                                  │
+ ║ still running                                                                                                                                 ║ │   …n => tests/fixtures/manifest.v2.json   +6  −3 │
  ║   ├ [•_•] test  Cover tests/fetch.test.ts                                                             ▸ Reading tests/stream.rs sonnet 1m 42s ║ │                                                  │
  ║   ├ [•_•] deep1 Review fetch.py                                                                                                  2 calls · 0s ║ │                                                  │
  ║   └ [•_•] deep2 Review cache.py                                                                                                   1 call · 0s ║ │                                                  │

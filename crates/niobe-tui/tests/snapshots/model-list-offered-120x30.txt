@@ -1,30 +1,30 @@
  Niobe  Session  Context  Model  View  Help           example-app                             opus-5  ○ idle 0s  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃   test file.                                                              ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃                                                                           ┃ │ ──────────────────────────────────── │
- ┃   Read 3 files, used Notion 2 times                                       █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                                                                           █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃ ✗ Notion·update┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓─────────────── │
- ┃   └ 404 object_┃                                                                                  ┃░░░░ 25k / 200k │
- ┃                ┃  › Default (recommended)  default            Sonnet 5.5 · Efficient for routin…  ┃────────────────┘
- ┃ ◆ Caching the e┃    Opus 5.5               opus               For complex work and everyday tas…  ┃ ───────────────┐
- ┃                ┃    Fable 5.1              fable              For your toughest challenges        ┃                █
- ┃   Edited 1 file┃    Sonnet 5.5             sonnet             Most efficient for simpler tasks    ┃ −≥259          █
+ ┃   test file.                                                              ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃   Read 3 files, used Notion 2 times                                       █ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃                                                                           █ │ ──────────────────────────────────── │
+ ┃ ✗ Notion·update┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓▓▓▓▓▓▓   49k    │
+ ┃   └ 404 object_┃                                                                                  ┃▓▓▓▓░░   40k    │
+ ┃                ┃  › Default (recommended)  default            Sonnet 5.5 · Efficient for routin…  ┃─────────────── │
+ ┃ ◆ Caching the e┃    Opus 5.5               opus               For complex work and everyday tas…  ┃░░░░ 25k / 200k │
+ ┃                ┃    Fable 5.1              fable              For your toughest challenges        ┃────────────────┘
+ ┃   Edited 1 file┃    Sonnet 5.5             sonnet             Most efficient for simpler tasks    ┃ ───────────────┐
  ┃                ┃    Haiku 4.5              haiku              Fastest for quick answers           ┃                █
- ┃ ◆ Rewriting the┃    Sonnet 5               claude-sonnet-5    Efficient for routine tasks         ┃                █
- ┃                ┃    Opus 5                 claude-opus-5      Best for everyday, complex tasks    ┃        +31  −9 █
- ┃ ◆ The notebook ┃    Fable 5                claude-fable-5     Most capable for your hardest and…  ┃        +12  −0 █
- ┃                ┃    Opus 4.8               claude-opus-4-8    Best for everyday, complex tasks    ┃       +149 −12 █
- ┃ ✗ Bash         ┃    Opus 4.7               claude-opus-4-7    Best for everyday, complex tasks    ┃        +88 −41 │
- ┃   └ 1 failing: ┃    Opus 4.6               claude-opus-4-6    Best for everyday, complex tasks    ┃                │
- ┃                ┃    Sonnet 4.6             claude-sonnet-4-6  Efficient for routine tasks         ┃                │
- ┃ ◆ Etags cached ┃                                                                                  ┃        +34  −1 │
+ ┃ ◆ Rewriting the┃    Sonnet 5               claude-sonnet-5    Efficient for routine tasks         ┃ −≥259          █
+ ┃                ┃    Opus 5                 claude-opus-5      Best for everyday, complex tasks    ┃                █
+ ┃ ◆ The notebook ┃    Fable 5                claude-fable-5     Most capable for your hardest and…  ┃                █
+ ┃                ┃    Opus 4.8               claude-opus-4-8    Best for everyday, complex tasks    ┃        +31  −9 █
+ ┃ ✗ Bash         ┃    Opus 4.7               claude-opus-4-7    Best for everyday, complex tasks    ┃        +12  −0 █
+ ┃   └ 1 failing: ┃    Opus 4.6               claude-opus-4-6    Best for everyday, complex tasks    ┃       +149 −12 │
+ ┃                ┃    Sonnet 4.6             claude-sonnet-4-6  Efficient for routine tasks         ┃        +88 −41 │
+ ┃ ◆ Etags cached ┃                                                                                  ┃                │
  ┃   304 path asse┃  ↑↓ choose · Enter switch · Esc keep this one                                    ┃                │
- ┃                ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━ applied from the next turn ━━━━━━━━━━━━━━━━━━━━━━━━━━━┛          —   — │
- ┃ still running                                                             ┃ │     caching.md               +64 −22 │
- ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │   ▾ server/                          │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                      │
- ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       manifest.ts            +97  −4 │
+ ┃                ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━ applied from the next turn ━━━━━━━━━━━━━━━━━━━━━━━━━━━┛        +34  −1 │
+ ┃ still running                                                             ┃ │     ▾ diagrams/                      │
+ ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │       cache.png                —   — │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     caching.md               +64 −22 │
+ ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │   ▾ server/                          │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

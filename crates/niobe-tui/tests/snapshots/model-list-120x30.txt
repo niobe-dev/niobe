@@ -1,30 +1,30 @@
  Niobe  Session  Context  Model  View  Help           example-app                             opus-5  ○ idle 0s  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃   test file.                                                              ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃                                                                           ┃ │ ──────────────────────────────────── │
- ┃   Read 3 files, used Notion 2 times                                       █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                                                                           █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃ ✗ Notion·update… {}                                                failed █ │ ──────────────────────────────────── │
- ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃                                                                           █ └──────────────────────────────────────┘
- ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ ┌────────────── Changes ───────────────┐
- ┃                                    ┏━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━┓ main ↑3                            █
- ┃   Edited 1 file +6 −2              ┃                                          ┃ Working tree  +≥977 −≥259          █
- ┃                                    ┃  › opus-5                                ┃ ▾ catalog/                         █
- ┃ ◆ Rewriting the 304 test around the┃    sonnet-5                              ┃   ▾ cache/                         █
- ┃                                    ┃                                          ┃     lru.ts                 +31  −9 █
- ┃ ◆ The notebook that demonstrates th┃  ↑↓ choose · Enter switch · Esc keep     ┃     index.ts               +12  −0 █
- ┃                                    ┃  this one                                ┃   fetch.ts                +149 −12 █
- ┃ ✗ Bash           npm test          ┗━━━━━━━ applied from the next turn ━━━━━━━┛   etag.ts                  +88 −41 │
- ┃   └ 1 failing: fetch returns the cached body on a 304                     █ │   ▾ docs/                            │
- ┃                                                                           █ │     ▾ adr/                           │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │       0004-etags.md          +34  −1 │
- ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ diagrams/                      │
- ┃                                                                           █ │       cache.png                —   — │
- ┃ still running                                                             ┃ │     caching.md               +64 −22 │
- ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │   ▾ server/                          │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                      │
- ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       manifest.ts            +97  −4 │
+ ┃   test file.                                                              ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃   Read 3 files, used Notion 2 times                                       █ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃                                                                           █ │ ──────────────────────────────────── │
+ ┃ ✗ Notion·update… {}                                                failed █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃                                                                           █ │ ──────────────────────────────────── │
+ ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃                                    ┏━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━┓────────────────────────────────────┘
+ ┃   Edited 1 file +6 −2              ┃                                          ┃──────────── Changes ───────────────┐
+ ┃                                    ┃  › opus-5                                ┃ main ↑3                            █
+ ┃ ◆ Rewriting the 304 test around the┃    sonnet-5                              ┃ Working tree  +≥977 −≥259          █
+ ┃                                    ┃                                          ┃ ▾ catalog/                         █
+ ┃ ◆ The notebook that demonstrates th┃  ↑↓ choose · Enter switch · Esc keep     ┃   ▾ cache/                         █
+ ┃                                    ┃  this one                                ┃     lru.ts                 +31  −9 █
+ ┃ ✗ Bash           npm test          ┗━━━━━━━ applied from the next turn ━━━━━━━┛     index.ts               +12  −0 █
+ ┃   └ 1 failing: fetch returns the cached body on a 304                     █ │     fetch.ts                +149 −12 │
+ ┃                                                                           █ │     etag.ts                  +88 −41 │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
+ ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │
+ ┃                                                                           █ │       0004-etags.md          +34  −1 │
+ ┃ still running                                                             ┃ │     ▾ diagrams/                      │
+ ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │       cache.png                —   — │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     caching.md               +64 −22 │
+ ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │   ▾ server/                          │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

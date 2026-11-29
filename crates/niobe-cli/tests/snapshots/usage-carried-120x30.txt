@@ -1,6 +1,8 @@
 ┌─────────────── Usage ────────────────┐
 │ 5h  68% ▓▓▓▓▓▓▓░░░░ resets Fri 00:00 │
+│    in 1h 40m · ~23%/h · out ~23:24   │
 │ 7d  27% ▓▓▓░░░░░░░░ resets Tue 23:00 │
+│    in 5d 0h · ~14%/d · lasts         │
 │ as of 22:00, before this session     │
 │ ──────────────────────────────────── │
 │ no tokens reported yet               │

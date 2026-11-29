@@ -550,7 +550,14 @@ pub enum PlanWindows {
     /// nothing is coming.
     None,
     /// What this session's backend last reported.
-    Reported(UsageWindows),
+    Reported {
+        /// The levels, with every window that has reset since unmeasured.
+        windows: UsageWindows,
+        /// When they were read: the shell's clock as the report was folded,
+        /// which is what a window's pace is taken at. `None` where the shell
+        /// had no clock then.
+        at: Option<Stamp>,
+    },
     /// What an earlier session under the same profile recorded, or what this
     /// session's own record held before it was resumed, dated `at`, until
     /// this session's backend reports. A window whose reset has come
@@ -570,12 +577,6 @@ pub enum PlanWindows {
     /// starts reports them then, and any reports them during a turn.
     Awaited,
 }
-
-/// How long the seven-day window is. It comes back at the same moment every
-/// week, so a recorded reset that has passed names the next one by whole
-/// weeks; the five-hour window starts again only with the next request, so it
-/// names none.
-const SEVEN_DAYS: u64 = 7 * 86_400;
 
 /// A permission prompt the shell is waiting on the operator to answer.
 ///
@@ -7899,7 +7900,10 @@ impl App {
         let folded = self.account_windows().copied();
         let recorded = match (folded, self.windows_recorded) {
             (Some(windows), false) => {
-                return PlanWindows::Reported(since_reset(windows, self.read_at()));
+                return PlanWindows::Reported {
+                    windows: since_reset(windows, self.read_at()),
+                    at: self.windows_at,
+                };
             }
             // A record with no times still recorded the levels; that nothing
             // says when is no reason to draw them as now's, or not at all.
@@ -13619,7 +13623,11 @@ fn since_reset(windows: UsageWindows, now: u64) -> UsageWindows {
             && !has_reset(windows.seven_day),
         overage: windows.overage,
         five_hour: reset(windows.five_hour, None),
-        seven_day: reset(windows.seven_day, Some(SEVEN_DAYS)),
+        // The seven-day window comes back at the same moment every week, so a
+        // recorded reset that has passed names the next one by whole weeks;
+        // the five-hour window starts again only with the next request, so it
+        // names none.
+        seven_day: reset(windows.seven_day, Some(crate::pace::SEVEN_DAYS)),
     }
 }
 
@@ -13645,20 +13653,10 @@ fn window_hint(label: &str, window: UsageWindow, now: u64) -> String {
     match window.resets_at {
         None => format!("{label} window {used}, no reset time reported"),
         Some(at) if at <= now => format!("{label} window {used}, already reset"),
-        Some(at) => format!("{label} window {used}, resets in {}", left(at - now)),
-    }
-}
-
-/// How long is left, in the two coarsest units that say anything: `4d 6h`,
-/// `2h 14m`, `47m`. Seconds are left out — a window is hours wide, and a
-/// countdown to the second in a pane is a number that redraws for
-/// nothing.
-fn left(seconds: u64) -> String {
-    let minutes = seconds / 60;
-    match (minutes / 1_440, (minutes / 60) % 24, minutes % 60) {
-        (0, 0, m) => format!("{m}m"),
-        (0, h, m) => format!("{h}h {m}m"),
-        (d, h, _) => format!("{d}d {h}h"),
+        Some(at) => format!(
+            "{label} window {used}, resets in {}",
+            crate::clock::left(Duration::from_secs(at - now))
+        ),
     }
 }
 
@@ -19644,14 +19642,6 @@ mod tests {
     fn a_time_past_what_the_clock_holds_is_no_moment() {
         let app = App::new(Repo::default());
         assert_eq!(app.moment(u64::MAX), None);
-    }
-
-    #[test]
-    fn time_left_reads_in_the_two_units_that_say_anything() {
-        assert_eq!(left(0), "0m");
-        assert_eq!(left(59), "0m");
-        assert_eq!(left(2 * 3_600 + 14 * 60), "2h 14m");
-        assert_eq!(left(4 * 86_400 + 6 * 3_600 + 30 * 60), "4d 6h");
     }
 
     #[test]
