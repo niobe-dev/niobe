@@ -27,18 +27,32 @@
 //! file asked for again while it is still waiting to be read is asked for
 //! once.
 //!
+//! A file read whole is named by the SHA-256 of its bytes ([`Version`]), and
+//! a save says which it was edited from. The thread writes a save — in the
+//! order it was asked, after every read asked before it — only where the
+//! path, links followed, leads to a file inside the root and not under any
+//! `.git`, and only where the file still holds the bytes of that version, or
+//! is still not there where it was not: otherwise it writes nothing, and
+//! answers with what the file holds now. The write itself goes through each
+//! directory on the way without following a link
+//! ([`niobe_config::inside::replace`]), so a directory changed for a link
+//! since the path was found is refused rather than written through. Nothing
+//! is written past [`LIMIT`], which the Editor could not read back.
+//!
 //! A process that can start no thread reads nothing, since reading on the
 //! caller's thread would hold the frame up for as long as the disk takes:
-//! every file opened is answered as unread, and a file asked for again is
-//! not answered, so the Editor keeps what it showed of it.
+//! every file opened is answered as unread, a file asked for again is not
+//! answered, so the Editor keeps what it showed of it, and every save is
+//! refused.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::SystemTime;
 
+use niobe_config::inside::{self, Found, Replaced};
 use niobe_config::read::{self, Held, Identity};
-use niobe_tui::{Content, Files, Opened};
+use niobe_tui::{Content, Files, Opened, Outcome, Save, Saved, Version};
 
 /// The most the Editor opens of a file, in bytes: well past any source file
 /// a person reads, and small enough that a file's lines and its
@@ -58,6 +72,11 @@ pub struct Reader {
     root: PathBuf,
     asking: Option<Sender<Ask>>,
     answers: Option<Receiver<Reply>>,
+    /// What became of each save, on a queue of its own so that neither
+    /// kind of answer is read off the other's.
+    saves: Option<Receiver<Saved>>,
+    /// Saves answered without writing, where no thread could start.
+    unsaved: VecDeque<Saved>,
     /// The files asked for again and not yet answered.
     refreshing: HashSet<String>,
     /// Answers made without reading, where no thread could start to read.
@@ -66,9 +85,16 @@ pub struct Reader {
     spawn: Spawn,
 }
 
-/// What the thread is asked: a file read, or read again where it moved.
+/// What the thread is asked: a file read, or a save written.
 #[derive(Debug)]
 enum Ask {
+    Read(Read),
+    Save(Save),
+}
+
+/// A file to read, or to read again where it moved.
+#[derive(Debug)]
+enum Read {
     Open(String),
     Refresh(String),
 }
@@ -107,6 +133,8 @@ impl Reader {
             root,
             asking: None,
             answers: None,
+            saves: None,
+            unsaved: VecDeque::new(),
             refreshing: HashSet::new(),
             unread: VecDeque::new(),
             spawn: spawn_named,
@@ -118,13 +146,18 @@ impl Reader {
         if self.asking.is_none() {
             let (asking, asked) = mpsc::channel::<Ask>();
             let (answered, answers) = mpsc::channel();
+            let (written, saves) = mpsc::channel();
             let root = self.root.clone();
             let started = (self.spawn)(Box::new(move || {
                 let mut seen = HashMap::new();
                 for ask in asked {
                     // Nobody left to hand it to is a shell that has
                     // closed, and the thread ends with the queue.
-                    if answered.send(answer(&root, ask, &mut seen)).is_err() {
+                    let handed = match ask {
+                        Ask::Save(save) => written.send(saved(&root, save, &mut seen)).is_ok(),
+                        Ask::Read(read) => answered.send(answer(&root, read, &mut seen)).is_ok(),
+                    };
+                    if !handed {
                         break;
                     }
                 }
@@ -134,6 +167,7 @@ impl Reader {
             }
             self.asking = Some(asking);
             self.answers = Some(answers);
+            self.saves = Some(saves);
         }
         self.asking.as_ref()
     }
@@ -146,6 +180,7 @@ impl Reader {
         self.unread.push_back(Opened {
             path: path.to_owned(),
             content: Content::Unreadable(NO_THREAD.to_owned()),
+            version: None,
         });
     }
 }
@@ -154,7 +189,7 @@ impl Files for Reader {
     fn open(&mut self, path: &str) {
         let sent = self
             .queue()
-            .is_some_and(|queue| queue.send(Ask::Open(path.to_owned())).is_ok());
+            .is_some_and(|queue| queue.send(Ask::Read(Read::Open(path.to_owned()))).is_ok());
         if !sent {
             self.unread(path);
         }
@@ -167,12 +202,34 @@ impl Files for Reader {
         // Where it cannot be asked, nothing answers: the file is one the
         // Editor shows, and what it shows of it stands rather than give way
         // to a reason it was not read again.
-        let sent = self
-            .queue()
-            .is_some_and(|queue| queue.send(Ask::Refresh(path.to_owned())).is_ok());
+        let sent = self.queue().is_some_and(|queue| {
+            queue
+                .send(Ask::Read(Read::Refresh(path.to_owned())))
+                .is_ok()
+        });
         if sent {
             self.refreshing.insert(path.to_owned());
         }
+    }
+
+    fn save(&mut self, save: Save) {
+        let path = save.path.clone();
+        let sent = self
+            .queue()
+            .is_some_and(|queue| queue.send(Ask::Save(save)).is_ok());
+        if !sent {
+            self.unsaved.push_back(Saved {
+                path,
+                outcome: Outcome::Refused(NO_THREAD.to_owned()),
+            });
+        }
+    }
+
+    fn saved(&mut self) -> Option<Saved> {
+        if let Some(unsaved) = self.unsaved.pop_front() {
+            return Some(unsaved);
+        }
+        self.saves.as_ref()?.try_recv().ok()
     }
 
     fn opened(&mut self) -> Option<Opened> {
@@ -193,14 +250,14 @@ impl Files for Reader {
     }
 }
 
-/// What the thread says to `ask`, against what it last read of each file:
+/// What the thread says to `read`, against what it last read of each file:
 /// a file asked for again that has not moved since is not read. A file's
 /// stamp is taken before it is read, so a write while it is read moves it
 /// for the next ask.
-fn answer(root: &Path, ask: Ask, seen: &mut HashMap<String, Seen>) -> Reply {
-    let (path, again) = match ask {
-        Ask::Open(path) => (path, false),
-        Ask::Refresh(path) => (path, true),
+fn answer(root: &Path, read: Read, seen: &mut HashMap<String, Seen>) -> Reply {
+    let (path, again) = match read {
+        Read::Open(path) => (path, false),
+        Read::Refresh(path) => (path, true),
     };
     let now = seen_of(root, &path);
     if again && now.is_some() && seen.get(&path) == now.as_ref() {
@@ -210,8 +267,119 @@ fn answer(root: &Path, ask: Ask, seen: &mut HashMap<String, Seen>) -> Reply {
         Some(now) => seen.insert(path.clone(), now),
         None => seen.remove(&path),
     };
-    let content = content(root, &path);
-    Reply::Opened(Opened { path, content })
+    let (content, version) = content(root, &path);
+    Reply::Opened(Opened {
+        path,
+        content,
+        version,
+    })
+}
+
+/// What became of `save`, written under `root` where the file still holds
+/// what it was edited from. A file written is what the next ask for it is
+/// measured against, so the write the Editor made is not read back to it.
+fn saved(root: &Path, save: Save, seen: &mut HashMap<String, Seen>) -> Saved {
+    let outcome = write(root, &save).unwrap_or_else(Outcome::Refused);
+    if matches!(outcome, Outcome::Written(_)) {
+        match seen_of(root, &save.path) {
+            Some(now) => seen.insert(save.path.clone(), now),
+            None => seen.remove(&save.path),
+        };
+    }
+    Saved {
+        path: save.path,
+        outcome,
+    }
+}
+
+/// `save` written under `root`, or what the file holds now where that is not
+/// what it was edited from; or why it was not, in words the operator reads.
+fn write(root: &Path, save: &Save) -> Result<Outcome, String> {
+    if u64::try_from(save.bytes.len()).unwrap_or(u64::MAX) > LIMIT {
+        return Err(format!(
+            "it would be larger than the {} MiB the Editor opens",
+            LIMIT / (1024 * 1024)
+        ));
+    }
+    let (root, relative) = writable(root, &save.path)?;
+    let replaced = inside::replace(&root, &relative, &save.bytes, LIMIT, |found| {
+        version_found(found) == Some(save.base.clone())
+    })
+    .map_err(|error| error.to_string())?;
+    match replaced {
+        Replaced::Written => Ok(Outcome::Written(version_of(&save.bytes))),
+        Replaced::Kept(Found::Absent) => Ok(Outcome::Changed {
+            now: Content::Unreadable("it is not there any more".to_owned()),
+            version: None,
+        }),
+        Replaced::Kept(Found::Held(Held::Bytes(bytes))) => Ok(Outcome::Changed {
+            version: Some(version_of(&bytes)),
+            now: Content::of(&save.path, bytes),
+        }),
+        Replaced::Kept(Found::Held(Held::Larger { .. })) => Err(format!(
+            "it is larger than the {} MiB the Editor opens now",
+            LIMIT / (1024 * 1024)
+        )),
+    }
+}
+
+/// Which version `found` is, as a save's base names it: `Some(None)` where
+/// nothing is there, and `None` where what is there has no version, being
+/// larger than is read.
+fn version_found(found: &Found) -> Option<Option<Version>> {
+    match found {
+        Found::Absent => Some(None),
+        Found::Held(Held::Bytes(bytes)) => Some(Some(version_of(bytes))),
+        Found::Held(Held::Larger { .. }) => None,
+    }
+}
+
+/// The version that names `bytes`: their SHA-256, in hex.
+fn version_of(bytes: &[u8]) -> Version {
+    Version::new(read::digest_of(bytes))
+}
+
+/// The root, links followed, and where `path` really is inside it — links
+/// followed, or for a file not there yet, its directory's — where that is
+/// inside the root and under no `.git`; otherwise why it is not written.
+fn writable(root: &Path, path: &str) -> Result<(PathBuf, PathBuf), String> {
+    let relative = Path::new(path);
+    if relative.is_absolute() || path.is_empty() {
+        return Err("not a path in the repository".to_owned());
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("the repository could not be found: {error}"))?;
+    let joined = root.join(relative);
+    let real = match joined.canonicalize() {
+        Ok(real) => real,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let name = joined
+                .file_name()
+                .ok_or_else(|| "the path names no file".to_owned())?;
+            joined
+                .parent()
+                .ok_or_else(|| "the path names no file".to_owned())?
+                .canonicalize()
+                .map_err(|error| error.to_string())?
+                .join(name)
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let inside = real
+        .strip_prefix(&root)
+        .map_err(|_| "it leads outside the repository".to_owned())?
+        .to_path_buf();
+    if under_git(relative) || under_git(&inside) {
+        return Err("Niobe writes nothing under .git".to_owned());
+    }
+    Ok((root, inside))
+}
+
+/// Whether `path` is under a `.git`, the repository's own or a submodule's.
+fn under_git(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == std::ffi::OsStr::new(".git"))
 }
 
 /// Starts `work` on a thread named for what it does.
@@ -233,21 +401,28 @@ fn seen_of(root: &Path, path: &str) -> Option<Seen> {
     })
 }
 
-/// What the file at `path`, relative to `root`, holds for the Editor.
-fn content(root: &Path, path: &str) -> Content {
+/// What the file at `path`, relative to `root`, holds for the Editor, and
+/// which bytes those are where it was read whole.
+fn content(root: &Path, path: &str) -> (Content, Option<Version>) {
     let inside = match within(root, path) {
         Ok(inside) => inside,
-        Err(why) => return Content::Unreadable(why),
+        Err(why) => return (Content::Unreadable(why), None),
     };
     let found = Identity::of(&inside.metadata);
     match read::up_to_same(&inside.path, LIMIT, found) {
-        Ok(Held::Bytes(bytes)) => Content::of(path, bytes),
-        Ok(Held::Larger { bytes, at_least }) => Content::TooLarge {
-            bytes,
-            limit: LIMIT,
-            at_least,
-        },
-        Err(error) => Content::Unreadable(error.to_string()),
+        Ok(Held::Bytes(bytes)) => {
+            let version = version_of(&bytes);
+            (Content::of(path, bytes), Some(version))
+        }
+        Ok(Held::Larger { bytes, at_least }) => (
+            Content::TooLarge {
+                bytes,
+                limit: LIMIT,
+                at_least,
+            },
+            None,
+        ),
+        Err(error) => (Content::Unreadable(error.to_string()), None),
     }
 }
 
@@ -565,6 +740,193 @@ mod tests {
         }
     }
 
+    /// What `reader` answers `save` with, waited on no longer than
+    /// [`PATIENCE`].
+    fn save(reader: &mut Reader, save: Save) -> Outcome {
+        reader.save(save);
+        let started = Instant::now();
+        loop {
+            if let Some(saved) = reader.saved() {
+                return saved.outcome;
+            }
+            assert!(started.elapsed() < PATIENCE, "the save was never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `path` opened in `reader`, and the version it was read as.
+    fn version_read(reader: &mut Reader, path: &str) -> Option<Version> {
+        reader.open(path);
+        answered(reader, 1).pop().and_then(|opened| opened.version)
+    }
+
+    fn edit(path: &str, bytes: &[u8], base: Option<Version>) -> Save {
+        Save {
+            path: path.to_owned(),
+            bytes: bytes.to_vec(),
+            base,
+        }
+    }
+
+    #[test]
+    fn a_save_from_the_version_read_is_written_and_is_not_read_back_as_a_change() {
+        let dir = repository();
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "src/lib.rs");
+        assert_eq!(read, Some(version_of(b"fn a() {}\n")));
+
+        let outcome = save(&mut reader, edit("src/lib.rs", b"fn b() {}\n", read));
+        assert_eq!(outcome, Outcome::Written(version_of(b"fn b() {}\n")));
+        assert_eq!(
+            std::fs::read(dir.path().join("src/lib.rs")).expect("read"),
+            b"fn b() {}\n"
+        );
+        assert!(
+            refreshed(&mut reader, "src/lib.rs", "gone.rs").is_empty(),
+            "the write is what the next ask is measured against"
+        );
+    }
+
+    #[test]
+    fn a_save_over_a_file_changed_since_it_was_read_writes_nothing_and_says_what_it_holds() {
+        let dir = repository();
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "src/lib.rs");
+        std::fs::write(dir.path().join("src/lib.rs"), "fn agent() {}\n").expect("written");
+
+        let outcome = save(&mut reader, edit("src/lib.rs", b"fn mine() {}\n", read));
+        match outcome {
+            Outcome::Changed {
+                now: Content::Text(text),
+                version,
+            } => {
+                assert_eq!(text.lines(), ["fn agent() {}"]);
+                assert_eq!(version, Some(version_of(b"fn agent() {}\n")));
+            }
+            other => panic!("written over the agent's change: {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("src/lib.rs")).expect("read"),
+            b"fn agent() {}\n"
+        );
+    }
+
+    #[test]
+    fn a_file_gone_since_it_was_read_is_written_again_only_when_its_absence_is_the_base() {
+        let dir = repository();
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "src/lib.rs");
+        std::fs::remove_file(dir.path().join("src/lib.rs")).expect("removed");
+
+        let outcome = save(&mut reader, edit("src/lib.rs", b"x\n", read));
+        assert!(
+            matches!(outcome, Outcome::Changed { version: None, .. }),
+            "{outcome:?}"
+        );
+        assert!(!dir.path().join("src/lib.rs").exists());
+        let outcome = save(&mut reader, edit("src/lib.rs", b"x\n", None));
+        assert_eq!(outcome, Outcome::Written(version_of(b"x\n")));
+        assert_eq!(
+            std::fs::read(dir.path().join("src/lib.rs")).expect("read"),
+            b"x\n"
+        );
+    }
+
+    #[test]
+    fn a_save_under_git_or_leading_outside_the_repository_is_refused() {
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(outside.path().join("secret"), "key").expect("written");
+        let dir = repository();
+        std::fs::create_dir(dir.path().join(".git")).expect("made");
+        std::fs::write(dir.path().join(".git/config"), "[core]\n").expect("written");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path().join("secret"), dir.path().join("link"))
+                .expect("linked");
+            std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join("hooks"))
+                .expect("linked");
+        }
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let mut refused = vec![
+            ".git/config",
+            "src/../.git/config",
+            "../secret",
+            "/etc/passwd",
+        ];
+        if cfg!(unix) {
+            refused.extend(["link", "hooks/config"]);
+        }
+        for path in refused {
+            let outcome = save(&mut reader, edit(path, b"x", None));
+            assert!(
+                matches!(outcome, Outcome::Refused(_)),
+                "{path}: {outcome:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(outside.path().join("secret")).expect("read"),
+            b"key"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(".git/config")).expect("read"),
+            b"[core]\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_through_a_link_inside_the_repository_writes_the_file_it_leads_to_and_keeps_the_link()
+    {
+        let dir = repository();
+        std::os::unix::fs::symlink(dir.path().join("src/lib.rs"), dir.path().join("link"))
+            .expect("linked");
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "link");
+        let outcome = save(&mut reader, edit("link", b"fn c() {}\n", read));
+        assert_eq!(outcome, Outcome::Written(version_of(b"fn c() {}\n")));
+        assert!(
+            std::fs::symlink_metadata(dir.path().join("link"))
+                .expect("there")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("src/lib.rs")).expect("read"),
+            b"fn c() {}\n"
+        );
+    }
+
+    #[test]
+    fn a_save_larger_than_the_editor_reads_back_is_refused() {
+        let dir = repository();
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let read = version_read(&mut reader, "src/lib.rs");
+        let huge = vec![b'x'; usize::try_from(LIMIT).expect("fits") + 1];
+        let outcome = save(&mut reader, edit("src/lib.rs", &huge, read));
+        assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_reader_that_can_start_no_thread_refuses_every_save() {
+        let dir = repository();
+        let mut reader = Reader {
+            spawn: |_| Err(std::io::Error::other("no threads")),
+            ..Reader::at(dir.path().to_path_buf())
+        };
+        reader.save(edit("src/lib.rs", b"x", None));
+        assert_eq!(
+            reader.saved(),
+            Some(Saved {
+                path: "src/lib.rs".to_owned(),
+                outcome: Outcome::Refused(NO_THREAD.to_owned()),
+            })
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("src/lib.rs")).expect("read"),
+            b"fn a() {}\n"
+        );
+    }
+
     /// A reader whose thread cannot start says so for every file opened,
     /// rather than read it on the thread that draws the frames.
     #[test]
@@ -579,6 +941,7 @@ mod tests {
         let unread = |path: &str| Opened {
             path: path.to_owned(),
             content: Content::Unreadable("no reader thread could start".to_owned()),
+            version: None,
         };
         assert_eq!(reader.opened(), Some(unread("src/lib.rs")));
         assert_eq!(reader.opened(), Some(unread("src/main.rs")));

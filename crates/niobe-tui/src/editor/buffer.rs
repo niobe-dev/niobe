@@ -16,9 +16,11 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use crate::files::{self, Content};
+use crate::files::{self, Content, Version};
 use crate::syntax::State;
 use crate::text;
+
+use super::edit::{History, Saving};
 
 /// How long the lines a file read again came out different are flashed.
 pub(crate) const FLASH: Duration = Duration::from_millis(1_500);
@@ -124,6 +126,33 @@ pub(crate) struct Buffer {
     /// The lines the last frame highlighted above its first row to know how
     /// that row starts.
     pub(super) lexed_above: usize,
+    /// Which bytes of the file it was read as, or last saved as: what a save
+    /// says it was edited from.
+    pub(super) version: Option<Version>,
+    /// The edits made to it, to undo and do again, and which of them the
+    /// file on disk holds.
+    pub(super) history: History,
+    /// The other end of the selection from the cursor, a line and a column,
+    /// where something is selected.
+    pub(super) anchor: Option<(usize, usize)>,
+    /// What the file holds now, where it changed on disk since it was read
+    /// and it has edits of its own that reading it again would lose.
+    pub(super) disk: Option<Disk>,
+    /// Which edits the save on its way holds, where one is.
+    pub(super) saving: Option<Saving>,
+    /// Whether an edit moved its lines since the session's changes to it
+    /// were last held against them.
+    pub(super) relocate: bool,
+}
+
+/// What a file holds on disk, where that is not what its buffer was edited
+/// from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Disk {
+    /// What it holds.
+    pub(crate) content: Content,
+    /// Which bytes those are; `None` where it is not there.
+    pub(crate) version: Option<Version>,
 }
 
 impl Buffer {
@@ -141,7 +170,67 @@ impl Buffer {
             reread: Reread::Current,
             lexed: None,
             lexed_above: 0,
+            version: None,
+            history: History::default(),
+            anchor: None,
+            disk: None,
+            saving: None,
+            relocate: false,
         }
+    }
+
+    /// Whether it holds edits the file on disk does not.
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    /// What the file holds on disk, where it changed there since it was read
+    /// and the buffer holds edits of its own.
+    pub(crate) fn disk(&self) -> Option<&Disk> {
+        self.disk.as_ref()
+    }
+
+    /// Whether a save of it is on its way.
+    pub(crate) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// The selection's other end from the cursor, where something is
+    /// selected.
+    pub(crate) fn anchor(&self) -> Option<(usize, usize)> {
+        self.anchor
+    }
+
+    /// The language its text is in, where it is text in one.
+    pub(super) fn text_language(&self) -> Option<crate::syntax::Language> {
+        match &self.content {
+            Some(Content::Text(text)) => text.language(),
+            Some(
+                Content::Binary { .. }
+                | Content::TooLarge { .. }
+                | Content::TooManyLines { .. }
+                | Content::Unreadable(_),
+            )
+            | None => None,
+        }
+    }
+
+    /// What the file holds on disk now taken in place of the buffer's
+    /// edits, which are forgotten, the cursor kept where the file still
+    /// reaches.
+    pub(super) fn take_disk(&mut self) {
+        let Some(disk) = self.disk.take() else {
+            return;
+        };
+        self.content = Some(disk.content);
+        self.version = disk.version;
+        self.history = History::default();
+        self.anchor = None;
+        self.lexed = None;
+        self.flash = None;
+        self.relocate = true;
+        self.line = self.line.min(self.lines().len().saturating_sub(1));
+        snap_column(self);
     }
 
     /// The lines the last reading again changed, where it changed any.
@@ -216,15 +305,22 @@ impl Buffer {
         self.reread = self.reread.change_read();
     }
 
-    /// `content` landed at the tick `now`: it holds that from now on,
-    /// flashing the lines that came out different from what it held. A
-    /// reread asked for is answered; one owed since is still owed. Returns
-    /// whether it had been read before, and whether this read answers one
-    /// asked for after the session said it changed it.
-    pub(super) fn landed(&mut self, content: Content, now: Option<Instant>) -> (bool, bool) {
-        let before = self.content.replace(content);
-        self.flash = flash_of(before.as_ref(), self.content.as_ref(), now);
-        self.lexed = None;
+    /// `content`, which is `version`, landed at the tick `now`: it holds that
+    /// from now on, flashing the lines that came out different from what it
+    /// held, and its edits are forgotten. A reread asked for is answered; one
+    /// owed since is still owed. Returns whether it had been read before,
+    /// and whether this read answers one asked for after the session said it
+    /// changed it.
+    ///
+    /// A buffer with edits of its own keeps them, and what landed is kept
+    /// beside them as what the file holds on disk now — unless it is what
+    /// they were edited from, which leaves nothing to say.
+    pub(super) fn landed(
+        &mut self,
+        content: Content,
+        version: Option<Version>,
+        now: Option<Instant>,
+    ) -> (bool, bool) {
         let change = match self.reread {
             Reread::Asked { after_change } => {
                 self.reread = Reread::Current;
@@ -232,6 +328,17 @@ impl Buffer {
             }
             Reread::Current | Reread::Owed { .. } => false,
         };
+        if self.is_dirty() && matches!(self.content, Some(Content::Text(_))) {
+            self.disk = (version != self.version).then_some(Disk { content, version });
+            return (true, change);
+        }
+        let before = self.content.replace(content);
+        self.flash = flash_of(before.as_ref(), self.content.as_ref(), now);
+        self.lexed = None;
+        self.version = version;
+        self.history = History::default();
+        self.anchor = None;
+        self.disk = None;
         (before.is_some(), change)
     }
 
@@ -361,19 +468,37 @@ impl Find {
 /// is there: a tab reaches the next stop, and a control character is as wide
 /// as what shows it.
 pub(super) fn glyph_cells(line: &str) -> Vec<(usize, usize)> {
-    let mut at = 0;
+    glyphs(line)
+        .into_iter()
+        .map(|glyph| (glyph.cell, glyph.width))
+        .collect()
+}
+
+/// A glyph of a line as it is drawn: the byte it starts at, the cell it
+/// starts in and how many cells it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Glyph {
+    pub(super) byte: usize,
+    pub(super) cell: usize,
+    pub(super) width: usize,
+}
+
+/// Each glyph of what the Editor lays out of `line`, in order.
+pub(super) fn glyphs(line: &str) -> Vec<Glyph> {
+    let (mut cell, mut byte) = (0, 0);
     text::graphemes(files::laid_out(line))
         .map(|(glyph, width)| {
             let width = match glyph {
-                "\t" => text::TAB_STOP - at % text::TAB_STOP,
+                "\t" => text::TAB_STOP - cell % text::TAB_STOP,
                 _ if glyph.chars().any(char::is_control) => {
                     text::width(&text::controls_shown(glyph))
                 }
                 _ => width,
             };
-            let cell = (at, width);
-            at += width;
-            cell
+            let found = Glyph { byte, cell, width };
+            cell += width;
+            byte += glyph.len();
+            found
         })
         .collect()
 }

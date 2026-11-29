@@ -26,5 +26,5 @@
  ┌─────────────── Agents ───────────────┐ ┃                                                                           ┃
  │ · claude                      1m 42s │ ┃                                                                           ┃
  │ · test                        1m 42s │ ┃                                                                           ┃
- └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · follow off · ^P open · ^F find · Tab tree ━━━━━━━━━━━━━━━━━━┛
+ └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · follow off · ^S save · ^P open · ^F find · ^B tree ━━━━━━━━━┛
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

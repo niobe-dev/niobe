@@ -795,6 +795,14 @@ const SITES: &[Site] = &[
     ("editor-agents", editor_agents, "echo "),
     ("editor-reloaded", editor_reloaded, "Ln "),
     ("editor-named", editor_named, "Ln "),
+    ("editor-edited", editor_edited, "unsaved"),
+    (
+        "editor-unsaved-question",
+        editor_unsaved_question,
+        "Save and quit",
+    ),
+    ("editor-conflict", editor_conflict, "Compare"),
+    ("editor-compared", editor_compared, "on disk"),
 ];
 
 /// A sub-agent of the kind `p` spawned, with a call it has open in `paths`.
@@ -874,6 +882,7 @@ fn editor_reloaded(p: &str) -> App {
     let mut app = editor_file(p);
     app.tick(std::time::Instant::now(), app.stamp());
     app.set_opened(niobe_tui::Opened {
+        version: None,
         path: "src/lib.rs".to_owned(),
         content: niobe_tui::Content::of(
             "src/lib.rs",
@@ -913,6 +922,7 @@ fn editor_file(p: &str) -> App {
 "
         );
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&path, held.into_bytes()),
             path,
         });
@@ -930,12 +940,58 @@ fn editor_named(p: &str) -> App {
     app.on_key(key(KeyCode::Enter));
     for path in app.take_file_requests() {
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&path, format!("{p}\n").into_bytes()),
             path,
         });
     }
     app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
     app.on_paste(":1");
+    app
+}
+
+/// The file of [`editor_named`] with every line selected and a line typed
+/// over them, then the first word selected again.
+fn editor_edited(p: &str) -> App {
+    let mut app = editor_named(p);
+    app.on_key(key(KeyCode::Esc));
+    app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    typed(&mut app, "edited");
+    app.on_key(key(KeyCode::Home));
+    app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    app
+}
+
+/// The edited file of [`editor_edited`], and Ctrl+Q asking what to do with
+/// its edits.
+fn editor_unsaved_question(p: &str) -> App {
+    let mut app = editor_edited(p);
+    app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    app
+}
+
+/// The edited file of [`editor_edited`] saved, and the save refused since
+/// the file now holds `p` on lines of its own.
+fn editor_conflict(p: &str) -> App {
+    let mut app = editor_edited(p);
+    app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    for save in app.take_file_saves() {
+        app.set_saved(niobe_tui::Saved {
+            outcome: niobe_tui::Outcome::Changed {
+                now: niobe_tui::Content::of(&save.path, format!("{p}\ntheirs {p}\n").into_bytes()),
+                version: Some(niobe_tui::Version::new(format!("v{p}"))),
+            },
+            path: save.path,
+        });
+    }
+    app
+}
+
+/// The refused save of [`editor_conflict`] compared: the file as it is now
+/// beside the edits.
+fn editor_compared(p: &str) -> App {
+    let mut app = editor_conflict(p);
+    app.on_key(key(KeyCode::Enter));
     app
 }
 

@@ -17,6 +17,13 @@
 //! file, done where the file is read rather than on the loop, so that a frame
 //! scrolled to the end of a file of a hundred thousand lines highlights the
 //! rows on screen and a few hundred above them, not every line before them.
+//!
+//! A file is written back the same way: [`Files::save`] hands over the bytes
+//! and the [`Version`] of the file they were edited from, and the answer
+//! arrives through [`Files::saved`]. A file that no longer holds that
+//! version is not written — the agent, or anything else, changed it since —
+//! and the answer says what it holds now, so the work done in it is never
+//! written over unseen.
 
 use std::borrow::Cow;
 
@@ -62,6 +69,65 @@ pub trait Files {
     /// A file asked for that has been read since the last call, or `None`.
     /// Never blocks.
     fn opened(&mut self) -> Option<Opened>;
+
+    /// Asks for `save` to be written. Returns at once; the answer arrives
+    /// through [`Files::saved`].
+    fn save(&mut self, save: Save);
+
+    /// A save asked for that has been answered since the last call, or
+    /// `None`. Never blocks.
+    fn saved(&mut self) -> Option<Saved>;
+}
+
+/// What a reader says identifies the bytes of a file it read, so that a
+/// save can say which it was edited from: equal only for the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Version(String);
+
+impl Version {
+    /// The version a reader names `said`.
+    pub fn new(said: String) -> Self {
+        Self(said)
+    }
+}
+
+/// A file to write, edited from what a reader read of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Save {
+    /// Its path, relative to the repository's root, as it was opened by.
+    pub path: String,
+    /// What it is to hold.
+    pub bytes: Vec<u8>,
+    /// The version it was edited from, which it must still be for the save
+    /// to go ahead; `None` where it was not there, which it must still not
+    /// be.
+    pub base: Option<Version>,
+}
+
+/// What became of a [`Save`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The path it was asked for by.
+    pub path: String,
+    /// Whether it was written.
+    pub outcome: Outcome,
+}
+
+/// Whether a save was written, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Written whole: the file holds the bytes, which are this version.
+    Written(Version),
+    /// Not written: the file is no longer what it was edited from. What it
+    /// holds now, and its version — `None` where it is not there at all.
+    Changed {
+        /// What it holds now.
+        now: Content,
+        /// Its version now.
+        version: Option<Version>,
+    },
+    /// Not written, and why, in words the operator reads.
+    Refused(String),
 }
 
 /// A file read for the Editor.
@@ -71,6 +137,8 @@ pub struct Opened {
     pub path: String,
     /// What it holds, or why it is not shown.
     pub content: Content,
+    /// Which bytes it held, where it was read whole.
+    pub version: Option<Version>,
 }
 
 /// What a file opened in the Editor holds.
@@ -131,6 +199,11 @@ impl Content {
 
 /// A text file's lines, and where the highlighter stands every
 /// [`CHECKPOINT`] lines of it.
+///
+/// It holds the file exactly: the line ending its lines share, and whether
+/// the last of them ends with one, so that [`Text::bytes`] gives back the
+/// bytes it was read from, and a file saved after an edit differs from what
+/// was read only where it was edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
     lines: Vec<String>,
@@ -138,9 +211,20 @@ pub struct Text {
     /// ASCII and tabs, which draws as itself with the tabs made spaces.
     plain: Vec<bool>,
     language: Option<Language>,
-    checkpoints: Vec<State>,
+    checkpoints: Checkpoints,
     crlf: bool,
-    empty: bool,
+    /// Whether the last line ends with a line break.
+    last_break: bool,
+}
+
+/// A place in a [`Text`]: a line, counted from 0, and a byte of it, at a
+/// character's boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Spot {
+    /// The line, counted from 0.
+    pub line: usize,
+    /// The byte of the line, from its start.
+    pub byte: usize,
 }
 
 impl Text {
@@ -148,25 +232,35 @@ impl Text {
     /// is in.
     ///
     /// A file that ends with a line break has no empty line after it, as an
-    /// editor shows it; an empty file is one empty line. A carriage return
-    /// before a line break is the line ending, not part of the line. Every
-    /// line is made, so [`Content::of`], which counts them first, is how a
-    /// file of more than [`MOST_LINES`] is refused.
+    /// editor shows it; an empty file is one empty line. Where every line
+    /// break follows a carriage return, the two are the line ending and the
+    /// lines hold neither; where only some do, a carriage return is the
+    /// line's own, and is kept in it, so that writing the lines back changes
+    /// none of the ones not edited. Every line is made, so [`Content::of`],
+    /// which counts them first, is how a file of more than [`MOST_LINES`] is
+    /// refused.
     pub fn of(path: &str, held: &str) -> Self {
-        let body = held.strip_suffix('\n').unwrap_or(held);
-        let mut crlf = false;
-        let lines: Vec<String> = body
-            .split('\n')
-            .map(|line| match line.strip_suffix('\r') {
-                Some(line) => {
-                    crlf = true;
-                    line.to_owned()
-                }
-                None => line.to_owned(),
-            })
-            .collect();
+        let (body, last_break) = match held.strip_suffix('\n') {
+            Some(body) => (body, true),
+            None => (held, false),
+        };
+        let mut lines: Vec<String> = body.split('\n').map(str::to_owned).collect();
+        // A line a break follows: every one but the last, and the last too
+        // where the file ends with one.
+        let broken = lines.len() - usize::from(!last_break);
+        let crlf = broken > 0
+            && lines
+                .get(..broken)
+                .unwrap_or_default()
+                .iter()
+                .all(|line| line.ends_with('\r'));
+        if crlf {
+            for line in lines.iter_mut().take(broken) {
+                line.pop();
+            }
+        }
         let language = Language::from_path(path);
-        let checkpoints = language.map_or_else(Vec::new, |language| checkpoints(language, &lines));
+        let checkpoints = Checkpoints::of(language, &lines);
         let plain = lines.iter().map(|line| is_plain(laid_out(line))).collect();
         Self {
             lines,
@@ -174,14 +268,41 @@ impl Text {
             language,
             checkpoints,
             crlf,
-            empty: held.is_empty(),
+            last_break,
         }
+    }
+
+    /// The bytes the text is: its lines, each ended as the file it was read
+    /// from ends them, the last only where that one's was.
+    pub fn bytes(&self) -> Vec<u8> {
+        let ending = match self.crlf {
+            true => "\r\n",
+            false => "\n",
+        };
+        let size = self
+            .lines
+            .iter()
+            .map(|line| line.len() + ending.len())
+            .sum();
+        let mut bytes = Vec::with_capacity(size);
+        for (at, line) in self.lines.iter().enumerate() {
+            if at > 0 {
+                bytes.extend_from_slice(ending.as_bytes());
+            }
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        if self.last_break {
+            bytes.extend_from_slice(ending.as_bytes());
+        }
+        bytes
     }
 
     /// Whether the file holds nothing at all, which is still one empty line
     /// to draw.
     pub fn is_empty(&self) -> bool {
-        self.empty
+        !self.last_break
+            && self.lines.len() == 1
+            && self.lines.first().is_some_and(String::is_empty)
     }
 
     /// Every line, without its line ending.
@@ -209,11 +330,233 @@ impl Text {
     /// A highlighter that has read every line before `line`, resumed from
     /// the nearest checkpoint at or above it, and the line it stands at:
     /// the caller reads the lines from there to `line` to catch it up.
-    pub(crate) fn highlighter_near(&self, line: usize) -> Option<(Highlighter, usize)> {
+    ///
+    /// Where an edit left the checkpoints below it as they were, they are
+    /// read again first, from the edit down to `line`, until one reads as it
+    /// did — after which the rest still hold — so a frame after a key typed
+    /// reads the lines the key could have changed the reading of, and no
+    /// more.
+    pub(crate) fn highlighter_near(&mut self, line: usize) -> Option<(Highlighter, usize)> {
         let language = self.language?;
-        let at = (line / CHECKPOINT).min(self.checkpoints.len().saturating_sub(1));
-        let state = self.checkpoints.get(at).copied().unwrap_or_default();
-        Some((Highlighter::resume(language, state), at * CHECKPOINT))
+        self.checkpoints.read_down_to(language, &self.lines, line);
+        let (at, state) = self.checkpoints.at_or_above(line);
+        Some((Highlighter::resume(language, state), at))
+    }
+
+    /// The text from `from` to `to`, its lines joined by line breaks; empty
+    /// where `to` is not after `from`.
+    pub(crate) fn slice(&self, from: Spot, to: Spot) -> String {
+        let (from, to) = (self.clamped(from), self.clamped(to));
+        if to <= from {
+            return String::new();
+        }
+        let line = |at: usize| self.lines.get(at).map_or("", String::as_str);
+        if from.line == to.line {
+            return line(from.line)
+                .get(from.byte..to.byte)
+                .unwrap_or_default()
+                .to_owned();
+        }
+        let mut out = line(from.line)
+            .get(from.byte..)
+            .unwrap_or_default()
+            .to_owned();
+        for between in from.line + 1..to.line {
+            out.push('\n');
+            out.push_str(line(between));
+        }
+        out.push('\n');
+        out.push_str(line(to.line).get(..to.byte).unwrap_or_default());
+        out
+    }
+
+    /// Puts `with` where the text from `from` to `to` was, a line break in
+    /// it starting a line, and returns what was there and the spot after
+    /// what was put in; `None`, changing nothing, where the text would come
+    /// to hold more than [`MOST_LINES`] lines.
+    ///
+    /// The lines from the first changed on lose their checkpoints' standing
+    /// (see [`Text::highlighter_near`]), and only those changed are looked
+    /// at again for being plain.
+    pub(crate) fn replace(&mut self, from: Spot, to: Spot, with: &str) -> Option<(String, Spot)> {
+        let (from, to) = (self.clamped(from), self.clamped(to));
+        let (from, to) = (from.min(to), from.max(to));
+        let removed = self.slice(from, to);
+        let breaks = with.bytes().filter(|byte| *byte == b'\n').count();
+        let kept = self.lines.len() - (to.line - from.line);
+        if kept.saturating_add(breaks) > MOST_LINES {
+            return None;
+        }
+        let head = self
+            .lines
+            .get(from.line)
+            .and_then(|line| line.get(..from.byte))
+            .unwrap_or_default();
+        let tail = self
+            .lines
+            .get(to.line)
+            .and_then(|line| line.get(to.byte..))
+            .unwrap_or_default();
+        let joined = format!("{head}{with}{tail}");
+        let made: Vec<String> = joined.split('\n').map(str::to_owned).collect();
+        let last = from.line + made.len() - 1;
+        let end = Spot {
+            line: last,
+            byte: made.last().map_or(0, |line| line.len() - tail.len()),
+        };
+        let plain: Vec<bool> = made.iter().map(|line| is_plain(laid_out(line))).collect();
+        let count = made.len();
+        self.lines.splice(from.line..=to.line, made);
+        self.plain.splice(from.line..=to.line, plain);
+        self.checkpoints.edited(from.line, to.line, count);
+        Some((removed, end))
+    }
+
+    /// `spot` moved onto the text: onto its last line where it is below it,
+    /// and onto a character's boundary no further than its line's end.
+    pub(crate) fn clamped(&self, spot: Spot) -> Spot {
+        let last = self.lines.len().saturating_sub(1);
+        let line = spot.line.min(last);
+        let held = self.lines.get(line).map_or("", String::as_str);
+        let mut byte = spot.byte.min(held.len());
+        while !held.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        Spot { line, byte }
+    }
+
+    /// The spot after the last character.
+    pub(crate) fn end(&self) -> Spot {
+        let line = self.lines.len().saturating_sub(1);
+        Spot {
+            line,
+            byte: self.lines.get(line).map_or(0, String::len),
+        }
+    }
+}
+
+/// Where a highlighter reading a text stands at lines spread down it, no
+/// more than [`CHECKPOINT`] apart, the first at its first line.
+///
+/// An edit leaves the ones below it where their lines went, but standing as
+/// they did before it ([`Checkpoints::edited`]): they are read again on the
+/// way down to a line asked for, and once one below every edit reads as it
+/// did, the edits made no difference to how anything below it reads, and
+/// every one below it stands again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Checkpoints {
+    /// Each line, counted from 0, and where the highlighter stands at its
+    /// start, in order of the lines.
+    kept: Vec<(usize, State)>,
+    /// How many of `kept`, from the first, are known to stand.
+    fresh: usize,
+    /// The line after the lowest edit since every one stood: a checkpoint
+    /// above it that reads as it did says nothing of those below, since an
+    /// edit between changed what they follow.
+    edited_to: usize,
+}
+
+impl Checkpoints {
+    /// Where a highlighter reading `lines` in `language` stands at the start
+    /// of every [`CHECKPOINT`]th line; none where it reads no language.
+    fn of(language: Option<Language>, lines: &[String]) -> Self {
+        let Some(language) = language else {
+            return Self::default();
+        };
+        let mut highlighter = Highlighter::new(language);
+        let mut kept = Vec::with_capacity(lines.len() / CHECKPOINT + 1);
+        for (at, line) in lines.iter().enumerate() {
+            if at % CHECKPOINT == 0 {
+                kept.push((at, highlighter.state()));
+            }
+            let _ = highlighter.line(&shown(line));
+        }
+        if kept.is_empty() {
+            kept.push((0, highlighter.state()));
+        }
+        let fresh = kept.len();
+        Self {
+            kept,
+            fresh,
+            edited_to: 0,
+        }
+    }
+
+    /// The lines from `first` to `last`, counted from 0, were made `count`
+    /// lines: a checkpoint at or above `first` still stands, one among the
+    /// lines replaced is gone, and one below them moves with its line and no
+    /// longer stands.
+    fn edited(&mut self, first: usize, last: usize, count: usize) {
+        if self.kept.is_empty() {
+            return;
+        }
+        let was = last - first + 1;
+        let below = self.kept.partition_point(|(line, _)| *line <= first);
+        let after = self.kept.partition_point(|(line, _)| *line <= last);
+        self.kept.drain(below..after);
+        for (line, _) in self.kept.iter_mut().skip(below) {
+            *line = *line + count - was;
+        }
+        // An edit read past since stands, and says nothing of this one.
+        if self.fresh == self.kept.len() {
+            self.edited_to = 0;
+        }
+        let moved = match self.edited_to {
+            to if to > last => to + count - was,
+            to => to.min(first + count),
+        };
+        self.edited_to = moved.max(first + count);
+        self.fresh = self.fresh.min(below);
+    }
+
+    /// Reads `lines` down from the last checkpoint that stands until one
+    /// stands within [`CHECKPOINT`] lines above `line`, each one passed read
+    /// again and one put in wherever the gap would be wider; and once one
+    /// reads as it did, every one below it stands.
+    fn read_down_to(&mut self, language: Language, lines: &[String], line: usize) {
+        let line = line.min(lines.len().saturating_sub(1));
+        let Some(&(mut at, state)) = self
+            .fresh
+            .checked_sub(1)
+            .and_then(|last| self.kept.get(last))
+        else {
+            return;
+        };
+        let mut reading: Option<Highlighter> = None;
+        loop {
+            let next = self.kept.get(self.fresh).map(|(next, _)| *next);
+            if at + CHECKPOINT > line && next.is_none_or(|next| next > line) {
+                return;
+            }
+            let stop = next.map_or(at + CHECKPOINT, |next| next.min(at + CHECKPOINT));
+            let highlighter = reading.get_or_insert_with(|| Highlighter::resume(language, state));
+            for read in lines.get(at..stop).unwrap_or_default() {
+                let _ = highlighter.line(&shown(read));
+            }
+            at = stop;
+            let now = highlighter.state();
+            match self.kept.get_mut(self.fresh) {
+                Some((next, stood)) if *next == at => {
+                    if *stood == now && at >= self.edited_to {
+                        self.fresh = self.kept.len();
+                        return;
+                    }
+                    *stood = now;
+                }
+                Some(_) | None => self.kept.insert(self.fresh, (at, now)),
+            }
+            self.fresh += 1;
+        }
+    }
+
+    /// The checkpoint that stands nearest at or above `line`.
+    fn at_or_above(&self, line: usize) -> (usize, State) {
+        let standing = self.kept.get(..self.fresh).unwrap_or_default();
+        let after = standing.partition_point(|(at, _)| *at <= line);
+        standing
+            .get(after.saturating_sub(1))
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -259,29 +602,13 @@ fn is_plain(line: &str) -> bool {
         .all(|byte| (0x20..0x7f).contains(&byte) || byte == b'\t')
 }
 
-/// Where a highlighter reading `lines` in `language` stands at the start of
-/// every [`CHECKPOINT`]th line.
-fn checkpoints(language: Language, lines: &[String]) -> Vec<State> {
-    let mut highlighter = Highlighter::new(language);
-    let mut kept = Vec::with_capacity(lines.len() / CHECKPOINT + 1);
-    for (at, line) in lines.iter().enumerate() {
-        if at % CHECKPOINT == 0 {
-            kept.push(highlighter.state());
-        }
-        let _ = highlighter.line(&shown(line));
-    }
-    if kept.is_empty() {
-        kept.push(highlighter.state());
-    }
-    kept
-}
-
 /// Files read from nowhere: a recorded log being looked at, or a session
 /// running outside any repository. Every file asked for is answered as one
 /// that could not be read.
 #[derive(Debug, Default)]
 pub struct Unfiled {
     asked: Vec<String>,
+    saves: Vec<String>,
 }
 
 impl Files for Unfiled {
@@ -294,6 +621,19 @@ impl Files for Unfiled {
         Some(Opened {
             path,
             content: Content::Unreadable("this session reads no files".to_owned()),
+            version: None,
+        })
+    }
+
+    fn save(&mut self, save: Save) {
+        self.saves.push(save.path);
+    }
+
+    fn saved(&mut self) -> Option<Saved> {
+        let path = self.saves.pop()?;
+        Some(Saved {
+            path,
+            outcome: Outcome::Refused("this session writes no files".to_owned()),
         })
     }
 }
@@ -377,17 +717,180 @@ mod tests {
             held.push_str(&format!("let x{n} = \"{n}\"; // a\tb\n"));
         }
         held.push_str("*/\nfn after() {}\n");
-        let file = text("long.rs", &held);
+        let mut file = text("long.rs", &held);
         assert_eq!(file.language(), Language::from_path("a.rs"));
+        assert_reads_as_from_the_top(&mut file);
+    }
 
+    /// Every line of `file`, read by a highlighter caught up from the
+    /// checkpoint [`Text::highlighter_near`] gives, reads as it does read by
+    /// one that started at the top.
+    fn assert_reads_as_from_the_top(file: &mut Text) {
+        let lines = file.lines().to_vec();
         let mut from_top = Highlighter::new(file.language().expect("a language"));
-        for (at, line) in file.lines().iter().enumerate() {
+        for (at, line) in lines.iter().enumerate() {
             let expected = from_top.line(&shown(line));
             let (mut near, start) = file.highlighter_near(at).expect("a language");
-            for before in file.lines().get(start..at).expect("in the file") {
+            for before in lines.get(start..at).expect("in the file") {
                 let _ = near.line(&shown(before));
             }
             assert_eq!(near.line(&shown(line)), expected, "line {at}");
+        }
+    }
+
+    /// A small seeded generator, so a failing stream can be named by its seed.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(bound.max(1)).expect("fits")).expect("fits")
+        }
+    }
+
+    #[test]
+    fn a_text_gives_back_every_byte_it_was_read_from() {
+        for seed in 1..=2_000_u64 {
+            let mut random = Seeded(seed);
+            let length = random.below(12);
+            let held: String = (0..length)
+                .map(|_| ['a', '\r', '\n', 'é'][random.below(4)])
+                .collect();
+            let file = text("a.txt", &held);
+            assert_eq!(
+                String::from_utf8(file.bytes()).expect("text"),
+                held,
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_before_every_break_is_the_ending_and_before_only_some_is_kept() {
+        let crlf = text("a.txt", "a\r\nb\r\n");
+        assert_eq!(
+            (crlf.lines(), crlf.crlf()),
+            (&["a".to_owned(), "b".to_owned()][..], true)
+        );
+        let mixed = text("a.txt", "a\r\nb\n");
+        assert_eq!(mixed.lines(), ["a\r", "b"]);
+        assert!(!mixed.crlf());
+        let last = text("a.txt", "a\r\nb\r");
+        assert_eq!(last.lines(), ["a", "b\r"], "no break follows the last line");
+    }
+
+    #[test]
+    fn a_replacement_puts_its_text_in_and_says_what_it_took_out_and_where_it_ends() {
+        let mut file = text("a.txt", "one\ntwo\nthree\n");
+        let taken = file.replace(Spot { line: 0, byte: 1 }, Spot { line: 2, byte: 2 }, "X\nY");
+        assert_eq!(
+            taken,
+            Some(("ne\ntwo\nth".to_owned(), Spot { line: 1, byte: 1 }))
+        );
+        assert_eq!(file.lines(), ["oX", "Yree"]);
+        assert_eq!(file.bytes(), b"oX\nYree\n");
+        assert_eq!(
+            file.slice(Spot { line: 0, byte: 1 }, Spot { line: 1, byte: 1 }),
+            "X\nY"
+        );
+        assert!(file.is_plain(1));
+        let _ = file.replace(Spot { line: 1, byte: 0 }, Spot { line: 1, byte: 0 }, "é");
+        assert!(!file.is_plain(1), "a line made not plain says so");
+    }
+
+    #[test]
+    fn a_replacement_that_would_pass_the_most_lines_is_refused_and_changes_nothing() {
+        let mut most = vec![b'\n'; MOST_LINES - 1];
+        most.push(b'x');
+        let Content::Text(mut file) = Content::of("a.txt", most) else {
+            panic!("a file of the most lines is text");
+        };
+        let before = file.clone();
+        assert_eq!(file.replace(Spot::default(), Spot::default(), "\n"), None);
+        assert_eq!(file, before);
+        assert!(
+            file.replace(Spot::default(), Spot::default(), "x")
+                .is_some()
+        );
+    }
+
+    /// Pieces of Rust: mostly code that reads the same wherever it is, and
+    /// now and then what opens or closes a comment or a string, so that an
+    /// edit can change how hundreds of lines below it read, or none.
+    fn piece(random: &mut Seeded) -> &'static str {
+        const RARE: [&str; 3] = ["/*", "*/", "\""];
+        const COMMON: [&str; 5] = ["let a = 1;", "// x", "\n", "\n\n", "fn b() {}"];
+        match random.below(300) {
+            0 => RARE[random.below(RARE.len())],
+            _ => COMMON[random.below(COMMON.len())],
+        }
+    }
+
+    #[test]
+    fn a_comment_opened_above_every_checkpoint_is_read_down_past_them_and_closing_it_again_too() {
+        let held = "let a = 1;\n".repeat(CHECKPOINT * 3);
+        let mut file = text("a.rs", &held);
+        let last = file.lines().len() - 1;
+        let kind_of = |file: &mut Text, line: usize| {
+            let lines = file.lines().to_vec();
+            let (mut near, start) = file.highlighter_near(line).expect("a language");
+            for before in lines.get(start..line).expect("in the file") {
+                let _ = near.line(&shown(before));
+            }
+            near.line(&shown(&lines[line]))
+                .first()
+                .map(|token| token.kind)
+        };
+        let code = kind_of(&mut file, last);
+
+        let opened = Spot { line: 10, byte: 0 };
+        let _ = file.replace(opened, opened, "/*");
+        assert_eq!(
+            kind_of(&mut file, last),
+            Some(crate::syntax::TokenKind::Comment),
+            "every checkpoint below the edit is read again"
+        );
+        let _ = file.replace(opened, Spot { line: 10, byte: 2 }, "");
+        assert_eq!(
+            kind_of(&mut file, last),
+            code,
+            "and again once it is closed"
+        );
+        assert_reads_as_from_the_top(&mut file);
+    }
+
+    #[test]
+    fn after_any_edits_every_line_reads_as_it_does_from_the_top() {
+        for seed in 1..=60_u64 {
+            let mut random = Seeded(seed);
+            let mut held = String::new();
+            for _ in 0..(CHECKPOINT * 4) {
+                held.push_str(piece(&mut random));
+                held.push('\n');
+            }
+            let mut file = text("a.rs", &held);
+            for _ in 0..12 {
+                let lines = file.lines().len();
+                let from = file.clamped(Spot {
+                    line: random.below(lines),
+                    byte: random.below(4),
+                });
+                let to = file.clamped(Spot {
+                    line: from.line + random.below(CHECKPOINT * 2),
+                    byte: random.below(4),
+                });
+                let mut with = String::new();
+                for _ in 0..random.below(CHECKPOINT) {
+                    with.push_str(piece(&mut random));
+                }
+                let _ = file.replace(from, to, &with);
+                // Read down to somewhere first, as a frame would, so that
+                // the next edit lands on checkpoints read again and not.
+                let _ = file.highlighter_near(random.below(file.lines().len()));
+            }
+            assert_reads_as_from_the_top(&mut file);
         }
     }
 

@@ -12,7 +12,7 @@
 //!
 //! A chord is an F-key, F1 to F12. Every Ctrl letter is something the shell
 //! or the composer already does, or keeps — Ctrl+L goes back to the last view,
-//! and Ctrl+S is reserved for the Editor — and a binding that silently takes
+//! and Ctrl+S saves in the Editor — and a binding that silently takes
 //! a key from either is worse than one that is refused.
 
 use std::fmt;
@@ -122,7 +122,7 @@ impl Chord {
         Err(format!(
             "`{text}` is not a key that can be bound; expected F1 to F12 \
              (every Ctrl letter is the shell's own: Ctrl+L goes back to the last view \
-             and Ctrl+S is reserved for the Editor)"
+             and Ctrl+S saves in the Editor)"
         ))
     }
 
@@ -293,10 +293,9 @@ mod tests {
                 "{text}: {said}"
             );
             assert!(
-                said.contains("Ctrl+S is reserved for the Editor"),
+                said.contains("Ctrl+S saves in the Editor"),
                 "{text}: {said}"
             );
-            assert!(!said.contains("saves"), "{text}: {said}");
         }
     }
 

@@ -247,6 +247,15 @@ impl Language {
         })
     }
 
+    /// What starts a comment that runs to the end of a line, where the
+    /// language has one: what the Editor makes a line a comment with.
+    pub fn line_comment(self) -> Option<&'static str> {
+        match self.spec() {
+            Grammar::Code(spec) => spec.line_comments.first().copied(),
+            Grammar::Markup | Grammar::Diff => None,
+        }
+    }
+
     /// How the language is read.
     pub(super) fn spec(self) -> Grammar {
         match self {

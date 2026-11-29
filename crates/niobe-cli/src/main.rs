@@ -2319,7 +2319,7 @@ KEYS:
     settings and quit; session and editor open those views. A key is any of
     the twelve function keys, written as the letter f and its number. Every
     Ctrl letter is the shell's own: Ctrl+L goes back to the last view, and
-    Ctrl+S is reserved for the Editor. A key that two actions would share, or
+    Ctrl+S saves in the Editor. A key that two actions would share, or
     that is another action's own function key, is refused at its line. The
     bar, the menus and the help sheet draw the new key. Not gated on trust: a
     key is nothing a backend is started with. A repository's [keys] replace
@@ -2622,11 +2622,16 @@ IN THE SHELL:
     Ctrl+Q                 Quit
 
 IN THE EDITOR:
-    The repository's files, as git lists them, in a tree beside the file open.
-    Files are read, not changed. The session runs on while the Editor is on
+    The repository's files, as git lists them, in a tree beside the file open,
+    which is edited where it is drawn. A save writes the file only where it
+    still holds what it was edited from: where the agent changed it since,
+    nothing is written, and the shell asks whether to compare the two, write
+    over the change or take it. Quitting, or opening another session, with
+    unsaved edits asks first. The session runs on while the Editor is on
     screen; a question it waits on is said at the file's foot, and the
     Session's key on the bar goes back to it.
-    Tab                    Move the keyboard between the tree and the file
+    Ctrl+B                 Move the keyboard between the tree and the file;
+                           Tab moves it from the tree
     Enter, Right           In the tree, open a directory or a file
     Left                   In the tree, fold a directory, or go up to it
     Ctrl+P                 Open a file by a few letters of its path; :42 goes
@@ -2635,11 +2640,24 @@ IN THE EDITOR:
                            before, Esc closes it; case counts once the search
                            holds a capital
     Alt+Left, Alt+Right    The file opened before or after this one
-    Ctrl+W                 Close the file
-    f                      Follow the agents: open the file the newest call
-                           works in, and its first changed line once read
-                           again; any other key stops following
+    Ctrl+W                 Close the file; with unsaved edits, only when
+                           pressed again
+    f                      Follow the agents, from the tree: open the file
+                           the newest call works in, and its first changed
+                           line once read again; any other key stops it
     Home, End              The start or end of the line; with Ctrl, of the file
+    Shift+arrows           Select; Ctrl+A selects the whole file, and a drag
+                           of the mouse what it covers
+    Ctrl+S                 Save the file
+    Ctrl+Z, Ctrl+Y         Undo, and do again; in the file, Ctrl+Z does not
+                           suspend niobe
+    Ctrl+C, Ctrl+X         Copy or cut the selection to the clipboard; Ctrl+C
+                           with nothing selected stops a turn as elsewhere
+    Ctrl+V                 Paste what was last cut or copied in the Editor;
+                           the terminal's own paste pastes the clipboard
+    Tab, Shift+Tab         Indent the lines selected, or put in the file's
+                           indentation; outdent
+    Ctrl+/                 Make the lines a comment, or code again
 
     Typed as a prompt, /model, /memory, /resume, /help, /config, /exit and
     /quit do what the shell has for them — the model list, the Memory view,

@@ -9628,6 +9628,7 @@ fn editor_with_a_file_open() -> App {
                 }\n";
     for path in app.take_file_requests() {
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&path, held.as_bytes().to_vec()),
             path,
         });
@@ -9654,6 +9655,50 @@ fn the_editor_draws_the_tree_beside_the_file_open_and_the_bar_marks_its_view() {
     assert_snapshot("editor-colours-120x30", &paint(&mut app, 120, 30));
 }
 
+/// The file of [`editor_with_a_file_open`] edited: a comment typed above
+/// its function, two lines selected, and the file changed on disk under the
+/// edits, as a save refused for it leaves it.
+#[test]
+fn an_edited_file_says_it_is_unsaved_and_changed_on_disk_and_draws_its_selection() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let press = |app: &mut App, code: KeyCode, modifiers: KeyModifiers| {
+        app.on_key(KeyEvent::new(code, modifiers));
+    };
+    let mut app = editor_with_a_file_open();
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    }
+    for c in "// The hook.".chars() {
+        press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    press(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    let edited = screen(&mut app, 120, 30);
+    assert!(edited.contains("useCatalog.ts ●"), "{edited}");
+    assert!(edited.contains("· unsaved"), "{edited}");
+    assert!(edited.contains("// The hook."), "{edited}");
+
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    for save in app.take_file_saves() {
+        app.set_saved(niobe_tui::Saved {
+            outcome: niobe_tui::Outcome::Changed {
+                now: niobe_tui::Content::of(&save.path, b"export {};\n".to_vec()),
+                version: Some(niobe_tui::Version::new("theirs".to_owned())),
+            },
+            path: save.path,
+        });
+    }
+    let asked = screen(&mut app, 120, 30);
+    assert!(asked.contains("Write mine over it"), "{asked}");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("changed on disk"), "{frame}");
+    assert_snapshot("editor-edited-120x30", &frame);
+    assert_snapshot("editor-edited-colours-120x30", &paint(&mut app, 120, 30));
+}
+
 #[test]
 fn a_narrow_editor_draws_the_side_with_the_keyboard() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -9663,7 +9708,8 @@ fn a_narrow_editor_draws_the_side_with_the_keyboard() {
     assert!(!file.contains(" Files "), "{file}");
     assert_snapshot("editor-80x24", &file);
 
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    // Tab in the file indents it: Ctrl+B is what moves to the tree.
+    app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
     let tree = screen(&mut app, 80, 24);
     assert!(tree.contains(" Files "), "{tree}");
     assert!(!tree.contains("useState"), "{tree}");
@@ -9790,6 +9836,7 @@ fn editor_with_agents_at_work() -> App {
     );
     for path in refreshed {
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&path, edited.as_bytes().to_vec()),
             path,
         });
@@ -9842,6 +9889,7 @@ fn the_lines_a_file_read_again_changed_flash_for_a_moment_and_then_do_not() {
                 \treturn items;\n\
                 }\n";
     app.set_opened(niobe_tui::Opened {
+        version: None,
         path: "web/hooks/useCatalog.ts".to_owned(),
         content: niobe_tui::Content::of("web/hooks/useCatalog.ts", held.as_bytes().to_vec()),
     });
@@ -9901,7 +9949,7 @@ fn a_narrow_editor_lists_the_agents_under_its_tree() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let mut app = editor_with_agents_at_work();
-    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
     let frame = screen(&mut app, 80, 24);
     assert!(
         frame.contains(" Files ") && frame.contains(" Agents "),

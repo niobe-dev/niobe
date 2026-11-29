@@ -1610,6 +1610,86 @@ fn f3_esc_3_and_ctrl_l_switch_between_the_session_and_the_editor() {
     assert_handed_back(&drawn, cooked, "a quit from the Editor");
 }
 
+/// A file edited in the Editor on a real terminal and saved with Ctrl+S is on
+/// disk whole, with nothing staged left beside it; and a quit with an edit
+/// unsaved asks first, and quits without writing it when told to.
+///
+/// Each wait is for one word: the shell sends the terminal only the cells
+/// that changed, so a space that was already a space splits a phrase.
+#[test]
+fn a_file_edited_in_the_editor_is_saved_whole_and_a_quit_with_an_edit_unsaved_asks_first() {
+    const F3: &[u8] = b"\x1bOR";
+    const CTRL_P: &[u8] = b"\x10";
+    const CTRL_S: &[u8] = b"\x13";
+    const DOWN: &[u8] = b"\x1b[B";
+    let dir = tempfile::tempdir().expect("a temporary directory can be created");
+    let root = std::fs::canonicalize(dir.path()).expect("the directory resolves");
+    let ran = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .output()
+        .expect("git runs");
+    assert!(ran.status.success(), "git init: {ran:?}");
+    let notes = root.join("notes.txt");
+    std::fs::write(&notes, "one\ntwo\n").expect("the file is written");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_on(&slave, &root);
+    terminal.shows(OPENING_FRAME);
+
+    let mark = terminal.mark();
+    terminal.typed(F3);
+    // The repository is read off the draw path: the file is in the tree once
+    // that read has landed, and quick open matches only what it listed.
+    terminal.shows_since(mark, "notes.txt");
+    let mark = terminal.mark();
+    terminal.typed(CTRL_P);
+    terminal.shows_since(mark, "Open file");
+    terminal.typed(b"notes");
+    let mark = terminal.mark();
+    terminal.typed(b"\r");
+    terminal.shows_since(mark, "two");
+    let mark = terminal.mark();
+    terminal.typed(b"zero ");
+    terminal.shows_since(mark, "unsaved");
+    let mark = terminal.mark();
+    terminal.typed(CTRL_S);
+    terminal.shows_since(mark, "Saved");
+    assert_eq!(
+        std::fs::read_to_string(&notes).expect("the file is there"),
+        "zero one\ntwo\n"
+    );
+    let beside: Vec<String> = std::fs::read_dir(&root)
+        .expect("the directory lists")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with(".notes.txt"))
+        .collect();
+    assert!(beside.is_empty(), "staged files left: {beside:?}");
+
+    let mark = terminal.mark();
+    terminal.typed(b"!");
+    terminal.shows_since(mark, "unsaved");
+    let mark = terminal.mark();
+    terminal.typed(CTRL_Q);
+    terminal.shows_since(mark, "without");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        shell.try_wait().expect("the shell can be asked").is_none(),
+        "Ctrl+Q with an edit unsaved quit without asking"
+    );
+    terminal.typed(DOWN);
+    terminal.typed(b"\r");
+
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+    assert!(status.success(), "the quit ended with {status}");
+    assert_handed_back(&drawn, cooked, "a quit without saving");
+    assert_eq!(
+        std::fs::read_to_string(&notes).expect("the file is there"),
+        "zero one\ntwo\n",
+        "the edit quit without saving is not written"
+    );
+}
+
 /// Quits a shell started on a terminal of `size` rows and columns, and
 /// asserts that it ended cleanly and handed the terminal back.
 ///

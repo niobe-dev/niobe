@@ -11,10 +11,18 @@
 //! with Ctrl+P, is asked of [`crate::files::Files`] and arrives on a later
 //! tick; until it does its buffer says it is being read.
 //!
-//! Files are read, not written: the cursor moves through a file, Ctrl+F
-//! finds in it and `:` with a number in quick open goes to a line, and no key
-//! changes what it holds ([`buffer`]). No more than [`MOST_OPEN`] are open
-//! at once.
+//! A file read as text is edited where it is drawn ([`edit`]): typed into,
+//! its lines broken, indented and commented, a selection cut, copied and
+//! pasted, each change undone and done again. The cursor moves through it,
+//! Ctrl+F finds in it and `:` with a number in quick open goes to a line
+//! ([`buffer`]). Ctrl+S saves it through [`crate::files::Files::save`],
+//! which writes it only where the file still holds what it was edited from:
+//! where the agent changed it meanwhile, nothing is written, and the shell
+//! asks the operator whether to compare the two, write over the agent's
+//! change or take it. A file with edits of its own that changed on disk is
+//! not read again over them; its head says so. No more than [`MOST_OPEN`]
+//! are open at once, and a file with unsaved edits is never closed to make
+//! room, or by Ctrl+W without a second press.
 //!
 //! What the session is doing is marked on both sides, from the fold
 //! ([`marks`]): a file or directory an agent is reading or changing now
@@ -37,6 +45,7 @@
 pub(crate) mod agents;
 mod buffer;
 mod draw;
+mod edit;
 pub(crate) mod marks;
 pub(crate) mod quick;
 
@@ -46,7 +55,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use crate::app::WorkingFile;
-use crate::files::Opened;
+use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
 use buffer::{find_in, push_capped, snap_column, step_glyph};
@@ -56,8 +65,11 @@ pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
 
 /// The keys the Editor answers to, as the shortcuts sheet lists them.
-pub(crate) const KEYS: [(&str, &str); 11] = [
-    ("Tab", "move the keyboard between the tree and the file"),
+pub(crate) const KEYS: [(&str, &str); 19] = [
+    (
+        "Ctrl+B",
+        "move the keyboard between the tree and the file; Tab from the tree",
+    ),
     ("↑↓ PgUp PgDn", "move through the tree or the file"),
     ("Enter →", "in the tree, open a directory or a file"),
     ("←", "in the tree, fold a directory, or go up to it"),
@@ -73,16 +85,45 @@ pub(crate) const KEYS: [(&str, &str); 11] = [
         "Alt+← Alt+→",
         "the file opened before or after this one; Alt+b and Alt+f too",
     ),
-    ("Ctrl+W", "close the file"),
+    (
+        "Ctrl+W",
+        "close the file; with unsaved edits, press it again to close it anyway",
+    ),
     (
         "f",
-        "follow the agents: open the file the newest call works in; any other key stops",
+        "in the tree, follow the agents: open the file the newest call works in; any other key stops",
     ),
     (
         "Home End",
         "the start or end of the line; with Ctrl, of the file",
     ),
-    ("click", "open what is under it; the wheel scrolls it"),
+    ("Shift+arrows", "select; Ctrl+A selects the whole file"),
+    (
+        "Ctrl+S",
+        "save; refused where the file changed since it was read, which it then asks about",
+    ),
+    (
+        "Ctrl+Z Ctrl+Y",
+        "undo, and do again; Ctrl+Shift+Z does again too",
+    ),
+    (
+        "Ctrl+C Ctrl+X",
+        "copy or cut the selection; Ctrl+C with nothing selected does what it does elsewhere",
+    ),
+    (
+        "Ctrl+V",
+        "paste what was last cut or copied here; the terminal's own paste pastes the clipboard",
+    ),
+    (
+        "Tab Shift+Tab",
+        "indent, or put in the file's indentation; outdent",
+    ),
+    ("Ctrl+/", "make the lines a comment, or code again"),
+    ("Esc", "let go of the selection"),
+    (
+        "click",
+        "open what is under it, or put the cursor there; drag to select; the wheel scrolls",
+    ),
 ];
 
 /// The most files open at once: opening another closes the one opened
@@ -141,6 +182,33 @@ pub(crate) struct Editor {
     marked: Option<u64>,
     /// Whether the Editor follows the agents.
     follow: Follow,
+    /// The files to write, for the loop to hand the reader.
+    saves: Vec<Save>,
+    /// What was last cut or copied here, which Ctrl+V pastes.
+    clipboard: Option<String>,
+    /// What the Editor has to say to the operator since this was last
+    /// asked, which the shell puts on its bar.
+    said: Option<String>,
+    /// The file Ctrl+W was pressed on with unsaved edits, which a second
+    /// press closes.
+    closing: Option<String>,
+    /// The line and column a drag of the mouse started selecting from.
+    dragging: Option<(usize, usize)>,
+    /// What was cut or copied since this was last asked, for the shell to
+    /// hand the clipboard.
+    copied: Option<String>,
+}
+
+/// What became of a save, for the shell to tell the operator or ask them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SaveNews {
+    /// Written.
+    Written(String),
+    /// Not written: the file changed since it was read. The shell asks
+    /// what to do.
+    Changed(String),
+    /// Not written, and why.
+    Refused(String, String),
 }
 
 /// Whether the Editor follows the agents, and where to.
@@ -450,7 +518,7 @@ impl Editor {
         let Some(buffer) = self.buffers.get_mut(at) else {
             return;
         };
-        let (read_before, change) = buffer.landed(opened.content, now);
+        let (read_before, change) = buffer.landed(opened.content, opened.version, now);
         self.marks.locate(&buffer.path, buffer.text_lines(), None);
         if change {
             self.settle_change(at, true);
@@ -486,9 +554,16 @@ impl Editor {
         self.reveal(path);
     }
 
-    /// Closes the file opened first that is not the one shown.
+    /// Closes the file opened first that is not the one shown and holds no
+    /// unsaved edits; where every other one does, none.
     fn close_oldest_not_shown(&mut self) {
-        let Some(at) = (0..self.buffers.len()).find(|at| *at != self.current) else {
+        let Some(at) = (0..self.buffers.len()).find(|at| {
+            *at != self.current
+                && self
+                    .buffers
+                    .get(*at)
+                    .is_some_and(|buffer| !buffer.is_dirty())
+        }) else {
             return;
         };
         self.buffers.remove(at);
@@ -503,6 +578,9 @@ impl Editor {
     /// `f` follows the agents or stops; any other key it takes is the
     /// operator moving through the files themselves, which stops it.
     pub(crate) fn on_key(&mut self, key: KeyEvent) -> bool {
+        if (key.code, key.modifiers) != (KeyCode::Char('w'), KeyModifiers::CONTROL) {
+            self.closing = None;
+        }
         let taken = self.on_own_key(key);
         if taken {
             self.unfollow();
@@ -532,9 +610,11 @@ impl Editor {
                 self.find = Some(Find::default());
             }
             (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.close_current(),
+            (KeyCode::Char('s'), KeyModifiers::CONTROL) => self.save_current(),
+            (KeyCode::Char('b'), KeyModifiers::CONTROL) => self.switch_side(),
             (KeyCode::Left | KeyCode::Char('b'), KeyModifiers::ALT) => self.step_buffer(false),
             (KeyCode::Right | KeyCode::Char('f'), KeyModifiers::ALT) => self.step_buffer(true),
-            (KeyCode::Tab, KeyModifiers::NONE) => self.switch_side(),
+            (KeyCode::Tab, KeyModifiers::NONE) if !self.edits_shown() => self.switch_side(),
             _ => {
                 return match self.side {
                     Side::Tree => self.on_tree_key(key),
@@ -558,6 +638,17 @@ impl Editor {
         if let Some(find) = self.find.as_mut() {
             find.push(line);
             self.search(true, false);
+            return true;
+        }
+        if self.edits_shown() {
+            self.unfollow();
+            let put = self
+                .buffers
+                .get_mut(self.current)
+                .is_some_and(|buffer| buffer.put_in(pasted, false));
+            if !put {
+                self.said = Some(TOO_MANY_LINES.to_owned());
+            }
             return true;
         }
         false
@@ -630,10 +721,42 @@ impl Editor {
                 buffer.line = line;
                 buffer.column = buffer.left + usize::from((column - area.x).saturating_sub(gutter));
                 buffer.follow_cursor = true;
+                buffer.anchor = None;
                 snap_column(buffer);
+                self.dragging = Some(buffer.cursor());
             }
             self.side = Side::Buffer;
         }
+    }
+
+    /// The mouse dragged to a place on the screen with its button down: from
+    /// where the click put the cursor in the text, the text to here is
+    /// selected, a place above or below the text its first or last line on
+    /// screen.
+    pub(crate) fn drag(&mut self, column: u16, row: u16) {
+        let Some(from) = self.dragging else {
+            return;
+        };
+        let Some((area, gutter)) = self.drawn.text else {
+            return;
+        };
+        let Some(buffer) = self.buffers.get_mut(self.current) else {
+            return;
+        };
+        let row = row.clamp(area.y, area.bottom().saturating_sub(1));
+        let line =
+            (buffer.top + usize::from(row - area.y)).min(buffer.lines().len().saturating_sub(1));
+        buffer.line = line;
+        buffer.column =
+            buffer.left + usize::from(column.saturating_sub(area.x).saturating_sub(gutter));
+        snap_column(buffer);
+        buffer.follow_cursor = true;
+        buffer.anchor = (buffer.cursor() != from).then_some(from);
+    }
+
+    /// The mouse's button let go: a drag, if one was going, ends.
+    pub(crate) fn let_go(&mut self) {
+        self.dragging = None;
     }
 
     /// The buffer shown, where one is open.
@@ -643,8 +766,14 @@ impl Editor {
 
     /// The buffer shown, to lay out, where the session's changes to it are
     /// and the search, where it is up.
+    ///
+    /// Where an edit moved its lines since, the session's changes are held
+    /// against them again first: once a frame, not once a key.
     pub(crate) fn shown_with_marks(&mut self) -> Option<(&mut Buffer, Located<'_>, Option<&Find>)> {
         let buffer = self.buffers.get_mut(self.current)?;
+        if std::mem::take(&mut buffer.relocate) {
+            self.marks.locate(&buffer.path, buffer.text_lines(), None);
+        }
         let located = self.marks.located(&buffer.path);
         Some((buffer, located, self.find.as_ref()))
     }
@@ -689,6 +818,11 @@ impl Editor {
     }
 
     fn on_buffer_key(&mut self, key: KeyEvent) -> bool {
+        self.on_edit_key(key) || self.on_motion_key(key)
+    }
+
+    /// A key that moves the cursor, with Shift selecting as it goes.
+    fn on_motion_key(&mut self, key: KeyEvent) -> bool {
         let page = self
             .drawn
             .text
@@ -698,6 +832,7 @@ impl Editor {
         };
         let last = buffer.lines().len().saturating_sub(1);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let before = buffer.cursor();
         match key.code {
             KeyCode::Up => buffer.line = buffer.line.saturating_sub(1),
             KeyCode::Down => buffer.line = (buffer.line + 1).min(last),
@@ -713,7 +848,275 @@ impl Editor {
         }
         buffer.follow_cursor = true;
         snap_column(buffer);
+        buffer.anchor = match key.modifiers.contains(KeyModifiers::SHIFT) {
+            true => buffer.anchor.or(Some(before)),
+            false => None,
+        };
         true
+    }
+
+    /// A key that edits the file shown, where it is text. Returns whether
+    /// it was one.
+    fn on_edit_key(&mut self, key: KeyEvent) -> bool {
+        if !self.edits_shown() {
+            return false;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let typed = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        let edit = match key.code {
+            KeyCode::Char('z') if ctrl && !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Edit::Undo
+            }
+            KeyCode::Char('y') if ctrl => Edit::Redo,
+            KeyCode::Char('z' | 'Z') if ctrl => Edit::Redo,
+            KeyCode::Char('a') if ctrl => Edit::SelectAll,
+            KeyCode::Char('x') if ctrl => Edit::Cut,
+            KeyCode::Char('v') if ctrl => Edit::Paste,
+            // Ctrl+/ arrives as Ctrl+_ from a terminal that sends it as the
+            // control byte, and as Ctrl+7 from one that names the key.
+            KeyCode::Char('/' | '_' | '7') if ctrl => Edit::Comment,
+            KeyCode::Enter if key.modifiers.is_empty() => Edit::Break,
+            KeyCode::Backspace => Edit::Back,
+            KeyCode::Delete => Edit::On,
+            KeyCode::Tab if key.modifiers.is_empty() => Edit::Indent,
+            KeyCode::BackTab => Edit::Outdent,
+            KeyCode::Esc if self.shown().is_some_and(|buffer| buffer.anchor().is_some()) => {
+                Edit::LetGo
+            }
+            KeyCode::Char(c) if typed => Edit::Type(c),
+            _ => return false,
+        };
+        self.apply(edit);
+        true
+    }
+
+    /// Makes `edit` to the file shown, saying where it could not be made.
+    fn apply(&mut self, edit: Edit) {
+        let clipboard = match edit {
+            Edit::Paste => self.clipboard.clone(),
+            _ => None,
+        };
+        let Some(buffer) = self.buffers.get_mut(self.current) else {
+            return;
+        };
+        let said = match edit {
+            Edit::Type(c) => {
+                (!buffer.put_in(c.encode_utf8(&mut [0; 4]), true)).then_some(TOO_MANY_LINES)
+            }
+            Edit::Break => (!buffer.break_line()).then_some(TOO_MANY_LINES),
+            Edit::Back => {
+                let _ = buffer.delete_back();
+                None
+            }
+            Edit::On => {
+                let _ = buffer.delete_on();
+                None
+            }
+            Edit::Indent => {
+                let unit = buffer.indent_unit();
+                let _ = buffer.indent(&unit);
+                None
+            }
+            Edit::Outdent => {
+                let unit = buffer.indent_unit();
+                let _ = buffer.outdent(&unit);
+                None
+            }
+            Edit::Comment => match buffer
+                .text_language()
+                .and_then(crate::syntax::Language::line_comment)
+            {
+                Some(marker) => {
+                    let _ = buffer.toggle_comment(marker);
+                    None
+                }
+                None => Some("This file's language has no comment to the end of a line"),
+            },
+            Edit::Undo => (!buffer.undo()).then_some("Nothing to undo"),
+            Edit::Redo => (!buffer.redo()).then_some("Nothing to do again"),
+            Edit::SelectAll => {
+                buffer.select_all();
+                None
+            }
+            Edit::LetGo => {
+                buffer.anchor = None;
+                None
+            }
+            Edit::Cut => match buffer.selected_text() {
+                Some(text) => {
+                    let _ = buffer.delete_back();
+                    self.clipboard = Some(text.clone());
+                    self.copied = Some(text);
+                    None
+                }
+                None => Some("Nothing is selected to cut"),
+            },
+            Edit::Paste => match clipboard {
+                Some(text) => (!buffer.put_in(&text, false)).then_some(TOO_MANY_LINES),
+                None => Some(NOTHING_TO_PASTE),
+            },
+        };
+        if let Some(said) = said {
+            self.said = Some(said.to_owned());
+        }
+    }
+
+    /// Ctrl+C or Ctrl+X with the file shown having the keyboard and
+    /// something selected in it: the selection, which a cut also takes out,
+    /// kept for Ctrl+V and returned for the clipboard. `None`, changing
+    /// nothing, where nothing is selected.
+    pub(crate) fn copy(&mut self, cut: bool) -> Option<String> {
+        if self.side != Side::Buffer || self.quick.is_some() || self.find.is_some() {
+            return None;
+        }
+        let buffer = self.buffers.get_mut(self.current)?;
+        let text = buffer.selected_text()?;
+        if cut {
+            let _ = buffer.delete_back();
+        }
+        self.unfollow();
+        self.clipboard = Some(text.clone());
+        self.copied = Some(text.clone());
+        Some(text)
+    }
+
+    /// What was cut or copied since this was last asked.
+    pub(crate) fn take_copied(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    /// Whether the file shown has the keyboard and can be edited, with
+    /// nothing open over it that takes what is typed.
+    pub(crate) fn edits_shown(&self) -> bool {
+        self.side == Side::Buffer
+            && self.quick.is_none()
+            && self.find.is_none()
+            && self.shown().is_some_and(Buffer::is_editable)
+    }
+
+    /// Ctrl+S: the file shown, asked to be saved, where it has anything to
+    /// save or changed on disk since it was read.
+    fn save_current(&mut self) {
+        let at = self.current;
+        if let Some(said) = self.save_at(at, false) {
+            self.said = Some(said);
+        }
+    }
+
+    /// Asks for the buffer at `at` to be written — over what changed on disk
+    /// since it was read where `over`, but never over a change since that —
+    /// and says why not where it is not.
+    fn save_at(&mut self, at: usize, over: bool) -> Option<String> {
+        let buffer = self.buffers.get_mut(at)?;
+        let Some(Content::Text(text)) = buffer.content() else {
+            return Some("Only a file read as text can be saved".to_owned());
+        };
+        if buffer.is_saving() {
+            return Some(format!("{} is being saved", buffer.path()));
+        }
+        if !buffer.is_dirty() && buffer.disk().is_none() {
+            return Some(format!("{} has nothing to save", buffer.path()));
+        }
+        let base = match (over, buffer.disk()) {
+            (true, Some(disk)) => disk.version.clone(),
+            (true, None) | (false, _) => buffer.version.clone(),
+        };
+        self.saves.push(Save {
+            path: buffer.path().to_owned(),
+            bytes: text.bytes(),
+            base,
+        });
+        buffer.saving = Some(buffer.history.saving());
+        None
+    }
+
+    /// Every file open with unsaved edits asked to be saved.
+    pub(crate) fn save_all(&mut self) {
+        for at in 0..self.buffers.len() {
+            if self.buffers.get(at).is_some_and(Buffer::is_dirty) {
+                let _ = self.save_at(at, false);
+            }
+        }
+    }
+
+    /// The file at `path` written over what it holds on disk now, which
+    /// changed since it was read — but not over anything that changes after
+    /// that.
+    pub(crate) fn overwrite(&mut self, path: &str) {
+        if let Some(at) = self.buffers.iter().position(|buffer| buffer.path == path)
+            && let Some(said) = self.save_at(at, true)
+        {
+            self.said = Some(said);
+        }
+    }
+
+    /// The file at `path` given what it holds on disk now in place of its
+    /// edits, which are gone.
+    pub(crate) fn take_disk(&mut self, path: &str) {
+        if let Some(buffer) = self.buffer_mut(path) {
+            buffer.take_disk();
+        }
+    }
+
+    /// What the file at `path` holds on disk and what its buffer holds, as
+    /// their lines, where both are text.
+    pub(crate) fn both_sides(&self, path: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let buffer = self.buffers.iter().find(|buffer| buffer.path == path)?;
+        let Some(Content::Text(disk)) = buffer.disk().map(|disk| &disk.content) else {
+            return None;
+        };
+        Some((disk.lines().to_vec(), buffer.lines().to_vec()))
+    }
+
+    /// The saves asked for since this was last asked, for the loop to hand
+    /// the reader.
+    pub(crate) fn take_saves(&mut self) -> Vec<Save> {
+        std::mem::take(&mut self.saves)
+    }
+
+    /// Hands in what became of a save, and returns it for the shell to tell
+    /// the operator, or ask them about. A save of a file since closed is
+    /// dropped.
+    pub(crate) fn saved(&mut self, saved: Saved) -> Option<SaveNews> {
+        let buffer = self.buffer_mut(&saved.path)?;
+        let saving = buffer.saving.take();
+        Some(match saved.outcome {
+            Outcome::Written(version) => {
+                buffer.version = Some(version);
+                buffer.disk = None;
+                if let Some(saving) = saving {
+                    buffer.history.saved(saving);
+                }
+                SaveNews::Written(saved.path)
+            }
+            Outcome::Changed { now, version } => {
+                buffer.disk = Some(buffer::Disk {
+                    content: now,
+                    version,
+                });
+                SaveNews::Changed(saved.path)
+            }
+            Outcome::Refused(why) => SaveNews::Refused(saved.path, why),
+        })
+    }
+
+    /// The paths of the files open with unsaved edits.
+    pub(crate) fn unsaved(&self) -> Vec<&str> {
+        self.buffers
+            .iter()
+            .filter(|buffer| buffer.is_dirty())
+            .map(Buffer::path)
+            .collect()
+    }
+
+    /// Whether a save is on its way.
+    pub(crate) fn saving(&self) -> bool {
+        self.buffers.iter().any(Buffer::is_saving)
+    }
+
+    /// What the Editor has to say since this was last asked.
+    pub(crate) fn take_said(&mut self) -> Option<String> {
+        self.said.take()
     }
 
     fn on_quick_key(&mut self, key: KeyEvent) -> bool {
@@ -859,7 +1262,21 @@ impl Editor {
         }
     }
 
+    /// Ctrl+W: the file shown closed — where it has unsaved edits, only on
+    /// a second press, the first saying so.
     fn close_current(&mut self) {
+        let Some(buffer) = self.buffers.get(self.current) else {
+            return;
+        };
+        if buffer.is_dirty() && self.closing.as_deref() != Some(buffer.path()) {
+            self.said = Some(format!(
+                "{} has unsaved edits: Ctrl+W again closes it without saving, Ctrl+S saves it",
+                buffer.path()
+            ));
+            self.closing = Some(buffer.path().to_owned());
+            return;
+        }
+        self.closing = None;
         if self.current < self.buffers.len() {
             self.buffers.remove(self.current);
         }
@@ -983,6 +1400,32 @@ impl Editor {
     }
 }
 
+/// An edit a key asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    Type(char),
+    Break,
+    Back,
+    On,
+    Indent,
+    Outdent,
+    Comment,
+    Undo,
+    Redo,
+    SelectAll,
+    LetGo,
+    Cut,
+    Paste,
+}
+
+/// What the bar says where an edit would give a file more lines than the
+/// Editor holds.
+const TOO_MANY_LINES: &str = "Not made: the file would hold more lines than the Editor opens";
+
+/// What the bar says where Ctrl+V has nothing to paste.
+const NOTHING_TO_PASTE: &str =
+    "Nothing cut or copied here yet: the terminal's own paste pastes the clipboard";
+
 /// Whether `key` is `f`, which follows the agents or stops.
 fn is_follow_key(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('f') && key.modifiers == KeyModifiers::NONE
@@ -1000,6 +1443,69 @@ fn first_added(located: Located<'_>) -> Option<usize> {
         .and_then(|lines| usize::try_from(lines.start.saturating_sub(1)).ok())
 }
 
+/// The lines that differ between `disk`, what a file holds on disk, and
+/// `edited`, what the Editor holds of it, as a page reads them: each run of
+/// lines taken out or put in, `−` and `+`, under the number of the line it
+/// starts at, with up to [`COMPARED_CONTEXT`] lines that are the same around
+/// it, the lines between runs left out.
+///
+/// Every line is shown as the Editor shows it, its controls drawn rather
+/// than sent to the terminal. Where the two are too different to compare
+/// within a moment, the page says so.
+pub(crate) fn compared(
+    disk: &[String],
+    edited: &[String],
+) -> Vec<Vec<(String, crate::detail::Tone)>> {
+    use crate::detail::Tone;
+    use niobe_core::diff::Line;
+
+    let (old, new) = (disk.join("\n"), edited.join("\n"));
+    if old == new {
+        return vec![vec![("The two are the same.".to_owned(), Tone::Dim)]];
+    }
+    let Some(lines) = niobe_core::diff::replacement_lines(&old, &new) else {
+        return vec![vec![(
+            "The two differ too much to compare here.".to_owned(),
+            Tone::Failed,
+        )]];
+    };
+    let near = |at: usize| {
+        let from = at.saturating_sub(COMPARED_CONTEXT);
+        lines
+            .get(from..=(at + COMPARED_CONTEXT).min(lines.len().saturating_sub(1)))
+            .unwrap_or_default()
+            .iter()
+            .any(|line| !matches!(line, Line::Context(_)))
+    };
+    let mut rows = Vec::new();
+    let mut number = 1usize;
+    let mut skipped = true;
+    for (at, line) in lines.iter().enumerate() {
+        let shown =
+            |mark: &str, text: &str| format!("{mark} {}", crate::text::controls_shown(text));
+        if near(at) {
+            if skipped {
+                rows.push(vec![(format!("line {number}"), Tone::Hint)]);
+            }
+            skipped = false;
+            rows.push(vec![match line {
+                Line::Context(text) => (shown(" ", text), Tone::Dim),
+                Line::Removed(text) => (shown("−", text), Tone::Removed),
+                Line::Added(text) => (shown("+", text), Tone::Added),
+            }]);
+        } else {
+            skipped = true;
+        }
+        if !matches!(line, Line::Removed(_)) {
+            number += 1;
+        }
+    }
+    rows
+}
+
+/// The lines that are the same shown around a run that differs.
+const COMPARED_CONTEXT: usize = 2;
+
 /// `at` moved `lines` down or up.
 fn step(at: usize, down: bool, lines: usize) -> usize {
     match down {
@@ -1011,7 +1517,7 @@ fn step(at: usize, down: bool, lines: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::Content;
+    use crate::files::Version;
     use std::time::Instant;
 
     fn files(list: &[&str]) -> Vec<String> {
@@ -1060,6 +1566,7 @@ mod tests {
     fn landed(editor: &mut Editor, path: &str, held: &str, now: Option<Instant>) {
         editor.opened(
             Opened {
+                version: None,
                 path: path.to_owned(),
                 content: Content::of(path, held.as_bytes().to_vec()),
             },
@@ -1099,6 +1606,337 @@ mod tests {
 
     fn numbered(lines: usize) -> String {
         (1..=lines).map(|n| format!("line {n}\n")).collect()
+    }
+
+    /// The Editor over `a.rs`, open and read as `held`, which is version
+    /// `v1`.
+    fn editing(held: &str) -> Editor {
+        let mut editor = listed(&["a.rs", "b.rs"]);
+        editor.open("a.rs");
+        assert_eq!(editor.take_asked(), ["a.rs"]);
+        editor.opened(
+            Opened {
+                path: "a.rs".to_owned(),
+                content: Content::of("a.rs", held.as_bytes().to_vec()),
+                version: Some(Version::new("v1".to_owned())),
+            },
+            None,
+        );
+        editor
+    }
+
+    fn text_of(editor: &Editor) -> String {
+        match editor.shown().and_then(Buffer::content) {
+            Some(Content::Text(text)) => String::from_utf8(text.bytes()).expect("text"),
+            other => panic!("not text: {other:?}"),
+        }
+    }
+
+    fn written(path: &str, version: &str) -> Saved {
+        Saved {
+            path: path.to_owned(),
+            outcome: Outcome::Written(Version::new(version.to_owned())),
+        }
+    }
+
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn a_key_typed_into_a_file_edits_it_and_ctrl_s_saves_it_from_the_version_it_was_read_as() {
+        let mut editor = editing("fn a() {}\n");
+        typed(&mut editor, "// ");
+        assert_eq!(text_of(&editor), "// fn a() {}\n");
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+
+        assert!(editor.on_key(ctrl('s')));
+        let saves = editor.take_saves();
+        assert_eq!(
+            saves,
+            [Save {
+                path: "a.rs".to_owned(),
+                bytes: b"// fn a() {}\n".to_vec(),
+                base: Some(Version::new("v1".to_owned())),
+            }]
+        );
+        assert!(editor.saving());
+        assert_eq!(
+            editor.saved(written("a.rs", "v2")),
+            Some(SaveNews::Written("a.rs".to_owned()))
+        );
+        assert!(editor.unsaved().is_empty());
+        assert!(!editor.saving());
+
+        editor.on_key(ctrl('s'));
+        assert!(editor.take_saves().is_empty(), "nothing left to save");
+        assert_eq!(
+            editor.take_said().as_deref(),
+            Some("a.rs has nothing to save")
+        );
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        assert_eq!(
+            editor
+                .take_saves()
+                .first()
+                .and_then(|save| save.base.clone()),
+            Some(Version::new("v2".to_owned())),
+            "the version it was last saved as"
+        );
+    }
+
+    #[test]
+    fn a_save_refused_for_a_change_on_disk_keeps_the_edits_and_offers_either_side() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "mine ");
+        editor.on_key(ctrl('s'));
+        let _ = editor.take_saves();
+        let theirs = Content::of("a.rs", b"one\ntheirs\n".to_vec());
+        let news = editor.saved(Saved {
+            path: "a.rs".to_owned(),
+            outcome: Outcome::Changed {
+                now: theirs,
+                version: Some(Version::new("v9".to_owned())),
+            },
+        });
+        assert_eq!(news, Some(SaveNews::Changed("a.rs".to_owned())));
+        assert_eq!(text_of(&editor), "mine one\n", "the edits are kept");
+        assert_eq!(
+            editor.both_sides("a.rs"),
+            Some((
+                vec!["one".to_owned(), "theirs".to_owned()],
+                vec!["mine one".to_owned()]
+            ))
+        );
+
+        editor.overwrite("a.rs");
+        assert_eq!(
+            editor
+                .take_saves()
+                .first()
+                .and_then(|save| save.base.clone()),
+            Some(Version::new("v9".to_owned())),
+            "over what the file holds now, and nothing newer"
+        );
+        let _ = editor.saved(Saved {
+            path: "a.rs".to_owned(),
+            outcome: Outcome::Refused("disk full".to_owned()),
+        });
+        editor.take_disk("a.rs");
+        assert_eq!(text_of(&editor), "one\ntheirs\n");
+        assert!(editor.unsaved().is_empty(), "the edits are gone");
+    }
+
+    #[test]
+    fn a_file_with_unsaved_edits_read_again_keeps_them_and_says_what_the_disk_holds() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        let read_again = |editor: &mut Editor, held: &str, version: &str| {
+            editor.opened(
+                Opened {
+                    path: "a.rs".to_owned(),
+                    content: Content::of("a.rs", held.as_bytes().to_vec()),
+                    version: Some(Version::new(version.to_owned())),
+                },
+                None,
+            );
+        };
+        read_again(&mut editor, "two\n", "v2");
+        assert_eq!(text_of(&editor), "xone\n");
+        assert!(editor.shown().and_then(Buffer::disk).is_some());
+        read_again(&mut editor, "one\n", "v1");
+        assert!(
+            editor.shown().and_then(Buffer::disk).is_none(),
+            "back to what the edits were made from"
+        );
+    }
+
+    #[test]
+    fn ctrl_w_on_unsaved_edits_closes_only_when_pressed_again() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('w'));
+        assert_eq!(editor.buffers().0.len(), 1);
+        assert!(
+            editor
+                .take_said()
+                .is_some_and(|said| said.contains("Ctrl+W again"))
+        );
+        editor.on_key(key(KeyCode::Left));
+        editor.on_key(ctrl('w'));
+        assert_eq!(
+            editor.buffers().0.len(),
+            1,
+            "another key between starts over"
+        );
+        editor.on_key(ctrl('w'));
+        assert!(editor.buffers().0.is_empty());
+    }
+
+    #[test]
+    fn a_file_with_unsaved_edits_is_never_closed_to_make_room() {
+        let paths: Vec<String> = (0..=MOST_OPEN).map(|n| format!("f{n}.rs")).collect();
+        let mut editor = listed(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+        editor.open(&paths[0]);
+        let _ = editor.take_asked();
+        landed(&mut editor, &paths[0], "a\n", None);
+        typed(&mut editor, "x");
+        for path in paths.iter().skip(1) {
+            editor.open(path);
+        }
+        let open = editor.open_paths();
+        assert_eq!(open.len(), MOST_OPEN);
+        assert_eq!(open.first().copied(), Some("f0.rs"), "the edited one stays");
+        assert!(!open.contains(&"f1.rs"), "the oldest clean one goes");
+    }
+
+    #[test]
+    fn shift_selects_and_a_cut_is_pasted_back_with_ctrl_v() {
+        let mut editor = editing("alpha beta\n");
+        for _ in 0..5 {
+            editor.on_key(shift(KeyCode::Right));
+        }
+        assert_eq!(editor.copy(false).as_deref(), Some("alpha"));
+        assert_eq!(editor.take_copied().as_deref(), Some("alpha"));
+        editor.on_key(ctrl('x'));
+        assert_eq!(text_of(&editor), " beta\n");
+        assert_eq!(
+            editor.take_copied().as_deref(),
+            Some("alpha"),
+            "for the clipboard"
+        );
+        editor.on_key(key(KeyCode::End));
+        editor.on_key(ctrl('v'));
+        assert_eq!(text_of(&editor), " betaalpha\n");
+        editor.on_key(key(KeyCode::Left));
+        assert!(
+            editor.copy(false).is_none(),
+            "an arrow lets go of the selection"
+        );
+    }
+
+    #[test]
+    fn ctrl_v_with_nothing_cut_here_says_where_the_clipboard_is() {
+        let mut editor = editing("a\n");
+        editor.on_key(ctrl('v'));
+        assert_eq!(text_of(&editor), "a\n");
+        assert_eq!(editor.take_said().as_deref(), Some(NOTHING_TO_PASTE));
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_file_whole_and_into_a_search_as_its_first_line() {
+        let mut editor = editing("end\n");
+        assert!(editor.on_paste("one\ntwo\n"));
+        assert_eq!(text_of(&editor), "one\ntwo\nend\n");
+        editor.on_key(ctrl('f'));
+        assert!(editor.on_paste("two\nthree"));
+        assert_eq!(editor.find().map(Find::query), Some("two"));
+        assert_eq!(text_of(&editor), "one\ntwo\nend\n");
+    }
+
+    #[test]
+    fn tab_indents_in_the_file_and_moves_to_the_file_from_the_tree_and_ctrl_b_goes_either_way() {
+        let mut editor = editing("a\n");
+        editor.on_key(key(KeyCode::Tab));
+        assert_eq!(text_of(&editor), "    a\n");
+        editor.on_key(ctrl('b'));
+        assert_eq!(editor.side(), Side::Tree);
+        editor.on_key(key(KeyCode::Tab));
+        assert_eq!(editor.side(), Side::Buffer);
+        editor.on_key(ctrl('b'));
+        editor.on_key(ctrl('b'));
+        assert_eq!(editor.side(), Side::Buffer);
+    }
+
+    #[test]
+    fn ctrl_z_undoes_and_ctrl_y_does_again_and_saying_so_where_there_is_nothing() {
+        let mut editor = editing("a\n");
+        editor.on_key(ctrl('z'));
+        assert_eq!(editor.take_said().as_deref(), Some("Nothing to undo"));
+        typed(&mut editor, "bc");
+        editor.on_key(ctrl('z'));
+        assert_eq!(text_of(&editor), "a\n");
+        editor.on_key(ctrl('y'));
+        assert_eq!(text_of(&editor), "bca\n");
+        editor.on_key(ctrl('z'));
+        editor.on_key(KeyEvent::new(
+            KeyCode::Char('Z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+        assert_eq!(text_of(&editor), "bca\n");
+    }
+
+    #[test]
+    fn ctrl_slash_comments_the_line_in_the_files_language_however_the_terminal_sends_it() {
+        for sent in ['/', '_', '7'] {
+            let mut editor = editing("let a = 1;\n");
+            editor.on_key(ctrl(sent));
+            assert_eq!(text_of(&editor), "// let a = 1;\n", "Ctrl+{sent}");
+        }
+    }
+
+    #[test]
+    fn a_file_not_read_as_text_takes_no_edit_and_f_still_follows() {
+        let mut editor = listed(&["a.png"]);
+        editor.open("a.png");
+        let _ = editor.take_asked();
+        editor.opened(
+            Opened {
+                path: "a.png".to_owned(),
+                content: Content::Binary { bytes: 4 },
+                version: None,
+            },
+            None,
+        );
+        assert!(editor.on_key(key(KeyCode::Char('f'))));
+        assert!(editor.following());
+        assert!(editor.unsaved().is_empty());
+    }
+
+    #[test]
+    fn a_drag_in_the_text_selects_from_where_it_was_clicked() {
+        let mut editor = editing("alpha\nbeta\n");
+        editor.drew(Drawn {
+            text: Some((Rect::new(10, 5, 40, 10), 4)),
+            ..Drawn::default()
+        });
+        editor.click(14, 5);
+        editor.drag(17, 6);
+        editor.let_go();
+        assert_eq!(editor.copy(false).as_deref(), Some("alpha\nbet"));
+        editor.drag(20, 6);
+        assert_eq!(
+            editor.copy(false).as_deref(),
+            Some("alpha\nbet"),
+            "a drag after the button is let go selects nothing more"
+        );
+    }
+
+    #[test]
+    fn the_comparison_shows_the_runs_that_differ_under_their_line_with_a_little_around_them() {
+        use crate::detail::Tone;
+        let disk: Vec<String> = (1..=20).map(|n| format!("{n}")).collect();
+        let mut edited = disk.clone();
+        edited[9] = "ten".to_owned();
+        let rows = compared(&disk, &edited);
+        let read: Vec<(String, Tone)> = rows
+            .into_iter()
+            .map(|row| row.into_iter().next().expect("a piece"))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("line 8".to_owned(), Tone::Hint),
+                ("  8".to_owned(), Tone::Dim),
+                ("  9".to_owned(), Tone::Dim),
+                ("− 10".to_owned(), Tone::Removed),
+                ("+ ten".to_owned(), Tone::Added),
+                ("  11".to_owned(), Tone::Dim),
+                ("  12".to_owned(), Tone::Dim),
+            ]
+        );
+        assert_eq!(compared(&disk, &disk).len(), 1, "the same, said once");
     }
 
     #[test]
@@ -1328,6 +2166,8 @@ mod tests {
             editor.open("a.rs");
             read(&mut editor, "a.rs", &numbered(4));
             if follow {
+                // In the file `f` is typed: follow is the tree's key.
+                editor.on_key(ctrl('b'));
                 editor.on_key(key(KeyCode::Char('f')));
             }
             editor.changed("a.rs");
@@ -1473,6 +2313,7 @@ mod tests {
         editor.on_key(ctrl('w'));
         editor.opened(
             Opened {
+                version: None,
                 path: "b.rs".to_owned(),
                 content: Content::Unreadable("gone".to_owned()),
             },
@@ -1683,6 +2524,8 @@ mod tests {
         let mut editor = listed(&["a.rs"]);
         editor.open("a.rs");
         read(&mut editor, "a.rs", &numbered(4));
+        // In the file `f` is typed: follow is the tree's key.
+        editor.on_key(ctrl('b'));
         editor.on_key(key(KeyCode::Char('f')));
         assert!(editor.following());
         editor.moved_all();

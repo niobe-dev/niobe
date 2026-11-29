@@ -581,7 +581,11 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
     let names: Vec<(String, usize)> = buffers
         .iter()
         .map(|buffer| {
-            let name = format!(" {} ", text::controls_shown(file_name(buffer.path())));
+            let unsaved = if buffer.is_dirty() { " ●" } else { "" };
+            let name = format!(
+                " {}{unsaved} ",
+                text::controls_shown(file_name(buffer.path()))
+            );
             let width = text::width(&name);
             (name, width)
         })
@@ -624,15 +628,29 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
 }
 
 /// What the file shown is: its path, its language, how long it is — or that
-/// it is empty — how its lines end and whether the working tree changed it.
+/// it is empty — how its lines end and whether the working tree changed it,
+/// and whether it holds unsaved edits or is being saved.
 ///
 /// Where the session changed it and a change did not say which lines, it
 /// says so, since the gutter then marks none of them; and where a line the
 /// session added no longer holds what it wrote — the file changed in a way
 /// nobody reported — it says some are not located, since the gutter marks
-/// only the lines that do.
+/// only the lines that do. Where the file changed on disk under unsaved
+/// edits, it says so first after the path, in the warning colour, with what
+/// to do, since a narrow pane cuts what comes last.
 fn head(buffer: &Buffer, changed: bool, located: Located<'_>, theme: &Theme) -> Line<'static> {
-    let mut said = vec![text::controls_shown(buffer.path()).into_owned()];
+    let dim = Style::new().fg(theme.dim);
+    let mut spans = vec![Span::styled(
+        text::controls_shown(buffer.path()).into_owned(),
+        dim,
+    )];
+    if buffer.disk().is_some() {
+        spans.push(Span::styled(
+            " · changed on disk — Ctrl+S to compare, write over it or take it",
+            Style::new().fg(theme.warn),
+        ));
+    }
+    let mut said = Vec::new();
     if let Some(Content::Text(text)) = buffer.content() {
         if let Some(language) = text.language() {
             said.push(language.name().to_owned());
@@ -655,7 +673,15 @@ fn head(buffer: &Buffer, changed: bool, located: Located<'_>, theme: &Theme) -> 
         Located::At { whole: false, .. } => said.push("some changes not located".to_owned()),
         Located::Untouched | Located::Unread | Located::At { whole: true, .. } => {}
     }
-    Line::styled(said.join(" · "), Style::new().fg(theme.dim))
+    match (buffer.is_saving(), buffer.is_dirty()) {
+        (true, _) => said.push("saving…".to_owned()),
+        (false, true) => said.push("unsaved".to_owned()),
+        (false, false) => {}
+    }
+    for part in said {
+        spans.push(Span::styled(format!(" · {part}"), dim));
+    }
+    Line::from(spans)
 }
 
 /// Why a file that is open shows no text.
@@ -758,6 +784,7 @@ fn draw_text(
         Located::Untouched | Located::Unlocated | Located::Unread => &[],
     };
     let flashed = flashing(buffer.flash(), now);
+    let selection = Selected::of(buffer);
     let base = Style::new().fg(theme.fg);
     let drawn: Vec<Line<'static>> = lines
         .iter()
@@ -799,6 +826,10 @@ fn draw_text(
                 .into_iter()
                 .map(|range| (range, Style::new().bg(theme.cursor_bg).fg(theme.cursor_fg)))
                 .collect();
+            if let Some(cells) = selection.and_then(|selection| selection.on(at)) {
+                let style = Style::new().fg(theme.pane_bg).bg(theme.fg);
+                marks.push((bytes_of_cells(&shown, cells), style));
+            }
             let cursor_here = focused && at == buffer.line;
             let past_end = cursor_here && glyph_at(&shown, buffer.column).is_none();
             if cursor_here && let Some(glyph) = glyph_at(&shown, buffer.column) {
@@ -827,6 +858,61 @@ fn draw_text(
     u16::try_from(gutter).unwrap_or(u16::MAX)
 }
 
+/// What is selected in a buffer, as the cells it covers on the lines it
+/// spans.
+#[derive(Debug, Clone, Copy)]
+struct Selected {
+    from: (usize, usize),
+    to: (usize, usize),
+}
+
+impl Selected {
+    /// What is selected in `buffer`, where anything is.
+    fn of(buffer: &Buffer) -> Option<Self> {
+        let anchor = buffer.anchor()?;
+        let cursor = buffer.cursor();
+        (anchor != cursor).then(|| Self {
+            from: anchor.min(cursor),
+            to: anchor.max(cursor),
+        })
+    }
+
+    /// The cells of line `line` it covers: from where it starts on its
+    /// first line, to where it ends on its last, and every cell of a line
+    /// between.
+    fn on(self, line: usize) -> Option<Range<usize>> {
+        if line < self.from.0 || line > self.to.0 {
+            return None;
+        }
+        let start = if line == self.from.0 { self.from.1 } else { 0 };
+        let end = if line == self.to.0 {
+            self.to.1
+        } else {
+            usize::MAX
+        };
+        (start < end).then_some(start..end)
+    }
+}
+
+/// The bytes of `shown` drawn in the cells `cells` covers, whole glyphs.
+fn bytes_of_cells(shown: &str, cells: Range<usize>) -> Range<usize> {
+    let (mut column, mut byte) = (0, 0);
+    let (mut from, mut to) = (None, shown.len());
+    for (glyph, width) in text::graphemes(shown) {
+        if from.is_none() && column + width > cells.start {
+            from = Some(byte);
+        }
+        if column >= cells.end {
+            to = byte;
+            break;
+        }
+        column += width;
+        byte += glyph.len();
+    }
+    let from = from.unwrap_or(shown.len());
+    from..to.max(from)
+}
+
 /// The cells of the gutter before a line's number: its mark.
 const MARK_COLUMN: usize = 1;
 
@@ -846,7 +932,7 @@ fn flashing(flash: Option<&super::Flash>, now: Option<Instant>) -> Option<&super
 /// checkpoint otherwise. Where it stands is kept for the next frame.
 fn catch_up(buffer: &mut Buffer) -> Option<Highlighter> {
     let top = buffer.top;
-    let Some(Content::Text(file)) = buffer.content.as_ref() else {
+    let Some(Content::Text(file)) = buffer.content.as_mut() else {
         return None;
     };
     let (near, from) = file.highlighter_near(top)?;
@@ -1010,7 +1096,10 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
         true => Span::styled("follow on", Style::new().fg(theme.hot)),
         false => Span::styled("follow off", dim),
     });
-    spans.push(Span::styled(" · ^P open · ^F find · Tab tree ", dim));
+    spans.push(Span::styled(
+        " · ^S save · ^P open · ^F find · ^B tree ",
+        dim,
+    ));
     Line::from(spans)
 }
 
@@ -1449,6 +1538,7 @@ mod tests {
     fn land(editor: &mut Editor, path: &str, content: Content) {
         editor.opened(
             Opened {
+                version: None,
                 path: path.to_owned(),
                 content,
             },
@@ -1695,7 +1785,7 @@ mod tests {
             10,
             "from the last frame's line, not the checkpoint"
         );
-        let _ = buffer.landed(Content::of("a.rs", b"fn a() {}\n".to_vec()), None);
+        let _ = buffer.landed(Content::of("a.rs", b"fn a() {}\n".to_vec()), None, None);
         assert_eq!(
             buffer.lexed, None,
             "a file read again is highlighted afresh"

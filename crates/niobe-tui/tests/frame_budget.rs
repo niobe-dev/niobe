@@ -2404,6 +2404,7 @@ fn a_hundred_thousand_line_file_in_the_editor_scrolls_inside_a_frame_budget() {
     for asked in app.take_file_requests() {
         assert_eq!(asked, path);
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&asked, hundred_thousand_line_source().into_bytes()),
             path: asked,
         });
@@ -2433,6 +2434,58 @@ fn a_hundred_thousand_line_file_in_the_editor_scrolls_inside_a_frame_budget() {
     );
 }
 
+/// A key typed into the middle of the file of [`hundred_thousand_line_source`],
+/// over five mebibytes, and a Backspace taking it out again: each changes a
+/// line among a hundred thousand, which is recorded to undo, and the frame
+/// after it highlights the rows on screen from where the edit left the
+/// highlighter standing, not from the top.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_a_file_of_megabytes_lands_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let source = hundred_thousand_line_source();
+    assert!(source.len() > 4 * 1024 * 1024, "{} bytes", source.len());
+    for asked in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            version: None,
+            content: niobe_tui::Content::of(&asked, source.clone().into_bytes()),
+            path: asked,
+        });
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_paste(":50000");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    let _ = screen(&mut app, 200, 60);
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            match frame % 2 {
+                0 => app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+                _ => app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+            }
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("50000"), "the middle of the file: {frame}");
+    assert!(frame.contains("unsaved") || frame.contains('●'), "{frame}");
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame after a key typed into a file of five mebibytes took {median:?}, \
+         over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A key typed into the search of the file of [`hundred_thousand_line_source`]
 /// that matches nowhere in it, so each key reads every line: a line that
 /// cannot hold the query is passed over by its bytes before anything of it
@@ -2448,6 +2501,7 @@ fn a_key_typed_into_the_editors_search_of_a_hundred_thousand_lines_lands_inside_
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     for asked in app.take_file_requests() {
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of(&asked, hundred_thousand_line_source().into_bytes()),
             path: asked,
         });
@@ -2494,6 +2548,7 @@ fn a_four_megabyte_line_in_the_editor_moves_inside_a_frame_budget() {
     let line = "var a=function(b){return b*2};".repeat(140_000);
     for asked in app.take_file_requests() {
         app.set_opened(niobe_tui::Opened {
+            version: None,
             content: niobe_tui::Content::of("min.js", line.clone().into_bytes()),
             path: asked,
         });

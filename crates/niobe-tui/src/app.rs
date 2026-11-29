@@ -786,6 +786,37 @@ pub enum Purpose {
     Rewind,
     /// Whether to end the session: [`QUIT`] or [`STAY`].
     Quit,
+    /// What to do with the Editor's unsaved edits before the session ends
+    /// or another opens: [`SAVE_FIRST`], [`DISCARD`] or [`STAY`].
+    Unsaved,
+    /// What to do with a file the Editor was refused saving, since it
+    /// changed on disk since it was read: [`COMPARE`], [`OVERWRITE`],
+    /// [`TAKE_DISK`] or [`STAY`].
+    Conflict,
+}
+
+/// The value of the row that saves every unsaved file and then goes on.
+const SAVE_FIRST: &str = "save";
+
+/// The value of the row that goes on without saving.
+const DISCARD: &str = "discard";
+
+/// The value of the row that shows the file as it is now beside the edits.
+const COMPARE: &str = "compare";
+
+/// The value of the row that writes the edits over the file's change.
+const OVERWRITE: &str = "overwrite";
+
+/// The value of the row that takes the file as it is now over the edits.
+const TAKE_DISK: &str = "take";
+
+/// What the operator was doing when the Editor's unsaved edits stopped them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Leaving {
+    /// Ending the session.
+    Quit,
+    /// Opening another session from the history dialog.
+    Open(Target),
 }
 
 /// The value of the confirmation's row that ends the session.
@@ -1951,6 +1982,13 @@ pub struct App {
     /// The session the operator chose to open in place of this one, which
     /// the loop hands back as it ends.
     opening: Option<Target>,
+    /// What the question about unsaved edits holds up, while it is asked.
+    leaving: Option<Leaving>,
+    /// What goes on once every save asked for before it is written.
+    leave_once_saved: Option<Leaving>,
+    /// The file the question about a refused save is about, while it is
+    /// asked.
+    conflict: Option<String>,
     /// Whether the terminal tells Shift+Enter from Enter, which decides the
     /// key the bar names for a new line.
     reports_shift_enter: bool,
@@ -2635,6 +2673,9 @@ impl App {
             drafts: Vec::new(),
             browser: None,
             opening: None,
+            leaving: None,
+            leave_once_saved: None,
+            conflict: None,
             reports_shift_enter: false,
             shell_mode: false,
             commands: Vec::new(),
@@ -5863,7 +5904,7 @@ impl App {
             }
             Purpose::Effort => self.effort_row(&picker.options),
             Purpose::Rewind => None,
-            Purpose::Quit => None,
+            Purpose::Quit | Purpose::Unsaved | Purpose::Conflict => None,
             Purpose::Call => None,
             Purpose::Agent => None,
             Purpose::Theme => picker
@@ -5980,7 +6021,190 @@ impl App {
                     self.quit();
                 }
             }
+            Purpose::Unsaved => self.chose_for_unsaved(&chosen),
+            Purpose::Conflict => self.chose_for_conflict(&chosen),
         }
+    }
+
+    /// Ends the session, or, where the Editor holds unsaved edits, asks what
+    /// to do with them first.
+    fn quit_or_ask(&mut self) {
+        if !self.ask_about_unsaved(Leaving::Quit) {
+            self.quit();
+        }
+    }
+
+    /// Asks what to do with the Editor's unsaved edits before `leaving`,
+    /// where it holds any. Returns whether it asked.
+    fn ask_about_unsaved(&mut self, leaving: Leaving) -> bool {
+        let unsaved = self.editor.unsaved();
+        let Some(first) = unsaved.first() else {
+            return false;
+        };
+        let which = match unsaved.len() {
+            1 => crate::text::controls_shown(first).into_owned(),
+            more => format!(
+                "{} and {} more",
+                crate::text::controls_shown(first),
+                more - 1
+            ),
+        };
+        let (save, discard) = match &leaving {
+            Leaving::Quit => ("Save and quit", "Quit without saving"),
+            Leaving::Open(_) => ("Save and open it", "Open it without saving"),
+        };
+        let row = |value: &str, name: &str, note: String| Choice {
+            value: value.to_owned(),
+            name: Some(name.to_owned()),
+            note: Some(note),
+        };
+        self.picking = Some(Picker {
+            purpose: Purpose::Unsaved,
+            options: vec![
+                row(SAVE_FIRST, save, format!("{which} unsaved in the Editor")),
+                row(DISCARD, discard, "the unsaved edits are lost".to_owned()),
+                row(STAY, "Stay", "keep working".to_owned()),
+            ],
+            at: 0,
+            more: 0,
+            effort: None,
+        });
+        self.leaving = Some(leaving);
+        true
+    }
+
+    /// What was chosen about the Editor's unsaved edits.
+    fn chose_for_unsaved(&mut self, chosen: &str) {
+        let Some(leaving) = self.leaving.take() else {
+            return;
+        };
+        match chosen {
+            SAVE_FIRST => {
+                self.editor.save_all();
+                self.leave_once_saved = Some(leaving);
+                self.leave_if_saved();
+            }
+            DISCARD => self.go_on(leaving),
+            _ => {}
+        }
+    }
+
+    /// Goes on with what waited for every save, once none is on its way and
+    /// nothing is left unsaved.
+    fn leave_if_saved(&mut self) {
+        if self.editor.saving() || !self.editor.unsaved().is_empty() {
+            return;
+        }
+        if let Some(leaving) = self.leave_once_saved.take() {
+            self.go_on(leaving);
+        }
+    }
+
+    /// Ends the session, or opens another.
+    fn go_on(&mut self, leaving: Leaving) {
+        match leaving {
+            Leaving::Quit => self.quit(),
+            Leaving::Open(target) => {
+                self.opening = Some(target);
+                self.quit();
+            }
+        }
+    }
+
+    /// What became of a save the Editor asked for, said on the bar or, where
+    /// the file changed since it was read, asked about. Anything that waited
+    /// for the saves waits no longer once one is not written.
+    pub fn set_saved(&mut self, saved: crate::files::Saved) {
+        let Some(news) = self.editor.saved(saved) else {
+            return;
+        };
+        match news {
+            crate::editor::SaveNews::Written(path) => {
+                self.hint = Some(format!("Saved {}", crate::text::controls_shown(&path)));
+                self.leave_if_saved();
+            }
+            crate::editor::SaveNews::Changed(path) => {
+                self.leave_once_saved = None;
+                self.ask_about_conflict(path);
+            }
+            crate::editor::SaveNews::Refused(path, why) => {
+                self.leave_once_saved = None;
+                self.hint = Some(format!(
+                    "Not saved: {}: {}",
+                    crate::text::controls_shown(&path),
+                    crate::text::controls_shown(&why)
+                ));
+            }
+        }
+    }
+
+    /// Asks what to do with the file at `path`, which was not saved since it
+    /// changed on disk since it was read.
+    fn ask_about_conflict(&mut self, path: String) {
+        let shown = crate::text::controls_shown(&path).into_owned();
+        let row = |value: &str, name: &str, note: String| Choice {
+            value: value.to_owned(),
+            name: Some(name.to_owned()),
+            note: Some(note),
+        };
+        self.picking = Some(Picker {
+            purpose: Purpose::Conflict,
+            options: vec![
+                row(
+                    COMPARE,
+                    "Compare",
+                    format!("{shown} as it is now, beside the edits"),
+                ),
+                row(
+                    OVERWRITE,
+                    "Write mine over it",
+                    "what changed it since is lost".to_owned(),
+                ),
+                row(
+                    TAKE_DISK,
+                    "Take the file's",
+                    "the edits are lost".to_owned(),
+                ),
+                row(STAY, "Keep editing", "nothing is written".to_owned()),
+            ],
+            at: 0,
+            more: 0,
+            effort: None,
+        });
+        self.conflict = Some(path);
+    }
+
+    /// What was chosen about a file that was not saved.
+    fn chose_for_conflict(&mut self, chosen: &str) {
+        let Some(path) = self.conflict.take() else {
+            return;
+        };
+        match chosen {
+            COMPARE => self.compare(&path),
+            OVERWRITE => self.editor.overwrite(&path),
+            TAKE_DISK => self.editor.take_disk(&path),
+            _ => {}
+        }
+        if let Some(said) = self.editor.take_said() {
+            self.hint = Some(said);
+        }
+    }
+
+    /// Opens the file at `path` as it is on disk now beside the Editor's
+    /// edits to it, as the lines that differ between them.
+    fn compare(&mut self, path: &str) {
+        let Some((disk, edited)) = self.editor.both_sides(path) else {
+            self.hint = Some("The file on disk is not text, or is not there".to_owned());
+            return;
+        };
+        let title = format!(
+            "{} — on disk (−) and in the Editor (+)",
+            crate::text::controls_shown(path)
+        );
+        self.detail = Some(crate::detail::Detail::styled(
+            &title,
+            crate::editor::compared(&disk, &edited),
+        ));
     }
 
     /// Asks whether to end the session, for the Quit action however it was
@@ -5993,6 +6217,9 @@ impl App {
         if self.asking_to_quit() || self.trusting.is_some() {
             self.picking = None;
             self.quit();
+            return;
+        }
+        if self.ask_about_unsaved(Leaving::Quit) {
             return;
         }
         let row = |value: &str, name: &str, note: &str| Choice {
@@ -6790,6 +7017,17 @@ impl App {
             .map(|(key, what)| format!("{key:<14}{what}"))
             .collect();
         let (first, last) = common_shortcut_rows();
+        // In a file Ctrl+Z undoes and Ctrl+C copies a selection: what they
+        // do in every view is what they do from the tree, or with nothing
+        // selected.
+        let last = last.map(|(key, what)| match key {
+            "Ctrl+Z" => (key, "suspend, from the tree; in the file it undoes"),
+            "Ctrl+C" => (
+                key,
+                "with nothing selected, stop the turn or close what is open; twice, quit",
+            ),
+            _ => (key, what),
+        });
         rows.extend(
             first
                 .into_iter()
@@ -8417,6 +8655,12 @@ impl App {
         }
     }
 
+    /// The files the Editor asked to be written since the loop last asked,
+    /// which the loop hands the reader.
+    pub fn take_file_saves(&mut self) -> Vec<crate::files::Save> {
+        self.editor.take_saves()
+    }
+
     /// A file the Editor asked for, read, which lands at the last tick.
     pub fn set_opened(&mut self, opened: crate::files::Opened) {
         let now = self.now;
@@ -9441,7 +9685,7 @@ impl App {
         }
         let now = self.latest_instant();
         if asked.is_some_and(|asked| within_quit_window(asked.at, now)) {
-            self.quit();
+            self.quit_or_ask();
             return;
         }
         self.quit_asked = Some(QuitAsked { at: now });
@@ -9682,6 +9926,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) if self.on_menu_click(column, row) => {}
             MouseEventKind::Down(MouseButton::Left) if self.overlay().is_some() => {}
             MouseEventKind::Down(MouseButton::Left) => self.editor_listed().click(column, row),
+            MouseEventKind::Drag(MouseButton::Left) => self.editor_listed().drag(column, row),
+            MouseEventKind::Up(MouseButton::Left) => self.editor_listed().let_go(),
             _ => {}
         }
     }
@@ -9936,6 +10182,24 @@ impl App {
         let mut rest = keys;
         while let Some((&key, after)) = rest.split_first() {
             rest = after;
+            // In a file the Editor is editing, keys read together are put in
+            // as one paste, an Enter among them a line break and a Tab a tab
+            // — not the indentation a pressed Enter or Tab adds, which a
+            // paste that brought its own would double.
+            if !arrival.alone && self.editor_types() && pasted_char(key).is_some() {
+                let run = rest
+                    .iter()
+                    .take_while(|key| pasted_char(**key).is_some())
+                    .count();
+                let (more, after) = rest.split_at(run);
+                rest = after;
+                let text: String = std::iter::once(key)
+                    .chain(more.iter().copied())
+                    .filter_map(pasted_char)
+                    .collect();
+                self.on_paste(&text);
+                continue;
+            }
             // An Enter in a read of several keys was pasted, not pressed: a
             // terminal that does not bracket pastes sends the line breaks of
             // one as Enter. Pressed, it would send the prompt or run the `!`
@@ -10006,12 +10270,21 @@ impl App {
         kept
     }
 
+    /// Whether what is typed goes into a file the Editor is editing, with
+    /// nothing open over it.
+    fn editor_types(&self) -> bool {
+        self.screen == crate::screen::Screen::Editor
+            && self.overlay().is_none()
+            && self.editor.edits_shown()
+    }
+
     /// Whether keys go to the composer — the prompt or the `!` command line —
     /// rather than to a question, the trust question, or anything open over
     /// the session: a list, a menu, a sheet, the Memory view, the history or
     /// the search.
     fn composer_has_the_keyboard(&self) -> bool {
-        self.focus() == Focus::Session
+        self.screen == crate::screen::Screen::Session
+            && self.focus() == Focus::Session
             && self.trusting.is_none()
             && self.overlay().is_none()
             && !self
@@ -10023,7 +10296,8 @@ impl App {
     /// prompt has the keyboard and something in it already, so no `!` could
     /// open a command, and no `Esc` has made the next digit an F-key.
     fn types_into_the_prompt(&self) -> bool {
-        self.focus() == Focus::Session
+        self.screen == crate::screen::Screen::Session
+            && self.focus() == Focus::Session
             && !self.escaped
             && self.trusting.is_none()
             && self.overlay().is_none()
@@ -10069,6 +10343,7 @@ impl App {
         // goes into what cannot be seen.
         if self.screen == crate::screen::Screen::Editor && self.overlay().is_none() {
             self.editor_listed().on_paste(&text);
+            self.hear_editor();
             return;
         }
         if self.asking().is_some() && self.paste_into_find(&text) {
@@ -10313,6 +10588,16 @@ impl App {
         }
 
         let quit_asked = self.quit_asked.take();
+        // Ctrl+C on a selection in a file is a copy, as in any editor; with
+        // nothing selected it is what it is everywhere else.
+        if (key.code, key.modifiers) == (KeyCode::Char('c'), KeyModifiers::CONTROL)
+            && self.screen == crate::screen::Screen::Editor
+            && self.overlay().is_none()
+            && self.editor.copy(false).is_some()
+        {
+            self.hand_copied();
+            return;
+        }
         // Ctrl+C is what an operator presses to stop a thing, and is pressed
         // by accident: it closes what is open as Esc would, stops a running
         // turn, and only otherwise leads to a quit — on a second press.
@@ -10336,12 +10621,17 @@ impl App {
             return;
         }
         if (key.code, key.modifiers) == (KeyCode::Char('q'), KeyModifiers::CONTROL) {
-            self.quit();
+            self.quit_or_ask();
             return;
         }
         // Suspending is always available for the same reason: it hands the
-        // terminal back and leaves the prompt where it is.
-        if (key.code, key.modifiers) == (KeyCode::Char('z'), KeyModifiers::CONTROL) {
+        // terminal back and leaves the prompt where it is — but in a file the
+        // Editor is editing, Ctrl+Z is undo, as in any editor.
+        if (key.code, key.modifiers) == (KeyCode::Char('z'), KeyModifiers::CONTROL)
+            && !(self.screen == crate::screen::Screen::Editor
+                && self.overlay().is_none()
+                && self.editor.edits_shown())
+        {
             self.suspend = true;
             return;
         }
@@ -10631,11 +10921,26 @@ impl App {
             }
             return;
         }
-        if self.editor_listed().on_key(key) {
-            return;
-        }
-        if key.code == KeyCode::Esc {
+        let taken = self.editor_listed().on_key(key);
+        self.hear_editor();
+        if !taken && key.code == KeyCode::Esc {
             self.on_unclaimed_esc();
+        }
+    }
+
+    /// What the Editor has said since it was last heard, put on the bar,
+    /// and what it cut, handed to the clipboard.
+    fn hear_editor(&mut self) {
+        if let Some(said) = self.editor.take_said() {
+            self.hint = Some(said);
+        }
+        self.hand_copied();
+    }
+
+    /// What the Editor last cut or copied, handed to the clipboard.
+    fn hand_copied(&mut self) {
+        if let Some(copied) = self.editor.take_copied() {
+            self.handoffs.push(crate::desktop::Handoff::Copy(copied));
         }
     }
 
@@ -12215,8 +12520,9 @@ impl App {
             return;
         }
         self.browser = None;
-        self.opening = Some(target);
-        self.quit();
+        if !self.ask_about_unsaved(Leaving::Open(target.clone())) {
+            self.go_on(Leaving::Open(target));
+        }
     }
 
     /// Puts `chosen`, a prompt from the history dialog, in the composer as a
@@ -12632,6 +12938,17 @@ fn commands_named(commands: &[String]) -> String {
 
 fn pasted_lines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// What `key`, read together with others, puts in where they are taken as
+/// a paste: a character typed as itself, a line break for a plain Enter and
+/// a tab for a plain Tab.
+fn pasted_char(key: ratatui::crossterm::event::KeyEvent) -> Option<char> {
+    match key {
+        key if is_plain_enter(key) => Some('\n'),
+        key if is_plain_tab(key) => Some('\t'),
+        key => typed_char(key),
+    }
 }
 
 /// The characters a paste had in it that the composer would not draw.
@@ -23870,11 +24187,240 @@ mod tests {
         app.editor_mut().open(open);
         for path in app.take_file_requests() {
             app.set_opened(crate::files::Opened {
+                version: None,
                 content: crate::files::Content::of(&path, held.as_bytes().to_vec()),
                 path,
             });
         }
         app
+    }
+
+    /// The shell in the Editor with `a.rs` read as version `v1` and an `x`
+    /// typed into it.
+    fn editor_unsaved() -> App {
+        let mut app = app();
+        app.set_repo(Repo {
+            files: vec!["a.rs".to_owned()],
+            ..Repo::default()
+        });
+        app.on_key(key(KeyCode::F(3)));
+        app.editor_mut().open("a.rs");
+        for path in app.take_file_requests() {
+            app.set_opened(crate::files::Opened {
+                version: Some(crate::files::Version::new("v1".to_owned())),
+                content: crate::files::Content::of(&path, b"one\n".to_vec()),
+                path,
+            });
+        }
+        app.on_key(key(KeyCode::Char('x')));
+        app
+    }
+
+    fn choose_value(app: &mut App, value: &str) {
+        let at = app
+            .picking()
+            .and_then(|picker| {
+                picker
+                    .options
+                    .iter()
+                    .position(|choice| choice.value == value)
+            })
+            .expect("the question offers it");
+        for _ in 0..at {
+            app.on_key(key(KeyCode::Down));
+        }
+        app.on_key(key(KeyCode::Enter));
+    }
+
+    #[test]
+    fn quitting_with_unsaved_edits_asks_first_and_quits_without_saving_when_told() {
+        for quit in [
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            key(KeyCode::F(10)),
+        ] {
+            let mut app = editor_unsaved();
+            app.on_key(quit);
+            assert!(!app.should_quit(), "{quit:?}");
+            assert_eq!(
+                app.picking().map(|picker| picker.purpose),
+                Some(Purpose::Unsaved)
+            );
+            choose_value(&mut app, DISCARD);
+            assert!(app.should_quit(), "{quit:?}");
+            assert!(app.take_file_saves().is_empty());
+        }
+    }
+
+    #[test]
+    fn save_and_quit_quits_once_the_save_is_written_and_not_when_the_file_changed_meanwhile() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        choose_value(&mut app, SAVE_FIRST);
+        assert!(!app.should_quit(), "not before the save lands");
+        let saves = app.take_file_saves();
+        assert_eq!(saves.len(), 1);
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v2".to_owned())),
+        });
+        assert!(app.should_quit());
+
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        choose_value(&mut app, SAVE_FIRST);
+        let _ = app.take_file_saves();
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Changed {
+                now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
+                version: Some(crate::files::Version::new("v9".to_owned())),
+            },
+        });
+        assert!(!app.should_quit(), "the agent's change is not written over");
+        assert_eq!(
+            app.picking().map(|picker| picker.purpose),
+            Some(Purpose::Conflict)
+        );
+        choose_value(&mut app, OVERWRITE);
+        let saves = app.take_file_saves();
+        assert_eq!(
+            saves.first().and_then(|save| save.base.clone()),
+            Some(crate::files::Version::new("v9".to_owned()))
+        );
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v10".to_owned())),
+        });
+        assert!(
+            !app.should_quit(),
+            "the quit was given up once a save was refused"
+        );
+        assert_eq!(app.hint(), Some("Saved a.rs"));
+    }
+
+    #[test]
+    fn a_refused_save_can_be_compared_and_the_file_taken_in_place_of_the_edits() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        let _ = app.take_file_saves();
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Changed {
+                now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
+                version: Some(crate::files::Version::new("v9".to_owned())),
+            },
+        });
+        choose_value(&mut app, COMPARE);
+        let compared = app.detail.as_ref().map(|detail| detail.text().to_owned());
+        assert!(
+            compared
+                .as_deref()
+                .is_some_and(|text| text.contains("− theirs") && text.contains("+ xone")),
+            "{compared:?}"
+        );
+        app.detail = None;
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        let _ = app.take_file_saves();
+        app.set_saved(crate::files::Saved {
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Changed {
+                now: crate::files::Content::of("a.rs", b"theirs\n".to_vec()),
+                version: Some(crate::files::Version::new("v9".to_owned())),
+            },
+        });
+        choose_value(&mut app, TAKE_DISK);
+        assert!(app.editor.unsaved().is_empty());
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(app.should_quit(), "nothing unsaved is left to ask about");
+    }
+
+    #[test]
+    fn opening_another_session_with_unsaved_edits_asks_first() {
+        let mut app = editor_unsaved();
+        assert!(app.ask_about_unsaved(Leaving::Open(Target::Recorded("1".to_owned()))));
+        choose_value(&mut app, STAY);
+        assert!(!app.should_quit());
+        assert_eq!(app.take_opening(), None);
+        assert_eq!(app.editor.unsaved(), ["a.rs"], "nothing lost by staying");
+    }
+
+    /// Keys a terminal hands over in one read — typed fast, or a paste it
+    /// did not bracket — go where a key read alone would: in the Editor, to
+    /// the file and quick open, never to the composer the Session draws.
+    #[test]
+    fn keys_read_together_in_the_editor_go_to_the_file_and_quick_open_not_the_hidden_composer() {
+        let mut app = editor_unsaved();
+        app.composer.insert_str("a draft");
+        let together = Arrival {
+            at: Instant::now(),
+            alone: false,
+        };
+        app.on_keys_read(
+            &[
+                key(KeyCode::Char('a')),
+                key(KeyCode::Char('b')),
+                key(KeyCode::Enter),
+                key(KeyCode::Tab),
+                key(KeyCode::Char('c')),
+            ],
+            together,
+        );
+        let held = match app.editor.shown().and_then(crate::editor::Buffer::content) {
+            Some(crate::files::Content::Text(text)) => String::from_utf8(text.bytes()).ok(),
+            _ => None,
+        };
+        assert_eq!(
+            held.as_deref(),
+            Some("xab\n\tcone\n"),
+            "pasted as it was typed"
+        );
+        assert_eq!(app.composer().lines().join("\n"), "a draft");
+
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        app.on_keys_read(
+            &[
+                key(KeyCode::Char('a')),
+                key(KeyCode::Char('.')),
+                key(KeyCode::Enter),
+            ],
+            together,
+        );
+        assert!(
+            app.editor.quick().is_none(),
+            "the Enter chose what quick open matched"
+        );
+        assert_eq!(app.composer().lines().join("\n"), "a draft");
+    }
+
+    #[test]
+    fn ctrl_z_in_a_file_being_edited_undoes_rather_than_suspends_and_suspends_from_the_tree() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(!app.take_suspend());
+        assert!(app.editor.unsaved().is_empty(), "the x is undone");
+        app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(app.take_suspend());
+    }
+
+    #[test]
+    fn ctrl_c_on_a_selection_in_a_file_copies_it_and_arms_no_quit() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.take_handoffs(),
+            [crate::desktop::Handoff::Copy("xone".to_owned())]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.should_quit(), "both were copies");
+        app.on_key(key(KeyCode::Right));
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_ne!(
+            app.hint(),
+            None,
+            "with nothing selected it asks for a second press"
+        );
     }
 
     fn touching(id: &str, path: &str, kind: TouchKind, agent: Option<&str>) -> Event {
