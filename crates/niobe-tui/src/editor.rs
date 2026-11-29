@@ -119,7 +119,10 @@ pub(crate) const KEYS: [(&str, &str); 19] = [
         "indent, or put in the file's indentation; outdent",
     ),
     ("Ctrl+/", "make the lines a comment, or code again"),
-    ("Esc", "let go of the selection"),
+    (
+        "Esc",
+        "let go of the selection; in a file it stops no turn, from the tree it does",
+    ),
     (
         "click",
         "open what is under it, or put the cursor there; drag to select; the wheel scrolls",

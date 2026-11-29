@@ -10903,8 +10903,8 @@ impl App {
     /// One key with the Editor on screen and nothing open over it: a menu's
     /// letter and an F-key do what they do in every view, and the rest is
     /// the Editor's, but Esc where the Editor has nothing open, which stops
-    /// the turn as it does in the Session view, or makes the next digit an
-    /// F-key.
+    /// the turn as it does in the Session view — but in a file being edited —
+    /// or makes the next digit an F-key.
     ///
     /// Nothing typed here reaches the composer, which is not on screen, and
     /// an F-key acts as a click on the bar does, so a question waiting in
@@ -10946,7 +10946,8 @@ impl App {
 
     /// Esc that nothing open took, in either view.
     ///
-    /// With a question waiting in the Session view while another is on
+    /// In a file being edited it stops nothing and says where Esc does, since
+    /// an editor's Esc is pressed out of habit. With a question waiting in the Session view while another is on
     /// screen, it says where the question is and stops nothing: the turn is
     /// waiting on the answer, which is not on screen to be read. Otherwise a
     /// turn running is stopped, as the CLI's own interface stops it — the
@@ -10962,6 +10963,11 @@ impl App {
                 "Esc stops nothing while a question waits — {} goes to it",
                 self.keys_to_the_session()
             ));
+        } else if !in_session
+            && self.editor.edits_shown()
+            && (self.working() || self.holds_prompts())
+        {
+            self.hint = Some(ESC_IN_A_FILE.to_owned());
         } else if self.working() {
             self.stop_turn();
         } else if self.holds_prompts() {
@@ -13491,6 +13497,11 @@ fn common_shortcut_rows() -> ([Shortcut; 3], [Shortcut; 2]) {
 const ESCAPED_HINT: &str = "Esc — a digit now presses its F-key (1 Help … 0 Quit), a letter \
                             opens its menu: N Niobe · S Session · C Context · M Model · V View · \
                             H Help";
+
+/// What the shell says of an Esc pressed in a file being edited while a turn
+/// runs: one pressed there out of an editor's habit stops nothing.
+const ESC_IN_A_FILE: &str = "Esc in a file stops no turn — Ctrl+B to the tree, then Esc, stops \
+                             it, or F2 then Esc";
 
 /// Where this project is published, which the About sheet names and the Help
 /// menu's links go to.
@@ -24198,7 +24209,11 @@ mod tests {
     /// The shell in the Editor with `a.rs` read as version `v1` and an `x`
     /// typed into it.
     fn editor_unsaved() -> App {
-        let mut app = app();
+        editor_unsaved_in(app())
+    }
+
+    /// `app` in the Editor as [`editor_unsaved`] leaves it.
+    fn editor_unsaved_in(mut app: App) -> App {
         app.set_repo(Repo {
             files: vec!["a.rs".to_owned()],
             ..Repo::default()
@@ -24401,6 +24416,26 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
         app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
         assert!(app.take_suspend());
+    }
+
+    #[test]
+    fn esc_in_a_file_being_edited_stops_no_turn_and_says_where_esc_does() {
+        let mut app = offering(&["clear"]);
+        submitted(&mut app, "go on");
+        app.take_produced();
+        let mut app = editor_unsaved_in(app);
+
+        app.on_key(key(KeyCode::Esc));
+        assert!(
+            !app.take_interrupt(),
+            "an Esc typed in a file stops nothing"
+        );
+        let said = app.hint().expect("it says how to stop the turn").to_owned();
+        assert!(said.contains("Ctrl+B"), "{said}");
+
+        app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.take_interrupt(), "from the tree Esc stops the turn");
     }
 
     #[test]

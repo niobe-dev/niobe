@@ -268,7 +268,8 @@ reviewers that encode both, for an agent working in this tree.
   listing the repository only while it is on screen, since for fifty thousand files that is more
   than a frame; Alt+b and Alt+f step through the files open as Alt+← and Alt+→ do, which is what
   Terminal.app and iTerm2 send for them; Esc there stops a turn as it does in the Session, but not
-  while a question waits, which it says where to find; what the session is doing is marked on
+  while a question waits, which it says where to find, nor in a file being edited, where an Esc
+  pressed out of an editor's habit says that Esc from the tree does; what the session is doing is marked on
   both sides, from `editor/marks.rs`, built from the fold's open touches and changed files again
   only when `touches_revision` moves or a file is opened, and only while the Editor is on screen,
   never for each row: a row of the tree says at its right who is at work on it — `✎`
