@@ -154,8 +154,8 @@ impl Action {
 pub enum SidePane {
     /// The plan's windows, the tokens and the context.
     Usage,
-    /// The branch, the commits made since the session began and the working
-    /// tree.
+    /// The branch, the commits made since the session began — grouped by
+    /// whether they are pushed — and the working tree.
     Changes,
 }
 

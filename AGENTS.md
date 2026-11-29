@@ -225,7 +225,9 @@ reviewers that encode both, for an agent working in this tree.
   commits made since the session began — for one resumed, its first event — newest first by
   short hash, the time they were committed
   — a weekday beside it on another day — and subject without its conventional prefix, each a
-  stop for the section cursor that Enter opens whole in a dialog — and at the foot of the
+  stop for the section cursor that Enter opens whole in a dialog, grouped as not pushed,
+  pushed and merged into the branch the remote names its default, the last two folded until
+  opened — and at the foot of the
   transcript, under
   the working line or `still running` once no turn is, a branch for each thing at work: the shell
   commands running — the agent's calls the session waits on, the operator's `!` commands and the
@@ -695,7 +697,9 @@ reviewers that encode both, for an agent working in this tree.
   built there, and again only
   where the list of files changed (`Repo::indexed`), and each listing the commits on `HEAD` committed since the session began, newest first, read
   by committer date with `git log`, whose signature check, which runs the program the config
-  names, is turned off; and a commit the operator opens read with `git show` on a thread of
+  names, is turned off, each marked from the remote-tracking refs — as of the last fetch or
+  push, the remote never asked — as on none, pushed, or on the branch the upstream's remote
+  names its default, which is merged unless that branch is the upstream itself; and a commit the operator opens read with `git show` on a thread of
   its own — who made it, its whole message, and each file it changed with the lines it gained
   and lost, against a merge's first parent, but not the change itself — each field read apart
   and handed to the shell as such, never as text for it to read back, with no converter or

@@ -384,12 +384,23 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             }],
             files: vec![],
             head: None,
-            commits: vec![niobe_tui::app::Commit {
-                id: format!("ab{p}"),
-                hash: format!("ab{p}"),
-                subject: format!("feat: commit {p} made"),
-                at: None,
-            }],
+            commits: vec![
+                niobe_tui::app::Commit {
+                    id: format!("ab{p}"),
+                    hash: format!("ab{p}"),
+                    subject: format!("feat: commit {p} made"),
+                    at: None,
+                    standing: niobe_tui::app::Standing::Local,
+                },
+                niobe_tui::app::Commit {
+                    id: format!("cd{p}"),
+                    hash: format!("cd{p}"),
+                    subject: format!("feat: commit {p} merged"),
+                    at: None,
+                    standing: niobe_tui::app::Standing::Merged,
+                },
+            ],
+            merged_into: Some(format!("origin/{p}")),
         });
         app.apply(&Event::UserMessage { text: "hi".into() });
         app
@@ -627,6 +638,7 @@ fn commit_dialog(p: &str) -> App {
             hash: "ababab".into(),
             subject: format!("feat: {p}"),
             at: None,
+            standing: niobe_tui::app::Standing::Local,
         }],
         ..niobe_tui::app::Repo::default()
     });

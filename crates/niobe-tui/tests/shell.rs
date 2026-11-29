@@ -4970,12 +4970,14 @@ fn the_commits_made_since_the_shell_opened_are_listed_in_the_changes_pane() {
             hash: "abfdd03".to_owned(),
             subject: "feat(tui): draw modern's cyborg in shaded pixels".to_owned(),
             at: Some(now - 36 * 60),
+            ..Commit::default()
         },
         Commit {
             id: format!("f18f976{}", "0".repeat(33)),
             hash: "f18f976".to_owned(),
             subject: "skyline starts on a building".to_owned(),
             at: Some(now - 15 * 3_600 - 31 * 60),
+            ..Commit::default()
         },
     ]))
     .with_clock(clock.clone());
@@ -4997,18 +4999,19 @@ fn the_commits_made_since_the_shell_opened_are_listed_in_the_changes_pane() {
         tree < header,
         "the working tree is above the commits:\n{frame}"
     );
+    assert!(lines[header + 1].contains("  ▾ not pushed  2"), "{frame}");
     assert!(
-        lines[header + 1].contains("  abfdd03 13:05 draw modern's cyborg in shaded …"),
+        lines[header + 2].contains("    abfdd03 13:05 draw modern's cyborg in shade…"),
         "{frame}"
     );
     assert!(
-        lines[header + 2].contains("  f18f976 Thu 22:10 skyline starts on a building │"),
+        lines[header + 3].contains("    f18f976 Thu 22:10 skyline starts on a build… │"),
         "{frame}"
     );
     // Narrower, a subject is cut to the pane, and says so.
     let narrow = screen(&mut app, 120, 30);
     assert!(
-        narrow.contains("  abfdd03 13:05 draw modern's cybor… │"),
+        narrow.contains("    abfdd03 13:05 draw modern's cyb… │"),
         "{narrow}"
     );
     assert_snapshot("changes-commits-120x30", &narrow);
@@ -5017,6 +5020,96 @@ fn the_commits_made_since_the_shell_opened_are_listed_in_the_changes_pane() {
     let folded = screen(&mut app, 120, 30);
     assert!(folded.contains("▸ Commits  2 this session"), "{folded}");
     assert!(!folded.contains("abfdd03"), "{folded}");
+}
+
+/// The commits are grouped by where they have got to — not pushed, pushed,
+/// merged into the branch the remote names its default — each group headed
+/// by how many it holds, the pushed and the merged folded until opened, so a
+/// long session's history takes a row while what is left to push is listed.
+#[test]
+fn the_commits_are_grouped_by_whether_they_are_pushed_or_merged() {
+    use niobe_tui::app::{Commit, Standing};
+
+    let commit = |hash: &str, subject: &str, standing| Commit {
+        id: format!("{hash}{}", "0".repeat(33)),
+        hash: hash.to_owned(),
+        subject: subject.to_owned(),
+        at: None,
+        standing,
+    };
+    let mut app = App::new(Repo {
+        name: "niobe".to_owned(),
+        branch: Some("feature".to_owned()),
+        read: true,
+        commits: vec![
+            commit("abfdd03", "fix: still local", Standing::Local),
+            commit("f18f976", "feat: on the remote", Standing::Pushed),
+            commit("1a2b3c4", "feat: also on the remote", Standing::Pushed),
+            commit("9e8d7c6", "feat: landed", Standing::Merged),
+        ],
+        merged_into: Some("origin/main".to_owned()),
+        ..Repo::default()
+    });
+    let frame = screen(&mut app, 120, 30);
+    let lines: Vec<&str> = frame.lines().collect();
+    let row = |text: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("no {text:?}:\n{frame}"))
+    };
+    let header = row("▾ Commits  4 this session");
+    assert_eq!(row("  ▾ not pushed  1"), header + 1, "{frame}");
+    assert_eq!(row("    abfdd03 still local"), header + 2, "{frame}");
+    assert_eq!(row("  ▸ pushed  2"), header + 3, "{frame}");
+    assert_eq!(row("  ▸ merged into origin/main  1"), header + 4, "{frame}");
+    assert!(
+        !frame.contains("f18f976"),
+        "the pushed are folded:\n{frame}"
+    );
+    assert!(
+        !frame.contains("9e8d7c6"),
+        "the merged are folded:\n{frame}"
+    );
+    assert_snapshot("changes-commits-grouped-120x30", &frame);
+
+    app.fold(Section::CommitGroup(Standing::Pushed));
+    app.fold(Section::CommitGroup(Standing::Local));
+    let opened = screen(&mut app, 120, 30);
+    assert!(opened.contains("  ▸ not pushed  1"), "{opened}");
+    assert!(!opened.contains("abfdd03"), "{opened}");
+    assert!(opened.contains("  ▾ pushed  2"), "{opened}");
+    assert!(opened.contains("    f18f976 on the remote"), "{opened}");
+    assert!(
+        opened.contains("    1a2b3c4 also on the remote"),
+        "{opened}"
+    );
+    assert!(!opened.contains("9e8d7c6"), "{opened}");
+}
+
+/// A group with no commits in it has no row, and with no default branch to
+/// be merged into, a commit on a remote is pushed.
+#[test]
+fn a_group_with_no_commits_has_no_row() {
+    use niobe_tui::app::{Commit, Standing};
+
+    let mut app = App::new(Repo {
+        name: "niobe".to_owned(),
+        branch: Some("main".to_owned()),
+        read: true,
+        commits: vec![Commit {
+            id: format!("f18f976{}", "0".repeat(33)),
+            hash: "f18f976".to_owned(),
+            subject: "on the remote".to_owned(),
+            at: None,
+            standing: Standing::Pushed,
+        }],
+        ..Repo::default()
+    });
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("  ▸ pushed  1"), "{frame}");
+    assert!(!frame.contains("not pushed"), "{frame}");
+    assert!(!frame.contains("merged"), "{frame}");
 }
 
 /// The section cursor walks onto each commit the Changes pane lists, and
@@ -5039,6 +5132,7 @@ fn enter_on_a_commit_opens_it_whole_in_a_dialog() {
             hash: "abfdd03".to_owned(),
             subject: "feat(tui): draw modern's cyborg".to_owned(),
             at: None,
+            standing: niobe_tui::app::Standing::Local,
         }],
         ..Repo::default()
     });

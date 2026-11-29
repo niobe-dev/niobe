@@ -88,6 +88,12 @@ pub struct Repo {
     /// the newest first, as the repository names them; empty where none
     /// were, or nobody has read it.
     pub commits: Vec<Commit>,
+    /// The branch a commit [`Standing::Merged`] is on, as the repository
+    /// names its remote-tracking ref — `origin/main`; `None` where the remote
+    /// names no default branch, or the checked-out branch's upstream is that
+    /// branch, so that a commit on it is pushed and has nothing to be merged
+    /// into.
+    pub merged_into: Option<String>,
     /// What the shell indexes [`Repo::files`] by, where whoever read the
     /// repository built it there ([`Repo::indexed`]); the shell builds it
     /// itself otherwise. Built for another list of files, it is not used.
@@ -186,6 +192,30 @@ pub struct Commit {
     /// When it was committed, in seconds since the Unix epoch, by its
     /// committer's clock; `None` where the repository did not say.
     pub at: Option<u64>,
+    /// Where it has got to: on this machine alone, pushed, or merged.
+    pub standing: Standing,
+}
+
+/// Where a commit has got to, as the repository's remote-tracking refs say:
+/// as of the last fetch or push, which is what moves them, and never asked
+/// of the remote itself.
+///
+/// Declared in the order the Changes pane lists its groups: what the
+/// operator still has to push first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Standing {
+    /// On no remote-tracking ref: it is on this machine alone.
+    #[default]
+    Local,
+    /// On a remote-tracking ref, and not on [`Repo::merged_into`].
+    Pushed,
+    /// On [`Repo::merged_into`], the branch the remote names its default.
+    Merged,
+}
+
+impl Standing {
+    /// Every standing, in the order the Changes pane lists them.
+    pub const ALL: [Standing; 3] = [Standing::Local, Standing::Pushed, Standing::Merged];
 }
 
 /// One commit read whole, as [`crate::watch::Watch::shown`] answers an open
@@ -311,6 +341,10 @@ pub enum Section {
     Directory(String),
     /// The commits made since the session began.
     Commits,
+    /// Those of the commits that stand where it says, which fold together.
+    /// The pushed and the merged start folded: a long session's history is
+    /// mostly theirs, and what is left to push is what the operator acts on.
+    CommitGroup(Standing),
     /// One of those commits, by its whole name: it folds nothing, and Enter
     /// on it opens it whole.
     Commit(String),
@@ -329,8 +363,26 @@ impl Section {
             Section::WorkingTree
             | Section::Directory(_)
             | Section::Commits
+            | Section::CommitGroup(_)
             | Section::Commit(_) => Pane::Changes,
             Section::SubAgents | Section::Shells | Section::Tools => Pane::Activity,
+        }
+    }
+
+    /// Whether the section is folded until the operator opens it.
+    fn folded_at_first(&self) -> bool {
+        match self {
+            Section::CommitGroup(standing) => match standing {
+                Standing::Local => false,
+                Standing::Pushed | Standing::Merged => true,
+            },
+            Section::WorkingTree
+            | Section::Directory(_)
+            | Section::Commits
+            | Section::Commit(_)
+            | Section::SubAgents
+            | Section::Shells
+            | Section::Tools => false,
         }
     }
 }
@@ -1864,9 +1916,10 @@ pub struct App {
     /// The indexes of the working tree, as [`App::set_repo`] last took them
     /// in.
     worked_index: std::sync::Arc<Worked>,
-    /// Sections the operator has folded away, in whichever pane they belong
+    /// Sections the operator has folded away or opened, against how each
+    /// starts ([`Section::folded_at_first`]), in whichever pane they belong
     /// to. One set, because a section is in exactly one pane.
-    folded: std::collections::BTreeSet<Section>,
+    toggled: std::collections::BTreeSet<Section>,
     changes: Scroller,
     activity: Scroller,
     /// The pane the operator gave the keyboard to. A question that holds the
@@ -2705,7 +2758,7 @@ impl App {
             tree: std::sync::Arc::new(crate::tree::Tree::of(&repo.working)),
             worked_index: std::sync::Arc::new(Worked::of(&repo.working)),
             repo,
-            folded: std::collections::BTreeSet::new(),
+            toggled: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
             activity: Scroller::default(),
             focus: Focus::Session,
@@ -8289,15 +8342,13 @@ impl App {
 
     /// Whether `section` is folded away.
     pub fn folded(&self, section: Section) -> bool {
-        self.folded.contains(&section)
+        self.toggled.contains(&section) != section.folded_at_first()
     }
 
     /// Folds `section` away, or opens it again.
     pub fn fold(&mut self, section: Section) {
         let pane = section.pane();
-        if !self.folded.remove(&section) {
-            self.folded.insert(section);
-        }
+        self.toggle(section);
         // What is above the viewport changed height, so an offset measured
         // against the old height would leave the pane scrolled past its end
         // until the next wheel notch. Only the pane the section is in moved.
@@ -8635,8 +8686,13 @@ impl App {
             self.open_commit(id);
             return;
         }
-        if !self.folded.remove(&section) {
-            self.folded.insert(section);
+        self.toggle(section);
+    }
+
+    /// Folds `section` if it is open and opens it if it is folded.
+    fn toggle(&mut self, section: Section) {
+        if !self.toggled.remove(&section) {
+            self.toggled.insert(section);
         }
     }
 

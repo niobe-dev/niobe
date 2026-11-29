@@ -470,6 +470,7 @@ fn read_repository() -> Repo {
             .collect(),
         head: None,
         commits: Vec::new(),
+        merged_into: None,
     }
 }
 

@@ -42,7 +42,8 @@ use niobe_core::session::{SessionState, ToolTotals, Totals, WorkTotals};
 
 use crate::app::{
     Activity, Answer, App, Ask, AskFocus, Change, DialogDrawn, EFFORTS, EffortDial, Entry,
-    EntryKind, Focus, Overlay, Pane, Picker, PlanWindows, Purpose, Section, SubAgent, tool_label,
+    EntryKind, Focus, Overlay, Pane, Picker, PlanWindows, Purpose, Section, Standing, SubAgent,
+    tool_label,
 };
 use crate::calls::Detail;
 use crate::clock::{self, Stamp};
@@ -7384,10 +7385,11 @@ fn changes_rows(app: &App, width: usize, theme: &Theme) -> PaneRows {
     rows
 }
 
-/// The commits made on the branch since the session began, the newest first:
-/// a row each of its short hash, when it was committed and its subject, cut
-/// to fit, each a stop for the section cursor that Enter opens whole. A
-/// session that has made none has no section, rather than one saying so.
+/// The commits made on the branch since the session began, the newest first
+/// within each group of [`commit_group_rows`]: a row each of its short hash,
+/// when it was committed and its subject, cut to fit, each a stop for the
+/// section cursor that Enter opens whole. A session that has made none has
+/// no section, rather than one saying so.
 ///
 /// The subject is drawn without the conventional prefix — `feat(tui): ` —
 /// which says what kind of change it was rather than what changed, and takes
@@ -7417,7 +7419,44 @@ fn commit_rows(
     if folded {
         return;
     }
-    for commit in &repo.commits {
+    for standing in Standing::ALL {
+        commit_group_rows(app, (repo, standing), width, theme, rows);
+    }
+}
+
+/// `▾ not pushed  3` and the commits that stand there under it: a group of
+/// its own for what is on this machine alone, what is pushed and what is
+/// merged, so a long session's history folds into a row while what is left
+/// to push stays listed. A group nothing stands in has no row.
+fn commit_group_rows(
+    app: &App,
+    (repo, standing): (&crate::app::Repo, Standing),
+    width: usize,
+    theme: &Theme,
+    rows: &mut PaneRows,
+) {
+    let commits: Vec<&crate::app::Commit> = repo
+        .commits
+        .iter()
+        .filter(|commit| commit.standing == standing)
+        .collect();
+    if commits.is_empty() {
+        return;
+    }
+    let section = Section::CommitGroup(standing);
+    let folded = app.folded(section.clone());
+    rows.header(
+        section,
+        commit_group_row(
+            (folded, &standing_said(standing, repo), commits.len()),
+            width,
+            theme,
+        ),
+    );
+    if folded {
+        return;
+    }
+    for commit in commits {
         rows.header(
             Section::Commit(commit.id.clone()),
             commit_row(app, commit, width, theme),
@@ -7425,24 +7464,74 @@ fn commit_rows(
     }
 }
 
+/// What a group of commits is called: where they stand.
+fn standing_said(standing: Standing, repo: &crate::app::Repo) -> String {
+    match (standing, &repo.merged_into) {
+        (Standing::Local, _) => "not pushed".to_owned(),
+        (Standing::Pushed, _) => "pushed".to_owned(),
+        (Standing::Merged, Some(into)) => format!("merged into {into}"),
+        (Standing::Merged, None) => "merged".to_owned(),
+    }
+}
+
+/// `  ▾ not pushed  3`: a group's header, drawn as a directory of the
+/// working tree is, under the section it is part of.
+fn commit_group_row(
+    (folded, name, count): (bool, &str, usize),
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let marker = match folded {
+        true => "▸ ",
+        false => "▾ ",
+    };
+    let count = format!("  {count}");
+    let room = width.saturating_sub(ROW_INDENT.len() + text::width(marker) + text::width(&count));
+    Line::from(vec![
+        Span::raw(ROW_INDENT),
+        Span::styled(
+            format!("{marker}{}", text::truncate(name, room)),
+            Style::new().fg(theme.dim),
+        ),
+        Span::styled(
+            text::truncate(
+                &count,
+                width.saturating_sub(ROW_INDENT.len() + text::width(marker)),
+            ),
+            Style::new().fg(theme.fg),
+        ),
+    ])
+}
+
+/// What a commit's row is indented by: under its group's header.
+const COMMIT_INDENT: &str = "    ";
+
 /// `1f3706d 14:05 record no session…`: one commit's row, its time a clock
 /// time today and a weekday's on another day, as [`clock::past`] says it.
+/// The hash is drawn hot where the commit is on this machine alone, which is
+/// what the operator still has to push.
 fn commit_row(
     app: &App,
     commit: &crate::app::Commit,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let hash = text::truncate(&commit.hash, width.saturating_sub(ROW_INDENT.len()));
+    let hash = text::truncate(&commit.hash, width.saturating_sub(COMMIT_INDENT.len()));
     let when = commit_time(app, commit).map(|when| format!(" {when}"));
     let when = text::truncate(
         when.as_deref().unwrap_or_default(),
-        width.saturating_sub(ROW_INDENT.len() + text::width(&hash)),
+        width.saturating_sub(COMMIT_INDENT.len() + text::width(&hash)),
     );
-    let room = width.saturating_sub(ROW_INDENT.len() + text::width(&hash) + text::width(&when) + 1);
+    let room =
+        width.saturating_sub(COMMIT_INDENT.len() + text::width(&hash) + text::width(&when) + 1);
+    let hashed = match commit.standing {
+        Standing::Local => theme.hot,
+        Standing::Pushed => theme.warn,
+        Standing::Merged => theme.dim,
+    };
     Line::from(vec![
-        Span::raw(ROW_INDENT),
-        Span::styled(hash, Style::new().fg(theme.warn)),
+        Span::raw(COMMIT_INDENT),
+        Span::styled(hash, Style::new().fg(hashed)),
         Span::styled(when, Style::new().fg(theme.dim)),
         Span::raw(" "),
         Span::styled(

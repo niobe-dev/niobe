@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use niobe_store::Store;
-use niobe_tui::app::{Commit, CommitRead, Person, Repo, ShownCommit, WorkingFile};
+use niobe_tui::app::{Commit, CommitRead, Person, Repo, ShownCommit, Standing, WorkingFile};
 use niobe_tui::watch::Watch;
 
 /// The directory in a repository that holds Niobe's own files.
@@ -883,9 +883,12 @@ fn read(
     }));
     working.sort_by(|one, other| one.path.cmp(&other.path));
     let files = files(tree.into_iter().map(|(_, path)| path));
-    let commits = match &status.head {
-        Some(_) => commits_since(root, opened)?,
-        None => Vec::new(),
+    let (commits, merged_into) = match &status.head {
+        Some(_) => {
+            let branch = status.branch.as_deref().filter(|_| status.named);
+            standing(root, opened, commits_since(root, opened)?, branch)?
+        }
+        None => (Vec::new(), None),
     };
     Ok(Repo {
         listing: None,
@@ -899,6 +902,7 @@ fn read(
         head: status.head,
         files,
         commits,
+        merged_into,
     })
 }
 
@@ -915,9 +919,6 @@ const COMMITS_LISTED: usize = 200;
 /// a branch checked out in the meantime would otherwise list every commit it
 /// holds that the old one did not.
 fn commits_since(root: &Path, opened: SystemTime) -> Result<Vec<Commit>, String> {
-    let since = opened
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
     let printed = git(
         root,
         &[
@@ -930,13 +931,157 @@ fn commits_since(root: &Path, opened: SystemTime) -> Result<Vec<Commit>, String>
             "--no-show-signature",
             "--no-mailmap",
             "--format=%H%x1f%h%x1f%ct%x1f%s",
-            &format!("--since=@{since}"),
+            &since_arg(opened),
             &format!("--max-count={COMMITS_LISTED}"),
             "HEAD",
             "--",
         ],
     )?;
     Ok(listed_commits(&printed))
+}
+
+/// `commits`, made since `opened`, each with where it stands — on no remote,
+/// pushed, or on the branch the remote names its default — and that branch,
+/// where a commit on it is merged rather than pushed: not where it is the
+/// checked-out `branch`'s own upstream, which is what a commit on `main` is
+/// pushed to.
+///
+/// Read from the remote-tracking refs, which a fetch or a push moves, so it
+/// is as of the last of those; nothing here asks the remote.
+fn standing(
+    root: &Path,
+    opened: SystemTime,
+    mut commits: Vec<Commit>,
+    branch: Option<&str>,
+) -> Result<(Vec<Commit>, Option<String>), String> {
+    if commits.is_empty() {
+        return Ok((commits, None));
+    }
+    let query = tracking_query(branch);
+    let query: Vec<&str> = query.iter().map(String::as_str).collect();
+    let tracking = tracking(&refs_git(root, &query)?, branch);
+    let merged_into = tracking
+        .default
+        .filter(|default| tracking.upstream.as_ref() != Some(default));
+    let local = not_on(root, opened, "--remotes")?;
+    let unmerged = match &merged_into {
+        Some(default) => Some(not_on(root, opened, default)?),
+        None => None,
+    };
+    for commit in &mut commits {
+        commit.standing = match (&unmerged, local.contains(&commit.id)) {
+            (_, true) => Standing::Local,
+            (Some(unmerged), false) if !unmerged.contains(&commit.id) => Standing::Merged,
+            (Some(_) | None, false) => Standing::Pushed,
+        };
+    }
+    let said = merged_into.map(|default| {
+        default
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(&default)
+            .to_owned()
+    });
+    Ok((commits, said))
+}
+
+/// The commits made since `opened` that `HEAD` holds and `refs` — a
+/// remote-tracking ref, or `--remotes` for every one — does not, by whole
+/// name. No more than a read lists, which are the newest, as the list is.
+fn not_on(
+    root: &Path,
+    opened: SystemTime,
+    refs: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let printed = refs_git(
+        root,
+        &[
+            "rev-list",
+            &since_arg(opened),
+            &format!("--max-count={COMMITS_LISTED}"),
+            "HEAD",
+            "--not",
+            refs,
+            "--",
+        ],
+    )?;
+    Ok(printed.lines().map(str::to_owned).collect())
+}
+
+/// `git for-each-ref` asked for the checked-out `branch`'s upstream and the
+/// remote it is on, and for the branch every remote names its default: one
+/// line a ref, its name, upstream, upstream's remote and the ref it points
+/// at, a NUL between each, none of which a ref's name can hold.
+fn tracking_query(branch: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "for-each-ref".to_owned(),
+        "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00%(symref)".to_owned(),
+        "refs/remotes/*/HEAD".to_owned(),
+    ];
+    args.extend(branch.map(|branch| format!("refs/heads/{branch}")));
+    args
+}
+
+/// Where the checked-out branch's commits are pushed to and merged into,
+/// each a remote-tracking ref by its whole name.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Tracking {
+    /// The branch's upstream; `None` where it has none.
+    upstream: Option<String>,
+    /// The branch the upstream's remote names its default — or, where the
+    /// branch has no upstream, `origin`, the name a clone gives the remote
+    /// it came from; `None` where that remote names none.
+    default: Option<String>,
+}
+
+/// Reads what [`tracking_query`] printed for `branch`.
+fn tracking(printed: &str, branch: Option<&str>) -> Tracking {
+    let own = branch.map(|branch| format!("refs/heads/{branch}"));
+    let mut upstream = None;
+    let mut remote = None;
+    let mut defaults = Vec::new();
+    for line in printed.lines() {
+        let mut fields = line.split('\0');
+        let (Some(name), Some(up), Some(up_remote), Some(points_at)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if own.as_deref() == Some(name) {
+            upstream = Some(up.to_owned()).filter(|up| !up.is_empty());
+            remote = Some(up_remote.to_owned()).filter(|remote| !remote.is_empty());
+        } else if !points_at.is_empty() {
+            defaults.push((name.to_owned(), points_at.to_owned()));
+        }
+    }
+    let head = format!(
+        "refs/remotes/{}/HEAD",
+        remote.as_deref().unwrap_or("origin")
+    );
+    let default = defaults
+        .into_iter()
+        .find(|(name, _)| *name == head)
+        .map(|(_, points_at)| points_at);
+    Tracking { upstream, default }
+}
+
+/// `--since=@<seconds>`: no earlier than `opened`.
+fn since_arg(opened: SystemTime) -> String {
+    let since = opened
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    format!("--since=@{since}")
+}
+
+/// Runs one `git` command in `root` that reads refs and the commit graph
+/// alone, and hands back what it printed. No file's content is read, so no
+/// filter runs and none needs turning off, which [`git`] spends a `git` of
+/// its own on.
+fn refs_git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = reading(root)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    printed(args, &output)
 }
 
 /// The commits `git log -z --format=%H%x1f%h%x1f%ct%x1f%s` printed, in its
@@ -957,6 +1102,7 @@ fn listed_commits(printed: &str) -> Vec<Commit> {
                 hash: hash.to_owned(),
                 subject: subject.to_owned(),
                 at: at.parse().ok(),
+                standing: Standing::Local,
             })
         })
         .collect()
@@ -1413,6 +1559,9 @@ fn drivers_binary(root: &Path) -> Result<HashMap<String, bool>, String> {
 struct Branch {
     /// The checked-out branch, or the shortened commit on a detached `HEAD`.
     branch: Option<String>,
+    /// Whether [`Branch::branch`] is a branch, rather than the commit a
+    /// detached `HEAD` is on.
+    named: bool,
     /// What `HEAD` is on, or `None` in a repository with no commits.
     head: Option<String>,
     ahead: Option<u32>,
@@ -1440,6 +1589,7 @@ fn branch_status(status: &str) -> Branch {
             }
             Some(("branch.head", head)) if head != "(detached)" => {
                 read.branch = Some(head.to_owned());
+                read.named = true;
             }
             Some(("branch.ab", ab)) => {
                 let (ahead, behind) = ab.split_once(' ').unwrap_or((ab, ""));
@@ -2173,6 +2323,94 @@ mod tests {
         let later = SystemTime::UNIX_EPOCH + Duration::from_secs(opened + 3_600);
         let none = super::read(&work, ("work", later), &mut Counts::default()).expect("it reads");
         assert!(none.commits.is_empty(), "{:?}", none.commits);
+    }
+
+    /// Each commit is read as standing where the remote-tracking refs put it:
+    /// on none, on a remote's branch, or on the branch the remote names its
+    /// default — merged into it, unless that is the branch's own upstream,
+    /// where it is only pushed and nothing is said to be merged into.
+    #[test]
+    fn each_commit_is_read_as_local_pushed_or_merged_by_the_remote_tracking_refs() {
+        use niobe_tui::app::Standing;
+
+        let dir = repository();
+        let work = dir.path().join("work");
+        let opened: u64 = 4_000_000_000;
+        run(&work, &["remote", "set-head", "origin", "main"]);
+        commit_at(&work, "landed", opened, false);
+        run(&work, &["push", "origin", "main"]);
+        commit_at(&work, "on main alone", opened + 60, false);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(opened);
+        let standing = |read: &Repo| -> Vec<(String, Standing)> {
+            read.commits
+                .iter()
+                .map(|commit| (commit.subject.clone(), commit.standing))
+                .collect()
+        };
+
+        let on_main = read(&work, ("work", at), &mut Counts::default()).expect("it reads");
+        assert_eq!(
+            standing(&on_main),
+            [
+                ("on main alone".to_owned(), Standing::Local),
+                ("landed".to_owned(), Standing::Pushed),
+            ]
+        );
+        assert_eq!(on_main.merged_into, None, "main is its own upstream");
+
+        run(&work, &["checkout", "-b", "feature", "HEAD~1"]);
+        commit_at(&work, "pushed", opened + 120, false);
+        run(&work, &["push", "-u", "origin", "feature"]);
+        commit_at(&work, "not yet", opened + 180, false);
+        let on_feature = read(&work, ("work", at), &mut Counts::default()).expect("it reads");
+        assert_eq!(
+            standing(&on_feature),
+            [
+                ("not yet".to_owned(), Standing::Local),
+                ("pushed".to_owned(), Standing::Pushed),
+                ("landed".to_owned(), Standing::Merged),
+            ]
+        );
+        assert_eq!(on_feature.merged_into.as_deref(), Some("origin/main"));
+    }
+
+    /// On a detached `HEAD` there is no upstream, and a commit on the branch
+    /// `origin` names its default is merged into it.
+    #[test]
+    fn on_a_detached_head_a_commit_on_origins_default_is_merged() {
+        use niobe_tui::app::Standing;
+
+        let dir = repository();
+        let work = dir.path().join("work");
+        let opened: u64 = 4_000_000_000;
+        run(&work, &["remote", "set-head", "origin", "main"]);
+        commit_at(&work, "landed", opened, false);
+        run(&work, &["push", "origin", "main"]);
+        run(&work, &["checkout", "--detach"]);
+        commit_at(&work, "detached", opened + 60, false);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(opened);
+        let read = read(&work, ("work", at), &mut Counts::default()).expect("it reads");
+        let standing: Vec<Standing> = read.commits.iter().map(|c| c.standing).collect();
+        assert_eq!(standing, [Standing::Local, Standing::Merged]);
+        assert_eq!(read.merged_into.as_deref(), Some("origin/main"));
+    }
+
+    /// With no remote at all, every commit is on this machine alone, and
+    /// nothing names a branch to be merged into.
+    #[test]
+    fn with_no_remote_every_commit_is_local() {
+        use niobe_tui::app::Standing;
+
+        let dir = repository();
+        let work = dir.path().join("work");
+        run(&work, &["remote", "remove", "origin"]);
+        let opened: u64 = 4_000_000_000;
+        commit_at(&work, "here", opened, false);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(opened);
+        let read = read(&work, ("work", at), &mut Counts::default()).expect("it reads");
+        assert_eq!(read.commits.len(), 1);
+        assert_eq!(read.commits[0].standing, Standing::Local);
+        assert_eq!(read.merged_into, None);
     }
 
     /// A commit opened from the pane is read whole — its author, its time,
