@@ -1563,6 +1563,74 @@ pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff
     Ok(marks_of_diff(&printed))
 }
 
+/// A line a search found: the file's path, the line counted from one, and
+/// what it holds.
+pub(crate) type Found = (String, usize, String);
+
+/// The most lines a search of the repository lists.
+pub(crate) const MOST_FOUND: usize = 1_000;
+
+/// Every line of every file the repository lists — tracked, and new and not
+/// ignored — that holds `query`, by [`niobe_core::literal`]'s rule, as
+/// `git grep` finds them: the file's path, the line counted from one and
+/// what it holds, at most [`MOST_FOUND`] of them, and whether there were
+/// more. Binary files are passed over.
+///
+/// Run as the working tree's reads are, so nothing the repository
+/// configures runs — no converter — and the query is handed over as a fixed
+/// string, never a pattern or an option. A line git found that the rule
+/// does not match — git folds the case of more than ASCII — is not listed.
+pub(crate) fn search(root: &Path, query: &str) -> Result<(Vec<Found>, bool), String> {
+    if query.is_empty() || query.contains(['\n', '\r', '\0']) {
+        return Err("a search is for some text on one line".to_owned());
+    }
+    let mut args = vec![
+        "--literal-pathspecs",
+        "grep",
+        "--untracked",
+        "--no-textconv",
+        "--no-color",
+        "-I",
+        "-n",
+        "-z",
+        "-F",
+    ];
+    if niobe_core::literal::ignores_case(query) {
+        args.push("-i");
+    }
+    args.extend(["-e", query]);
+    let (printed, cut) = match bounded_git(root, &args) {
+        Ok(printed) => printed,
+        // git grep says it found nothing by failing with nothing on its error
+        // output, which reads as a bare failure.
+        Err(said) if said.ends_with(": failed") => {
+            return Ok((Vec::new(), false));
+        }
+        Err(said) => return Err(said),
+    };
+    let mut found = Vec::new();
+    let mut more = cut;
+    for record in printed.split_terminator('\n') {
+        let mut fields = record.splitn(3, '\0');
+        let (Some(path), Some(line), Some(text)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Ok(line) = line.parse::<usize>() else {
+            continue;
+        };
+        if niobe_core::literal::occurrences(text, query).is_empty() {
+            continue;
+        }
+        if found.len() == MOST_FOUND {
+            more = true;
+            break;
+        }
+        found.push((path.to_owned(), line, text.to_owned()));
+    }
+    Ok((found, more))
+}
+
 /// The marks of what `git diff -U0` printed: see [`head_marks`].
 fn marks_of_diff(printed: &str) -> Vec<niobe_core::diff::Mark> {
     use niobe_core::diff::{Mark, line_hash};
@@ -2680,6 +2748,48 @@ mod tests {
             "a path is a path, never a pattern"
         );
         assert!(head_marks(work, "../outside").is_err());
+    }
+
+    #[test]
+    fn a_search_finds_every_line_of_tracked_and_new_files_by_the_literal_rule() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        run(work, &["init", "--initial-branch=main", "."]);
+        pin_the_config(work);
+        std::fs::write(work.join("a.txt"), "alpha\nBeta beta\nÉté\n").expect("written");
+        std::fs::write(work.join("b c.txt"), "beta.*\n").expect("written");
+        std::fs::write(work.join(".gitignore"), "ignored.txt\n").expect("written");
+        std::fs::write(work.join("ignored.txt"), "beta\n").expect("written");
+        std::fs::write(work.join("bin.dat"), b"beta\0\xff").expect("written");
+        run(work, &["add", "a.txt"]);
+
+        let (found, cut) = search(work, "beta").expect("searched");
+        assert_eq!(
+            found,
+            [
+                ("a.txt".to_owned(), 2, "Beta beta".to_owned()),
+                ("b c.txt".to_owned(), 1, "beta.*".to_owned()),
+            ],
+            "a new file is searched, an ignored one and a binary one are not"
+        );
+        assert!(!cut);
+        let (exact, _) = search(work, "Beta").expect("searched");
+        assert_eq!(exact.len(), 1, "a capital makes case count");
+        let (literal, _) = search(work, ".*").expect("searched");
+        assert_eq!(
+            literal,
+            [("b c.txt".to_owned(), 1, "beta.*".to_owned())],
+            "never a pattern"
+        );
+        let (folded, _) = search(work, "été").expect("searched");
+        assert_eq!(folded, [], "only ASCII letters' case is ignored");
+        assert_eq!(
+            search(work, "-e"),
+            Ok((Vec::new(), false)),
+            "never an option"
+        );
+        assert_eq!(search(work, "nowhere"), Ok((Vec::new(), false)));
+        assert!(search(work, "").is_err());
     }
 
     /// A read says which commit it counted the tree against, so that two

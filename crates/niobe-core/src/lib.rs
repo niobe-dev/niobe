@@ -15,6 +15,7 @@ pub mod event;
 pub mod goal;
 pub mod image;
 pub mod keys;
+pub mod literal;
 pub mod path;
 pub mod permission;
 pub mod proposal;

@@ -8774,6 +8774,29 @@ impl App {
         self.editor.take_head_requests()
     }
 
+    /// The searches of the repository the Editor asked for since the loop
+    /// last asked.
+    pub fn take_searches(&mut self) -> Vec<crate::files::Search> {
+        self.editor.take_searches()
+    }
+
+    /// What a search of the repository found.
+    pub fn set_searched(&mut self, searched: crate::files::Searched) {
+        self.editor.searched(searched);
+    }
+
+    /// The replacements the Editor asked for since the loop last asked.
+    pub fn take_replaces(&mut self) -> Vec<crate::files::Replace> {
+        self.editor.take_replaces()
+    }
+
+    /// What became of one file of a replacement, said on the bar once every
+    /// file has answered.
+    pub fn set_replaced(&mut self, replaced: crate::files::Replaced) {
+        self.editor.replaced(replaced);
+        self.hear_editor();
+    }
+
     /// What the reader found of a file's lines against the last commit.
     pub fn set_headed(&mut self, headed: crate::files::Headed) {
         self.editor.headed(headed);
@@ -24748,6 +24771,43 @@ mod tests {
         assert_eq!(app.screen(), crate::screen::Screen::Session);
         assert_eq!(app.composer().lines(), ["look at @a.rs#L1 "]);
         assert_eq!(app.take_produced(), [], "nothing is sent");
+    }
+
+    #[test]
+    fn ctrl_r_in_the_editors_search_replaces_rather_than_opening_the_history() {
+        let mut app = editor_with(&["a.rs"], "a.rs", "beta\n");
+        app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        app.on_paste("beta");
+        app.on_key(key(KeyCode::Enter));
+        let searches = app.take_searches();
+        assert_eq!(searches.len(), 1);
+        app.set_searched(crate::files::Searched {
+            id: searches[0].id,
+            matches: Ok(vec![crate::files::Match {
+                path: "a.rs".to_owned(),
+                line: 1,
+                text: "beta".to_owned(),
+            }]),
+            files: vec![(
+                "a.rs".to_owned(),
+                Some(crate::files::Version::new("v".to_owned())),
+            )],
+            cut: false,
+        });
+        app.on_key(key(KeyCode::Tab));
+        app.on_paste("gamma");
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(app.take_replaces().len(), 1);
+        assert!(app.overlay().is_none(), "no history dialog");
+        app.set_replaced(crate::files::Replaced {
+            path: "a.rs".to_owned(),
+            outcome: Err("it changed since it was searched".to_owned()),
+        });
+        let said = app.hint().expect("said").to_owned();
+        assert!(
+            said.contains("not a.rs: it changed since it was searched"),
+            "{said}"
+        );
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub(crate) mod agents;
 mod buffer;
 mod draw;
 mod edit;
+pub(crate) mod grep;
 pub(crate) mod marks;
 pub(crate) mod quick;
 
@@ -65,7 +66,7 @@ pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
 
 /// The keys the Editor answers to, as the shortcuts sheet lists them.
-pub(crate) const KEYS: [(&str, &str); 20] = [
+pub(crate) const KEYS: [(&str, &str); 21] = [
     (
         "Ctrl+B",
         "move the keyboard between the tree and the file; Tab from the tree",
@@ -119,6 +120,10 @@ pub(crate) const KEYS: [(&str, &str); 20] = [
         "indent, or put in the file's indentation; outdent",
     ),
     ("Ctrl+/", "make the lines a comment, or code again"),
+    (
+        "Ctrl+E",
+        "search every file; Enter opens a line found, Tab replaces, Ctrl+R in every file listed",
+    ),
     (
         "Ctrl+K",
         "put the lines selected, or the cursor's, in the prompt as @path#L3-4, to ask about them",
@@ -199,6 +204,18 @@ pub(crate) struct Editor {
     clipboard: Option<String>,
     /// The lines Ctrl+K named as a mention since the shell last looked.
     mention: Option<String>,
+    /// The search of the repository, while its dialog is up.
+    grep: Option<grep::Grep>,
+    /// The number of the last search asked for.
+    searched_last: u64,
+    /// The searches to hand the files seam, for the loop.
+    searches: Vec<crate::files::Search>,
+    /// The replacements to hand the files seam, for the loop.
+    replaces: Vec<crate::files::Replace>,
+    /// The replacement on its way, while one is.
+    replacing: Option<grep::Replacing>,
+    /// The line each file opened from a search's list opens at once read.
+    lines_on_reading: HashMap<String, usize>,
     /// The lines each file open holds that its last commit does not.
     head: Head,
     /// The files to ask the reader for their lines against the last commit,
@@ -530,6 +547,11 @@ impl Editor {
         self.quick.as_ref()
     }
 
+    /// The search of the repository, where its dialog is up.
+    pub(crate) fn grep(&self) -> Option<&grep::Grep> {
+        self.grep.as_ref()
+    }
+
     /// The search in the file, where it is up.
     pub(crate) fn find(&self) -> Option<&Find> {
         self.find.as_ref()
@@ -560,6 +582,7 @@ impl Editor {
             return;
         };
         let (read_before, change) = buffer.landed(opened.content, opened.version, now);
+        let path = buffer.path.clone();
         if let Some(kept) = self.recovering.remove(&buffer.path)
             && buffer.recover(&kept.bytes, kept.base)
         {
@@ -584,6 +607,7 @@ impl Editor {
         if read_before {
             snap_column(buffer);
         }
+        self.go_where_asked(&path);
     }
 
     /// Opens the file at `path`, or shows it where it is open already, and
@@ -652,6 +676,9 @@ impl Editor {
     /// Alt+b and Alt+f are what Terminal.app and iTerm2's natural text
     /// editing send for Alt+← and Alt+→, and no menu opens with either.
     fn on_own_key(&mut self, key: KeyEvent) -> bool {
+        if self.grep.is_some() {
+            return self.on_grep_key(key);
+        }
         if self.quick.is_some() {
             return self.on_quick_key(key);
         }
@@ -660,6 +687,7 @@ impl Editor {
         }
         match (key.code, key.modifiers) {
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_quick(),
+            (KeyCode::Char('e'), KeyModifiers::CONTROL) => self.open_grep(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) if self.shown().is_some() => {
                 self.side = Side::Buffer;
                 self.find = Some(Find::default());
@@ -687,6 +715,9 @@ impl Editor {
     /// being typed into: quick open, or the search — its first line, as
     /// much of it as the query holds. Returns whether either took it.
     pub(crate) fn on_paste(&mut self, pasted: &str) -> bool {
+        if self.paste_into_grep(pasted) {
+            return true;
+        }
         let line = pasted.lines().next().unwrap_or_default();
         if let Some(quick) = self.quick.as_mut() {
             push_capped(&mut quick.query, line);
@@ -1165,6 +1196,7 @@ impl Editor {
     pub(crate) fn edits_shown(&self) -> bool {
         self.side == Side::Buffer
             && self.quick.is_none()
+            && self.grep.is_none()
             && self.find.is_none()
             && self.shown().is_some_and(Buffer::is_editable)
     }
@@ -1882,6 +1914,122 @@ mod tests {
             editor.take_head_requests(),
             ["a.rs"],
             "asked again once written"
+        );
+    }
+
+    fn found_beta(id: u64) -> crate::files::Searched {
+        let found = |path: &str, line: usize, text: &str| crate::files::Match {
+            path: path.to_owned(),
+            line,
+            text: text.to_owned(),
+        };
+        crate::files::Searched {
+            id,
+            matches: Ok(vec![found("a.rs", 1, "beta"), found("b.rs", 3, "a beta")]),
+            files: vec![
+                ("a.rs".to_owned(), Some(Version::new("v1".to_owned()))),
+                ("b.rs".to_owned(), Some(Version::new("b1".to_owned()))),
+            ],
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn a_search_of_the_repository_is_asked_off_the_loop_and_opens_a_line_found_at_it() {
+        let mut editor = editing("beta\n");
+        editor.on_key(ctrl('e'));
+        for c in "beta".chars() {
+            editor.on_key(key(KeyCode::Char(c)));
+        }
+        editor.on_key(key(KeyCode::Enter));
+        assert_eq!(
+            editor.take_searches(),
+            [crate::files::Search {
+                id: 1,
+                query: "beta".to_owned()
+            }]
+        );
+        assert!(editor.grep().is_some_and(super::grep::Grep::searching));
+        editor.searched(found_beta(0));
+        assert!(
+            editor.grep().is_some_and(|grep| grep.found().is_none()),
+            "an older search is passed over"
+        );
+        editor.searched(found_beta(1));
+        assert!(editor.grep().and_then(super::grep::Grep::found).is_some());
+
+        editor.on_key(key(KeyCode::Down));
+        editor.on_key(key(KeyCode::Enter));
+        assert!(editor.grep().is_none(), "closed once a line is opened");
+        assert_eq!(editor.take_asked(), ["b.rs"]);
+        editor.opened(
+            Opened {
+                path: "b.rs".to_owned(),
+                content: Content::of("b.rs", b"one\ntwo\na beta\n".to_vec()),
+                version: Some(Version::new("b1".to_owned())),
+            },
+            None,
+        );
+        assert_eq!(
+            editor.shown().map(Buffer::cursor),
+            Some((2, 0)),
+            "at the line found"
+        );
+    }
+
+    #[test]
+    fn a_replacement_skips_a_file_with_unsaved_edits_and_reads_again_one_it_wrote() {
+        let mut editor = editing("beta\n");
+        editor.open("b.rs");
+        assert_eq!(editor.take_asked(), ["b.rs"]);
+        editor.opened(
+            Opened {
+                path: "b.rs".to_owned(),
+                content: Content::of("b.rs", b"one\ntwo\na beta\n".to_vec()),
+                version: Some(Version::new("b1".to_owned())),
+            },
+            None,
+        );
+        editor.on_key(key(KeyCode::Char('x')));
+        assert_eq!(editor.unsaved(), ["b.rs"]);
+
+        editor.on_key(ctrl('e'));
+        for c in "beta".chars() {
+            editor.on_key(key(KeyCode::Char(c)));
+        }
+        editor.on_key(key(KeyCode::Enter));
+        let _ = editor.take_searches();
+        editor.searched(found_beta(1));
+        editor.on_key(key(KeyCode::Tab));
+        for c in "gamma".chars() {
+            editor.on_key(key(KeyCode::Char(c)));
+        }
+        editor.on_key(ctrl('r'));
+        assert_eq!(
+            editor.take_replaces(),
+            [crate::files::Replace {
+                query: "beta".to_owned(),
+                with: "gamma".to_owned(),
+                files: vec![("a.rs".to_owned(), Version::new("v1".to_owned()))],
+            }],
+            "never under the edits of a file open with them"
+        );
+        let _ = editor.take_said();
+        let _ = editor.take_refreshes();
+        editor.replaced(crate::files::Replaced {
+            path: "a.rs".to_owned(),
+            outcome: Ok(1),
+        });
+        let said = editor.take_said().expect("said once every file answered");
+        assert!(said.starts_with("Replaced 1 in 1 file"), "{said}");
+        assert!(
+            said.contains("not b.rs: it has unsaved edits here"),
+            "{said}"
+        );
+        assert_eq!(
+            editor.take_refreshes(),
+            ["a.rs"],
+            "the file written is read again"
         );
     }
 

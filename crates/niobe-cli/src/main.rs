@@ -2659,6 +2659,10 @@ IN THE EDITOR:
     Tab, Shift+Tab         Indent the lines selected, or put in the file's
                            indentation; outdent
     Ctrl+/                 Make the lines a comment, or code again
+    Ctrl+E                 Search every file the repository lists; Enter
+                           opens a line found at it, Tab writes what to
+                           replace it with, and Ctrl+R replaces it in every
+                           file listed that is still as it was searched
     Ctrl+K                 Put the lines selected, or the cursor's, in the
                            prompt as @path#L3-4 and show the Session, to ask
                            about them; nothing is sent

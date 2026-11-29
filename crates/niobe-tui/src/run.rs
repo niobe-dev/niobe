@@ -739,6 +739,18 @@ fn fold_files(app: &mut App, files: &mut dyn Files) {
     while let Some(headed) = files.headed() {
         app.set_headed(headed);
     }
+    for search in app.take_searches() {
+        files.search(search);
+    }
+    while let Some(searched) = files.searched() {
+        app.set_searched(searched);
+    }
+    for replace in app.take_replaces() {
+        files.replace(replace);
+    }
+    while let Some(replaced) = files.replaced() {
+        app.set_replaced(replaced);
+    }
 }
 
 /// Hands the app everything the terminal has for it.

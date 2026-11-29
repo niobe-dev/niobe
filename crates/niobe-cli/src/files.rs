@@ -54,7 +54,9 @@ use std::time::SystemTime;
 
 use niobe_config::inside::{self, Found, Replaced};
 use niobe_config::read::{self, Held, Identity};
-use niobe_tui::{Content, Files, Headed, Opened, Outcome, Save, Saved, Version};
+use niobe_tui::{
+    Content, Files, Headed, Match, Opened, Outcome, Replace, Save, Saved, Search, Searched, Version,
+};
 
 /// The most the Editor opens of a file, in bytes: well past any source file
 /// a person reads, and small enough that a file's lines and its
@@ -80,8 +82,16 @@ pub struct Reader {
     /// What was found of each file against the last commit, on a queue of
     /// its own.
     heads: Option<Receiver<Headed>>,
+    /// What each search found, each made on a thread of its own so that a
+    /// long one holds up no file being opened.
+    found: Receiver<Searched>,
+    finds: Sender<Searched>,
+    /// What became of each file a replacement was asked for.
+    replaced: Option<Receiver<niobe_tui::Replaced>>,
     /// Saves answered without writing, where no thread could start.
     unsaved: VecDeque<Saved>,
+    /// Replacements answered without writing, where no thread could start.
+    unreplaced: VecDeque<niobe_tui::Replaced>,
     /// The files asked for again and not yet answered.
     refreshing: HashSet<String>,
     /// Answers made without reading, where no thread could start to read.
@@ -97,6 +107,8 @@ enum Ask {
     Save(Save),
     /// Which lines of the file the last commit does not hold.
     Head(String),
+    /// A query replaced in some files.
+    Replace(Replace),
 }
 
 /// A file to read, or to read again where it moved.
@@ -137,13 +149,18 @@ impl Reader {
     /// A reader of the repository whose root is `root`. No thread is started
     /// until a file is first asked for.
     pub fn at(root: PathBuf) -> Self {
+        let (finds, found) = mpsc::channel();
         Self {
             root,
             asking: None,
             answers: None,
             saves: None,
             heads: None,
+            found,
+            finds,
+            replaced: None,
             unsaved: VecDeque::new(),
+            unreplaced: VecDeque::new(),
             refreshing: HashSet::new(),
             unread: VecDeque::new(),
             spawn: spawn_named,
@@ -157,6 +174,7 @@ impl Reader {
             let (answered, answers) = mpsc::channel();
             let (written, saves) = mpsc::channel();
             let (found, heads) = mpsc::channel();
+            let (wrote, replaced) = mpsc::channel();
             let root = self.root.clone();
             let started = (self.spawn)(Box::new(move || {
                 let mut seen = HashMap::new();
@@ -170,6 +188,9 @@ impl Reader {
                             let marks = crate::repo::head_marks(&root, &path);
                             found.send(Headed { path, marks }).is_ok()
                         }
+                        Ask::Replace(replace) => replace_in(&root, replace, &mut seen)
+                            .into_iter()
+                            .all(|done| wrote.send(done).is_ok()),
                     };
                     if !handed {
                         break;
@@ -183,6 +204,7 @@ impl Reader {
             self.answers = Some(answers);
             self.saves = Some(saves);
             self.heads = Some(heads);
+            self.replaced = Some(replaced);
         }
         self.asking.as_ref()
     }
@@ -274,6 +296,50 @@ impl Files for Reader {
 
     fn headed(&mut self) -> Option<Headed> {
         self.heads.as_ref()?.try_recv().ok()
+    }
+
+    fn search(&mut self, search: Search) {
+        let root = self.root.clone();
+        let finds = self.finds.clone();
+        let started = std::thread::Builder::new()
+            .name("search".to_owned())
+            .spawn(move || {
+                // Nobody waits on it once the shell has closed.
+                let _ = finds.send(searched(&root, search));
+            });
+        if let Err(error) = started {
+            let _ = self.finds.send(Searched {
+                id: 0,
+                matches: Err(format!("no thread could be started to search: {error}")),
+                files: Vec::new(),
+                cut: false,
+            });
+        }
+    }
+
+    fn searched(&mut self) -> Option<Searched> {
+        self.found.try_recv().ok()
+    }
+
+    fn replace(&mut self, replace: Replace) {
+        let refused: Vec<String> = replace.files.iter().map(|(path, _)| path.clone()).collect();
+        let sent = self
+            .queue()
+            .is_some_and(|queue| queue.send(Ask::Replace(replace)).is_ok());
+        if !sent {
+            self.unreplaced
+                .extend(refused.into_iter().map(|path| niobe_tui::Replaced {
+                    path,
+                    outcome: Err(NO_THREAD.to_owned()),
+                }));
+        }
+    }
+
+    fn replaced(&mut self) -> Option<niobe_tui::Replaced> {
+        if let Some(refused) = self.unreplaced.pop_front() {
+            return Some(refused);
+        }
+        self.replaced.as_ref()?.try_recv().ok()
     }
 
     fn keep(&mut self, unsaved: Vec<niobe_tui::Unsaved>) {
@@ -371,6 +437,108 @@ fn version_found(found: &Found) -> Option<Option<Version>> {
 fn version_of(bytes: &[u8]) -> Version {
     Version::new(read::digest_of(bytes))
 }
+
+/// What `search` finds in the repository at `root`, and the version of each
+/// file it found the query in, read after the search: where a file changed
+/// between the two, its lines are of the version before and a replacement
+/// over the one after finds nothing it showed.
+fn searched(root: &Path, search: Search) -> Searched {
+    let (found, cut) = match crate::repo::search(root, &search.query) {
+        Ok(found) => found,
+        Err(why) => {
+            return Searched {
+                id: search.id,
+                matches: Err(why),
+                files: Vec::new(),
+                cut: false,
+            };
+        }
+    };
+    let mut files: Vec<(String, Option<Version>)> = Vec::new();
+    for (path, ..) in &found {
+        if files.last().is_none_or(|(last, _)| last != path) {
+            files.push((path.clone(), read_version(root, path)));
+        }
+    }
+    Searched {
+        id: search.id,
+        matches: Ok(found
+            .into_iter()
+            .map(|(path, line, text)| Match { path, line, text })
+            .collect()),
+        files,
+        cut,
+    }
+}
+
+/// The version of the file at `path`, read whole by the directories on the
+/// way, where it can be.
+fn read_version(root: &Path, path: &str) -> Option<Version> {
+    let (root, relative) = writable(root, path).ok()?;
+    match inside::read(&root, &relative, LIMIT).ok()? {
+        Held::Bytes(bytes) => Some(version_of(&bytes)),
+        Held::Larger { .. } => None,
+    }
+}
+
+/// Each file of `replace` with its query replaced, where it is still the
+/// version it was searched in: read by the directories on the way, the
+/// replacement made by [`niobe_core::literal`]'s rule, and written only
+/// over those same bytes.
+fn replace_in(
+    root: &Path,
+    replace: Replace,
+    seen: &mut HashMap<String, Seen>,
+) -> Vec<niobe_tui::Replaced> {
+    replace
+        .files
+        .into_iter()
+        .map(|(path, version)| {
+            let outcome = replace_one(root, &path, &replace.query, &replace.with, &version);
+            if outcome.is_ok() {
+                // Read again at the next ask, whatever its stamp says.
+                seen.remove(&path);
+            }
+            niobe_tui::Replaced { path, outcome }
+        })
+        .collect()
+}
+
+fn replace_one(
+    root: &Path,
+    path: &str,
+    query: &str,
+    with: &str,
+    version: &Version,
+) -> Result<usize, String> {
+    let (root, relative) = writable(root, path)?;
+    let bytes = match inside::read(&root, &relative, LIMIT).map_err(|error| error.to_string())? {
+        Held::Bytes(bytes) => bytes,
+        Held::Larger { .. } => return Err("it is larger than the Editor opens now".to_owned()),
+    };
+    if version_of(&bytes) != *version {
+        return Err(CHANGED_SINCE_SEARCHED.to_owned());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_owned())?;
+    let (new, count) = niobe_core::literal::replaced(text, query, with);
+    if count == 0 {
+        return Ok(0);
+    }
+    if u64::try_from(new.len()).unwrap_or(u64::MAX) > LIMIT {
+        return Err("it would be larger than the Editor opens".to_owned());
+    }
+    let written = inside::replace(&root, &relative, new.as_bytes(), LIMIT, |found| {
+        version_found(found) == Some(Some(version.clone()))
+    })
+    .map_err(|error| error.to_string())?;
+    match written {
+        Replaced::Written => Ok(count),
+        Replaced::Kept(_) => Err(CHANGED_SINCE_SEARCHED.to_owned()),
+    }
+}
+
+/// Why a file a replacement was asked for was not written.
+const CHANGED_SINCE_SEARCHED: &str = "it changed since it was searched";
 
 /// The root, links followed, and where `path` really is inside it — links
 /// followed, or for a file not there yet, its directory's — where that is
@@ -588,6 +756,97 @@ mod tests {
         assert_eq!(
             read(dir.path(), "link"),
             Content::Unreadable("it leads outside the repository".to_owned())
+        );
+    }
+
+    /// Waits for `count` answers to a replacement.
+    fn replaced_by(reader: &mut Reader, count: usize) -> Vec<niobe_tui::Replaced> {
+        let started = Instant::now();
+        let mut done = Vec::new();
+        while done.len() < count {
+            if let Some(replaced) = reader.replaced() {
+                done.push(replaced);
+                continue;
+            }
+            assert!(started.elapsed() < PATIENCE, "never answered: {done:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done
+    }
+
+    #[test]
+    fn a_replacement_writes_only_a_file_still_the_version_it_was_searched_in() {
+        let dir = repository();
+        std::fs::write(dir.path().join("a.txt"), "beta\r\nBeta beta\n").expect("written");
+        std::fs::write(dir.path().join("b.txt"), "beta\n").expect("written");
+        let searched_a = version_of(b"beta\r\nBeta beta\n");
+        let searched_b = version_of(b"beta\n");
+        // The agent changes b.txt after the search.
+        std::fs::write(dir.path().join("b.txt"), "beta, the agent's\n").expect("written");
+
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        reader.replace(Replace {
+            query: "beta".to_owned(),
+            with: "gamma".to_owned(),
+            files: vec![
+                ("a.txt".to_owned(), searched_a),
+                ("b.txt".to_owned(), searched_b),
+                (".git/config".to_owned(), version_of(b"")),
+            ],
+        });
+        let done = replaced_by(&mut reader, 3);
+        assert_eq!(done[0].outcome, Ok(3));
+        assert_eq!(done[1].outcome, Err(CHANGED_SINCE_SEARCHED.to_owned()));
+        assert!(done[2].outcome.is_err(), "nothing under .git");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+            "gamma\r\ngamma gamma\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b.txt")).expect("read"),
+            "beta, the agent's\n",
+            "the agent's change is not written over"
+        );
+    }
+
+    #[test]
+    fn a_search_answers_off_the_loop_with_each_files_version() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let ran = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["init", "-q", "."])
+            .current_dir(dir.path())
+            .output()
+            .expect("git runs");
+        assert!(ran.status.success());
+        std::fs::write(dir.path().join("a.txt"), "one beta\ntwo\nbeta three\n").expect("written");
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        reader.search(Search {
+            id: 7,
+            query: "beta".to_owned(),
+        });
+        let started = Instant::now();
+        let searched = loop {
+            if let Some(searched) = reader.searched() {
+                break searched;
+            }
+            assert!(started.elapsed() < PATIENCE, "never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(searched.id, 7);
+        let lines: Vec<usize> = searched
+            .matches
+            .expect("found")
+            .iter()
+            .map(|found| found.line)
+            .collect();
+        assert_eq!(lines, [1, 3]);
+        assert_eq!(
+            searched.files,
+            [(
+                "a.txt".to_owned(),
+                Some(version_of(b"one beta\ntwo\nbeta three\n"))
+            )]
         );
     }
 

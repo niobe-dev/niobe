@@ -104,7 +104,8 @@ pub(crate) fn draw(
             }
         }
     }
-    drawn.quick = draw_quick(frame, panes, editor, theme);
+    drawn.quick =
+        draw_quick(frame, panes, editor, theme).or_else(|| draw_grep(frame, panes, editor, theme));
     editor.drew(drawn);
 }
 
@@ -1220,6 +1221,91 @@ fn draw_quick(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme) -> 
     })
 }
 
+/// The search of the repository, where its dialog is up: the query, what
+/// it is replaced with where Tab asked for that, and the lines found, each
+/// after its file and line, as it would read replaced where it would be.
+/// Returns where it was drawn.
+fn draw_grep(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme) -> Option<Rect> {
+    use super::grep::Field;
+
+    let open = editor.grep()?;
+    let width = area.width.saturating_sub(4).min(120);
+    if usize::from(width) < DIALOG_INSET + 10 || area.height < 7 {
+        return None;
+    }
+    let room = usize::from(width) - DIALOG_INSET;
+    let rows = QUICK_ROWS.min(usize::from(area.height).saturating_sub(7));
+    let dim = Style::new().fg(theme.dialog_dim);
+    let field = |mark: &str, typed: &str, focused: bool| {
+        let typed = text::truncate_start(&text::controls_shown(typed), room.saturating_sub(4));
+        let caret = if focused { "▏" } else { "" };
+        Line::from(vec![
+            Span::styled(mark.to_owned(), dim),
+            Span::raw(format!("{typed}{caret}")),
+        ])
+    };
+    let mut lines = vec![field("› ", open.query(), open.field() == Field::Query)];
+    if let Some(with) = open.with() {
+        lines.push(field("→ ", with, open.field() == Field::With));
+    }
+    let said = |words: &str| Line::styled(text::truncate(words, room), dim);
+    match open.found() {
+        None if open.searching() => lines.push(said("Searching…")),
+        None if open.query().is_empty() => lines.push(said("Some text to find in every file")),
+        None => lines.push(said("Enter searches every file the repository lists")),
+        Some(found) => match &found.matches {
+            Err(why) => lines.push(said(&format!("Not searched: {why}"))),
+            Ok(matches) if matches.is_empty() => lines.push(said("No line holds it")),
+            Ok(matches) => {
+                let more = match found.cut {
+                    true => ", and more not listed",
+                    false => "",
+                };
+                lines.push(said(&format!(
+                    "{} lines in {} files{more}",
+                    matches.len(),
+                    found.files.len()
+                )));
+                let first = open.cursor().saturating_sub(rows.saturating_sub(1));
+                for (index, found) in matches.iter().enumerate().skip(first).take(rows) {
+                    let held = match open.with() {
+                        Some(with) => {
+                            niobe_core::literal::replaced_line(&found.text, open.query(), with).0
+                        }
+                        None => found.text.clone(),
+                    };
+                    let place = format!("{}:{} ", found.path, found.line);
+                    let row = format!("{place}{}", held.trim());
+                    let shown = text::truncate(&text::controls_shown(&row), room);
+                    let style = match index == open.cursor() {
+                        true => Style::new().bg(theme.cursor_bg).fg(theme.cursor_fg),
+                        false => Style::new(),
+                    };
+                    lines.push(Line::styled(text::pad(&shown, room), style));
+                }
+            }
+        },
+    }
+    let keys = match open.with() {
+        Some(_) => " Enter search · ^R replace in every file · Tab field · Esc close ",
+        None => " Enter search, then open · Tab replace · Esc close ",
+    };
+    let inner = dialog(
+        frame,
+        area,
+        (width, lines.len()),
+        ("Search files", keys),
+        theme,
+    );
+    frame.render_widget(Paragraph::new(lines), inner);
+    Some(Rect {
+        x: inner.x.saturating_sub(3),
+        y: inner.y.saturating_sub(1),
+        width: inner.width.saturating_add(6),
+        height: inner.height.saturating_add(2),
+    })
+}
+
 /// A path's last component.
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -1638,6 +1724,42 @@ mod tests {
         assert!(frame.contains("┃ │2 beta "), "{frame}");
         assert!(frame.contains("┃ ‾3 gamma "), "{frame}");
         assert!(frame.contains("┃  1 alpha "), "{frame}");
+    }
+
+    #[test]
+    fn the_search_dialog_lists_each_line_found_as_it_would_read_replaced() {
+        let mut editor = editor_over(&["a.txt"], &["a.txt"], "x\n");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        editor.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        for c in "beta".chars() {
+            editor.on_key(key(KeyCode::Char(c)));
+        }
+        editor.on_key(key(KeyCode::Enter));
+        let id = editor.take_searches()[0].id;
+        assert!(drawn_now(&mut editor).contains("Searching…"));
+        editor.searched(crate::files::Searched {
+            id,
+            matches: Ok(vec![crate::files::Match {
+                path: "src/a.rs".to_owned(),
+                line: 12,
+                text: "    let beta = Beta;".to_owned(),
+            }]),
+            files: vec![("src/a.rs".to_owned(), None)],
+            cut: true,
+        });
+        let frame = drawn_now(&mut editor);
+        assert!(
+            frame.contains("1 lines in 1 files, and more not listed"),
+            "{frame}"
+        );
+        assert!(frame.contains("src/a.rs:12 let beta = Beta;"), "{frame}");
+        editor.on_key(key(KeyCode::Tab));
+        for c in "gamma".chars() {
+            editor.on_key(key(KeyCode::Char(c)));
+        }
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("→ gamma"), "{frame}");
+        assert!(frame.contains("src/a.rs:12 let gamma = gamma;"), "{frame}");
     }
 
     #[test]

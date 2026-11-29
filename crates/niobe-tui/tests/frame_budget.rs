@@ -2079,6 +2079,60 @@ fn editor_over_a_large_repository() -> App {
     app
 }
 
+/// A search of the repository answered with the most lines it lists, a
+/// thousand, each a long line of a file of the large repository, and the
+/// frames after it while the cursor walks the list: the search ran off the
+/// loop, and what lands is laid out only for the rows on screen.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_search_of_the_repository_answered_with_a_thousand_lines_lists_them_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    app.on_paste("value");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let search = app.take_searches().pop().expect("a search was asked for");
+    let files: Vec<String> = app.repo().files.iter().take(1_000).cloned().collect();
+    let answer = niobe_tui::Searched {
+        id: search.id,
+        matches: Ok(files
+            .iter()
+            .enumerate()
+            .map(|(at, path)| niobe_tui::Match {
+                path: path.clone(),
+                line: at + 1,
+                text: format!("let value_{at} = \"{}\"; // value", "x".repeat(2_000)),
+            })
+            .collect()),
+        files: files.iter().map(|path| (path.clone(), None)).collect(),
+        cut: true,
+    };
+    let _ = screen(&mut app, 200, 60);
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            match frame {
+                0 => app.set_searched(answer.clone()),
+                _ => app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            }
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("1000 lines in 1000 files"), "{frame}");
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame of a search answered with a thousand lines took {median:?}, over the \
+         {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A read of the repository whose list of [`EDITOR_FILES`] files gained or
 /// lost one, handed to the shell with the Editor on screen, and the frame
 /// after it: the list as the reader hands it over, its index built where

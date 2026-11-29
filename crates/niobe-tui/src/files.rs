@@ -93,6 +93,21 @@ pub trait Files {
     /// An answer to [`Files::head`] that arrived since the last call, or
     /// `None`. Never blocks.
     fn headed(&mut self) -> Option<Headed>;
+    /// Asks for `search` to be made of every file the repository lists.
+    /// Returns at once; the answer arrives through [`Files::searched`].
+    fn search(&mut self, search: Search);
+
+    /// An answer to [`Files::search`] that arrived since the last call, or
+    /// `None`. Never blocks.
+    fn searched(&mut self) -> Option<Searched>;
+
+    /// Asks for `replace` to be written, in the order saves are. Returns at
+    /// once; what became of each file arrives through [`Files::replaced`].
+    fn replace(&mut self, replace: Replace);
+
+    /// What became of a file of a [`Replace`] since the last call, or
+    /// `None`. Never blocks.
+    fn replaced(&mut self) -> Option<Replaced>;
 }
 
 /// What a reader says identifies the bytes of a file it read, so that a
@@ -123,6 +138,64 @@ pub struct Save {
     /// to go ahead; `None` where it was not there, which it must still not
     /// be.
     pub base: Option<Version>,
+}
+
+/// A search of every file the repository lists for a literal query, by
+/// [`niobe_core::literal`]'s rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Search {
+    /// Which search this is, so an answer to one asked for before it is
+    /// told apart.
+    pub id: u64,
+    /// What is looked for.
+    pub query: String,
+}
+
+/// A line a search found the query on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Match {
+    /// The file's path, relative to the repository's root.
+    pub path: String,
+    /// The line, counted from one.
+    pub line: usize,
+    /// What the line holds.
+    pub text: String,
+}
+
+/// What a [`Search`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Searched {
+    /// The search it answers.
+    pub id: u64,
+    /// Every line found, file by file in the order the repository lists
+    /// them, each file's in its order; or why there are none.
+    pub matches: Result<Vec<Match>, String>,
+    /// Each file a line was found in, and the version of it the lines were
+    /// found in, where it was read whole: what a replacement is made over.
+    pub files: Vec<(String, Option<Version>)>,
+    /// Whether more was found than is listed.
+    pub cut: bool,
+}
+
+/// Every occurrence of a query in some files made another text, each file
+/// only where it is still the version it was searched in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replace {
+    /// What is replaced, by [`niobe_core::literal`]'s rule.
+    pub query: String,
+    /// What it is replaced with.
+    pub with: String,
+    /// The files, and the version of each the search found the query in.
+    pub files: Vec<(String, Version)>,
+}
+
+/// What became of one file of a [`Replace`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    /// The file's path, relative to the repository's root.
+    pub path: String,
+    /// Written, with how many occurrences were replaced; or not, and why.
+    pub outcome: Result<usize, String>,
 }
 
 /// What a reader found of the lines a file holds that the commit checked
@@ -658,6 +731,8 @@ pub struct Unfiled {
     asked: Vec<String>,
     saves: Vec<String>,
     heads: Vec<String>,
+    searches: Vec<u64>,
+    replaces: Vec<String>,
 }
 
 impl Files for Unfiled {
@@ -697,6 +772,32 @@ impl Files for Unfiled {
         Some(Headed {
             path,
             marks: Err("this session reads no repository".to_owned()),
+        })
+    }
+    fn search(&mut self, search: Search) {
+        self.searches.push(search.id);
+    }
+
+    fn searched(&mut self) -> Option<Searched> {
+        let id = self.searches.pop()?;
+        Some(Searched {
+            id,
+            matches: Err("this session reads no repository".to_owned()),
+            files: Vec::new(),
+            cut: false,
+        })
+    }
+
+    fn replace(&mut self, replace: Replace) {
+        self.replaces
+            .extend(replace.files.into_iter().map(|(path, _)| path));
+    }
+
+    fn replaced(&mut self) -> Option<Replaced> {
+        let path = self.replaces.pop()?;
+        Some(Replaced {
+            path,
+            outcome: Err("this session writes no files".to_owned()),
         })
     }
 }
