@@ -63,6 +63,9 @@ pub enum Command {
     },
     /// List the profiles the config defines, marking the selected one.
     Profiles,
+    /// Say what the agent's work has taken from the machine in the session
+    /// this runs under: what a shell command the agent runs asks.
+    Resources,
     /// Check what a first session needs and say what is missing, with the fix.
     Doctor {
         /// `--json` was given: the same report for an issue, as JSON.
@@ -372,6 +375,10 @@ fn command(args: &[&str]) -> Result<Command, String> {
         ["profiles", rest @ ..] => {
             no_more(rest)?;
             Command::Profiles
+        }
+        ["resources", rest @ ..] => {
+            no_more(rest)?;
+            Command::Resources
         }
         ["doctor", "--json", rest @ ..] => {
             no_more(rest)?;
@@ -1011,6 +1018,12 @@ mod tests {
             Ok(Command::Profiles)
         );
         assert_eq!(profile(&[]), Ok(None));
+    }
+
+    #[test]
+    fn resources_takes_nothing_else() {
+        assert_eq!(command(&["resources"]), Ok(Command::Resources));
+        assert!(command(&["resources", "--json"]).is_err());
     }
 
     #[test]

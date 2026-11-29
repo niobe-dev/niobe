@@ -1915,6 +1915,9 @@ pub struct Pulse {
 #[derive(Debug)]
 pub struct App {
     repo: Repo,
+    /// What the agent's work has taken from the machine, as last read; `None`
+    /// where nothing has read it, which leaves its rows out of the Usage pane.
+    resources: Option<niobe_core::resources::Reading>,
     /// How long the last run of each test command took, by what the call
     /// does, where it ran to the end and its counts were read.
     test_times: BTreeMap<String, Duration>,
@@ -2806,6 +2809,7 @@ impl App {
             tree: std::sync::Arc::new(crate::tree::Tree::of(&repo.working)),
             worked_index: std::sync::Arc::new(Worked::of(&repo.working)),
             repo,
+            resources: None,
             toggled: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
             activity: Scroller::default(),
@@ -8389,6 +8393,18 @@ impl App {
     /// Where the session is running.
     pub fn repo(&self) -> &Repo {
         &self.repo
+    }
+
+    /// What the agent's work has taken from the machine, as last read, where
+    /// anything has read it.
+    pub fn resources(&self) -> Option<&niobe_core::resources::Reading> {
+        self.resources.as_ref()
+    }
+
+    /// Takes in a reading of what the agent's work has taken from the
+    /// machine, in place of the one before.
+    pub fn set_resources(&mut self, reading: niobe_core::resources::Reading) {
+        self.resources = Some(reading);
     }
 
     /// Whether `section` is folded away.

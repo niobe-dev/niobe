@@ -62,6 +62,7 @@ impl File<'_> {
                 "titles" => config.titles = Some(self.titles(value, &at)?),
                 "terse" => config.terse = Some(self.boolean(value, &at)?),
                 "decisions" => config.decisions = Some(self.boolean(value, &at)?),
+                "resources" => config.resources = Some(self.boolean(value, &at)?),
                 "hand_commands" => config.hand_commands = Some(self.boolean(value, &at)?),
                 "hand_edits" => config.hand_edits = Some(self.boolean(value, &at)?),
                 "trim" => config.trim = Some(self.boolean(value, &at)?),
@@ -81,8 +82,8 @@ impl File<'_> {
                         &key.span(),
                         &at,
                         "unknown key; expected `default_profile`, `theme`, `titles`, `terse`, \
-                         `decisions`, `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys`, \
-                         `notify` or `changes`",
+                         `decisions`, `resources`, `hand_commands`, `hand_edits`, `trim`, `profiles`, \
+                         `permissions`, `keys`, `notify` or `changes`",
                     ));
                 }
             }

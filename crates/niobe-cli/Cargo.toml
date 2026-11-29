@@ -41,6 +41,9 @@ signal-hook.workspace = true
 # What a command prints is waited on with `poll(2)`, so that an output held
 # open past its shell's end is told from a reader the machine ran late.
 rustix = { workspace = true, features = ["event", "fs", "process", "stdio", "termios"] }
+# The CPU time and peak memory of each shell command the agent ran, with the
+# whole of what it started, once it ends.
+nix.workspace = true
 
 [dev-dependencies]
 # The shell's key events are ratatui's; the tests drive the shell with them.

@@ -30,6 +30,7 @@ mod history;
 mod images;
 mod journal;
 mod manifest;
+mod measure;
 mod memory;
 mod overview;
 mod playback;
@@ -41,7 +42,9 @@ mod pulls;
 mod reaper;
 mod recover;
 mod repo;
+mod resources;
 mod rules;
+mod sampler;
 mod sessions;
 mod signals;
 mod stdout;
@@ -81,6 +84,10 @@ use crate::prices::Spent;
 use crate::rules::ConfigRules;
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    if let Some(script) = measured_line() {
+        return script;
+    }
     if let Some(dir) = args::hook_trim(std::env::args_os().skip(1)) {
         return hook_trim(&dir);
     }
@@ -99,6 +106,20 @@ fn main() -> ExitCode {
     match result {
         Ok(status) => ExitCode::from(status),
         Err(message) => ExitCode::from(report(&message, &mut io::stderr())),
+    }
+}
+
+/// Runs the one argument as the shell command it is and says what it took,
+/// where `niobe` was started as the wrapper the CLI runs the agent's shell
+/// commands through; `None` otherwise. Before anything else is read, so the
+/// command runs as soon as it would have without the wrapper.
+#[cfg(unix)]
+fn measured_line() -> Option<ExitCode> {
+    let records = std::env::var_os(measure::RECORDS_VAR)?;
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (Some(script), None) => Some(measure::run(&records, script)),
+        _ => None,
     }
 }
 
@@ -285,6 +306,7 @@ fn run_other(command: Command, profile: Option<&str>, asked: &Asked) -> Result<(
         Command::Cost { narrowing, format } => print_cost(narrowing, format),
         Command::Profiles => list_profiles(profile),
         Command::Doctor { json } => run_doctor(json),
+        Command::Resources => print_resources(),
         Command::Trust { yes } => trust(yes),
         Command::Untrust => untrust(),
         Command::Prices(model) => list_prices(model.as_deref()),
@@ -526,6 +548,9 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     // Spawned after the terminal check and before the shell takes the screen:
     // a piped run starts no subprocess, and a backend that will not start says
     // why on a screen that is still the operator's.
+    // Before the backend starts, which inherits where they are.
+    let files = resources_files(&loaded);
+    let measure = files.as_ref().and_then(measure_through);
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -536,6 +561,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             trim: trim_for(&root, loaded.config.trim())?,
             model: model.clone(),
             effort: effort.clone(),
+            measure: measure.clone(),
             ..asked_of_a_new_conversation(&loaded, asked)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -563,7 +589,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     // Started with the shell and stopped with it: the thread behind it reads
     // the repository while the session runs, and a piped run never gets here.
     let mut watching = repo::watch(&root, SystemTime::now(), loaded.config.pull_requests());
-    let mut started = Started::beside(&root, backend);
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
@@ -575,6 +601,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 selected.as_ref().map(|selected| selected.name),
             ),
             watch: &mut watching,
+            resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),
             desktop: &mut desktop_for(&root),
@@ -677,14 +704,56 @@ fn desktop_for(root: &Path) -> desktop::System {
 struct Started {
     backend: backend::Attachment,
     commands: commands::Commands,
+    /// Last, so that the files the wrapper writes to outlive every command
+    /// the CLI was running as it was let go of.
+    resources: sampler::Sampler,
 }
 
 impl Started {
-    /// `backend`, with the `!` commands run at `root` beside it.
-    fn beside(root: &Path, mut backend: backend::Attachment) -> Self {
+    /// `backend`, with the `!` commands run at `root` beside it, and what
+    /// reads the CPU, memory and disk its work takes through `files` —
+    /// `measured` where the backend was started with every shell command
+    /// measured as it ends.
+    fn beside(
+        root: &Path,
+        mut backend: backend::Attachment,
+        files: Option<sampler::Files>,
+        measured: bool,
+    ) -> Self {
         let commands = commands_for(root, &mut backend);
-        Self { backend, commands }
+        let resources = match backend.take_leaders() {
+            Some(leaders) => sampler::Sampler::start(root.to_path_buf(), leaders, files, measured),
+            None => sampler::Sampler::idle(files),
+        };
+        Self {
+            backend,
+            commands,
+            resources,
+        }
     }
+}
+
+/// Where a session's readings of what its agent's work takes go, made where
+/// the config leaves `resources` on; `None` otherwise, and where they cannot
+/// be made, which leaves the commands unmeasured and the agent untold.
+fn resources_files(loaded: &config::Loaded) -> Option<sampler::Files> {
+    if !loaded.config.resources() {
+        return None;
+    }
+    sampler::Files::prepare(&std::env::temp_dir(), std::process::id())
+}
+
+/// What the CLI is started with to measure each shell command through
+/// `files`: this binary as the wrapper, and the prefix Niobe's own
+/// environment already names, which the wrapper keeps. `None` where the
+/// binary's path is not known.
+fn measure_through(files: &sampler::Files) -> Option<backend::Measure> {
+    Some(backend::Measure {
+        exe: std::env::current_exe().ok()?,
+        records: files.records(),
+        published: files.published(),
+        before: std::env::var(measure::PREFIX_VAR).ok(),
+    })
 }
 
 /// The operator's `!` commands, run at `root` — where the agent runs, so a
@@ -855,6 +924,9 @@ fn resume(
         continuing.is_some(),
         saved.project_mode(&root),
     );
+    // Before the backend starts, which inherits where they are.
+    let files = resources_files(&loaded);
+    let measure = files.as_ref().and_then(measure_through);
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -869,6 +941,7 @@ fn resume(
             model: model.clone(),
             effort: effort.clone(),
             one_turn: false,
+            measure: measure.clone(),
             ..asked_of_a_new_conversation(&loaded, asked)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -895,7 +968,7 @@ fn resume(
         began(stored.iter().map(|stored| stored.at)),
         loaded.config.pull_requests(),
     );
-    let mut started = Started::beside(&root, backend);
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
@@ -907,6 +980,7 @@ fn resume(
                 selected.as_ref().map(|selected| selected.name),
             ),
             watch: &mut watching,
+            resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),
             desktop: &mut desktop_for(&root),
@@ -1100,6 +1174,9 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
 
     let (model, effort) = saved_choices(&preferences::saved(), selected.as_ref());
     let mode = gating(app.session().mode(), true, None);
+    // Before the backend starts, which inherits where they are.
+    let files = resources_files(&loaded);
+    let measure = files.as_ref().and_then(measure_through);
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -1114,6 +1191,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             model: model.clone(),
             effort: effort.clone(),
             one_turn: false,
+            measure: measure.clone(),
             ..asked_of_a_new_conversation(&loaded, asked)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1163,7 +1241,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
         began(times.iter().flatten().copied()),
         loaded.config.pull_requests(),
     );
-    let mut started = Started::beside(&root, backend);
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
@@ -1175,6 +1253,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                 selected.as_ref().map(|selected| selected.name),
             ),
             watch: &mut watching,
+            resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),
             desktop: &mut desktop_for(&root),
@@ -1294,7 +1373,7 @@ fn print_turn(
     // never answers — a CI job's timeout, or `niobe bench` at a task's
     // deadline — so that what the agent started is not left running with
     // nobody to see it. Each pause lets go of a group the CLI left empty.
-    let mut started = Started::beside(&root, backend);
+    let mut started = Started::beside(&root, backend, None, false);
     // Caught from here, so that a CI job's timeout or Ctrl+C stops the turn
     // and the run still records, prints and reports it; see `signals`.
     let signals = signals::Signals::watch()
@@ -1986,6 +2065,15 @@ fn list_profiles(profile: Option<&str>) -> Result<(), String> {
 /// Prints what a first session needs and what is missing, as text or as the
 /// JSON an issue carries, and fails where a session could not run. A config
 /// that does not load is one of the rows, not the end of the report.
+/// `niobe resources`: the reading the session this runs under published.
+fn print_resources() -> Result<(), String> {
+    let published = std::env::var_os(sampler::PUBLISHED_VAR).map(PathBuf::from);
+    for line in resources::lines(published.as_deref(), SystemTime::now())? {
+        say!("{line}");
+    }
+    Ok(())
+}
+
 fn run_doctor(json: bool) -> Result<(), String> {
     let root = repo::root(&cwd()?);
     let loaded = config::load(&root).ok();
@@ -2098,6 +2186,7 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
             rules: &mut Forgotten,
             preferences: &mut niobe_tui::preferences::Unkept,
             watch: &mut Unwatched,
+            resources: &mut niobe_tui::Unmeasured,
             shell: &mut NoShell,
             images: &mut NoImages::default(),
             desktop: &mut desktop::System::new(),
@@ -2280,6 +2369,9 @@ USAGE:
                            --csv as rows, --by-day as each UTC day's tokens summed by profile,
                            --by-turn as each turn's tokens; --last and --since as for overview
     niobe profiles         List the profiles the config defines, the selected one marked
+    niobe resources        Say what the agent's work has taken from the machine — CPU,
+                           memory, how much the repository grew — in the session this runs
+                           under; what the agent runs from its own shell commands
     niobe doctor [--json]  Check what a session needs — the CLIs, their sign-in, the config,
                            the terminal — and say how to fix what is missing
     niobe trust [--yes]    Show what this repository's config sets and let it start a
@@ -2445,6 +2537,12 @@ PROFILES:
     default. The project overview — niobe overview, or o in a side pane —
     lists them as the agent's own account of its reasoning, which it may
     have wrong. A run with -p never asks.
+
+    resources = false, at the top of a config, stops running the agent's
+    shell commands through niobe, which says what each took as it ends, and
+    stops telling each new conversation it can read what its work took with
+    niobe resources. On by default. The Usage pane then counts only the CPU
+    time it saw running, marked ≥.
 
     trim = true, at the top of a config, has the agent read a cargo command's
     output without cargo's build progress and the tests that passed; every

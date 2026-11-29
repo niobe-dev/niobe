@@ -179,6 +179,20 @@ one approach taken over another — on a line that opens `DECISION:`. The projec
 `niobe overview`, or `o` in a side pane — lists them, marked as the agent's own account of its
 reasoning, which it may have wrong. `decisions = false` at the top of a config stops asking; `niobe -p` never asks.
 
+The Usage pane says what the agent's work has taken from the machine: the CPU time the `claude`
+process and everything it started have used, with how busy they keep the machine's processors now,
+the memory they hold now and the most they were seen holding, and how much the repository's
+directory has grown since the session began — build output included, Niobe's own `.niobe/` not.
+So that a build's compilers and a test run's binaries, which mostly end between two readings, are
+counted, the CLI runs each shell command through `niobe` (`CLAUDE_CODE_SHELL_PREFIX`), which runs
+it in the shell the CLI would have and says what it took as it ends; a prefix you set yourself
+still wraps each command. Each new conversation is told it can read these figures with
+`niobe resources` and asked to be sparing with the machine: build and test what a change touches
+before everything, stop what it leaves running. `resources = false` at the top of a config turns
+both off, and the CPU time is then only what was seen running, marked `≥`. A `CLAUDE_CODE_SHELL_PREFIX`
+a settings file's `env` sets takes the CLI's commands out of Niobe's reach, with the same result.
+How much the words save is not measured yet.
+
 A command typed after `!` in the shell runs in your own shell, and once it ends and no turn is
 running, the agent is sent the command, how it ended and the last 30,000 bytes of what it
 printed, as a turn of its own, so it carries on from the result; the transcript says so under the

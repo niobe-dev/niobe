@@ -69,6 +69,10 @@ signal-hook = "0.4"
 # CLI's tests drive the binary through a pty, and a `!` command is given a
 # session of its own with `setsid` (the one call made from `pre_exec`).
 rustix = "1.1"
+# What a shell command the agent ran took, read as it ends: `getrusage(2)` of
+# the children the wrapper waited for, which rustix does not offer. Only the
+# `resource` module, so nothing else of nix is built.
+nix = { version = "0.31", default-features = false, features = ["resource"] }
 
 # The wall clock the shell shows, and the local offset it needs to be a wall
 # clock rather than UTC. Reading `/etc/localtime` and applying the right

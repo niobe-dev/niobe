@@ -19,6 +19,7 @@ pub mod literal;
 pub mod path;
 pub mod permission;
 pub mod proposal;
+pub mod resources;
 pub mod session;
 pub mod test_run;
 pub mod trim;

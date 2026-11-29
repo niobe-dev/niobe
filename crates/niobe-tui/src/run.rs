@@ -28,6 +28,7 @@ use crate::journal::{Journal, Unrecorded};
 use crate::memory::{Memory, NoMemory};
 use crate::overview::{NoOverview, Overview};
 use crate::preferences::{Preferences, Unkept};
+use crate::resources::{Resources, Unmeasured};
 use crate::rules::{Forgotten, Reach, Rules};
 use crate::shell::{NoShell, Shell};
 use crate::terminal::{
@@ -112,6 +113,9 @@ pub struct Around<'a> {
     /// nothing new to say costs the frame nothing and leaves the last one on
     /// screen.
     pub watch: &'a mut dyn Watch,
+    /// What reads the CPU, memory and disk the agent's work has taken, asked
+    /// once a tick and never waited on, as the watch is.
+    pub resources: &'a mut dyn Resources,
     /// What runs the commands the operator types after `!`, asked how they
     /// ended the same way.
     pub shell: &'a mut dyn Shell,
@@ -193,6 +197,7 @@ pub fn ask_trust(app: App, question: trust::Question) -> io::Result<Option<trust
             rules: &mut Forgotten,
             preferences: &mut Unkept,
             watch: &mut Unwatched,
+            resources: &mut Unmeasured,
             shell: &mut NoShell,
             images: &mut NoImages::default(),
             desktop: &mut NoDesktop,
@@ -399,6 +404,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         rules,
         preferences,
         watch,
+        resources,
         shell,
         images,
         desktop,
@@ -436,6 +442,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 app.set_repo(repo);
             }
             fold_commit(app, watch);
+            // The same: a reading still being taken leaves the last one drawn.
+            if let Some(reading) = resources.read() {
+                app.set_resources(reading);
+            }
             // Before the draw, so that a prompt a standing rule already answers is
             // never on screen for the frame it takes to answer it.
             app.settle_rules();

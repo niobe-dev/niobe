@@ -26,6 +26,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use common::{
     activity_pane, at_work, metered_session, paint, running_session, screen,
@@ -37,6 +38,7 @@ use niobe_core::event::{
     AgentId, Backend, CompactTrigger, Event, Mode, PermissionDecision, Usage, UsageWindow,
     UsageWindows,
 };
+use niobe_core::resources::{Cpu, Disk, Memory, Reading};
 use niobe_core::{Action, FailedTests, Proposal, TestCounts, TestRunRecord};
 use niobe_tui::app::{App, Pane, Repo, Section, SelectedProfile};
 use niobe_tui::theme::{CLASSIC, CYBER, Depth, NEO, STELLAR, THEMES, Theme};
@@ -4134,6 +4136,69 @@ fn a_session_with_no_windows_and_no_billing_draws_neither() {
     assert!(!frame.contains("5h"), "{frame}");
     assert!(!frame.contains("resets"), "{frame}");
     assert_snapshot("unmetered-120x30", &frame);
+}
+
+/// What the agent's work took from the machine: the CPU time and how busy it
+/// keeps the machine now, the memory now and at its peak, and how much the
+/// repository grew — under the context, in the pane's grid.
+#[test]
+fn the_usage_pane_says_what_the_agents_work_took_from_the_machine() {
+    let mut app = unmetered_session();
+    app.set_resources(Reading {
+        cpu: Some(Cpu {
+            time: Duration::from_secs(252),
+            busy: Some(0.35),
+            floor: false,
+        }),
+        memory: Some(Memory {
+            now: 1_234_000_000,
+            peak: 3_400_000_000,
+            processes: 4,
+        }),
+        disk: Some(Disk {
+            grown: 2_100_000_000,
+        }),
+    });
+    let frame = screen(&mut app, 120, 30);
+    assert!(
+        frame.contains("cpu        35% ▓▓▓▓░░░░░░░░ 4m 12s"),
+        "{frame}"
+    );
+    assert!(frame.contains("memory    1.2 GB · peak 3.4 GB"), "{frame}");
+    assert!(frame.contains("disk      +2.1 GB in the repo"), "{frame}");
+    assert_snapshot("machine-120x30", &frame);
+}
+
+/// A part of the reading nothing could take is an em dash, never a zero; a
+/// first reading, with nothing to say how busy the machine is between two,
+/// draws the time alone; and a time that counts only what was seen running
+/// says it is a floor.
+#[test]
+fn a_part_of_the_machine_nothing_measured_reads_as_a_dash() {
+    let mut app = unmetered_session();
+    app.set_resources(Reading {
+        cpu: Some(Cpu {
+            time: Duration::from_millis(400),
+            busy: None,
+            floor: true,
+        }),
+        memory: None,
+        disk: None,
+    });
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("cpu         —  ≥0.4s "), "{frame}");
+    assert!(frame.contains("memory    — "), "{frame}");
+    assert!(frame.contains("disk      — "), "{frame}");
+    assert!(!frame.contains(" 0 B"), "{frame}");
+}
+
+/// With nothing reading the machine — a log read back, no backend — the pane
+/// has no rows for it at all, rather than three of dashes.
+#[test]
+fn a_session_nothing_measured_has_no_rows_for_the_machine() {
+    let frame = screen(&mut unmetered_session(), 120, 30);
+    assert!(!frame.contains("memory"), "{frame}");
+    assert!(!frame.contains("cpu "), "{frame}");
 }
 
 /// Prices one model and no other, so that a pane priced by it has a model it

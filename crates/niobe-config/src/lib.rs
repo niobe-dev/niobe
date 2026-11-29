@@ -72,6 +72,15 @@
 //! decisions = false
 //! ```
 //!
+//! and whether the agent's shell commands are run through Niobe, which says
+//! what each took from the machine as it ends, and a new conversation is
+//! told it can read what its work took and asked to be sparing with it; on
+//! unless a file turns it off:
+//!
+//! ```toml
+//! resources = false
+//! ```
+//!
 //! and whether what the operator's own `!` commands did — each command, how
 //! it ended and the end of what it printed — is sent to the agent as a turn
 //! once they end; on unless a file turns it off, which a file nobody trusted
@@ -476,6 +485,7 @@ pub struct Config {
     titles: Option<Titles>,
     terse: Option<bool>,
     decisions: Option<bool>,
+    resources: Option<bool>,
     hand_commands: Option<bool>,
     hand_edits: Option<bool>,
     trim: Option<bool>,
@@ -691,6 +701,9 @@ impl Config {
         }
         if over.decisions.is_some() {
             self.decisions = over.decisions;
+        }
+        if over.resources.is_some() {
+            self.resources = over.resources;
         }
         if over.hand_commands.is_some() {
             self.hand_commands = over.hand_commands;
@@ -914,6 +927,18 @@ impl Config {
     /// switches them.
     pub fn decisions(&self) -> bool {
         self.decisions.unwrap_or(true)
+    }
+
+    /// Whether the agent's shell commands run through Niobe, which says what
+    /// each took from the machine as it ends, and a new conversation is told
+    /// it can read what its work took and asked to be sparing with it; on
+    /// unless a config says `resources = false`.
+    ///
+    /// Not gated on trust, for the reason [`Config::terse`] is not: what it
+    /// puts in front of a backend is Niobe's own binary and Niobe's own
+    /// words, and the file only switches them.
+    pub fn resources(&self) -> bool {
+        self.resources.unwrap_or(true)
     }
 
     /// Whether what the operator's own `!` commands did — each command, how
@@ -1887,6 +1912,19 @@ backend = "codex"
     }
 
     #[test]
+    fn resources_are_measured_until_a_file_turns_them_off_and_the_later_file_wins() {
+        assert!(parsed("").resources());
+        assert!(!parsed("resources = false\n").resources());
+        let repo = Config::parse("resources = true\n", &path("repo"))
+            .expect("a boolean is a valid resources switch");
+        assert!(parsed("resources = false\n").overlay(repo).resources());
+        let off = Config::parse("resources = false\n", &path("repo"))
+            .expect("a boolean is a valid resources switch");
+        assert!(!parsed("").overlay(off).resources());
+        assert!(invalid("resources = \"yes\"\n").contains("resources"));
+    }
+
+    #[test]
     fn decisions_are_asked_for_until_a_file_turns_them_off_and_the_later_file_wins() {
         assert!(parsed("").decisions());
         assert!(!parsed("decisions = false\n").decisions());
@@ -2056,7 +2094,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 30] = [
+    const ONE_SETTING: [(&str, &str); 32] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -2065,6 +2103,8 @@ backend = "codex"
         ("terse", "terse = false\n"),
         ("decisions", "decisions = true\n"),
         ("decisions", "decisions = false\n"),
+        ("resources", "resources = true\n"),
+        ("resources", "resources = false\n"),
         ("hand_commands", "hand_commands = true\n"),
         ("hand_commands", "hand_commands = false\n"),
         ("hand_edits", "hand_edits = true\n"),
@@ -2245,8 +2285,8 @@ backend = "codex"
             invalid("\ndefault = \"work\"\n"),
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
-             `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, `keys`, `notify` \
-             or `changes`"
+             `resources`, `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, \
+             `keys`, `notify` or `changes`"
         );
     }
 

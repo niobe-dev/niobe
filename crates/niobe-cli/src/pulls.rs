@@ -229,7 +229,7 @@ fn neutral_dir() -> PathBuf {
 }
 
 /// What `pipe` carries, read on a thread of its own up to `bound` bytes.
-fn drained(
+pub(crate) fn drained(
     pipe: Option<impl std::io::Read + Send + 'static>,
     bound: u64,
 ) -> Option<std::thread::JoinHandle<Vec<u8>>> {

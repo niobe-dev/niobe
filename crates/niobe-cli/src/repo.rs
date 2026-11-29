@@ -63,6 +63,11 @@ pub fn config_path(root: &Path) -> PathBuf {
     root.join(DIR).join(niobe_config::FILE_NAME)
 }
 
+/// The directory Niobe keeps its own files in, under the repository's root.
+pub fn own_dir(root: &Path) -> PathBuf {
+    root.join(DIR)
+}
+
 /// Where a session under `trim = true` keeps the whole outputs it trimmed,
 /// and the settings it starts the `claude` CLI with.
 pub fn trim_dir(root: &Path) -> PathBuf {

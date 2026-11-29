@@ -65,6 +65,29 @@ pub struct Attach {
     /// left to be started again by a next prompt that never comes: its end
     /// is the session's, which a run waiting on its background work ends on.
     pub one_turn: bool,
+    /// How the agent's shell commands are measured, and the agent told it
+    /// can ask for the figures, where the config leaves `resources` on.
+    /// Unlike the words a new conversation is given, the measuring holds
+    /// for a conversation carried on too: the CLI reads its environment at
+    /// every start.
+    pub measure: Option<Measure>,
+}
+
+/// What a session's CLI is started with so that each shell command the agent
+/// runs is measured as it ends, and the agent can read what its work took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measure {
+    /// The `niobe` binary, which the CLI runs each command through.
+    pub exe: PathBuf,
+    /// Where each command's record is appended.
+    pub records: PathBuf,
+    /// Where the session's latest reading is, for `niobe resources`.
+    pub published: PathBuf,
+    /// The prefix the CLI would have run commands through without Niobe, as
+    /// Niobe's own environment names it, which the wrapper runs each
+    /// command through in turn. One the profile's `env` names is taken over
+    /// it.
+    pub before: Option<String>,
 }
 
 /// How a session's tool calls are gated as its backend starts, and whether
@@ -131,6 +154,26 @@ pub fn decisions_asked() -> String {
     )
 }
 
+/// What a new conversation whose work is measured appends to the backend's
+/// system prompt: that it can read what its work has taken, how, and to be
+/// sparing with the machine.
+///
+/// `niobe` itself may not be on the agent's `PATH` — a build run from its
+/// own tree, say — so the file the command reads is named as well.
+pub fn resources_asked() -> String {
+    format!(
+        "Niobe, the terminal you run in, measures what your work takes from the machine: the \
+         CPU time and memory of your shell commands and of everything they start, and how much \
+         the repository has grown on disk. Run `niobe resources` to read the figures so far — \
+         before and after a heavy build or test run, say — or read the JSON file \
+         `${var}` names where `niobe` is not on the PATH. Be sparing with the machine: build and \
+         test what your change touches before everything, one package or one test file before \
+         the whole suite, stop the processes you start in the background once you are done \
+         with them, and remove large temporary files you made.",
+        var = crate::sampler::PUBLISHED_VAR,
+    )
+}
+
 /// The environment variable that names a directory to keep a copy of what
 /// crosses the `claude` CLI's pipes in, so that a recording is taken from the
 /// session as it ran, with no program put in front of the CLI on `PATH`.
@@ -193,6 +236,24 @@ pub struct Attachment {
     bridge: Box<dyn Bridge>,
     attached: bool,
     process_groups: Option<Receiver<u32>>,
+    leaders: Option<Receiver<u32>>,
+}
+
+/// Where each backend process a session starts is named as it starts: to
+/// what ends its process group, and to what reads what its work takes.
+#[derive(Debug, Clone)]
+struct Leaders {
+    groups: Sender<u32>,
+    sampled: Sender<u32>,
+}
+
+impl Leaders {
+    /// Names `leader`, the process a backend just started as; nobody left
+    /// listening is no one to tell.
+    fn named(&self, leader: u32) {
+        let _ = self.groups.send(leader);
+        let _ = self.sampled.send(leader);
+    }
 }
 
 impl Attachment {
@@ -208,6 +269,13 @@ impl Attachment {
     /// whatever is to end those groups if the session cannot.
     pub fn take_process_groups(&mut self) -> Option<Receiver<u32>> {
         self.process_groups.take()
+    }
+
+    /// Where each backend process is named as it starts, the first there
+    /// already, for what reads what the agent's work takes from the machine.
+    /// Taken once.
+    pub fn take_leaders(&mut self) -> Option<Receiver<u32>> {
+        self.leaders.take()
     }
 
     /// The backend, for the event loop.
@@ -248,8 +316,9 @@ pub fn attach(
             let options = resumed_options(root, selected, with, config_dir, home)?;
             let session = Session::spawn(&options).map_err(describe)?;
             let (groups, process_groups) = channel();
-            // The receiver is in hand, so the send cannot fail.
-            let _ = groups.send(session.process_group());
+            let (sampled, leaders) = channel();
+            let groups = Leaders { groups, sampled };
+            groups.named(session.process_group());
             Ok(Attachment {
                 bridge: Box::new(Claude {
                     session,
@@ -261,6 +330,7 @@ pub fn attach(
                 }),
                 attached: true,
                 process_groups: Some(process_groups),
+                leaders: Some(leaders),
             })
         }
         // Not implemented yet: neither the `codex` bridge nor the native agent
@@ -617,10 +687,45 @@ fn appended(with: &Attach) -> Option<String> {
     if with.decisions {
         parts.push(decisions_asked());
     }
+    if with.measure.is_some() {
+        parts.push(resources_asked());
+    }
     match parts.is_empty() {
         true => None,
         false => Some(parts.join("\n\n")),
     }
+}
+
+/// Puts the wrapper in front of every shell command the CLI runs, in `env`:
+/// `niobe` as the prefix the CLI runs each through, and where the wrapper
+/// says what each took and the shell finds the reading.
+///
+/// A prefix the profile or Niobe's own environment already named is handed
+/// to the wrapper to run each command through, so it still wraps them. A
+/// path that is not text is no value a variable can carry here, and leaves
+/// the commands unmeasured rather than measured into the wrong file.
+fn measured(env: &mut std::collections::BTreeMap<String, String>, measure: &Measure) {
+    use crate::measure::{BEFORE_VAR, PREFIX_VAR, RECORDS_VAR};
+    let (Some(exe), Some(records), Some(published)) = (
+        measure.exe.to_str(),
+        measure.records.to_str(),
+        measure.published.to_str(),
+    ) else {
+        return;
+    };
+    let before = env
+        .get(PREFIX_VAR)
+        .cloned()
+        .or_else(|| measure.before.clone());
+    if let Some(before) = before.filter(|before| !before.trim().is_empty()) {
+        env.insert(BEFORE_VAR.to_owned(), before);
+    }
+    env.insert(PREFIX_VAR.to_owned(), exe.to_owned());
+    env.insert(RECORDS_VAR.to_owned(), records.to_owned());
+    env.insert(
+        crate::sampler::PUBLISHED_VAR.to_owned(),
+        published.to_owned(),
+    );
 }
 
 /// What the `claude` bridge is spawned with under `profile`.
@@ -638,6 +743,9 @@ fn claude_options(
     let mut options = Options::new(root, profile.name);
     crate::config::env_checked(profile, root, &[transcript::CONFIG_DIR_VAR])?;
     options.env = profile.profile.env().clone();
+    if let Some(measure) = &with.measure {
+        measured(&mut options.env, measure);
+    }
     // Before the profile's own arguments, so that a profile appending a
     // system prompt of its own still has the last word.
     options.args = appended(with)
@@ -698,6 +806,7 @@ pub fn detached() -> Attachment {
         bridge: Box::new(Detached),
         attached: false,
         process_groups: None,
+        leaders: None,
     }
 }
 
@@ -736,7 +845,7 @@ struct Claude {
     /// Where the session runs.
     root: PathBuf,
     /// Told the process group of each CLI started again.
-    groups: Sender<u32>,
+    groups: Leaders,
 }
 
 impl Claude {
@@ -892,7 +1001,7 @@ impl Starting {
         next: Options,
         cli_config: Option<PathBuf>,
         root: PathBuf,
-        groups: Sender<u32>,
+        groups: Leaders,
     ) -> std::io::Result<Self> {
         let (hand, started) = channel();
         let thread = std::thread::Builder::new()
@@ -904,8 +1013,7 @@ impl Starting {
                 let next = carried_on(next, transcripts.as_deref());
                 let session = Session::spawn(&next).map_err(|error| error.to_string());
                 if let Ok(session) = &session {
-                    // Nothing may be listening: a session with no reaper.
-                    let _ = groups.send(session.process_group());
+                    groups.named(session.process_group());
                 }
                 // A bridge gone by now leaves the session in the channel,
                 // which ends it as the channel is dropped.
@@ -1247,6 +1355,7 @@ mod tests {
                 model: None,
                 effort: None,
                 one_turn: false,
+                measure: None,
             },
             Some(claude.path().as_os_str().to_owned()),
             NO_HOME,
@@ -1386,6 +1495,72 @@ mod tests {
             niobe_core::decision::decisions(reply),
             ["left the exporter alone; it is out of scope."]
         );
+    }
+
+    #[test]
+    fn a_measured_cli_runs_each_command_through_niobe_and_a_new_conversation_is_told() {
+        let config = config(
+            "[profiles.max]\nbackend = \"claude\"\n\
+             [profiles.audited]\nbackend = \"claude\"\nenv = { CLAUDE_CODE_SHELL_PREFIX = \"/opt/audit\" }\n",
+        );
+        let measure = Measure {
+            exe: PathBuf::from("/bin/niobe"),
+            records: PathBuf::from("/tmp/r/commands"),
+            published: PathBuf::from("/tmp/r/reading.json"),
+            before: Some("/opt/mine".to_owned()),
+        };
+        let options = |profile: &str, with: &Attach| {
+            let selected = config
+                .select(Some(profile))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+                .expect("the profile names no settings file to be missing")
+        };
+        let measured = Attach {
+            measure: Some(measure.clone()),
+            ..Attach::default()
+        };
+
+        let started = options("max", &measured);
+        let env = |name: &str| started.env.get(name).map(String::as_str);
+        assert_eq!(env("CLAUDE_CODE_SHELL_PREFIX"), Some("/bin/niobe"));
+        assert_eq!(env("NIOBE_MEASURE"), Some("/tmp/r/commands"));
+        assert_eq!(env("NIOBE_RESOURCES"), Some("/tmp/r/reading.json"));
+        assert_eq!(env("NIOBE_SHELL_PREFIX_BEFORE"), Some("/opt/mine"));
+        assert_eq!(started.args, ["--append-system-prompt", &resources_asked()]);
+
+        let audited = options("audited", &measured);
+        assert_eq!(
+            audited
+                .env
+                .get("NIOBE_SHELL_PREFIX_BEFORE")
+                .map(String::as_str),
+            Some("/opt/audit"),
+            "the profile's own prefix is the one kept"
+        );
+
+        let carried_on = options(
+            "max",
+            &Attach {
+                resume: Some("abc".to_owned()),
+                ..measured
+            },
+        );
+        assert!(carried_on.args.is_empty(), "{:?}", carried_on.args);
+        assert_eq!(
+            carried_on
+                .env
+                .get("CLAUDE_CODE_SHELL_PREFIX")
+                .map(String::as_str),
+            Some("/bin/niobe"),
+            "a conversation carried on is measured all the same"
+        );
+
+        let unmeasured = options("max", &Attach::default());
+        assert!(unmeasured.env.is_empty(), "{:?}", unmeasured.env);
+        assert!(resources_asked().contains("`niobe resources`"));
+        assert!(resources_asked().contains("$NIOBE_RESOURCES"));
     }
 
     #[test]
@@ -1948,6 +2123,7 @@ mod tests {
                 model: None,
                 effort: None,
                 one_turn: false,
+                measure: None,
             },
             NO_HOME,
         )

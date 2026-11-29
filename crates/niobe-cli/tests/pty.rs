@@ -1361,7 +1361,7 @@ fn a_theme_picked_in_a_repository_stays_its_own_and_one_with_none_opens_in_the_l
 /// A `claude` that writes down how it was started and then reads whatever it
 /// is sent, answering nothing, so that no mode it reports moves the shell's.
 const ONLY_WRITES_DOWN_ITS_ARGUMENTS_CLAUDE: &str = "#!/bin/sh\n\
-    printf '%s\\n' \"$*\" >> args.log\n\
+    printf '%s' \"$*\" | tr '\\n' ' ' >> args.log; echo >> args.log\n\
     while read -r line; do :; done\n";
 
 /// A new session starts its CLI in `auto`; `ask`, chosen with Shift+Tab in
@@ -2518,7 +2518,7 @@ fn a_bang_command_cannot_write_on_the_terminal_the_shell_draws_on() {
 /// conversation `conv-1`, says it is gating calls in plan mode, and answers
 /// every turn.
 const WRITES_DOWN_ITS_ARGUMENTS_CLAUDE: &str = "#!/bin/sh\n\
-    printf '%s\\n' \"$*\" >> args.log\n\
+    printf '%s' \"$*\" | tr '\\n' ' ' >> args.log; echo >> args.log\n\
     read -r first\n\
     printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"conv-1\",\"model\":\"claude-opus-5\",\"permissionMode\":\"plan\"}'\n\
     while read -r turn; do\n\
@@ -2652,7 +2652,7 @@ fn a_resumed_session_starts_its_cli_on_the_same_conversation_and_in_the_same_mod
 /// session that sends none records no conversation to carry on. A request
 /// that is not a turn, such as one for a title, is left unanswered.
 const CONVERSES_ONLY_WHEN_SENT_A_TURN_CLAUDE: &str = "#!/bin/sh\n\
-    printf '%s\\n' \"$*\" >> args.log\n\
+    printf '%s' \"$*\" | tr '\\n' ' ' >> args.log; echo >> args.log\n\
     read -r first\n\
     while read -r line; do\n\
     case \"$line\" in\n\
@@ -2739,7 +2739,7 @@ fn a_resumed_session_with_no_conversation_of_its_own_starts_one_asked_what_a_new
 /// A `claude` that writes down how it was started, reports the plan's windows
 /// with every turn it answers, and answers it.
 const REPORTS_THE_WINDOWS_CLAUDE: &str = "#!/bin/sh\n\
-    printf '%s\\n' \"$*\" >> args.log\n\
+    printf '%s' \"$*\" | tr '\\n' ' ' >> args.log; echo >> args.log\n\
     read -r first\n\
     printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"conv-1\",\"model\":\"claude-opus-5\",\"permissionMode\":\"default\"}'\n\
     while read -r turn; do\n\
