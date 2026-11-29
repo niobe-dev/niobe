@@ -1022,6 +1022,14 @@ Where tests live:
     own and timed only in an optimised build, `cargo test --release -p niobe-core --test
     linear`, since a ratio taken in the debug suite measures the binaries built and run beside
     it; `cargo test --workspace` reports it ignored.
+  - `niobe-tui/tests/lexers.rs` reads tens of thousands of seeded random lines in every language
+    the highlighter knows, made of what its grammars open, close and escape things with and of
+    characters of every width, and holds that none panics, each token falls on the line's
+    character boundaries in order, and a highlighter picked up at a line from the state the line
+    before left reads the rest as one that read from the top. `niobe-tui/tests/lexer_linear.rs`
+    times every grammar over each such piece repeated to a quarter of the longest line it reads
+    and to the whole, and holds the ratio under 8, as `linear.rs` does; a binary of its own,
+    timed only in an optimised build, `cargo test --release -p niobe-tui --test lexer_linear`.
   - `niobe-core/tests/work.rs` reads shell commands and tool names that are easy to misread as
     the program that did the work and the kind of work it was.
   - `niobe-store/tests/store.rs` runs the session store against a real SQLite file, a restart
@@ -1061,6 +1069,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --release -p niobe-core --test linear
 cargo test --release -p niobe-tui --test frame_budget
+cargo test --release -p niobe-tui --test lexer_linear
 cargo test --release -p niobe-store --test replay_budget
 cargo test --release -p niobe-cli --test replay_budget
 cargo xtask layering
