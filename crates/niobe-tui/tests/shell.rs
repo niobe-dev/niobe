@@ -9683,18 +9683,15 @@ fn what_the_agent_says_of_its_work_stands_between_the_calls_it_splits() {
     };
     let (before, said, after) = (
         at("Read 2 files"),
-        at("∴ Thinking · Reading the scene code next"),
+        at("∴ Reading the scene code next"),
         at("Read 1 file"),
     );
     assert!(before < said && said < after, "{frame}");
     let style = style_at(&mut app, 120, 30, "Reading the scene code").expect("it is drawn");
     assert!(style.add_modifier.contains(Modifier::ITALIC), "{style:?}");
     assert_eq!(style.fg, Some(empty_session().theme().dim), "{style:?}");
-    // What the slanted words are is said upright before them: without it
-    // they read as a reply drawn in another style for no reason.
-    let label = style_at(&mut app, 120, 30, "Thinking ·").expect("the label is drawn");
-    assert!(!label.add_modifier.contains(Modifier::ITALIC), "{label:?}");
-    assert_eq!(label.fg, Some(empty_session().theme().dim), "{label:?}");
+    // The mark alone opens the words: no label is put between them.
+    assert!(!frame.contains("Thinking"), "{frame}");
 }
 
 /// With every call drawn, two sub-agents' thinking interleaves with the
@@ -9727,14 +9724,14 @@ fn a_sub_agents_thinking_says_which_agent_thought_it() {
 
     let frame = screen(&mut app, 120, 30);
     assert!(
-        row(&frame, "Eviction next").starts_with("∴ deep2 › Thinking · Eviction next"),
+        row(&frame, "Eviction next").starts_with("∴ deep2 › Eviction next"),
         "{frame}"
     );
     assert!(
-        row(&frame, "The 304 branch").starts_with("∴ deep1 › Thinking · The 304 branch"),
+        row(&frame, "The 304 branch").starts_with("∴ deep1 › The 304 branch"),
         "{frame}"
     );
-    let tag = style_at(&mut app, 120, 30, "deep2 › Thinking").expect("the tag is drawn");
+    let tag = style_at(&mut app, 120, 30, "deep2 › ").expect("the tag is drawn");
     assert_eq!(tag.fg, Some(app.theme().agent), "{tag:?}");
 
     let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -9743,7 +9740,7 @@ fn a_sub_agents_thinking_says_which_agent_thought_it() {
     let grouped = screen(&mut app, 120, 30);
     assert!(grouped.contains("▾ deep2"), "{grouped}");
     assert!(
-        row(&grouped, "Eviction next").starts_with("∴ Thinking · Eviction next"),
+        row(&grouped, "Eviction next").starts_with("∴ Eviction next"),
         "{grouped}"
     );
     press(&mut app, KeyCode::Char('a'));
@@ -9752,9 +9749,9 @@ fn a_sub_agents_thinking_says_which_agent_thought_it() {
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let tag = app.only_agent_tag().expect("Enter narrows the transcript");
     let narrowed = screen(&mut app, 120, 30);
-    let said = row(&narrowed, "Thinking · ");
+    let said = row(&narrowed, "Eviction next");
     assert!(
-        said.starts_with(&format!("∴ {tag} › Thinking · ")),
+        said.starts_with(&format!("∴ {tag} › Eviction next")),
         "{narrowed}"
     );
     assert_eq!(said.matches(tag.as_str()).count(), 1, "{narrowed}");

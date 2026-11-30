@@ -5529,14 +5529,9 @@ fn body_lines(
     }
 }
 
-/// What opens the words of the model's thinking, upright: without it, dim
-/// slanted words under the reply's own kind of mark read as a reply drawn in
-/// another style for no reason.
-const THINKING: &str = "Thinking · ";
-
 /// The model's thinking, wrapped to `width`: dim and slanted, as an aside —
 /// the agent saying what it is about to do, which the reply it ends with is
-/// read over — after [`THINKING`], which says what it is.
+/// read over.
 ///
 /// A sub-agent's thinking opens with the agent's tag, as its calls and its
 /// refusals do: with every call drawn, several agents' thinking interleaves
@@ -5550,18 +5545,14 @@ fn narration_lines(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let body = entry.body.trim_end();
-    let label = Style::new().fg(theme.dim);
-    let words = label.add_modifier(Modifier::ITALIC);
+    let words = Style::new().fg(theme.dim).add_modifier(Modifier::ITALIC);
     let tag = entry
         .agent
         .as_deref()
         .filter(|_| !detail.grouped)
-        .map(|agent| {
-            let room = width.saturating_sub(text::width(THINKING));
-            crate::calls::agent_tag(agent, body, room)
-        })
+        .map(|agent| crate::calls::agent_tag(agent, body, width))
         .unwrap_or_default();
-    text::wrap(&format!("{tag}{THINKING}{body}"), width)
+    text::wrap(&format!("{tag}{body}"), width)
         .into_iter()
         .enumerate()
         .map(|(row, wrapped)| match row {
@@ -5572,11 +5563,10 @@ fn narration_lines(
 }
 
 /// The first row of a thinking's lines: the agent's `tag` where it has one,
-/// in the colour a call's tag is drawn in, [`THINKING`] upright, and the
-/// words slanted — each piece only where the row holds it whole.
+/// in the colour a call's tag is drawn in — only where the row holds it
+/// whole — and the words slanted.
 fn thinking_opening(row: &str, tag: &str, theme: &Theme) -> Line<'static> {
-    let label = Style::new().fg(theme.dim);
-    let words = label.add_modifier(Modifier::ITALIC);
+    let words = Style::new().fg(theme.dim).add_modifier(Modifier::ITALIC);
     let mut spans = Vec::new();
     let rest = match row.strip_prefix(tag) {
         Some(rest) if !tag.is_empty() => {
@@ -5584,13 +5574,6 @@ fn thinking_opening(row: &str, tag: &str, theme: &Theme) -> Line<'static> {
             rest
         }
         _ => row,
-    };
-    let rest = match rest.strip_prefix(THINKING) {
-        Some(rest) => {
-            spans.push(Span::styled(THINKING, label));
-            rest
-        }
-        None => rest,
     };
     spans.push(Span::styled(rest.to_owned(), words));
     Line::from(spans)
