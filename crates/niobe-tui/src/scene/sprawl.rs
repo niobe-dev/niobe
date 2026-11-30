@@ -29,7 +29,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use super::{darker, key, rgb};
+use super::{as_f32, as_i64, channels, darker, key, lerp, lit, rgb, share, unit, value};
 use crate::theme::Theme;
 
 /// Where the horizon lies, as a share of the pane's height from its top:
@@ -181,35 +181,6 @@ struct Frame {
     avenues: Vec<f32>,
     millis: u64,
     seed: u64,
-}
-
-/// A pane coordinate as a float.
-fn as_f32(n: i64) -> f32 {
-    // Pane coordinates, which are under 65,536.
-    #[allow(clippy::cast_precision_loss)]
-    let n = n as f32;
-    n
-}
-
-/// A float back as a pane coordinate, rounded down.
-fn as_i64(n: f32) -> i64 {
-    // Pane coordinates, rounded down, which are far inside an i64.
-    #[allow(clippy::cast_possible_truncation)]
-    let n = n.floor() as i64;
-    n
-}
-
-/// A share from nothing to one of `n` out of `of`.
-fn share(n: u64, of: u64) -> f32 {
-    // Both are under a few million here, which an f32 holds closely enough.
-    #[allow(clippy::cast_precision_loss)]
-    let share = n as f32 / of.max(1) as f32;
-    share
-}
-
-/// A number from nothing to one for the `n`th thing of the kind `salt` names.
-fn unit(seed: u64, salt: u64, n: u64) -> f32 {
-    share(key(seed, salt, n) % 10_000, 10_000)
 }
 
 /// A count from a key, below `below`, which must be more than nothing.
@@ -672,7 +643,6 @@ struct Ink {
 
 impl Ink {
     fn of(theme: &Theme) -> Self {
-        let channels = |colour: Color| rgb(colour).map(|(r, g, b)| [r, g, b].map(f32::from));
         let used = [
             theme.pane_bg,
             theme.hot,
@@ -789,30 +759,6 @@ impl Ink {
             false => self.named_colour(sample, x, y),
         }
     }
-}
-
-/// `a` moved toward `b` by `share`.
-fn lerp(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
-    let share = share.clamp(0.0, 1.0);
-    [0, 1, 2].map(|at| a[at] + (b[at] - a[at]) * share)
-}
-
-/// `light` laid onto `base` at `amount`, as light adds: never past white.
-fn lit(base: [f32; 3], light: [f32; 3], amount: f32) -> [f32; 3] {
-    let amount = amount.max(0.0);
-    [0, 1, 2].map(|at| (base[at] + light[at] * amount).min(255.0))
-}
-
-/// A mixed colour as the value a terminal draws.
-fn value(colour: [f32; 3]) -> Color {
-    let channel = |c: f32| {
-        let c = c.round().clamp(0.0, 255.0);
-        // Rounded and clamped to a byte above, so the cast loses nothing.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let c = c as u8;
-        c
-    };
-    Color::Rgb(channel(colour[0]), channel(colour[1]), channel(colour[2]))
 }
 
 /// Draws the sprawl into `area` of `buffer` as it stands at `millis`, from

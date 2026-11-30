@@ -522,12 +522,18 @@ reviewers that encode both, for an agent working in this tree.
   the haze, flying cars crossing and patrol cars with them strobing red and blue under a
   searchlight of their own, and rain over all of it — each pixel worked out as what it shows and
   the light on it, mixed into a value in 24-bit colour and given the one name that dominates it
-  in the sixteen — each worked out from a seed and the
+  in the sixteen; `scene/earthrise.rs` `hal`'s Earth rising over the Moon's horizon into black
+  space, a turning sphere in half-block pixels lit from the left — ocean, land, cloud and ice,
+  a bright rim of air and the lights of cities on the night side — clouds drifting faster than
+  the land, rising over three minutes and setting again over as many, over grey ground whose
+  craters grow as they come nearer, under stars that keep their places, a few twinkling — each
+  worked out from a seed and the
   wall clock the loop last read, so two draws
   at one moment draw one frame, drawn in the theme's values or its sixteen names with no shade a
   terminal could not draw, and drawn by the loop while it shows at the frame `scene::frame` gives
-  it — 100 ms for the skyline, the black hole, the portrait and the sprawl, whose lights, slow
-  disk, glint and drifting airship read the same at ten frames a second, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
+  it — 100 ms for the skyline, the black hole, the portrait, the sprawl and the Earth rising,
+  whose lights, slow disk, glint, drifting airship and turning Earth read the same at ten frames
+  a second, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
   those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
   turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the turn's

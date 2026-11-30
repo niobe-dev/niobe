@@ -19,8 +19,8 @@
 //!
 //! Every theme also carries 24-bit values, and a terminal at
 //! [`Depth::TrueColour`] draws those instead, overriding the user's scheme.
-//! The designed themes — `neo`, `cyber`, `stellar`, `nexus` — carry their
-//! design's own: their greens and magentas are specific ones, and the
+//! The designed themes — `neo`, `cyber`, `stellar`, `nexus`, `hal` — carry
+//! their design's own: their greens and magentas are specific ones, and the
 //! sixteen-colour reduction is a different palette rather than the same one
 //! approximated.
 //! `classic` carries the CGA palette's, which the sixteen names were made
@@ -117,6 +117,10 @@ pub enum Scene {
     /// an advertising airship drifting over with its searchlights, flying
     /// cars and patrol cars crossing, and rain.
     Sprawl,
+    /// The Earth rising over the Moon's horizon into black space, half of
+    /// it in daylight, its clouds drifting as it turns, over grey ground
+    /// pitted with craters, under still stars.
+    Earthrise,
 }
 
 /// What a pane's scrollbar runs along, down the pane's right border.
@@ -915,6 +919,88 @@ pub const NEXUS: Theme = Theme {
     scroll_thumb: Color::Yellow,
 };
 
+/// The austere white and black of the late-sixties space age, with one red:
+/// clean rounded panels, black space behind them, and the red of a lit
+/// indicator on everything the operator acts on — the accent, the focused
+/// pane, the keys, the cursors — and on the agent's own mark, the one voice
+/// the machine speaks in. Code is the blue-white of a cockpit display, a
+/// window running low the amber of a spacesuit's trim.
+///
+/// The panes are framed in a single line and the focused one in a heavy
+/// line, the one mark of focus besides its red. In the sixteen names the
+/// red is the bright one and an error the plain, so the two stay apart; the
+/// frames are the dark grey, which on a scheme that draws it as its own
+/// background leaves the focused pane, in red, as the one frame drawn.
+///
+/// This is the sixteen-colour table; [`HAL_TRUE`] is the design's own.
+pub const HAL: Theme = Theme {
+    name: "HAL",
+    scene: Scene::Earthrise,
+    border: BorderType::Plain,
+    border_focus: BorderType::Thick,
+
+    pane_bg: Color::Black,
+    frame: Color::DarkGray,
+    frame_focus: Color::LightRed,
+    title: Color::White,
+    fg: Color::White,
+    dim: Color::Gray,
+    hot: Color::LightRed,
+    warn: Color::Yellow,
+
+    menu_bg: Color::Black,
+    menu_fg: Color::White,
+    menu_hot: Color::LightRed,
+    menu_border: BorderType::Plain,
+    pulldown_fg: Color::White,
+    pulldown_frame: Color::Gray,
+    pulldown_dim: Color::DarkGray,
+    menu_cursor_bg: Color::LightRed,
+    menu_cursor_fg: Color::Black,
+    keybar_bg: Color::Black,
+    keybar_fg: Color::LightRed,
+    fkey_bg: Color::DarkGray,
+    fkey_fg: Color::White,
+
+    add: Color::LightGreen,
+    del: Color::Red,
+    diff_bg: Color::Black,
+    add_bg: Color::Black,
+    del_bg: Color::Black,
+
+    user: Color::LightYellow,
+    user_bg: Color::DarkGray,
+    agent: Color::LightRed,
+    tool: Color::Cyan,
+    code: Color::LightBlue,
+    syntax: Syntax {
+        keyword: Color::LightRed,
+        type_name: Color::LightBlue,
+        function: Color::White,
+        property: Color::Cyan,
+        string: Color::Yellow,
+        number: Color::LightMagenta,
+        constant: Color::LightMagenta,
+        // Not the dark grey: a scheme such as Solarized draws it as its own
+        // background, and a comment would vanish.
+        comment: Color::Gray,
+        attribute: Color::LightCyan,
+    },
+    command: Color::LightCyan,
+
+    dialog_bg: Color::DarkGray,
+    dialog_fg: Color::White,
+    dialog_dim: Color::Gray,
+    dialog_frame: Color::White,
+    dialog_title: Color::White,
+    cursor_bg: Color::LightRed,
+    cursor_fg: Color::Black,
+    shadow: Color::Black,
+    shadow_fg: Color::DarkGray,
+    scroll_track: Track::Border,
+    scroll_thumb: Color::LightRed,
+};
+
 /// A colour written as the design writes it, `0xRRGGBB`.
 const fn hex(rgb: u32) -> Color {
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -1249,6 +1335,76 @@ pub const NEXUS_TRUE: Theme = Theme {
 
     ..NEXUS
 };
+/// The red of a lit indicator: [`HAL_TRUE`]'s accent and the wash behind the
+/// operator's words.
+const INDICATOR: u32 = 0xff3d1f;
+
+/// [`HAL`] as designed, for a terminal that can draw it: the black of space
+/// for the panes, cool grey panels, white titles over a cool off-white body,
+/// the indicator's red, a display's blue for code and a spacesuit's amber for
+/// a window running low.
+pub const HAL_TRUE: Theme = Theme {
+    pane_bg: hex(0x050506),
+    frame: hex(0x34383e),
+    frame_focus: hex(INDICATOR),
+    title: hex(0xf2f4f7),
+    fg: hex(0xd8dde3),
+    dim: hex(0x7c848e),
+    hot: hex(INDICATOR),
+    warn: hex(0xffb000),
+
+    menu_bg: hex(0x000000),
+    menu_fg: hex(0xd8dde3),
+    menu_hot: hex(INDICATOR),
+    pulldown_fg: hex(0xd8dde3),
+    pulldown_frame: hex(0x5a6068),
+    pulldown_dim: hex(0x5a6068),
+    menu_cursor_bg: hex(INDICATOR),
+    menu_cursor_fg: hex(0x000000),
+    keybar_bg: hex(0x000000),
+    keybar_fg: hex(INDICATOR),
+    fkey_bg: hex(0x1c1f23),
+    fkey_fg: hex(0xd8dde3),
+
+    add: hex(0x5fcf86),
+    del: hex(0xff5c7a),
+    diff_bg: hex(0x0a0b0c),
+    add_bg: wash(0x5fcf86, 0x0a0b0c, WASH),
+    del_bg: wash(0xff5c7a, 0x0a0b0c, WASH),
+
+    // White on a bubble washed in the indicator's red: the operator's words
+    // are the brightest thing in the transcript.
+    user: hex(0xffffff),
+    user_bg: wash(INDICATOR, 0x050506, BUBBLE),
+    agent: hex(INDICATOR),
+    tool: hex(0x8fa3b8),
+    code: hex(0x9cc8ff),
+    syntax: Syntax {
+        keyword: hex(0xff6a4d),
+        type_name: hex(0x7fb4ff),
+        function: hex(0xf2f4f7),
+        property: hex(0xa9b8c8),
+        string: hex(0xffcf6b),
+        number: hex(0xc9a2ff),
+        constant: hex(0xc9a2ff),
+        comment: hex(0x6e7680),
+        attribute: hex(0x5fd0c8),
+    },
+    command: hex(0x7fd4ff),
+
+    dialog_bg: hex(0x15171a),
+    dialog_fg: hex(0xd8dde3),
+    dialog_dim: hex(0x8a929b),
+    dialog_frame: hex(0xf2f4f7),
+    dialog_title: hex(0xf2f4f7),
+    cursor_bg: hex(INDICATOR),
+    cursor_fg: hex(0x000000),
+    shadow: hex(0x000000),
+    shadow_fg: wash(0xd8dde3, 0x000000, SHADED),
+    scroll_thumb: hex(INDICATOR),
+
+    ..HAL
+};
 
 /// The names a built-in theme went by before, and the name it goes by now:
 /// `stellar` was `modern` until it took VS Code's newer palette and a black
@@ -1257,11 +1413,11 @@ const FORMER_NAMES: [(&str, &str); 1] = [("modern", "stellar")];
 
 /// Every theme there is, as its sixteen-colour table, in the order the theme
 /// list offers them. The first is the default.
-pub const THEMES: [Theme; 5] = [CYBER, CLASSIC, NEO, STELLAR, NEXUS];
+pub const THEMES: [Theme; 6] = [CYBER, CLASSIC, NEO, STELLAR, NEXUS, HAL];
 
 impl Theme {
     /// The theme `name` selects — `cyber`, `classic`, `neo`, `stellar`,
-    /// `nexus` — as
+    /// `nexus`, `hal` — as
     /// its sixteen-colour table, or `None` where no theme is called that.
     ///
     /// Case is ignored: the name is written in a config file and on a command
@@ -1306,11 +1462,18 @@ impl Theme {
         let sixteen = Self::by_name(self.name).unwrap_or(self);
         match depth {
             Depth::Sixteen => sixteen,
-            Depth::TrueColour => [CLASSIC_TRUE, NEO_TRUE, CYBER_TRUE, STELLAR_TRUE, NEXUS_TRUE]
-                .into_iter()
-                .chain(user_themes().iter().map(|user| user.deep))
-                .find(|deep| deep.name == sixteen.name)
-                .unwrap_or(sixteen),
+            Depth::TrueColour => [
+                CLASSIC_TRUE,
+                NEO_TRUE,
+                CYBER_TRUE,
+                STELLAR_TRUE,
+                NEXUS_TRUE,
+                HAL_TRUE,
+            ]
+            .into_iter()
+            .chain(user_themes().iter().map(|user| user.deep))
+            .find(|deep| deep.name == sixteen.name)
+            .unwrap_or(sixteen),
         }
     }
 
@@ -1961,7 +2124,7 @@ mod tests {
     /// what it said.
     #[test]
     fn every_truecolor_palette_draws_a_tool_darker_than_a_reply() {
-        for theme in [CYBER, NEO, STELLAR, NEXUS] {
+        for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 contrast(t.tool, t.pane_bg) < contrast(t.fg, t.pane_bg),
@@ -2326,7 +2489,7 @@ mod tests {
     /// palette choosing near-neighbours, not a certification.
     #[test]
     fn every_truecolor_palette_draws_its_text_legibly() {
-        for theme in [CYBER, NEO, STELLAR, NEXUS] {
+        for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 t.illegible().is_empty(),
@@ -2394,7 +2557,7 @@ mod tests {
                 (BorderType::Plain, BorderType::Double)
             );
         }
-        for t in [CYBER, STELLAR] {
+        for t in [CYBER, STELLAR, HAL] {
             assert_eq!(
                 (t.border, t.border_focus),
                 (BorderType::Plain, BorderType::Thick)
@@ -2402,11 +2565,36 @@ mod tests {
         }
     }
 
+    /// `hal` is black and white with one red: the indicator's, on everything
+    /// the operator acts on and on the agent's mark, at both depths, and an
+    /// error in another red, so a failure never reads as the accent.
+    #[test]
+    fn hal_marks_what_the_operator_acts_on_and_the_agent_in_one_red() {
+        let deep = HAL.at(Depth::TrueColour);
+        assert_eq!(deep.name, "HAL");
+        assert_eq!(deep.scene, Scene::Earthrise);
+        for (t, red) in [(deep, hex(INDICATOR)), (HAL, Color::LightRed)] {
+            for (drawn, what) in [
+                (t.hot, "the accent"),
+                (t.frame_focus, "the focused pane"),
+                (t.keybar_fg, "the keys"),
+                (t.cursor_bg, "a dialog's cursor"),
+                (t.menu_cursor_bg, "a menu's cursor"),
+                (t.agent, "the agent's mark"),
+            ] {
+                assert_eq!(drawn, red, "{}: {what}", t.name);
+            }
+            assert_ne!(t.del, red, "{}: an error reads as the accent", t.name);
+        }
+        assert_eq!(deep.at(Depth::Sixteen), HAL);
+    }
+
     #[test]
     fn cycling_from_a_truecolor_palette_moves_to_the_next_theme() {
         assert_eq!(CYBER.at(Depth::TrueColour).next(), CLASSIC);
         assert_eq!(STELLAR.at(Depth::TrueColour).next(), NEXUS);
-        assert_eq!(NEXUS.at(Depth::TrueColour).next(), CYBER);
+        assert_eq!(NEXUS.at(Depth::TrueColour).next(), HAL);
+        assert_eq!(HAL.at(Depth::TrueColour).next(), CYBER);
     }
 
     #[test]
@@ -2427,6 +2615,8 @@ mod tests {
         assert_eq!(Theme::by_name("neo"), Some(NEO));
         assert_eq!(Theme::by_name("nexus"), Some(NEXUS));
         assert_eq!(Theme::by_name("Nexus"), Some(NEXUS));
+        assert_eq!(Theme::by_name("hal"), Some(HAL));
+        assert_eq!(Theme::by_name("HAL"), Some(HAL));
         assert_eq!(Theme::by_name("NEO"), Some(NEO));
         assert_eq!(Theme::by_name("Neo"), Some(NEO));
         assert_eq!(Theme::by_name("matrix"), None);
@@ -2496,7 +2686,10 @@ mod tests {
 
     #[test]
     fn the_names_are_listed_the_way_a_sentence_lists_them() {
-        assert_eq!(listed(), "`cyber`, `classic`, `neo`, `stellar` or `nexus`");
+        assert_eq!(
+            listed(),
+            "`cyber`, `classic`, `neo`, `stellar`, `nexus` or `hal`"
+        );
     }
 
     #[test]

@@ -16729,7 +16729,7 @@ mod tests {
     #[test]
     fn a_shell_on_a_deep_terminal_draws_every_theme_at_that_depth() {
         use crate::theme::{
-            CLASSIC_TRUE, CYBER_TRUE, Depth, NEO, NEO_TRUE, NEXUS_TRUE, STELLAR_TRUE,
+            CLASSIC_TRUE, CYBER_TRUE, Depth, HAL_TRUE, NEO, NEO_TRUE, NEXUS_TRUE, STELLAR_TRUE,
         };
 
         // In either order: the depth is the terminal's, the theme the
@@ -16746,6 +16746,7 @@ mod tests {
         for (name, drawn) in [
             (STELLAR_TRUE.name, STELLAR_TRUE),
             (NEXUS_TRUE.name, NEXUS_TRUE),
+            (HAL_TRUE.name, HAL_TRUE),
             (CYBER_TRUE.name, CYBER_TRUE),
             (CLASSIC_TRUE.name, CLASSIC_TRUE),
         ] {
@@ -28601,9 +28602,9 @@ mod tests {
 
     /// Each frame of a scene is one the terminal repaints whole, so a scene
     /// asks for no more of them than its motion needs: the skyline's lights,
-    /// the black hole's flowing disk, the glint on the portrait and the
-    /// sprawl's drifting airship read the same at ten a second, and the rain
-    /// falls at thirty. A session pane that
+    /// the black hole's flowing disk, the glint on the portrait, the
+    /// sprawl's drifting airship and the slowly rising Earth read the same at
+    /// ten a second, and the rain falls at thirty. A session pane that
     /// shows no scene asks for none.
     #[test]
     fn a_scene_asks_to_be_drawn_only_as_often_as_its_motion_needs() {
@@ -28614,6 +28615,7 @@ mod tests {
             crate::theme::STELLAR,
             crate::theme::CLASSIC,
             crate::theme::NEXUS,
+            crate::theme::HAL,
         ] {
             assert_eq!(
                 frame(theme),

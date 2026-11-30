@@ -15,6 +15,7 @@
 //! that a terminal could not draw.
 
 mod blackhole;
+mod earthrise;
 mod portrait;
 mod rain;
 mod skyline;
@@ -54,6 +55,7 @@ pub(crate) fn draw(
         Scene::Portrait => portrait::draw(buffer, area, millis, seed, theme, over),
         Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme),
         Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
+        Scene::Earthrise => earthrise::draw(buffer, area, millis, seed, theme),
     }
 }
 
@@ -67,13 +69,14 @@ pub(crate) fn draw(
 /// iTerm2 spent 15 to 25% on it. The black hole's disk flows a few pixels a
 /// second at its fastest and its stars twinkle every second or so, which ten
 /// frames show as well as thirty. The portrait moves only by a glint
-/// crossing it at a few cells a second, and the sprawl by an airship drifting
+/// crossing it at a few cells a second, the sprawl by an airship drifting
 /// across in seventy-five seconds, cars crossing at twelve to thirty cells a
-/// second and searchlights swinging over seven to ten. Falling glyphs step
+/// second and searchlights swinging over seven to ten, and the Earth by
+/// rising over three minutes, turning and twinkling stars. Falling glyphs step
 /// visibly at ten, so the rain keeps thirty.
 pub(crate) fn frame(scene: Scene) -> Duration {
     match scene {
-        Scene::Skyline | Scene::BlackHole | Scene::Portrait | Scene::Sprawl => {
+        Scene::Skyline | Scene::BlackHole | Scene::Portrait | Scene::Sprawl | Scene::Earthrise => {
             Duration::from_millis(100)
         }
         Scene::Rain => Duration::from_millis(33),
@@ -161,6 +164,65 @@ fn lighter(colour: Color) -> Color {
     }
 }
 
+/// The red, green and blue of a colour given as such, as floats to mix; `None`
+/// for one of the sixteen names.
+fn channels(colour: Color) -> Option<[f32; 3]> {
+    rgb(colour).map(|(r, g, b)| [r, g, b].map(f32::from))
+}
+
+/// A pane coordinate as a float.
+fn as_f32(n: i64) -> f32 {
+    // Pane coordinates, which are under 65,536.
+    #[allow(clippy::cast_precision_loss)]
+    let n = n as f32;
+    n
+}
+
+/// A float back as a pane coordinate, rounded down.
+fn as_i64(n: f32) -> i64 {
+    // Pane coordinates, rounded down, which are far inside an i64.
+    #[allow(clippy::cast_possible_truncation)]
+    let n = n.floor() as i64;
+    n
+}
+
+/// A share from nothing to one of `n` out of `of`.
+fn share(n: u64, of: u64) -> f32 {
+    // Both are under a few million here, which an f32 holds closely enough.
+    #[allow(clippy::cast_precision_loss)]
+    let share = n as f32 / of.max(1) as f32;
+    share
+}
+
+/// A number from nothing to one for the `n`th thing of the kind `salt` names.
+fn unit(seed: u64, salt: u64, n: u64) -> f32 {
+    share(key(seed, salt, n) % 10_000, 10_000)
+}
+
+/// `a` moved toward `b` by `share`.
+fn lerp(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
+    let share = share.clamp(0.0, 1.0);
+    [0, 1, 2].map(|at| a[at] + (b[at] - a[at]) * share)
+}
+
+/// `light` laid onto `base` at `amount`, as light adds: never past white.
+fn lit(base: [f32; 3], light: [f32; 3], amount: f32) -> [f32; 3] {
+    let amount = amount.max(0.0);
+    [0, 1, 2].map(|at| (base[at] + light[at] * amount).min(255.0))
+}
+
+/// A mixed colour as the value a terminal draws.
+fn value(colour: [f32; 3]) -> Color {
+    let channel = |c: f32| {
+        let c = c.round().clamp(0.0, 255.0);
+        // Rounded and clamped to a byte above, so the cast loses nothing.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let c = c as u8;
+        c
+    };
+    Color::Rgb(channel(colour[0]), channel(colour[1]), channel(colour[2]))
+}
+
 /// SplitMix64's finaliser: a well-spread number from any other.
 fn mix(n: u64) -> u64 {
     let n = (n ^ (n >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -211,6 +273,7 @@ mod tests {
             Scene::Portrait,
             Scene::BlackHole,
             Scene::Sprawl,
+            Scene::Earthrise,
         ] {
             assert_eq!(
                 scenes.iter().filter(|drawn| **drawn == scene).count(),

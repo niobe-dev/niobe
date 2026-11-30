@@ -1,0 +1,58 @@
+  a  Rgb(216, 221, 227) on Rgb(0, 0, 0)
+  b  Rgb(255, 61, 31) on Rgb(0, 0, 0), bold | underlined
+  c  Rgb(0, 0, 0) on Rgb(255, 61, 31), bold
+  d  Rgb(216, 221, 227) on Rgb(0, 0, 0), bold
+  e  Rgb(255, 61, 31) on Rgb(0, 0, 0)
+  f  Rgb(216, 221, 227) on Rgb(0, 0, 0), dim
+  g  Rgb(216, 221, 227) on Rgb(5, 5, 6)
+  h  Rgb(255, 61, 31) on Rgb(5, 5, 6)
+  i  Rgb(255, 255, 255) on Rgb(5, 5, 6), bold
+  j  Rgb(255, 255, 255) on Rgb(5, 5, 6)
+  k  Rgb(52, 56, 62) on Rgb(5, 5, 6)
+  l  Rgb(242, 244, 247) on Rgb(5, 5, 6), bold
+  m  Rgb(255, 61, 31) on Rgb(5, 5, 6), bold
+  n  Rgb(124, 132, 142) on Rgb(5, 5, 6)
+  o  Rgb(255, 176, 0) on Rgb(5, 5, 6), bold
+  p  Rgb(255, 176, 0) on Rgb(5, 5, 6)
+  q  Rgb(216, 221, 227) on Rgb(5, 5, 6), bold
+  r  Rgb(255, 92, 122) on Rgb(5, 5, 6), bold
+  s  Rgb(255, 92, 122) on Rgb(5, 5, 6)
+  t  Rgb(95, 207, 134) on Rgb(5, 5, 6), bold
+  u  Rgb(95, 207, 134) on Rgb(5, 5, 6)
+  v  Rgb(143, 163, 184) on Rgb(5, 5, 6)
+  w  Rgb(5, 5, 6) on Rgb(255, 61, 31), bold
+  x  Rgb(5, 5, 6) on Rgb(255, 61, 31)
+  y  Rgb(255, 61, 31) on Rgb(0, 0, 0), bold
+  z  Rgb(216, 221, 227) on Rgb(28, 31, 35), dim
+  A  Rgb(216, 221, 227) on Rgb(28, 31, 35)
+
+abaaaaaabaaaaaaaabaaaaaaaabaaaaaabaaaaabaaaaaaaaaaaaacccccccccccccaaaaaaaaaaaaaaaaaaaaaaaddddddaaeeeeeeeeeeeeeeaafffffaa
+ghhhiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhgkkkkkkkkkkkkkkkklllllllkkkkkkkkkkkkkkkkkg
+ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnoooogppnnnnnnnnnnnnnnngggggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkggggnnnnnnnnnnnnnnnnnnnnnppppppppppgggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnqqqqggnnnnnnnnnnnnnnnnnnnngkg
+ghgggnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggghgkggggnnnnnnnnnnnnnnnnnnnnnnnnnnggggggggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
+ghgrrssssssssssssssgnnggggggggggggggggggggggggggggggggggggggggggggggggssssssghgkgnnnnnnnnnnqqqqgggggggggggggnnnnnnggggkg
+ghgggnngggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnttttguuuuuuuuuunnnnnnnnggggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
+ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnqqqqggnnnnnnnnnnnnnnnnnnnngkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkg
+ghgggnnnnnnnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggggggggggggggggghgkkkkkkkkkkkkkkklllllllllkkkkkkkkkkkkkkkkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgvvvvvvnnngggggggggggggggggggggggggggghg
+ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgllllllllllllllgguuuuugsssssgggggggggghg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggnnnnnnnnnnggggggggggggggggggggggggghg
+ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnggggggggggggggggggggggggghg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggguuuggssghg
+ghgrrssssssssssssssgnnnnnnnngggggggggggggggggggggggggggggggggggssssssnnnnnnnghgkgggggggggggggggggggggggggggggguuuggssghg
+ghgggnngggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkggggggggggggggggggggggggggggguuuugsssgkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggguuugsssgkg
+ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggnnnnnnnggggggggggggggggggggggggggggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnngggggggggggggggggggggggggggkg
+ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggguuuggssgkg
+ghgnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnnnnggggggggggggggggggggggkg
+ghgggnnmmmmmghhhhggggggggggggggggggghhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhghgkggggggggggggggggggggggggggggggggugggsgkg
+ghgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkghgkgggggggggggggggggggggggggggggguuugsssgkg
+ghgwwwwwmmmxnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnngggggggggggnnnnnnnnnnnnnnghgkgggnnnnnnnnnggggggggggggggggggggggggggkg
+ghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkg
+yyyzzzzayAAAAAAAAaycccccccccccayAAAAAAAAAAayzzzzzzzzzayAAAAAAAAayzzzzzzzzzzayAAAAAAAayAAAAAAAAAAayAAAAAAAAAAAAayAAAAAAAA
