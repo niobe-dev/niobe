@@ -101,6 +101,7 @@ fn one_of_each() -> Vec<Event> {
         Event::TurnEnded,
         Event::TurnFollows,
         Event::PromptTaken,
+        Event::PromptWithdrawn,
         Event::Usage(Usage {
             input: 1,
             output: 2,
@@ -326,6 +327,7 @@ fn every_variant_is_listed() {
             Event::TurnEnded => "turn_ended",
             Event::TurnFollows => "turn_follows",
             Event::PromptTaken => "prompt_taken",
+            Event::PromptWithdrawn => "prompt_withdrawn",
             Event::Usage(_) => "usage",
             Event::UsageWindows(_) => "usage_windows",
             Event::Billing { .. } => "billing",
@@ -366,7 +368,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 49, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 50, "every variant has one value: {seen:?}");
 }
 
 #[test]

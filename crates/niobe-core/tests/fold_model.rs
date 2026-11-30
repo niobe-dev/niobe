@@ -254,11 +254,12 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
                 false => ChangeScope::AgentMemory,
             },
         },
-        28 => match rng.below(5) {
+        28 => match rng.below(6) {
             0 => Event::ModeSelected { mode: Mode::Plan },
             1 => Event::ModeUnknown,
             2 => Event::TurnFollows,
             3 => Event::PromptTaken,
+            4 => Event::PromptWithdrawn,
             _ => Event::Looked,
         },
         29 => Event::Notice {
@@ -523,10 +524,14 @@ impl Model {
             _ => {}
         }
         // A prompt that reached nothing, the operator looking, a turn
-        // forecast and a prompt taken in happen in no conversation.
+        // forecast and a prompt taken in or dropped happen in no conversation.
         if !matches!(
             event,
-            Event::PromptNotSent { .. } | Event::Looked | Event::TurnFollows | Event::PromptTaken
+            Event::PromptNotSent { .. }
+                | Event::Looked
+                | Event::TurnFollows
+                | Event::PromptTaken
+                | Event::PromptWithdrawn
         ) {
             self.ended_last = matches!(
                 event,

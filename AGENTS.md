@@ -218,7 +218,8 @@ reviewers that encode both, for an agent working in this tree.
   row moves the cursor there, a click on the cursor's row chooses it as Enter does and a click
   outside closes the dialog, and each transcript entry's attention, the highest of the events that built it, and
   which prompts are queued — sent while a turn ran or the conversation was being compacted, and drawn
-  dim, saying so, until the backend says it took one in or the turn they waited behind ends, and
+  dim, saying so, until the backend says it took one in or dropped it unread — then said not
+  sent — or the turn they waited behind ends, and
   which are held behind a clear the backend has not answered yet, said on the rule above the
   composer and sent once it has, so they are the new conversation's, and which the backend
   holds while it starts again, said there too and in neither the session nor its record until
@@ -571,8 +572,9 @@ reviewers that encode both, for an agent working in this tree.
   In the Claude bridge: `wire.rs` is the CLI's stream-json protocol and is private to the crate,
   `translate.rs` turns one message of it into events and owns no process — and reads, off the
   CLI's `command_lifecycle` lines, when it takes in a prompt it held because it was busy with
-  another or with a turn, one it started on its own among them, as `PromptTaken`, and a turn
-  that ends with one still held, or with the CLI counting one still queued, as a turn that says
+  another or with a turn, one it started on its own among them, as `PromptTaken`, and when it
+  drops one it held unread — a stop cancels each queued behind the turn — as `PromptWithdrawn`,
+  and a turn that ends with one still held, or with the CLI counting one still queued, as a turn that says
   another follows — and reads the words of a thinking block, where the CLI carries
   any, as the model's `Narration` of what it is doing, which the CLI shows and which is not its
   reply, said before the call it led to — and reads the CLI's
@@ -589,7 +591,8 @@ reviewers that encode both, for an agent working in this tree.
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that
   arrives while the session's reply streams its text until that text ends, so the reply is drawn
   once — `driver.rs` spawns the
-  binary, writes a turn with its attached images as base64 image blocks after the text, as the
+  binary, stops a turn with the prompts queued behind it cancelled (`cancel_queued`), so the
+  agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
   `initialize` what it offers — the answer is where the slash commands a
   session starts with are listed, `commands_changed` only reports a change to them — and,

@@ -1285,11 +1285,19 @@ impl Session {
     /// `tests/fixtures/interrupted.jsonl`: the CLI answers the request, cuts
     /// off the call running or the reply being written, and closes the turn
     /// with a `result` whose `terminal_reason` says it was aborted.
+    ///
+    /// Asked with `cancel_queued`, so the prompts the operator sent while
+    /// the turn ran and the CLI has not taken in yet are cancelled with it:
+    /// without it the CLI starts the oldest as a turn of its own the moment
+    /// the stopped one ends, and the agent goes on working after the stop.
+    /// Claude Code 2.1.333 advertises it as `interrupt_cancel_queued_v1` and
+    /// was recorded cancelling each before answering; a release that does
+    /// not read it stops the turn as it did before it existed.
     pub fn interrupt(&mut self) -> std::io::Result<()> {
         let id = self.next_request_id();
         self.ask(&control_request(
             &id,
-            serde_json::json!({ "subtype": "interrupt" }),
+            serde_json::json!({ "subtype": "interrupt", "cancel_queued": true }),
         ))
     }
 
@@ -4643,6 +4651,66 @@ read -r rest
             assert_eq!(line(at)["request"]["user_message_id"], prompt);
             assert_eq!(line(at)["request"]["dry_run"], dry_run);
         }
+    }
+
+    /// A stand-in that answers a stop as Claude Code 2.1.333 was recorded
+    /// answering one asked with `cancel_queued`: the prompt sent while the
+    /// turn ran is cancelled before the interrupt is answered, rather than
+    /// started as the next turn once the stopped one ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_withdraws_the_prompts_queued_behind_the_turn() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let seen = scratch.path().join("seen");
+        let (mut session, _dir) = started(&format!(
+            r#"read -r init
+said() {{ printf '{{"type":"command_lifecycle","command_uuid":"%s","state":"%s"}}\n' "$1" "$2"; }}
+uuid() {{ printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }}
+read -r first
+a=$(uuid "$first")
+said "$a" queued
+said "$a" started
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s-1","model":"opus-5"}}'
+read -r second
+b=$(uuid "$second")
+said "$b" queued
+read -r stop
+printf '%s\n' "$stop" > '{seen}'
+id=$(printf '%s' "$stop" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+said "$b" cancelled
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"'"$id"'","response":{{"still_queued":[],"cancelled":["'"$b"'"]}}}}}}'
+printf '%s\n' '{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"[Request interrupted by user for tool use]"}}]}}}}'
+printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","queued_turn_count":0}}'
+said "$a" cancelled
+read -r rest
+"#,
+            seen = seen.display()
+        ));
+
+        session
+            .send("run the slow test", &[])
+            .expect("the stand-in is reading");
+        drained_until(&mut session, |event| matches!(event, Event::SessionMeta(_)));
+        session
+            .send("then the fast one", &[])
+            .expect("the stand-in is reading");
+        session.interrupt().expect("the stand-in is reading");
+        let events = drained_until(&mut session, |event| matches!(event, Event::TurnEnded));
+
+        let stop: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(&seen)
+                .expect("the stand-in kept the stop")
+                .trim_end(),
+        )
+        .expect("a line of the protocol");
+        assert_eq!(stop["request"]["subtype"], "interrupt");
+        assert_eq!(stop["request"]["cancel_queued"], true);
+        let withdrawn = events
+            .iter()
+            .filter(|event| matches!(event, Event::PromptWithdrawn))
+            .count();
+        assert_eq!(withdrawn, 1, "{events:#?}");
+        assert!(!events.contains(&Event::TurnFollows), "{events:#?}");
     }
 
     #[test]

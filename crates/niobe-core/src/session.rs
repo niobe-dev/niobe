@@ -843,6 +843,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::Narration { .. }
         | Event::TurnFollows
         | Event::PromptTaken
+        | Event::PromptWithdrawn
         | Event::Usage(_)
         | Event::UsageWindows(_)
         | Event::Billing { .. }
@@ -1091,13 +1092,14 @@ impl SessionState {
     /// call or agent has ended.
     pub fn apply(&mut self, event: &Event) {
         // A prompt that reached no backend, the operator looking, the
-        // backend saying another turn follows and its taking in a queued
-        // prompt are not things that happened in the session's conversation,
+        // backend saying another turn follows and its taking in or dropping a
+        // queued prompt are not things that happened in the session's conversation,
         // so an end said again after any of them is still said again.
         if let Event::PromptNotSent { .. }
         | Event::Looked
         | Event::TurnFollows
-        | Event::PromptTaken = event
+        | Event::PromptTaken
+        | Event::PromptWithdrawn = event
         {
             return;
         }
@@ -1522,10 +1524,14 @@ impl SessionState {
             Event::Notice { .. } | Event::LimitReached { .. } => {}
             // Passed over in `apply`, before the fold: the turn it forecasts
             // is counted when it comes, from what it does, and the prompt
-            // taken in was counted when it was sent.
+            // taken in or dropped was counted when it was sent.
             // What the agent says of its work is words on the screen, and
             // no figure or state of the session's.
-            Event::Looked | Event::TurnFollows | Event::PromptTaken | Event::Narration { .. } => {}
+            Event::Looked
+            | Event::TurnFollows
+            | Event::PromptTaken
+            | Event::PromptWithdrawn
+            | Event::Narration { .. } => {}
             Event::Goal { report } => self.goal = Goal::after(self.goal.take(), report),
             // Kept apart rather than added to the totals: where the backend
             // bills what its messages did not report, the turn's bill already

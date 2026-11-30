@@ -689,7 +689,8 @@ pub struct Translator {
     commands_started: BTreeSet<String>,
     /// The operator's messages the CLI queued while it was busy, with
     /// another or with a turn, and has not started: each is
-    /// [`Event::PromptTaken`] when it does.
+    /// [`Event::PromptTaken`] when it does, and [`Event::PromptWithdrawn`]
+    /// where the CLI drops it instead.
     commands_held: BTreeSet<String>,
     /// Whether a turn of the session's own agent is under way: from the
     /// `init` the CLI starts each turn with, or the agent's first message
@@ -1261,9 +1262,11 @@ impl Translator {
         std::mem::take(&mut self.asked)
     }
 
-    /// Where one of the operator's messages stands, which is read for two
-    /// things: when the CLI takes in a message it held, and whether a turn
-    /// ends with one still held, which the CLI starts as the turn after.
+    /// Where one of the operator's messages stands, which is read for three
+    /// things: when the CLI takes in a message it held, when it drops one it
+    /// held unread — a stop cancels each queued behind the turn it stops —
+    /// and whether a turn ends with one still held, which the CLI starts as
+    /// the turn after.
     ///
     /// A message is held where the CLI queued it while it was busy — with
     /// another message, one it had started and not completed, or with a
@@ -1289,11 +1292,14 @@ impl Translator {
                 }
                 self.commands_started.insert(id);
             }
-            // A message the CLI discarded or refused while it waited is
-            // never started: it is held no longer, and no turn follows on it.
+            // A message the CLI cancelled, discarded or refused while it
+            // waited is never started: the model never reads it, and no turn
+            // follows on it. A stop cancels every one queued behind its turn.
             "completed" | "cancelled" | "discarded" | "refused" => {
                 self.commands_started.remove(&id);
-                self.commands_held.remove(&id);
+                if self.commands_held.remove(&id) {
+                    out.push(Event::PromptWithdrawn);
+                }
             }
             _ => {}
         }
@@ -8749,6 +8755,49 @@ mod tests {
             "{:?}",
             &idle[after..]
         );
+    }
+
+    /// A stop asked with `cancel_queued`, in the order Claude Code 2.1.333
+    /// was recorded answering it: the message queued behind the turn is
+    /// cancelled before the interrupt is answered, the turn ends aborted,
+    /// and the message the turn was started for is cancelled after its end.
+    /// Only the one held is a prompt the model never read; the turn's own
+    /// was read, and no turn follows.
+    #[test]
+    fn a_held_message_the_cli_cancels_is_withdrawn_and_the_stopped_turns_own_is_not() {
+        let said = |id: &str, state: &str| {
+            format!(r#"{{"type":"command_lifecycle","command_uuid":"{id}","state":"{state}"}}"#)
+        };
+        let stopped = [
+            said("a", "queued"),
+            said("a", "started"),
+            r#"{"type":"system","subtype":"init","session_id":"s-1"}"#.to_owned(),
+            said("b", "queued"),
+            said("b", "cancelled"),
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-3","response":{"still_queued":[],"cancelled":["b"]}}}"#.to_owned(),
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","queued_turn_count":0}"#.to_owned(),
+            said("a", "cancelled"),
+        ];
+        let mut stopping = Translator::new("max");
+        let events: Vec<Vec<Event>> = stopped.iter().map(|line| stopping.line(line)).collect();
+
+        assert_eq!(events[4], [Event::PromptWithdrawn], "{events:?}");
+        assert_eq!(events[6].last(), Some(&Event::TurnEnded), "{events:?}");
+        assert!(!events[6].contains(&Event::TurnFollows), "{events:?}");
+        assert_eq!(events[7], [], "the turn's own message was read");
+        assert_eq!(stopping.take_turn_follows(), Some(false));
+
+        for state in ["discarded", "refused"] {
+            let mut translator = Translator::new("max");
+            for line in &stopped[..4] {
+                translator.line(line);
+            }
+            assert_eq!(
+                translator.line(&said("b", state)),
+                [Event::PromptWithdrawn],
+                "{state}"
+            );
+        }
     }
 
     #[test]

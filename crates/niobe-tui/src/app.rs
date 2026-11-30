@@ -1332,7 +1332,8 @@ pub struct Entry {
     /// — a turn running, the conversation being compacted or cleared — that
     /// the backend has not taken in yet: sent, and not read by the model.
     /// Drawn dim and said to be queued until the backend says it took the
-    /// prompt in ([`Event::PromptTaken`]) or the turn it waited behind ends.
+    /// prompt in ([`Event::PromptTaken`]) or dropped it unread
+    /// ([`Event::PromptWithdrawn`]), or the turn it waited behind ends.
     /// `false` for every other entry.
     pub queued: bool,
 }
@@ -1888,6 +1889,10 @@ const COMPACTING: &str = "compacting context";
 
 /// What a prompt the backend has not taken in yet says beside its head.
 const QUEUED: &str = "queued — the agent has not taken it in yet";
+
+/// What a prompt the backend dropped while it was queued says beside its
+/// head: the operator sent it, and the agent never read it.
+const WITHDRAWN: &str = "not sent — withdrawn before the agent took it in";
 
 /// Why a prompt held behind a clear was not sent, where the session ended
 /// before the backend answered that clear.
@@ -3266,6 +3271,7 @@ impl App {
             | Event::TurnEnded
             | Event::TurnFollows
             | Event::PromptTaken
+            | Event::PromptWithdrawn
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
@@ -3524,7 +3530,8 @@ impl App {
 
     /// Keeps the prompts drawn queued in step with `event`. A prompt that
     /// `waits` — sent while a turn ran or a clear was under way — is drawn
-    /// queued; the backend taking one in takes the mark off the oldest, and
+    /// queued; the backend taking one in takes the mark off the oldest, its
+    /// dropping one takes it off the oldest and says it was not sent, and
     /// the end of the turn they waited behind, or of the session, off every
     /// one, since the backend starts what it still holds as soon as that
     /// turn has ended and nothing will start it once the session has.
@@ -3540,12 +3547,15 @@ impl App {
                 self.queued_prompts.push_back(at);
             }
         }
-        if matches!(event, Event::PromptTaken)
+        if matches!(event, Event::PromptTaken | Event::PromptWithdrawn)
             && let Some(at) = self.queued_prompts.pop_front()
         {
             self.set_queued(at, false);
-            // Taken into the turn running, it waits on no end: the next turn
-            // starts at an end only where a prompt still does.
+            if matches!(event, Event::PromptWithdrawn) {
+                self.set_withdrawn(at, Attention::of(event));
+            }
+            // Taken into the turn running, or dropped, it waits on no end:
+            // the next turn starts at an end only where a prompt still does.
             if self.queued_prompts.is_empty() {
                 self.prompt_queued = false;
             }
@@ -3568,6 +3578,16 @@ impl App {
                 true => QUEUED.to_owned(),
                 false => String::new(),
             };
+        }
+    }
+
+    /// Draws the prompt at `at` as one the backend dropped unread, raised to
+    /// `attention`: [`App::raise`] cannot find it, since it is no longer
+    /// queued once the event is folded in.
+    fn set_withdrawn(&mut self, at: usize, attention: Attention) {
+        if let Some(entry) = self.entries.get_mut(at) {
+            entry.meta = WITHDRAWN.to_owned();
+            entry.attention = entry.attention.max(attention);
         }
     }
 
@@ -4075,7 +4095,7 @@ impl App {
             // The turn it forecasts is drawn from what that turn does.
             Event::TurnFollows => {}
             // Takes the mark off a queued prompt: see `follow_queue`.
-            Event::PromptTaken => {}
+            Event::PromptTaken | Event::PromptWithdrawn => {}
 
             // A look an earlier release recorded, which nothing reads now.
             Event::Looked => {}
@@ -8815,6 +8835,7 @@ impl App {
             | Event::Narration { .. }
             | Event::TurnFollows
             | Event::PromptTaken
+            | Event::PromptWithdrawn
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
@@ -14637,6 +14658,63 @@ mod tests {
         app.apply(&Event::PromptTaken);
         app.apply(&Event::PromptTaken);
         assert_eq!(queued(&app), Vec::<&str>::new());
+    }
+
+    /// A stop withdraws the prompts queued behind the turn it stops: each the
+    /// backend dropped is drawn queued no longer, says it was not sent, and
+    /// asks for the operator, whose turn's end leaves it saying so. The
+    /// stop is asked of the backend once, by the Ctrl+C that stops the turn.
+    #[test]
+    fn a_queued_prompt_the_stop_withdrew_says_it_was_not_sent() {
+        let mut running = sent(app().attached(), "slow");
+        running.apply(&start("t1", "Bash", "sleep 8", None));
+        let mut live = sent(sent(running, "kiwi"), "plum");
+        live.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(live.take_interrupt(), "the stop is asked of the backend");
+
+        live.apply(&Event::PromptWithdrawn);
+        assert_eq!(queued(&live), ["plum"], "the oldest was dropped first");
+        live.apply(&Event::PromptWithdrawn);
+        live.apply(&Event::TurnEnded);
+
+        assert_eq!(queued(&live), Vec::<&str>::new());
+        for prompt in ["kiwi", "plum"] {
+            let entry = live
+                .entries()
+                .iter()
+                .find(|entry| entry.body == prompt)
+                .expect("the prompt is in the transcript");
+            assert_eq!(entry.meta, WITHDRAWN, "{prompt}");
+            assert_eq!(entry.attention, Attention::NeedsYou, "{prompt}");
+        }
+        let slow = live
+            .entries()
+            .iter()
+            .find(|entry| entry.body == "slow")
+            .expect("the prompt is in the transcript");
+        assert!(slow.meta.is_empty(), "the stopped turn's own was read");
+
+        let mut read_back = app();
+        for prompt in ["slow", "kiwi", "plum"] {
+            read_back.apply(&Event::UserMessage {
+                text: prompt.to_owned(),
+            });
+        }
+        for event in [
+            Event::PromptWithdrawn,
+            Event::PromptWithdrawn,
+            Event::TurnEnded,
+        ] {
+            read_back.apply(&event);
+        }
+        let metas = |app: &App| -> Vec<(String, String)> {
+            app.entries()
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::User)
+                .map(|entry| (entry.body.clone(), entry.meta.clone()))
+                .collect()
+        };
+        assert_eq!(metas(&read_back), metas(&live), "read back as it was live");
     }
 
     /// A compaction is a turn of its own, and the CLI holds a prompt sent

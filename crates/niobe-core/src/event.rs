@@ -986,6 +986,16 @@ pub enum Event {
     /// and says nothing. It changes nothing the session counts.
     PromptTaken,
 
+    /// The backend dropped a prompt the operator sent while it was busy,
+    /// which it had held and not taken in — the oldest such prompt it still
+    /// held — so the model never read it and no turn starts on it. A stop
+    /// withdraws every prompt queued behind the turn it stops, so that
+    /// nothing the operator sent while the turn ran goes on in its place.
+    ///
+    /// It changes nothing the session counts: the prompt was sent, and is
+    /// one of the session's prompts, and it was answered by nothing.
+    PromptWithdrawn,
+
     /// Tokens and, when reported, money.
     Usage(Usage),
 
@@ -1526,6 +1536,7 @@ impl Event {
             | Event::TurnEnded
             | Event::TurnFollows
             | Event::PromptTaken
+            | Event::PromptWithdrawn
             | Event::Usage(_)
             | Event::Context(_)
             | Event::Cleared
@@ -1584,6 +1595,7 @@ impl Event {
             | Event::TurnEnded
             | Event::TurnFollows
             | Event::PromptTaken
+            | Event::PromptWithdrawn
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
@@ -2173,6 +2185,14 @@ mod tests {
         assert_eq!(line, r#"{"type":"prompt_not_sent","text":"hello"}"#);
         let read: Event = serde_json::from_str(&line).expect("what was written reads back");
         assert_eq!(read, event);
+    }
+
+    #[test]
+    fn a_prompt_the_backend_withdrew_survives_the_round_trip_under_a_type_of_its_own() {
+        let line = serde_json::to_string(&Event::PromptWithdrawn).expect("an event serializes");
+        assert_eq!(line, r#"{"type":"prompt_withdrawn"}"#);
+        let read: Event = serde_json::from_str(&line).expect("what was written reads back");
+        assert_eq!(read, Event::PromptWithdrawn);
     }
 
     #[test]

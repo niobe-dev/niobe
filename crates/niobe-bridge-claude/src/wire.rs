@@ -1199,8 +1199,11 @@ pub(crate) struct Progress {}
 /// Sent as a top-level `type`, not as a `system` subtype. Only what it says
 /// of a message the CLI held is read: a turn's start and end already arrive
 /// as the stream's first event and the `result`, and a message the CLI
-/// cancelled ends its turn with an aborted `result` that is read as the
-/// operator's stop. See [`crate::translate`] for what holding one is.
+/// cancelled once it had started it ends its turn with an aborted `result`
+/// that is read as the operator's stop. One it held and cancelled — a stop
+/// cancels each queued behind the turn, as recorded from 2.1.333, before it
+/// answers the interrupt — was never read. See [`crate::translate`] for what
+/// holding one is.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Lifecycle {
     pub(crate) command_uuid: Option<String>,

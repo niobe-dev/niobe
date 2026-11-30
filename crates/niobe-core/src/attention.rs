@@ -26,7 +26,8 @@ pub enum Attention {
     Notable,
     /// Nothing goes on until the operator does something, or something
     /// failed that they have to know of: a permission question, an error, a
-    /// prompt that reached no backend, a model the backend refused.
+    /// prompt that reached no backend or that it dropped unread, a model the
+    /// backend refused.
     NeedsYou,
 }
 
@@ -37,6 +38,7 @@ impl Attention {
             Event::PermissionRequest { .. }
             | Event::Error { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptWithdrawn
             | Event::ModelRefused { .. } => Self::NeedsYou,
 
             Event::UserMessage { .. }
@@ -143,6 +145,11 @@ mod tests {
             why: None,
         };
         assert_eq!(Attention::of(&unsent), Attention::NeedsYou);
+        assert_eq!(
+            Attention::of(&Event::PromptWithdrawn),
+            Attention::NeedsYou,
+            "a prompt dropped unread is one the operator has to send again"
+        );
         assert_eq!(
             Attention::of(&Event::ModelRefused { back_to: None }),
             Attention::NeedsYou

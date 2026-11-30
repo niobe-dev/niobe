@@ -128,6 +128,10 @@ pub trait Bridge: std::fmt::Debug {
     /// and everything said so far, or, where it holds turns
     /// ([`Sent::Held`]), to drop them.
     ///
+    /// A stop is a stop: the prompts the operator sent while the turn ran
+    /// that the backend has not taken in yet are dropped with it, each said
+    /// as [`Event::PromptWithdrawn`], rather than started once it ends.
+    ///
     /// Returns once the backend has the request; the turn's end arrives
     /// through [`Bridge::drain`] like any other. The default refuses, for the
     /// reason [`Bridge::answer`] does: a stop nobody took must be reported, or

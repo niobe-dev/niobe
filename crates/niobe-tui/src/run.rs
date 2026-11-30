@@ -958,6 +958,7 @@ fn send_produced(
             | SessionEvent::TurnEnded
             | SessionEvent::TurnFollows
             | SessionEvent::PromptTaken
+            | SessionEvent::PromptWithdrawn
             | SessionEvent::Usage(_)
             | SessionEvent::UsageWindows(_)
             | SessionEvent::Billing { .. }
