@@ -27,10 +27,12 @@
 //! sloping away toward the horizon.
 //!
 //! On a terminal that draws 24-bit colour the sky fades from the pane's
-//! black to the theme's magenta at the horizon and the towers are solid
-//! silhouettes. In the sixteen names the sky stays black, the far towers are
-//! a shaded magenta haze and the near ones are drawn by their outline and
-//! their windows, which is what reads on black.
+//! black to a haze at the horizon — the titles' colour mixed half and half
+//! with the tools', which in `cyber` makes its rose and cyan a dusky violet
+//! rather than the titles' pink — and the towers are solid silhouettes. In
+//! the sixteen names the sky stays black, the far towers are a shaded magenta
+//! haze and the near ones are drawn by their outline and their windows, which
+//! is what reads on black.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -296,7 +298,7 @@ impl Ink {
     fn of(theme: &Theme) -> Self {
         let pane = theme.pane_bg;
         let deep = rgb(pane).is_some();
-        let far = faded(theme.title, pane, 14, Color::Magenta);
+        let far = faded(haze(theme), pane, 14, Color::Magenta);
         let near = faded(theme.tool, pane, 12, pane);
         let paper = Style::new().bg(pane);
         Self {
@@ -325,11 +327,11 @@ impl Ink {
     }
 
     /// The sky at row `y` of a pane `height` rows tall: the pane's colour at
-    /// the top, glowing toward the theme's magenta at the horizon where the
-    /// terminal can draw a shade between.
+    /// the top, glowing toward the [`haze`] at the horizon where the terminal
+    /// can draw a shade between.
     fn sky(&self, theme: &Theme, y: i64, height: i64) -> Color {
         let down = u32::try_from(y.max(0) * 100 / height.max(1)).unwrap_or(0);
-        match (rgb(theme.title), rgb(self.pane)) {
+        match (rgb(haze(theme)), rgb(self.pane)) {
             (Some(glow), Some(pane)) => blend(glow, pane, down * down * 28 / 10_000),
             _ => self.pane,
         }
@@ -340,6 +342,16 @@ impl Ink {
     fn unlit(&self, colour: Color) -> Color {
         faded(colour, self.near, 30, darker(colour))
     }
+}
+
+/// The haze the far city stands in and the horizon glows with: the titles'
+/// colour mixed half and half with the tools'. The titles alone made the
+/// whole night their colour, the one accent the theme keeps for small marks;
+/// mixed with a cool one it reads as a night sky lit by the city. Where the
+/// terminal draws only the sixteen names there is no mixing, and the titles'
+/// colour stands as it is.
+fn haze(theme: &Theme) -> Color {
+    faded(theme.title, theme.tool, 50, theme.title)
 }
 
 /// Draws the city into `area` of `buffer`, cleared to the pane's colour, as
@@ -944,12 +956,21 @@ mod tests {
         assert_ne!(sky(0), sky(14), "the sky glows toward the horizon");
     }
 
-    /// The F-key labels are the plum the far towers stand in, so the bar
-    /// under the city reads as a row of the same night.
+    /// The far city stands in a haze of the titles' rose and the tools'
+    /// cyan, half and half, so the night behind the towers is a dusky violet
+    /// rather than the titles' pink.
     #[test]
-    fn cybers_f_key_labels_are_the_far_towers_plum() {
+    fn the_far_towers_stand_in_a_violet_haze_of_the_rose_and_the_cyan() {
         let deep = CYBER.at(Depth::TrueColour);
-        assert_eq!(Ink::of(&deep).far, Style::new().bg(deep.fkey_bg));
+        let haze = faded(deep.title, deep.tool, 50, deep.title);
+        assert_eq!(haze, Color::Rgb(0xad, 0x91, 0xd3));
+        let far = Style::new().bg(faded(haze, deep.pane_bg, 14, Color::Magenta));
+        assert_eq!(Ink::of(&deep).far, far);
+        let glow = city(&deep, 33_000);
+        let Color::Rgb(r, g, b) = glow[(0, 14)].bg else {
+            panic!("a deep terminal's sky is a shade between");
+        };
+        assert!(b >= r, "the horizon glows violet, not pink: {r} {g} {b}");
     }
 
     #[test]

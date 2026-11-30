@@ -1,51 +1,51 @@
-  a  Rgb(230, 233, 255) on Rgb(13, 11, 22)
-  b  Rgb(57, 255, 122) on Rgb(13, 11, 22), bold | underlined
-  c  Rgb(13, 11, 22) on Rgb(57, 255, 122), bold
-  d  Rgb(230, 233, 255) on Rgb(13, 11, 22), bold
-  e  Rgb(57, 255, 122) on Rgb(13, 11, 22)
-  f  Rgb(230, 233, 255) on Rgb(13, 11, 22), dim
-  g  Rgb(230, 233, 255) on Rgb(10, 15, 12)
-  h  Rgb(57, 255, 122) on Rgb(10, 15, 12)
-  i  Rgb(255, 210, 63) on Rgb(10, 15, 12), bold
-  j  Rgb(255, 210, 63) on Rgb(10, 15, 12)
-  k  Rgb(28, 122, 63) on Rgb(10, 15, 12)
-  l  Rgb(255, 43, 214) on Rgb(10, 15, 12), bold
-  m  Rgb(57, 255, 122) on Rgb(10, 15, 12), bold
-  n  Rgb(107, 154, 124) on Rgb(10, 15, 12)
-  o  Rgb(230, 233, 255) on Rgb(10, 15, 12), bold
-  p  Rgb(255, 77, 109) on Rgb(10, 15, 12), bold
-  q  Rgb(255, 77, 109) on Rgb(10, 15, 12)
-  r  Rgb(185, 193, 255) on Rgb(10, 15, 12)
-  s  Rgb(10, 15, 12) on Rgb(57, 255, 122), bold
-  t  Rgb(10, 15, 12) on Rgb(57, 255, 122)
-  u  Rgb(57, 255, 122) on Rgb(13, 11, 22), bold
-  v  Rgb(230, 233, 255) on Rgb(44, 19, 40), dim
-  w  Rgb(230, 233, 255) on Rgb(44, 19, 40)
+  a  Rgb(233, 230, 225) on Rgb(18, 19, 25)
+  b  Rgb(62, 230, 154) on Rgb(18, 19, 25), bold | underlined
+  c  Rgb(18, 19, 25) on Rgb(62, 230, 154), bold
+  d  Rgb(233, 230, 225) on Rgb(18, 19, 25), bold
+  e  Rgb(62, 230, 154) on Rgb(18, 19, 25)
+  f  Rgb(233, 230, 225) on Rgb(18, 19, 25), dim
+  g  Rgb(233, 230, 225) on Rgb(12, 12, 16)
+  h  Rgb(62, 230, 154) on Rgb(12, 12, 16)
+  i  Rgb(232, 180, 90) on Rgb(12, 12, 16), bold
+  j  Rgb(232, 180, 90) on Rgb(12, 12, 16)
+  k  Rgb(59, 62, 76) on Rgb(12, 12, 16)
+  l  Rgb(255, 79, 192) on Rgb(12, 12, 16), bold
+  m  Rgb(62, 230, 154) on Rgb(12, 12, 16), bold
+  n  Rgb(139, 143, 158) on Rgb(12, 12, 16)
+  o  Rgb(233, 230, 225) on Rgb(12, 12, 16), bold
+  p  Rgb(255, 95, 87) on Rgb(12, 12, 16), bold
+  q  Rgb(255, 95, 87) on Rgb(12, 12, 16)
+  r  Rgb(90, 210, 230) on Rgb(12, 12, 16)
+  s  Rgb(12, 12, 16) on Rgb(62, 230, 154), bold
+  t  Rgb(12, 12, 16) on Rgb(62, 230, 154)
+  u  Rgb(62, 230, 154) on Rgb(18, 19, 25), bold
+  v  Rgb(233, 230, 225) on Rgb(31, 33, 43), dim
+  w  Rgb(233, 230, 225) on Rgb(31, 33, 43)
 
 abaaaaaabaaaaaaaabaaaaaaaabaaaaaabaaaaabaaaaaaaaaaaaacccccccccccccaaaaaaaaaaaaaaaaaaaaaaaddddddaaeeeeeeeeeeeeeeaafffffaa
 ghhhiiijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjhhhhgkkkkkkkkkkkkkkkklllllllkkkkkkkkkkkkkkkkkg
 ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnniiiigjjnnnnnnnnnnnnnnngggggkg
 ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkggggnnnnnnnnnnnnnnnnnnnnnjjjjjjjjjjgggkg
 ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnooooggnnnnnnnnnnnnnnnnnnnngkg
-ghgggnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggghgkggggnnnnnnnnnnnnnnnnnnnnnnnnnnggggggggkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
-ghgppqqqqqqqqqqqqqqgnnggggggggggggggggggggggggggggggggggggggggggggggggqqqqqqghgkgnnnnnnnnnnoooogggggggggggggnnnnnnggggkg
-ghgggnngggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnmmmmghhhhhhhhhhnnnnnnnnggggkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
-ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgnnnnnnnnnnooooggnnnnnnnnnnnnnnnnnnnngkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkg
-ghgggnnnnnnnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggggggggggggggggghgkkkkkkkkkkkkkkklllllllllkkkkkkkkkkkkkkkkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgrrrrrrnnngggggggggggggggggggggggggggghg
-ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgllllllllllllllgghhhhhgqqqqqgggggggggghg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggnnnnnnnnnnggggggggggggggggggggggggghg
-ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnggggggggggggggggggggggggghg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggghhhggqqghg
-ghgppqqqqqqqqqqqqqqgnnnnnnnngggggggggggggggggggggggggggggggggggqqqqqqnnnnnnnghgkgggggggggggggggggggggggggggggghhhggqqghg
-ghgggnngggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkggggggggggggggggggggggggggggghhhhgqqqgkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggghhhgqqqgkg
-ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggnnnnnnnggggggggggggggggggggggggggggkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnngggggggggggggggggggggggggggkg
-ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggghhhggqqgkg
+ghgggnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnngggggggggggggggggggggggggggggggggggggggngkggggnnnnnnnnnnnnnnnnnnnnnnnnnnggggggggkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
+ghgppqqqqqqqqqqqqqqgnnggggggggggggggggggggggggggggggggggggggggggggggggqqqqqqgngkgnnnnnnnnnnoooogggggggggggggnnnnnnggggkg
+ghgggnnggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgnnnnnnnnnnmmmmghhhhhhhhhhnnnnnnnnggggkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkgkg
+ghgmmggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgnnnnnnnnnnooooggnnnnnnnnnnnnnnnnnnnngkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkg
+ghgggnnnnnnnnnnnnnnnnnnngggggggggggggggggggggggggggggggggggggggggggggggggggggngkkkkkkkkkkkkkkklllllllllkkkkkkkkkkkkkkkkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgrrrrrrnnnggggggggggggggggggggggggggggng
+ghgmmggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgllllllllllllllgghhhhhgqqqqqggggggggggng
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggnnnnnnnnnngggggggggggggggggggggggggng
+ghgmmggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggggnnnnnnnngggggggggggggggggggggggggng
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggggggggggggggggggggggggggggghhhggqqgng
+ghgppqqqqqqqqqqqqqqgnnnnnnnngggggggggggggggggggggggggggggggggggqqqqqqnnnnnnngngkgggggggggggggggggggggggggggggghhhggqqgng
+ghgggnnggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkggggggggggggggggggggggggggggghhhhgqqqgkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggggggggggggggggggggggggggggghhhgqqqgkg
+ghgmmggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggnnnnnnnggggggggggggggggggggggggggggkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggggnnnnnngggggggggggggggggggggggggggkg
+ghgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggngkgggggggggggggggggggggggggggggghhhggqqgkg
 ghgnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnnnnggggggggggggggggggggggkg
 ghgggnnmmmmmghhhhggggggggggggggggggghhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhghgkgggggggggggggggggggggggggggggggghgggqgkg
 ghgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkghgkgggggggggggggggggggggggggggggghhhgqqqgkg

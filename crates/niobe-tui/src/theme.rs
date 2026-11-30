@@ -650,26 +650,25 @@ pub const NEO: Theme = Theme {
     scroll_thumb: Color::LightGreen,
 };
 
-/// Green and magenta on near-black: the default.
+/// Jade, rose and bronze gold on near-black: the default.
 ///
 /// This is the sixteen-colour table; [`CYBER_TRUE`] is the design's own.
 ///
-/// The design is two accents on a black desk — a green that carries the
-/// chrome and everything the session did, and a magenta that carries the
-/// titles, with the keys the operator can press in its darker, purple half.
-/// Both survive the reduction intact,
-/// because both are on the bright half of the sixteen. What does not survive
-/// is the design's third colour, a pale lavender for tool calls: there is no
-/// lavender in sixteen colours, so a tool call takes the bright blue, which is
-/// the only other hue on screen. Pane background and desk are one near-black
-/// apart in the design and are both black here.
+/// The design is a quiet desk with four accents, each with one job: a jade
+/// for what is live — the pane with the keyboard, the keys, the cursor, the
+/// agent and what it added — a rose for where the operator is, kept to the
+/// titles and small marks, a gold for the operator's own words and for what
+/// runs low, and a cyan for what the machine runs: tools, commands and code.
+/// Errors take a red apart from the rose. The sixteen keep that: the frames
+/// recede to the dark grey and the pane with the keyboard lights up in the
+/// bright green; the tools, commands and code take the plain cyan, since no
+/// blue is left in the design; the dialogs and the F-key labels take the dark
+/// grey rather than a block of magenta, which was the most of one colour on
+/// screen. Pane background and desk are one near-black apart in the design
+/// and are both black here.
 ///
-/// The design draws the frames in a dark green and the focused pane's in the
-/// bright one, so the frames take the plain green of the sixteen and the
-/// focused frame the bright green: the pane with the keyboard is the one that
-/// lights up. Every pane is drawn in the design's single line, and the
-/// focused one in a heavy single line, which is the nearest a cell comes to
-/// the design's glow.
+/// Every pane is drawn in the design's single line, and the focused one in a
+/// heavy single line, which is the nearest a cell comes to the design's glow.
 pub const CYBER: Theme = Theme {
     name: "CYBER",
     scene: Scene::Skyline,
@@ -677,11 +676,13 @@ pub const CYBER: Theme = Theme {
     border_focus: BorderType::Thick,
 
     pane_bg: Color::Black,
-    frame: Color::Green,
+    frame: Color::DarkGray,
     frame_focus: Color::LightGreen,
     title: Color::LightMagenta,
     fg: Color::White,
-    dim: Color::Green,
+    // The light grey, as every theme with grey frames takes: the dark one is
+    // the bubble a queued prompt is drawn dim on.
+    dim: Color::Gray,
     hot: Color::LightGreen,
     warn: Color::LightYellow,
 
@@ -691,15 +692,13 @@ pub const CYBER: Theme = Theme {
     menu_border: BorderType::Plain,
     pulldown_fg: Color::White,
     pulldown_frame: Color::White,
-    pulldown_dim: Color::Green,
+    pulldown_dim: Color::DarkGray,
     menu_cursor_bg: Color::LightGreen,
     menu_cursor_fg: Color::Black,
     keybar_bg: Color::Black,
     keybar_fg: Color::LightGreen,
-    // The plain magenta, which most schemes draw purple, where the bright one
-    // the titles take is drawn pink.
-    fkey_bg: Color::Magenta,
-    fkey_fg: Color::Black,
+    fkey_bg: Color::DarkGray,
+    fkey_fg: Color::White,
 
     add: Color::LightGreen,
     del: Color::LightRed,
@@ -707,43 +706,42 @@ pub const CYBER: Theme = Theme {
     add_bg: Color::Black,
     del_bg: Color::Black,
 
-    // The neon's yellow, so the operator's words stand apart from the
-    // magenta of the titles and the green of the agent's.
+    // The gold the design gives the operator's words is the bright yellow
+    // here, on the dark grey every sixteen-colour bubble is drawn on.
     user: Color::LightYellow,
     user_bg: Color::DarkGray,
     agent: Color::LightGreen,
-    tool: Color::LightBlue,
-    code: Color::LightCyan,
+    tool: Color::Cyan,
+    code: Color::Cyan,
     syntax: Syntax {
         keyword: Color::LightMagenta,
-        type_name: Color::LightBlue,
+        type_name: Color::Cyan,
         function: Color::LightGreen,
-        property: Color::Cyan,
+        property: Color::White,
         string: Color::LightYellow,
-        number: Color::LightRed,
-        constant: Color::LightRed,
-        comment: Color::Green,
-        attribute: Color::Magenta,
+        // The rose of the keywords' darker half, not the red: a number is
+        // not an error.
+        number: Color::Magenta,
+        constant: Color::Magenta,
+        comment: Color::DarkGray,
+        attribute: Color::DarkGray,
     },
-    // Not the operator's yellow: a command is drawn inside a sent prompt,
-    // which is yellow, so it takes the cyan code is drawn in — it is a name
-    // the backend runs, and the two are never on the same row.
-    command: Color::LightCyan,
+    command: Color::Cyan,
 
-    // The dialog takes the magenta the chrome keeps for the operator, so the
-    // list reads as the shell asking rather than as the session reporting.
-    // Its cursor row goes back to the panes' green.
-    dialog_bg: Color::Magenta,
+    // A dialog is a grey face framed in yellow, which is where the design
+    // frames it in gold; what is secondary on it is black, which reads on
+    // the grey where the panes' own dark grey would not.
+    dialog_bg: Color::DarkGray,
     dialog_fg: Color::White,
-    dialog_dim: Color::Green,
-    dialog_frame: Color::LightMagenta,
+    dialog_dim: Color::Black,
+    dialog_frame: Color::Yellow,
     dialog_title: Color::LightMagenta,
     cursor_bg: Color::LightGreen,
     cursor_fg: Color::Black,
     shadow: Color::Black,
     shadow_fg: Color::DarkGray,
     scroll_track: Track::Border,
-    scroll_thumb: Color::LightGreen,
+    scroll_thumb: Color::Gray,
 };
 
 /// A modern editor's dark palette — VS Code's Dark Modern — with the warm
@@ -1110,84 +1108,85 @@ pub const NEO_TRUE: Theme = Theme {
     ..NEO
 };
 
-/// The plum `cyber`'s far towers stand in against the night: its titles'
-/// magenta, `0xff2bd6`, at 14% over its panes' `0x0a0f0c`. The skyline mixes
-/// it from the theme as it draws; the F-key labels take it from here.
-const FAR_TOWERS: Color = wash(0xff2bd6, 0x0a0f0c, 14);
-
-/// [`CYBER`] as designed, for a terminal that can draw it: the pale-blue body
-/// text, the specific green and magenta, and the dark green frames the
-/// sixteen-colour table has to give up.
+/// [`CYBER`] as designed, for a terminal that can draw it.
 ///
-/// A dialog takes the design's violet bar colour and a magenta frame, so it
-/// still reads as the shell asking; code takes the design's yellow, the one
-/// hue on screen nothing else uses.
+/// The neutrals are one graphite family with a breath of blue — desk, menus,
+/// dialog, frames, the grey of what is secondary — under a warm off-white,
+/// rather than a green desk, violet menus and a blue-white body, which read
+/// as three rooms. The accents are taken toward a night city and a figure in
+/// oxblood leather with bronze-framed jade lenses: the lens jade for what is
+/// live, the bronze for the operator's words and for dialog frames, a neon
+/// rose for the titles and small marks only, a cyan for what the machine
+/// runs, and the leather for the bubble behind what the operator sent. Each
+/// is a little less acid than a neon, so long reading on it does not tire;
+/// every one reads on the desk at 6.5 to 1 or better, and the body at 15.7.
+///
+/// Rose and jade are near opposites, and two thin lines of them side by side
+/// shimmer, which is why the frames are graphite: the one place they meet is
+/// the focused pane's title, drawn inverted on its jade border.
 pub const CYBER_TRUE: Theme = Theme {
-    pane_bg: hex(0x0a0f0c),
-    frame: hex(0x1c7a3f),
-    frame_focus: hex(0x39ff7a),
-    title: hex(0xff2bd6),
-    fg: hex(0xe6e9ff),
-    dim: hex(0x6b9a7c),
-    hot: hex(0x39ff7a),
-    // The design's yellow, which code is drawn in too: the two are never on
-    // the same row.
-    warn: hex(0xffd23f),
+    pane_bg: hex(0x0c0c10),
+    frame: hex(0x3b3e4c),
+    frame_focus: hex(0x3ee69a),
+    title: hex(0xff4fc0),
+    fg: hex(0xe9e6e1),
+    dim: hex(0x8b8f9e),
+    hot: hex(0x3ee69a),
+    warn: hex(0xe8b45a),
 
-    menu_bg: hex(0x0d0b16),
-    menu_fg: hex(0xe6e9ff),
-    menu_hot: hex(0x39ff7a),
-    pulldown_fg: hex(0xe6e9ff),
-    pulldown_frame: hex(0xe6e9ff),
-    pulldown_dim: hex(0x6b9a7c),
-    menu_cursor_bg: hex(0x39ff7a),
-    menu_cursor_fg: hex(0x07060d),
-    keybar_bg: hex(0x0d0b16),
-    keybar_fg: hex(0x39ff7a),
-    // The plum of the skyline's far towers — the titles' magenta at 14% over
-    // the panes — not the magenta itself: the keys are the operator's
-    // controls, and a pink row under the pane titles read as more titles.
-    // The labels are the body text's pale blue, which reads on it at 14 to 1.
-    fkey_bg: FAR_TOWERS,
-    fkey_fg: hex(0xe6e9ff),
+    menu_bg: hex(0x121319),
+    menu_fg: hex(0xe9e6e1),
+    menu_hot: hex(0x3ee69a),
+    pulldown_fg: hex(0xe9e6e1),
+    pulldown_frame: hex(0x4a4e5e),
+    pulldown_dim: hex(0x8b8f9e),
+    menu_cursor_bg: hex(0x3ee69a),
+    menu_cursor_fg: hex(0x0c0c10),
+    keybar_bg: hex(0x121319),
+    keybar_fg: hex(0x3ee69a),
+    // A graphite a step above the bar, not a colour: a band of the rose or
+    // the leather across the foot of the screen was the most of one hue in
+    // the frame, and the keys are chrome.
+    fkey_bg: hex(0x1f212b),
+    fkey_fg: hex(0xe9e6e1),
 
-    add: hex(0x39ff7a),
-    del: hex(0xff4d6d),
-    diff_bg: hex(0x080c0a),
-    add_bg: wash(0x39ff7a, 0x080c0a, WASH),
-    del_bg: wash(0xff4d6d, 0x080c0a, WASH),
+    add: hex(0x3ee69a),
+    del: hex(0xff5f57),
+    diff_bg: hex(0x09090c),
+    add_bg: wash(0x3ee69a, 0x09090c, WASH),
+    del_bg: wash(0xff5f57, 0x09090c, WASH),
 
-    // The neon's yellow on a bubble washed in the magenta: the words stand
-    // apart from the titles and the agent's green, and the bubble keeps the
-    // operator's side of the conversation in the colour of the keys.
-    user: hex(0xffd23f),
-    user_bg: wash(0xff2bd6, 0x0a0f0c, BUBBLE),
-    agent: hex(0x39ff7a),
-    tool: hex(0xb9c1ff),
-    code: hex(0xffd23f),
+    // The bronze on the leather: 8.4 to 1, and the one surface in the frame
+    // that is not graphite, so the operator's side of the conversation is
+    // found at a glance.
+    user: hex(0xe8b45a),
+    user_bg: hex(0x34141f),
+    agent: hex(0x3ee69a),
+    tool: hex(0x5ad2e6),
+    code: hex(0x5ad2e6),
     syntax: Syntax {
-        keyword: hex(0xff2bd6),
-        type_name: hex(0x2de2ff),
-        function: hex(0x39ff7a),
-        property: hex(0xb9c1ff),
-        string: hex(0xffa94d),
-        number: hex(0xff6ec7),
-        constant: hex(0xff6ec7),
-        comment: hex(0x6b9a7c),
-        attribute: hex(0xc792ff),
+        keyword: hex(0xff4fc0),
+        type_name: hex(0x5ad2e6),
+        function: hex(0x3ee69a),
+        property: hex(0xb4b8c6),
+        string: hex(0xe8b45a),
+        number: hex(0xff4fc0),
+        constant: hex(0xff4fc0),
+        comment: hex(0x8b8f9e),
+        attribute: hex(0xa9adbb),
     },
-    command: hex(0x2de2ff),
+    command: hex(0x5ad2e6),
 
-    dialog_bg: hex(0x16121f),
-    dialog_fg: hex(0xe6e9ff),
-    dialog_dim: hex(0x6b9a7c),
-    dialog_frame: hex(0xff2bd6),
-    dialog_title: hex(0xff2bd6),
-    cursor_bg: hex(0x39ff7a),
-    cursor_fg: hex(0x07060d),
+    dialog_bg: hex(0x1a1b23),
+    dialog_fg: hex(0xe9e6e1),
+    dialog_dim: hex(0x9a9eac),
+    dialog_frame: hex(0xe8b45a),
+    dialog_title: hex(0xff4fc0),
+    cursor_bg: hex(0x3ee69a),
+    cursor_fg: hex(0x0c0c10),
     shadow: hex(0x000000),
-    shadow_fg: wash(0xe6e9ff, 0x000000, SHADED),
-    scroll_thumb: hex(0x39ff7a),
+    shadow_fg: wash(0xe9e6e1, 0x000000, SHADED),
+    scroll_thumb: hex(0x8b8f9e),
 
     ..CYBER
 };
@@ -2212,8 +2211,10 @@ mod tests {
         assert_eq!(deep.scroll_thumb, hex(0x00aaaa));
     }
 
-    /// Every other theme scrolls as it always has: on the pane's own border,
-    /// with a thumb in its accent, at either depth.
+    /// Every other theme scrolls on the pane's own border, at either depth,
+    /// with a thumb in its accent — or, in `cyber`, in what is secondary,
+    /// since its accent marks what is live and a thumb on every pane drew
+    /// more of it than anything live did.
     #[test]
     fn every_other_theme_scrolls_on_its_border_with_its_accent_for_a_thumb() {
         for t in every_palette()
@@ -2221,7 +2222,11 @@ mod tests {
             .filter(|t| t.name != CLASSIC.name)
         {
             assert_eq!(t.scroll_track, Track::Border, "{}", t.name);
-            assert_eq!(t.scroll_thumb, t.hot, "{}", t.name);
+            let thumb = match t.name {
+                "CYBER" => t.dim,
+                _ => t.hot,
+            };
+            assert_eq!(t.scroll_thumb, thumb, "{}", t.name);
         }
     }
 
@@ -2426,9 +2431,11 @@ mod tests {
     fn the_designed_themes_draw_their_own_colours_where_the_terminal_can() {
         let cyber = CYBER.at(Depth::TrueColour);
         assert_eq!(cyber.name, "CYBER");
-        assert_eq!(cyber.hot, Color::Rgb(0x39, 0xff, 0x7a));
-        assert_eq!(cyber.title, Color::Rgb(0xff, 0x2b, 0xd6));
-        assert_eq!(cyber.fg, Color::Rgb(0xe6, 0xe9, 0xff));
+        assert_eq!(cyber.hot, Color::Rgb(0x3e, 0xe6, 0x9a));
+        assert_eq!(cyber.frame_focus, cyber.hot);
+        assert_eq!(cyber.title, Color::Rgb(0xff, 0x4f, 0xc0));
+        assert_eq!(cyber.user, Color::Rgb(0xe8, 0xb4, 0x5a));
+        assert_eq!(cyber.fg, Color::Rgb(0xe9, 0xe6, 0xe1));
         assert_eq!(NEO.at(Depth::TrueColour).fg, Color::Rgb(0x9b, 0xff, 0xb0));
         assert_eq!(
             STELLAR.at(Depth::TrueColour).frame_focus,
