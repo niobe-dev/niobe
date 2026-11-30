@@ -380,7 +380,9 @@ reviewers that encode both, for an agent working in this tree.
   started, because the answer decides what one starts with, and trusts only where the last frame
   showed every row of what the file sets, sending the operator to `niobe trust` otherwise — `mention.rs` completes an `@` word from the files the CLI listed, `slash.rs` offers the
   backend's own commands and skills where a prompt opens with `/`, and the skills alone where a
-  later word does, from the list the backend sent, and finds where a prompt names one, which the
+  later word does, from the list the backend sent — the shell's own commands it does not list
+  after them where a prompt opens with `/`, so Tab completes `/mem` too and never moves the
+  panes from a command being typed there — and finds where a prompt names one, which the
   composer and the transcript draw in the theme's command colour — the transcript is searched
   with Ctrl+F — `shell.rs` is the trait the loop
   hands the operator's `!` commands to, and where who allows them and what they reach is written

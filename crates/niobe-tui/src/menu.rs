@@ -16,6 +16,7 @@
 //! [`crate::app::App`]'s, because it is done to the session.
 
 use crate::screen::Screen;
+use niobe_core::event::SlashCommand;
 
 /// Something the operator can ask of the shell from a menu or an F-key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +370,30 @@ pub fn typed_command(prompt: &str) -> Option<(Typed, Option<&str>)> {
         (false, true) => Some((found, Some(rest))),
         (false, false) => None,
     }
+}
+
+/// The commands in [`TYPED`] the shell answers itself, as the list under a
+/// `/` offers them beside the backend's, each described by what its action
+/// does.
+///
+/// The `claude` CLI lists none of these to a session it is driven in, so
+/// without them `/mem` would open no list for Tab to complete. The backend's
+/// own commands in [`TYPED`] are left out: offered here, a command the
+/// backend does not list would be completed only to be refused.
+pub(crate) fn own_commands() -> &'static [SlashCommand] {
+    static OWN: std::sync::LazyLock<Vec<SlashCommand>> = std::sync::LazyLock::new(|| {
+        TYPED
+            .iter()
+            .filter(|typed| !typed.backend)
+            .map(|typed| SlashCommand {
+                name: typed.name.to_owned(),
+                description: typed.action.what().to_owned(),
+                argument_hint: None,
+                mid_prompt: false,
+            })
+            .collect()
+    });
+    &OWN
 }
 
 /// The F-key bar, F1 to F10: the digit that follows Esc for each, `0` being

@@ -7080,10 +7080,14 @@ fn a_slash_offers_the_backends_commands_and_enter_picks_one_to_send() {
     assert!(app.finding().is_none());
     let frame = screen(&mut app, 120, 30);
     let offered = command_list(&frame);
-    assert_eq!(offered.len(), 4, "{frame}");
+    assert_eq!(offered.len(), 8, "as many as the list holds: {frame}");
     assert!(
         offered[2].starts_with("/fast [on|off]") && offered[2].contains("Toggle fast mode"),
         "a command is offered with what it takes and what it does: {offered:?}"
+    );
+    assert!(
+        offered[4].starts_with("/bug ") && offered[4].contains("copy the diagnostics"),
+        "the shell's own commands follow the backend's, with what they do: {offered:?}"
     );
 
     type_keys(&mut app, "comp");
@@ -7263,10 +7267,12 @@ fn a_slash_mid_prompt_offers_the_skills_and_not_the_commands_that_only_open_one(
     let mut app = session_with_skills();
     type_keys(&mut app, "/");
     let offered = command_list(&screen(&mut app, 120, 30));
-    assert_eq!(
-        offered.len(),
-        3,
-        "the start of the prompt offers them all: {offered:?}"
+    assert!(
+        ["/compact ", "/review ", "/reveal ", "/bug "]
+            .iter()
+            .zip(&offered)
+            .all(|(name, row)| row.starts_with(name)),
+        "the start of the prompt offers them all, then the shell's own: {offered:?}"
     );
 }
 
@@ -7428,10 +7434,13 @@ fn a_list_the_backend_sends_again_replaces_what_is_offered() {
     )]));
     type_keys(&mut app, "/");
     let offered = command_list(&screen(&mut app, 120, 30));
-    assert_eq!(offered.len(), 1, "{offered:?}");
     assert!(
         offered[0].starts_with("/code-review-graph:review_changes (MCP)"),
         "{offered:?}"
+    );
+    assert!(
+        offered[1..].iter().all(|row| !row.contains("context")),
+        "nothing of the old list is left, only the shell's own after it: {offered:?}"
     );
 }
 

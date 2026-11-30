@@ -2224,8 +2224,9 @@ fn loose(segments: Vec<Segment>) -> Vec<Hint> {
 
 /// The key hints the bar shows with nothing else to say.
 ///
-/// A question holding the keyboard takes Tab for writing its answer, so while
-/// it does, Tab is not offered as the way between the panes.
+/// A question holding the keyboard takes Tab for writing its answer, and a
+/// word being completed takes it too ([`App::tab_moves_panes`]), so while
+/// either does, Tab is not offered as the way between the panes.
 fn bar_key_hints(app: &App, panes: bool, theme: &Theme) -> Vec<Hint> {
     let question_holds = app.asking().is_some() && app.ask_focus() != AskFocus::Deferred;
     // The grouping key is offered only where there are agents to group.
@@ -2238,7 +2239,7 @@ fn bar_key_hints(app: &App, panes: bool, theme: &Theme) -> Vec<Hint> {
             app.tools_by_name(),
             app.notable_only(),
         ),
-        panes && !question_holds,
+        panes && !question_holds && app.tab_moves_panes(),
         (app.newline_key(), app.sends_enter_for_shift_enter()),
         theme,
     )
@@ -9879,6 +9880,52 @@ mod tests {
             .into_iter()
             .map(|s| s.text)
             .collect()
+    }
+
+    /// Where Tab finishes the word being typed, the bar does not offer it as
+    /// the way to the panes.
+    #[test]
+    fn the_bar_offers_tab_for_the_panes_only_where_tab_moves_to_them() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let bar_of = |text: &str| {
+            let mut app = App::new(crate::app::Repo::default()).attached();
+            app.apply(&niobe_core::Event::Commands {
+                commands: vec![niobe_core::event::SlashCommand {
+                    name: "compact".to_owned(),
+                    description: String::new(),
+                    argument_hint: None,
+                    mid_prompt: false,
+                }],
+            });
+            for c in text.chars() {
+                app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+                .expect("a test terminal");
+            terminal
+                .draw(|frame| draw(frame, &mut app))
+                .expect("drawing never fails on a test backend");
+            let buffer = terminal.backend().buffer();
+            (0..40)
+                .map(|y| {
+                    (0..140)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains("Shift+Tab"))
+                .unwrap_or_default()
+        };
+        assert!(
+            bar_of("tidy up").contains("Tab panes"),
+            "{}",
+            bar_of("tidy up")
+        );
+        for text in ["/co", "/zzz", "/mem"] {
+            let bar = bar_of(text);
+            assert!(bar.contains(text), "{bar}");
+            assert!(!bar.contains("Tab panes"), "{text}: {bar}");
+        }
     }
 
     #[test]

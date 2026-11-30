@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Picking one of the backend's own commands with `/`.
+//! Picking one of the backend's own commands with `/`, or one of the shell's.
 //!
 //! The commands are the ones the backend listed, folded into the session; the
 //! backend is what runs one, when a prompt starts with `/` and its name. The
+//! shell's own, which the backend does not list, are offered after them
+//! ([`crate::menu::own_commands`]) where a prompt opens with `/`. The
 //! `claude` CLI lists its skills among them, a plugin's under the plugin's
 //! name, so a skill is picked and run the way a command is. What is here is
 //! which word of the prompt names a command and which of the listed commands
@@ -178,17 +180,18 @@ pub(crate) fn model_named(prompt: &str, commands: &[SlashCommand]) -> Option<Str
 /// whose name is the whole word comes first — what was typed and the rest of
 /// it after the cursor — so that Enter on a name typed in full never takes a
 /// longer one it starts, wherever in it the cursor was left; then one whose
-/// name starts with what was typed; within each, the backend's own order,
-/// which is the order it lists them in everywhere else.
+/// name starts with what was typed; within each, the order `commands` come
+/// in, which is the backend's own order — the one it lists them in
+/// everywhere else — before the shell's.
 pub(crate) fn candidates<'a>(
-    commands: &'a [SlashCommand],
+    commands: impl IntoIterator<Item = &'a SlashCommand>,
     slash: &Slash,
     limit: usize,
 ) -> Vec<&'a SlashCommand> {
     let typed = slash.typed.to_lowercase();
     let word = slash.word().to_lowercase();
     let mut ranked: Vec<(u8, usize, &SlashCommand)> = commands
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(_, command)| slash.can_name(command))
         .filter_map(|(at, command)| {

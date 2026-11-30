@@ -7365,7 +7365,7 @@ impl App {
             ("Ctrl+U", "delete to the start of the line".to_owned()),
             ("Ctrl+K", "delete to the end of the line".to_owned()),
             ("⇧Tab", "the next permission mode".to_owned()),
-            ("/", "a backend command or skill".to_owned()),
+            ("/", "a command or skill".to_owned()),
             (FIND_KEY, "search the transcript".to_owned()),
             ("@", "name a file".to_owned()),
             (
@@ -7382,7 +7382,10 @@ impl App {
             keys.push((crate::shell::STOP_KEY, "stop that command".to_owned()));
         }
         keys.extend([
-            ("Tab", "move the keyboard between the panes".to_owned()),
+            (
+                "Tab",
+                "finish the / or @ word, or move the keyboard between the panes".to_owned(),
+            ),
             (
                 "PgUp PgDn",
                 "scroll the pane that has the keyboard".to_owned(),
@@ -8494,6 +8497,19 @@ impl App {
         }
     }
 
+    /// Whether Tab moves the keyboard to the next pane rather than finishing
+    /// the word at the cursor: not while a list of files or commands is open
+    /// under it, where Tab takes the row chosen, nor in a command that opens
+    /// the prompt, which a Tab completes when anything matches and leaves as
+    /// typed when nothing does. The bar names Tab's move by the same rule.
+    pub fn tab_moves_panes(&self) -> bool {
+        let in_a_command = self
+            .slash()
+            .is_some_and(|slash| slash.opens_the_prompt() || !self.offered_commands().0.is_empty());
+        let in_a_mention = self.mention().is_some() && !self.mention_files().0.is_empty();
+        !in_a_command && !in_a_mention
+    }
+
     /// Gives the keyboard to the next pane on screen, round to the session.
     fn focus_next(&mut self) {
         let at = Focus::ORDER
@@ -9363,14 +9379,20 @@ impl App {
             .filter(|slash| self.offer_closed != Some((slash.row, slash.at)))
     }
 
-    /// The backend's commands the `/` word at the cursor could name, and
-    /// which of them Enter would take. Empty where no list is open, which is
-    /// also where the backend has listed nothing that can be named there.
+    /// The commands the `/` word at the cursor could name — the backend's,
+    /// then the shell's own it does not list — and which of them Enter would
+    /// take. Empty where no list is open, which is also where nothing that
+    /// can be named there matches, and where the backend has listed nothing:
+    /// until it has, the placeholder does not say a `/` opens a list either.
     pub fn offered_commands(&self) -> (Vec<&SlashCommand>, usize) {
         let Some(slash) = self.slash() else {
             return (Vec::new(), 0);
         };
-        let commands = crate::slash::candidates(self.session.commands(), &slash, MENTION_ROWS);
+        let listed = self.session.commands();
+        let own = crate::menu::own_commands().iter().filter(|own| {
+            !listed.is_empty() && !listed.iter().any(|command| command.name == own.name)
+        });
+        let commands = crate::slash::candidates(listed.iter().chain(own), &slash, MENTION_ROWS);
         let selected = self.offer_selected.min(commands.len().saturating_sub(1));
         (commands, selected)
     }
@@ -11185,9 +11207,14 @@ impl App {
         }
 
         match (key.code, key.modifiers) {
-            // Tab has nothing to do in a prompt, and Shift+Tab already cycles
-            // the mode, so the plain key is the one that moves the focus.
-            (KeyCode::Tab, KeyModifiers::NONE) => self.focus_next(),
+            // Tab has nothing else to do in a prompt, and Shift+Tab already
+            // cycles the mode, so the plain key is the one that moves the
+            // focus — but not out of a command being typed.
+            (KeyCode::Tab, KeyModifiers::NONE) => {
+                if self.tab_moves_panes() {
+                    self.focus_next();
+                }
+            }
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => self.open_history(View::Prompts),
             // A binding rather than a character, so it searches with a prompt
             // half written and leaves the prompt as it was.
@@ -14346,7 +14373,12 @@ mod tests {
     /// the two scrolling panes stacked on the right, each holding more than it
     /// shows.
     fn laid_out() -> App {
-        let mut app = app();
+        beside_panes(app())
+    }
+
+    /// `app`, drawn with the Changes and Activity panes beside the session,
+    /// which is where Tab can move the keyboard to.
+    fn beside_panes(mut app: App) -> App {
         app.measured_session(Rect::new(0, 1, 60, 28));
         app.measured(100, 20);
         app.measured_pane(Pane::Changes, Rect::new(62, 8, 30, 10), 40, 10);
@@ -26085,6 +26117,68 @@ mod tests {
             };
             assert!(shown, "{text} opened {opened}");
         }
+    }
+
+    /// The CLI does not list `/memory`, `/rewind` or `/theme` to a session it
+    /// is driven in — the shell answers them itself — so the list under
+    /// `/mem` stayed shut and Tab, finding nothing to complete, moved the
+    /// keyboard to the Changes pane.
+    #[test]
+    fn tab_completes_one_of_the_shells_own_commands_the_backend_does_not_list() {
+        for (text, completed) in [
+            ("/mem", "/memory "),
+            ("/rew", "/rewind "),
+            ("/the", "/theme "),
+        ] {
+            let mut app = beside_panes(offering(&["clear", "compact"]));
+            typed(&mut app, text);
+            app.on_key(key(KeyCode::Tab));
+            assert_eq!(app.composed(), completed, "{text}");
+            assert_eq!(app.focus(), Focus::Session, "{text}");
+        }
+    }
+
+    /// One row a name: where the backend lists a command the shell answers
+    /// too, as the CLI lists `/model`, the list offers the backend's, with
+    /// what the backend says it takes.
+    #[test]
+    fn a_command_both_the_backend_and_the_shell_answer_is_offered_once() {
+        let mut app = offering(&["model"]);
+        typed(&mut app, "/mod");
+        let (offered, _) = app.offered_commands();
+        let names: Vec<&str> = offered
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        assert_eq!(names, ["model"]);
+        assert_eq!(
+            offered[0].description, "",
+            "the row is the backend's, not the shell's"
+        );
+    }
+
+    /// A Tab in a command being typed at the start of a prompt is the
+    /// command's, even where no name is left to complete it to: moving the
+    /// keyboard to a pane would leave the operator typing into the pane.
+    /// Elsewhere in a prompt a `/` starts a path as often as a skill, and
+    /// Tab still moves the panes.
+    #[test]
+    fn a_tab_on_a_command_that_matches_nothing_keeps_the_keyboard_in_the_prompt() {
+        let mut app = beside_panes(offering(&["clear"]));
+        typed(&mut app, "/zzz");
+        assert!(
+            !app.tab_moves_panes(),
+            "nothing to complete is still a command"
+        );
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.composed(), "/zzz");
+        assert_eq!(app.focus(), Focus::Session);
+
+        let mut later = beside_panes(offering(&["clear"]));
+        typed(&mut later, "see /zzz");
+        assert!(later.tab_moves_panes());
+        later.on_key(key(KeyCode::Tab));
+        assert_eq!(later.focus(), Focus::Pane(Pane::Changes));
     }
 
     /// A command typed in full and then gone back into — to mend a typo, or
