@@ -724,7 +724,7 @@ pub(crate) enum Overlay {
     List,
     /// The search in the transcript.
     Search,
-    /// One tool call read whole.
+    /// A page read whole: the project overview, or a commit.
     Detail,
 }
 
@@ -958,9 +958,6 @@ pub enum Purpose {
     Effort,
     /// The palette the shell is drawn in.
     Theme,
-    /// A tool call of the conversation, to read whole. A choice's value is
-    /// where the call is in the order the calls started.
-    Call,
     /// A sub-agent, whose entries alone the transcript is narrowed to. A
     /// choice's value is the agent's id.
     Agent,
@@ -1542,7 +1539,7 @@ impl Printed {
     /// at the pane's edge, so that a path in it can be read whole, and a
     /// minified file or a binary printed whole is one line a megabyte long,
     /// which wrapped is thousands of rows under one call. Longer than any
-    /// path; the whole line is in the call read whole.
+    /// path; the whole line is in the session store.
     const LINE: usize = 1024;
 
     /// The end of `output`, which is what was kept of `bytes` printed in
@@ -2327,19 +2324,8 @@ pub struct App {
     commit_open: Option<(String, String)>,
     /// The MCP view, while it is open.
     mcp: Option<crate::mcp::View>,
-    /// One tool call read whole, while it is open.
+    /// A page read whole — the overview or a commit — while it is open.
     detail: Option<crate::detail::Detail>,
-    /// Where in `recorded` the call the open view reads is, so that its end
-    /// arriving while the view is open shows in it. `None` where the view
-    /// reads a page rather than a call.
-    detail_call: Option<usize>,
-    /// Every tool call of the conversation, in the order they started, with
-    /// what the view of one shows: the transcript keeps what a row draws,
-    /// and this the arguments and the output the row was drawn from.
-    recorded: Vec<(ToolCallId, crate::detail::Recorded)>,
-    /// Where in `recorded` each call drawn in the transcript is, by the
-    /// entry it is drawn in and its place among that entry's calls.
-    call_at: BTreeMap<(usize, usize), usize>,
     /// The MCP servers the operator asked to be reconnected that the loop has
     /// not handed to the backend yet, oldest first.
     mcp_reconnects: Vec<String>,
@@ -2933,9 +2919,6 @@ impl App {
             commit_open: None,
             mcp: None,
             detail: None,
-            detail_call: None,
-            recorded: Vec::new(),
-            call_at: BTreeMap::new(),
             mcp_reconnects: Vec::new(),
             sent: Vec::new(),
             sent_since: 0,
@@ -3340,19 +3323,6 @@ impl App {
         self.queued_prompts.clear();
         self.tool_entries.clear();
         self.cut_entries.clear();
-        self.recorded.clear();
-        self.call_at.clear();
-        self.detail_call = None;
-        // The list of calls chooses by place in `recorded`, which the next
-        // conversation's calls fill again from the first: left open, it would
-        // read one of those under the name of a call that is gone.
-        if self
-            .picking
-            .as_ref()
-            .is_some_and(|picker| picker.purpose == Purpose::Call)
-        {
-            self.picking = None;
-        }
         self.only_agent = None;
         self.agent_entries.clear();
         let running = self.session.running_agents();
@@ -3779,16 +3749,6 @@ impl App {
                 agent,
                 touches: _,
             } => {
-                self.recorded.push((
-                    id.clone(),
-                    crate::detail::Recorded {
-                        name: name.clone(),
-                        what: what_it_does(summary.as_deref(), input),
-                        input: input.clone(),
-                        ended: None,
-                        untrimmed: None,
-                    },
-                ));
                 let head = tool_label(name);
                 let mut call = Call::started(what_it_does(summary.as_deref(), input), self.at);
                 call.programs = programs_of(name, None, summary.as_deref());
@@ -3800,13 +3760,11 @@ impl App {
                 if call.testing {
                     call.last_run = self.test_times.get(&call.what).copied();
                 }
-                let recorded = self.recorded.len().saturating_sub(1);
                 match self.open_run(&head, agent.as_ref()) {
                     Some(at) => {
                         if let Some(entry) = self.entries.get_mut(at) {
                             self.tool_entries
                                 .insert(id.clone(), (at, entry.calls.len()));
-                            self.call_at.insert((at, entry.calls.len()), recorded);
                             entry.calls.push(call);
                             entry.streaming = true;
                         }
@@ -3814,7 +3772,6 @@ impl App {
                     None => {
                         let at = self.entries.len();
                         self.tool_entries.insert(id.clone(), (at, 0));
-                        self.call_at.insert((at, 0), recorded);
                         if let Some(agent) = agent {
                             self.agent_entries.insert(at, agent.clone());
                         }
@@ -3847,7 +3804,7 @@ impl App {
                 exit_code,
                 error,
                 command,
-                untrimmed,
+                untrimmed: _,
             } => {
                 let ending = Ending {
                     outcome: *outcome,
@@ -3855,13 +3812,6 @@ impl App {
                     exit_code: *exit_code,
                     error: error.clone(),
                 };
-                let recorded = self.record_end(
-                    id,
-                    (name, input, summary.as_deref()),
-                    (output, *bytes, *outcome),
-                    untrimmed.as_deref(),
-                );
-                self.show_end_in_detail(recorded);
                 let gate = self.gate(id);
                 // An end that came after its call was cut short ends the call
                 // on its own row, as the fold counts it finished.
@@ -3892,9 +3842,7 @@ impl App {
                             calls: vec![call],
                             agent: None,
                         });
-                        let place = (self.entries.len().saturating_sub(1), 0);
-                        self.call_at.insert(place, recorded);
-                        Some(place)
+                        Some((self.entries.len().saturating_sub(1), 0))
                     }
                 };
                 if name == crate::shell::OPERATOR_SHELL
@@ -5967,64 +5915,6 @@ impl App {
         options.iter().position(|choice| choice.value == effort)
     }
 
-    /// Keeps what the call `id` returned for the view of it, as the end
-    /// carried it; an end whose start never arrived is kept from the end's
-    /// own copy of what the start said. Says where in `recorded` the call
-    /// is, which is not the newest place where its start was kept and other
-    /// calls started after it.
-    fn record_end(
-        &mut self,
-        id: &ToolCallId,
-        (name, input, summary): (&str, &str, Option<&str>),
-        (output, bytes, outcome): (&str, u64, ToolOutcome),
-        untrimmed: Option<&str>,
-    ) -> usize {
-        let ended = Some((output.to_owned(), bytes, outcome));
-        let untrimmed = untrimmed.map(str::to_owned);
-        match self.recorded.iter().rposition(|(started, _)| started == id) {
-            Some(at) => {
-                if let Some((_, call)) = self.recorded.get_mut(at) {
-                    call.ended = ended;
-                    call.untrimmed = untrimmed;
-                }
-                at
-            }
-            None => {
-                self.recorded.push((
-                    id.clone(),
-                    crate::detail::Recorded {
-                        name: name.to_owned(),
-                        what: what_it_does(summary, input),
-                        input: input.to_owned(),
-                        ended,
-                        untrimmed,
-                    },
-                ));
-                self.recorded.len().saturating_sub(1)
-            }
-        }
-    }
-
-    /// Opens the view of the call at `at` in `recorded`, where there is one.
-    fn open_call(&mut self, at: usize) {
-        if let Some((_, call)) = self.recorded.get(at) {
-            self.detail = Some(crate::detail::Detail::of(call));
-            self.detail_call = Some(at);
-        }
-    }
-
-    /// Shows the end of the call at `at` in `recorded` in the open view,
-    /// where the view reads that call: opened while it ran, it would
-    /// otherwise go on saying it runs.
-    fn show_end_in_detail(&mut self, at: usize) {
-        if self.detail_call != Some(at) {
-            return;
-        }
-        if let (Some(detail), Some((_, call))) = (self.detail.as_mut(), self.recorded.get(at)) {
-            detail.ended(call);
-        }
-    }
-
     /// Opens the list of the session's sub-agents, on the newest, to narrow
     /// the transcript to one; or, where it is narrowed, draws everything
     /// again; or says there are no sub-agents yet.
@@ -6088,35 +5978,6 @@ impl App {
         .collect()
     }
 
-    /// Opens the list of the conversation's tool calls, on the newest, or
-    /// says there are none yet.
-    fn pick_call(&mut self) {
-        if self.recorded.is_empty() {
-            self.hint = Some(NO_CALLS_HINT.to_owned());
-            return;
-        }
-        let options: Vec<Choice> = self
-            .recorded
-            .iter()
-            .enumerate()
-            .map(|(at, (_, call))| Choice {
-                value: at.to_string(),
-                name: Some(tool_label(&call.name)),
-                note: Some(match &call.ended {
-                    Some((_, bytes, _)) => format!("{} · {}", call.what, human_bytes(*bytes)),
-                    None => format!("{} · running", call.what),
-                }),
-            })
-            .collect();
-        self.picking = Some(Picker {
-            purpose: Purpose::Call,
-            at: options.len().saturating_sub(1),
-            options,
-            more: 0,
-            effort: None,
-        });
-    }
-
     /// Opens the list of themes, on the one in force.
     fn pick_theme(&mut self) {
         let options: Vec<Choice> = crate::theme::Theme::all()
@@ -6146,7 +6007,6 @@ impl App {
             Purpose::Effort => self.effort_row(&picker.options),
             Purpose::Rewind => None,
             Purpose::Quit | Purpose::Unsaved | Purpose::Conflict => None,
-            Purpose::Call => None,
             Purpose::Agent => None,
             Purpose::Theme => picker
                 .options
@@ -6250,12 +6110,6 @@ impl App {
             Purpose::Agent => {
                 self.hold_view();
                 self.only_agent = Some(chosen.into());
-            }
-            Purpose::Call => {
-                let call = chosen.parse::<usize>().ok();
-                if let Some(at) = call {
-                    self.open_call(at);
-                }
             }
             Purpose::Quit => {
                 if chosen == QUIT {
@@ -6631,7 +6485,6 @@ impl App {
             | Action::Diff
             | Action::GroupByAgent
             | Action::NotableOnly
-            | Action::Calls
             | Action::OneAgent
             | Action::Overview
             | Action::Pane(_)
@@ -6692,7 +6545,6 @@ impl App {
             Action::Diff => self.open_diffs(),
             Action::GroupByAgent => self.group_by_agent(),
             Action::NotableOnly => self.show_notable_only(),
-            Action::Calls => self.pick_call(),
             Action::Overview => self.open_overview(),
             Action::OneAgent => self.pick_agent(),
             Action::Pane(pane) => self.toggle_pane(pane),
@@ -6892,7 +6744,6 @@ impl App {
     /// asks for it: written each time it opens, so the session running now is
     /// in it as far as it has gone.
     fn open_overview(&mut self) {
-        self.detail_call = None;
         self.detail = Some(crate::detail::Detail::page(
             crate::overview::TITLE,
             "",
@@ -8737,7 +8588,6 @@ impl App {
             KeyCode::Enter => self.fold_under_cursor(pane),
             KeyCode::Char('a') => self.group_by_agent(),
             KeyCode::Char('n') => self.show_notable_only(),
-            KeyCode::Char('d') => self.pick_call(),
             KeyCode::Char('s') => self.pick_agent(),
             KeyCode::Char('o') => self.open_overview(),
             KeyCode::Char('t') if pane == Pane::Activity => self.count_tools_by_name(),
@@ -8790,7 +8640,6 @@ impl App {
             .find(|commit| commit.id == id)
             .map_or(id.as_str(), |commit| commit.hash.as_str());
         let title = format!("Commit {hash}");
-        self.detail_call = None;
         self.detail = Some(crate::detail::Detail::verbatim(&title, "", COMMIT_READING));
         self.commit_wanted = Some(id.clone());
         self.commit_open = Some((id, title));
@@ -10487,9 +10336,6 @@ impl App {
                     self.drawn
                         .link_at(pressed, usize::from(area.width), &self.entries)
                 });
-                if link.is_none() {
-                    self.open_call_at(pressed.line);
-                }
                 link.map(crate::desktop::Handoff::Open)
             }
         };
@@ -10521,33 +10367,6 @@ impl App {
             next += 1;
             lines.next().flatten()
         })
-    }
-
-    /// Opens the call drawn on transcript line `line` whole, where a call is
-    /// drawn there: a call on its own, or one of a run drawn open, by its
-    /// row or what is drawn under it. A run's own row, and a run folded into
-    /// that row alone, open the list of calls on the run's first instead,
-    /// since a click there does not say which of them was meant.
-    fn open_call_at(&mut self, line: usize) {
-        let Some((at, call)) = self.drawn.call_at(line, &self.entries, &self.theme) else {
-            return;
-        };
-        match call {
-            Some(index) => {
-                if let Some(&recorded) = self.call_at.get(&(at, index)) {
-                    self.open_call(recorded);
-                }
-            }
-            None => {
-                let Some(&first) = self.call_at.get(&(at, 0)) else {
-                    return;
-                };
-                self.pick_call();
-                if let Some(picker) = self.picking.as_mut() {
-                    picker.at = first;
-                }
-            }
-        }
     }
 
     /// The run of the transcript the operator selected, for the draw to mark.
@@ -13705,9 +13524,6 @@ fn window_hint(label: &str, window: UsageWindow, now: u64) -> String {
 
 /// What asking for one sub-agent's entries says before there are any agents.
 const NO_AGENTS_HINT: &str = "No sub-agents yet: the list holds the ones this conversation started";
-
-/// What asking for the list of tool calls says before there are any.
-const NO_CALLS_HINT: &str = "No tool calls yet: the list holds this conversation's calls";
 
 /// A share of a window as whole percent. Not clamped: a backend reporting more
 /// than the whole window is reporting something the operator has to see.
@@ -24088,52 +23904,16 @@ mod tests {
     }
 
     #[test]
-    fn d_in_a_side_pane_lists_the_calls_on_the_newest_and_enter_reads_it_whole() {
+    fn d_in_a_side_pane_opens_no_dialog() {
         let mut app = app();
         read_call(&mut app, "t1", "a.rs", "fn a() {}");
-        read_call(&mut app, "t2", "b.rs", "fn b() {}\n\tfn c() {}\n");
         app.focus = Focus::Pane(Pane::Activity);
 
         app.on_key(key(KeyCode::Char('d')));
-        let picker = app.picking().expect("d opens the list of calls");
-        assert_eq!(picker.purpose, Purpose::Call);
-        assert_eq!(picker.options.len(), 2);
-        assert_eq!(picker.at, 1, "the list opens on the newest call");
-        app.on_key(key(KeyCode::Enter));
 
-        let detail = app.detail().expect("Enter reads the call under the cursor");
-        assert_eq!(
-            detail.text(),
-            "{\"file_path\":\"b.rs\"}fn b() {}\n\tfn c() {}\n"
-        );
-        assert_eq!(app.overlay(), Some(Overlay::Detail));
-    }
-
-    /// The list names the calls of the conversation it was opened on; once
-    /// that conversation is cleared, Enter on one of them must not read
-    /// whichever call of the new one came to stand at the same place.
-    #[test]
-    fn the_list_of_calls_open_across_a_clear_never_reads_a_call_it_did_not_name() {
-        let mut app = app();
-        read_call(&mut app, "t1", "a.rs", "fn a() {}");
-        read_call(&mut app, "t2", "b.rs", "fn b() {}");
-        app.perform(crate::menu::Action::Calls);
-        assert_eq!(
-            app.picking().map(|picker| picker.at),
-            Some(1),
-            "the list opens on b.rs"
-        );
-
-        app.apply(&Event::Cleared);
-        read_call(&mut app, "t3", "c.rs", "fn c() {}");
-        read_call(&mut app, "t4", "d.rs", "fn d() {}");
-        app.on_key(key(KeyCode::Enter));
-
-        let read = app.detail().map(|detail| detail.text().to_owned());
-        assert!(
-            read.as_deref().is_none_or(|text| text.contains("b.rs")),
-            "the list said b.rs and read {read:?}"
-        );
+        assert!(app.picking().is_none());
+        assert!(app.detail().is_none());
+        assert_eq!(app.overlay(), None);
     }
 
     #[test]
@@ -24224,158 +24004,6 @@ mod tests {
         assert_eq!(app.entries_shown().len(), everything);
     }
 
-    #[test]
-    fn asking_for_the_calls_before_there_are_any_says_so_and_opens_nothing() {
-        let mut app = app();
-
-        app.perform(crate::menu::Action::Calls);
-
-        assert!(app.picking().is_none());
-        assert_eq!(app.hint(), Some(NO_CALLS_HINT));
-    }
-
-    #[test]
-    fn a_call_whose_start_never_arrived_is_listed_from_its_end() {
-        let mut app = app();
-        app.apply(&Event::ToolCallEnd {
-            id: "orphan".into(),
-            name: "Bash".to_owned(),
-            input: "{\"command\":\"ls\"}".to_owned(),
-            output: "Cargo.toml".to_owned(),
-            bytes: 10,
-            outcome: ToolOutcome::Ok,
-            summary: Some("ls".to_owned()),
-            exit_code: Some(0),
-            error: None,
-            command: None,
-            untrimmed: None,
-        });
-
-        app.perform(crate::menu::Action::Calls);
-        app.on_key(key(KeyCode::Enter));
-
-        let detail = app.detail().expect("the call is listed");
-        assert_eq!(detail.text(), "{\"command\":\"ls\"}Cargo.toml");
-    }
-
-    /// Starts Bash call `id` running `command`.
-    fn bash_started(app: &mut App, id: &str, command: &str) {
-        app.apply(&Event::ToolCallStart {
-            id: id.into(),
-            name: "Bash".to_owned(),
-            input: format!("{{\"command\":\"{command}\"}}"),
-            summary: Some(command.to_owned()),
-            agent: None,
-            touches: Vec::new(),
-        });
-    }
-
-    /// Ends Bash call `id`, started running `command`, with `output`.
-    fn bash_ended(app: &mut App, id: &str, command: &str, output: &str) {
-        app.apply(&Event::ToolCallEnd {
-            id: id.into(),
-            name: "Bash".to_owned(),
-            input: format!("{{\"command\":\"{command}\"}}"),
-            output: output.to_owned(),
-            bytes: output.len() as u64,
-            outcome: ToolOutcome::Ok,
-            summary: Some(command.to_owned()),
-            exit_code: Some(0),
-            error: None,
-            command: Some(command.to_owned()),
-            untrimmed: None,
-        });
-    }
-
-    #[test]
-    fn a_call_open_while_it_runs_shows_its_output_once_it_ends() {
-        let mut app = app();
-        bash_started(&mut app, "t1", "cargo test");
-        app.perform(crate::menu::Action::Calls);
-        app.on_key(key(KeyCode::Enter));
-        assert_eq!(
-            app.detail().map(crate::detail::Detail::text),
-            Some("{\"command\":\"cargo test\"}"),
-            "the running call is open, with no output yet"
-        );
-
-        bash_ended(&mut app, "t1", "cargo test", "test result: ok");
-
-        let detail = app.detail().expect("the view stays open");
-        assert_eq!(
-            detail.text(),
-            "{\"command\":\"cargo test\"}test result: ok",
-            "the open view still says the call is running after it ended"
-        );
-    }
-
-    #[test]
-    fn another_calls_end_leaves_the_open_call_as_it_is() {
-        let mut app = app();
-        bash_started(&mut app, "t1", "cargo test");
-        bash_started(&mut app, "t2", "ls");
-        app.perform(crate::menu::Action::Calls);
-        app.on_key(key(KeyCode::Up));
-        app.on_key(key(KeyCode::Enter));
-
-        bash_ended(&mut app, "t2", "ls", "Cargo.toml");
-
-        assert_eq!(
-            app.detail().map(crate::detail::Detail::text),
-            Some("{\"command\":\"cargo test\"}")
-        );
-    }
-
-    #[test]
-    fn a_call_open_across_a_clear_is_not_replaced_by_the_new_conversations_call() {
-        let mut app = app();
-        bash_started(&mut app, "t1", "cargo test");
-        app.perform(crate::menu::Action::Calls);
-        app.on_key(key(KeyCode::Enter));
-        app.apply(&Event::Cleared);
-        bash_started(&mut app, "t9", "ls");
-
-        bash_ended(&mut app, "t9", "ls", "Cargo.toml");
-
-        let shown = app.detail().map(crate::detail::Detail::text);
-        assert_ne!(shown, Some("{\"command\":\"ls\"}Cargo.toml"));
-    }
-
-    #[test]
-    fn a_call_niobe_trimmed_opens_on_what_the_model_read_with_the_whole_a_key_away() {
-        let mut app = app();
-        app.apply(&Event::ToolCallStart {
-            id: "t1".into(),
-            name: "Bash".to_owned(),
-            input: "{\"command\":\"cargo build\"}".to_owned(),
-            summary: Some("cargo build".to_owned()),
-            agent: None,
-            touches: Vec::new(),
-        });
-        app.apply(&Event::ToolCallEnd {
-            id: "t1".into(),
-            name: "Bash".to_owned(),
-            input: "{\"command\":\"cargo build\"}".to_owned(),
-            output: "Finished".to_owned(),
-            bytes: 19,
-            outcome: ToolOutcome::Ok,
-            summary: Some("cargo build".to_owned()),
-            exit_code: None,
-            error: None,
-            command: Some("cargo build".to_owned()),
-            untrimmed: Some("Compiling a\nFinished".to_owned()),
-        });
-
-        app.perform(crate::menu::Action::Calls);
-        app.on_key(key(KeyCode::Enter));
-
-        let detail = app.detail().expect("the call is listed");
-        assert_eq!(
-            detail.text(),
-            "{\"command\":\"cargo build\"}FinishedCompiling a\nFinished"
-        );
-    }
-
     /// A shell with `overlay` open, and the key that closes it: the key an
     /// operator holds or presses twice — Enter wherever Enter closes it.
     ///
@@ -24403,9 +24031,11 @@ mod tests {
             ),
             Overlay::Search => (app().attached(), ctrl('f'), key(KeyCode::Esc)),
             Overlay::Detail => {
+                // View › Project overview…, as the operator opens it from
+                // the session: the menu, the item's letter, then Enter.
                 let mut app = app().attached();
-                read_call(&mut app, "t1", "README.md", "# niobe");
-                app.pick_call();
+                app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+                app.on_key(key(KeyCode::Char('p')));
                 (app, key(KeyCode::Enter), key(KeyCode::Esc))
             }
         };
@@ -24471,15 +24101,14 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_notch_over_a_call_read_whole_scrolls_it() {
+    fn a_wheel_notch_over_a_page_read_whole_scrolls_it() {
         let mut app = app().attached();
-        let output: String = (1..=200).map(|n| format!("line {n}\n")).collect();
-        read_call(&mut app, "t1", "README.md", &output);
-        app.pick_call();
-        app.on_key(key(KeyCode::Enter));
+        let page: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+        app.perform(crate::menu::Action::Overview);
+        app.set_overview(&page);
         let top = |app: &App| {
             app.detail()
-                .expect("the call is open")
+                .expect("the page is open")
                 .visible(80, 10)
                 .first()
                 .map(|pieces| {
@@ -24498,7 +24127,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
 
-        assert_ne!(top(&app), before, "the call's view did not move");
+        assert_ne!(top(&app), before, "the page did not move");
     }
 
     #[test]

@@ -1697,39 +1697,26 @@ fn a_key_in_the_history_dialogs_sessions_over_twenty_thousand_prompts_lands_and_
     );
 }
 
-/// How large an output the view of one call is timed reading: a megabyte.
-const LARGE_OUTPUT: usize = 1 << 20;
+/// How large a page the read-whole dialog is timed reading: a megabyte.
+const LARGE_PAGE: usize = 1 << 20;
 
-/// A call whose output is a megabyte is opened from the list of calls and
-/// paged through: what is wrapped is what is on screen, so the frame costs a
-/// screenful whether the megabyte is short lines or one line of minified
-/// JSON. Each frame is a key and the draw after it: opening the call, or a
-/// page down through it.
+/// A page of a megabyte is opened in the dialog the overview and a commit
+/// are read in, and paged through: what is wrapped is what is on screen, so
+/// the frame costs a screenful whether the megabyte is short lines or one
+/// line of minified JSON. Each frame is a key and the draw after it: opening
+/// the page, or a page down through it.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
-fn a_call_with_a_megabyte_of_output_opens_and_pages_inside_a_frame_budget() {
+fn a_megabyte_page_opens_and_pages_inside_a_frame_budget() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let lines = "x".repeat(99) + "\n";
-    for (shape, output) in [
-        ("short lines", lines.repeat(LARGE_OUTPUT / lines.len())),
-        ("one line", "{\"k\":1},".repeat(LARGE_OUTPUT / 8)),
+    for (shape, page) in [
+        ("short lines", lines.repeat(LARGE_PAGE / lines.len())),
+        ("one line", "{\"k\":1},".repeat(LARGE_PAGE / 8)),
     ] {
         let mut app = running_session();
-        app.apply(&Event::ToolCallEnd {
-            id: "large".into(),
-            name: "Bash".to_owned(),
-            input: "{\"command\":\"cat big.json\"}".to_owned(),
-            bytes: output.len() as u64,
-            output,
-            outcome: niobe_core::event::ToolOutcome::Ok,
-            summary: Some("cat big.json".to_owned()),
-            exit_code: Some(0),
-            error: None,
-            command: None,
-            untrimmed: None,
-        });
         let _ = screen(&mut app, 200, 60);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
@@ -1738,8 +1725,8 @@ fn a_call_with_a_megabyte_of_output_opens_and_pages_inside_a_frame_budget() {
                 let started = Instant::now();
                 if frame % 8 == 0 {
                     app.on_key(key(KeyCode::Esc));
-                    app.perform(niobe_tui::menu::Action::Calls);
-                    app.on_key(key(KeyCode::Enter));
+                    app.perform(niobe_tui::menu::Action::Overview);
+                    app.set_overview(&page);
                 } else {
                     app.on_key(key(KeyCode::PageDown));
                 }
@@ -1747,19 +1734,19 @@ fn a_call_with_a_megabyte_of_output_opens_and_pages_inside_a_frame_budget() {
                 started.elapsed()
             })
             .collect();
-        assert!(app.detail().is_some(), "the call is open");
+        assert!(app.detail().is_some(), "the page is open");
         frames.sort_unstable();
         let median = frames[FRAMES / 2];
         let slowest = frames[FRAMES - 1];
 
         assert!(
             median <= FRAME_BUDGET,
-            "{shape}: the median frame reading a {LARGE_OUTPUT}-byte output took {median:?}, \
+            "{shape}: the median frame reading a {LARGE_PAGE}-byte page took {median:?}, \
              over the {FRAME_BUDGET:?} budget"
         );
         assert!(
             slowest <= FRAME_BUDGET * 2,
-            "{shape}: the slowest frame, opening the call, took {slowest:?}"
+            "{shape}: the slowest frame, opening the page, took {slowest:?}"
         );
     }
 }

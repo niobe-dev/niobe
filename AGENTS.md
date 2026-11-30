@@ -548,12 +548,9 @@ reviewers that encode both, for an agent working in this tree.
   answered and the loop writes after the frame that shows it. `goal.rs` words the goal the operator set: where it stands on
   the rule above the composer — the condition until a check runs, the last check's reason while it
   is not met, and how it ended until the next prompt — and the row the transcript keeps once a
-  check found it met. `detail.rs` is one tool call read whole — the arguments it
-  started with and the output its end carried, each headed by its size, nothing cut, and where
-  Niobe's hook trimmed that output, the whole of it behind `w` — opened from
-  the list of the conversation's calls that `d` in a side pane or View › Tool calls… shows, or by a click on the
-  call's row, a run's own row or a run folded to it opening that list on its first; it
-  wraps only the rows on screen, so a megabyte of output pages as fast as a screenful; a row of it
+  check found it met. `detail.rs` is a page read whole in a dialog — the project overview
+  and a commit opened from the Changes pane — nothing cut; it
+  wraps only the rows on screen, so a megabyte page pages as fast as a screenful; a row of it
   can be laid out in pieces of tones — plain, dim, strong, a hint, a commit's name, lines added or
   removed, a failure — each drawn in a colour the theme is checked to read on a dialog, the counts
   in a diff's own colours on its wash. `commit.rs` lays a commit opened from the Changes pane out
@@ -564,7 +561,7 @@ reviewers that encode both, for an agent working in this tree.
   bridge read under that agent's id, and nothing of the session's — and its title says whose,
   until the key again shows everything. `overview.rs` is the trait the loop asks for the project
   overview that `o` in a side pane or View › Project overview… opens — written by the binary each
-  time it opens, never waited on — read in the dialog a call is read in, its lines broken
+  time it opens, never waited on — read in `detail.rs`'s dialog, its lines broken
   between words. A dialog, and a
   permission question in the transcript, casts a shadow on what is under it. Snapshot pictures of the screen live in
   `tests/snapshots/`, with the SVG picture of each theme the README shows, and `snapshots.rs` is the one switch that has a test rewrite them —

@@ -236,11 +236,6 @@ fn pick_words(purpose: Purpose) -> (&'static str, &'static str, &'static str) {
             "↑↓ choose · Enter set · Esc leave it",
         ),
         Purpose::Theme => ("Theme", "", "↑↓ choose · Enter switch · Esc keep this one"),
-        Purpose::Call => (
-            "Tool calls",
-            " oldest first ",
-            "↑↓ choose · Enter read · Esc close",
-        ),
         Purpose::Agent => (
             "Sub-agents",
             " oldest first ",
@@ -432,10 +427,10 @@ impl PickColumns {
         let value = match purpose {
             Purpose::Theme => choice.value.to_lowercase(),
             Purpose::Model | Purpose::Effort => choice.value.clone(),
-            // Where the call is in the list is what choosing sends, and the
-            // list already says it by where the row is.
-            Purpose::Call
-            | Purpose::Agent
+            // What choosing one of these sends — an agent's id, a prompt's
+            // place among those sent, an answer's word — is the shell's to
+            // read, and the row's name already says which it is.
+            Purpose::Agent
             | Purpose::Rewind
             | Purpose::Quit
             | Purpose::Unsaved
@@ -2690,9 +2685,6 @@ struct Drawn {
     /// out, or the line that sums up a run of calls, rather than an entry
     /// drawn.
     hidden: bool,
-    /// Whether this is the line that sums up a run of calls, `entry` its
-    /// first: a click on it opens the list of calls on that one.
-    summed: bool,
     /// Whether the first line carries the reply's glyph in its gutter,
     /// which is a mark rather than part of what the agent said: a copy
     /// reads it as the blank gutter it stands in.
@@ -2859,7 +2851,6 @@ impl DrawnEntries {
                 ),
             };
             let counted = matches!(slot, Slot::Hidden { .. } | Slot::Summary { .. });
-            let summed = matches!(slot, Slot::Summary { .. });
             let marked = match *slot {
                 Slot::Entry(index) => entries
                     .get(index)
@@ -2909,7 +2900,6 @@ impl DrawnEntries {
                 {
                     drawn.slot = *slot;
                     drawn.hidden = counted;
-                    drawn.summed = summed;
                     drawn.marked = marked;
                     drawn.bubble = bubble;
                 }
@@ -2921,7 +2911,6 @@ impl DrawnEntries {
                         heading,
                         slot: *slot,
                         hidden: counted,
-                        summed,
                         marked,
                         bubble,
                         lines: draw(),
@@ -2937,7 +2926,6 @@ impl DrawnEntries {
                         heading,
                         slot: *slot,
                         hidden: counted,
-                        summed,
                         marked,
                         bubble,
                         lines: draw(),
@@ -3116,38 +3104,6 @@ impl DrawnEntries {
         }
         .unwrap_or(anchor.offset.min(last));
         Some(first.saturating_add(offset))
-    }
-
-    /// The entry drawn on line `line` of the whole transcript, where an entry
-    /// is drawn there whole rather than a heading over agents' rows or the
-    /// count of entries left out, and which of its calls the line belongs to
-    /// where it belongs to one: see [`crate::calls::call_on_row`]. On a line
-    /// that sums up a run of calls, the run's first entry and no call, as on
-    /// a run's own row: the line stands for every call of the run.
-    pub(crate) fn call_at(
-        &self,
-        line: usize,
-        entries: &[Entry],
-        theme: &Theme,
-    ) -> Option<(usize, Option<usize>)> {
-        let width = self.width?;
-        let mut first = 0usize;
-        for drawn in &self.drawn {
-            let offset = line.checked_sub(first)?;
-            if offset < drawn.lines.len() {
-                if drawn.summed {
-                    return Some((drawn.entry, None));
-                }
-                if drawn.heading || drawn.hidden {
-                    return None;
-                }
-                let entry = entries.get(drawn.entry)?;
-                let call = crate::calls::call_on_row(entry, offset, width, self.detail, theme);
-                return Some((drawn.entry, call));
-            }
-            first = first.saturating_add(drawn.lines.len());
-        }
-        None
     }
 
     /// Line `line` of the whole transcript as the terminal shows it: see

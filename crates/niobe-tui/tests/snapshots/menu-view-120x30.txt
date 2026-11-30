@@ -5,13 +5,13 @@
  ┃                              │ Diff                 F5  Ctrl+T │          ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
  ┃   Read 3 files, used Notion 2│ Group by agent                a │          █ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃                              │ Notable only                  n │          █ │ ──────────────────────────────────── │
- ┃ ✗ Notion·update… {}          │ Tool calls…                   d │   failed █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   └ 404 object_not_found — th│ Just one agent…               s │ration    █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃                              │ Project overview…             o │          █ │ ──────────────────────────────────── │
- ┃ ◆ Caching the etag beside the│ Usage pane                shown │ the LRU. █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃                              │ Changes pane              shown │          █ └──────────────────────────────────────┘
- ┃   Edited 1 file +6 −2        │ Theme…                          │          █ ┌────────────── Changes ───────────────┐
- ┃                              └─────────────────────────────────┘          █ │ ⎇ main ↑3                            █
+ ┃ ✗ Notion·update… {}          │ Just one agent…               s │   failed █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃   └ 404 object_not_found — th│ Project overview…             o │ration    █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃                              │ Usage pane                shown │          █ │ ──────────────────────────────────── │
+ ┃ ◆ Caching the etag beside the│ Changes pane              shown │ the LRU. █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃                              │ Theme…                          │          █ └──────────────────────────────────────┘
+ ┃   Edited 1 file +6 −2        └─────────────────────────────────┘          █ ┌────────────── Changes ───────────────┐
+ ┃                                                                           █ │ ⎇ main ↑3                            █
  ┃ ◆ Rewriting the 304 test around the cached body.                          █ │ ▾ Working tree  +≥977 −≥259          █
  ┃                                                                           █ │   ▾ catalog/                         █
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │     ▾ cache/                         █

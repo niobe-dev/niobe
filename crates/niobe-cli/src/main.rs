@@ -2706,8 +2706,6 @@ IN THE SHELL:
     n                      In a side pane, leave the routine entries (reads,
                            searches, notices) out of the transcript, each run
                            of them counted where it was
-    d                      In a side pane, list the tool calls; Enter on one
-                           shows its whole input and output
     s                      In a side pane, show one sub-agent's entries alone;
                            again shows everything
     o                      In a side pane, every session recorded here: what
@@ -2724,8 +2722,7 @@ IN THE SHELL:
                            a dropped image file attaches it, and a relative
                            path pasted stays text
     drag                   Copy what it covers
-    click                  Open the link under it, or the tool call whose
-                           row it is, read whole
+    click                  Open the link under it
     Ctrl+Z                 Suspend niobe, handing the terminal back
 {fkeys}
     Ctrl+Q                 Quit

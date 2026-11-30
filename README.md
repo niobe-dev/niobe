@@ -231,8 +231,7 @@ part, so a failing test run piped into `tail`, or followed by `; echo done`, is 
 keeps every failure line. A command RTK already filtered is left alone,
 and so is one that hands cargo's output to `grep`, `sed`, `awk`, `perl` or another program that picks
 lines out by what they say: every line left is one the agent asked for.
-In the shell, a trimmed call's row opens on what the agent read, and `w` turns it to the whole
-output and back.
+The whole output stays under `.niobe/trim/` for fourteen days, named in the note the agent reads.
 
 `niobe cost` lists each session recorded in the repository with the tokens it spent and the
 money its backend reported, never an estimate. `niobe cost --json` prints it in the shape

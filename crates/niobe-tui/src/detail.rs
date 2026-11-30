@@ -1,26 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! One tool call whole: the arguments it ran with and what it returned, as
-//! the backend handed them over, with the size of what it returned.
+//! A page read whole in a dialog: the project overview, or a commit opened
+//! from the Changes pane.
 //!
-//! The transcript says what a call did in a row; this is where the row's
-//! source is read. Nothing is cut on the way in — the view holds the text the
-//! event carried — and nothing is laid out that is not on screen: an output
-//! can be megabytes, and wrapping all of it for every frame would be the
-//! frame. So the text is held as rows of at most [`CHUNK`] bytes, and a frame
-//! wraps the rows it draws and no others. A line longer than a row is cut
-//! into several where it crosses a multiple of [`CHUNK`], each wrapped on its
-//! own, so such a line can show a short row there; that is the price of
-//! drawing a megabyte of minified JSON at the speed of a screenful.
-//!
-//! Where Niobe trimmed what a call returned before the model read it, the
-//! view opens on what the model read and `w` turns it to the whole of it and
-//! back, so the evidence the shorter copy was made from is a key away.
+//! Nothing is cut on the way in — the view holds the text it was handed —
+//! and nothing is laid out that is not on screen: a page can be megabytes,
+//! and wrapping all of it for every frame would be the frame. So the text is
+//! held as rows of at most [`CHUNK`] bytes, and a frame wraps the rows it
+//! draws and no others. A line longer than a row is cut into several where
+//! it crosses a multiple of [`CHUNK`], each wrapped on its own, so such a
+//! line can show a short row there; that is the price of drawing a megabyte
+//! on one line at the speed of a screenful.
 
 use std::ops::Range;
 
-use niobe_core::event::ToolOutcome;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -46,12 +40,12 @@ const COLUMNS: u16 = 120;
 /// Narrowest it is drawn.
 const MIN_COLUMNS: u16 = 30;
 
-/// One call, as the view shows it.
+/// One page, as the view shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
-    /// The tool's name and what the call does, on the view's top edge.
+    /// What the page is, on the view's top edge.
     title: String,
-    /// The arguments, then what the call returned: what the rows point into.
+    /// The page's text: what the rows point into.
     text: String,
     /// What the view shows, top to bottom.
     rows: Vec<Row>,
@@ -65,17 +59,11 @@ pub struct Detail {
     /// does, rather than at the last cell that fits, as output read byte for
     /// byte must.
     words: bool,
-    /// The rows of the other reading of what the call returned, where it has
-    /// two: the whole of it while the trimmed copy shows, and the other way
-    /// about. `w` swaps them with [`Detail::rows`].
-    other: Option<Vec<Row>>,
 }
 
 /// A row of the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
-    /// What follows: the arguments, or what the call returned.
-    Heading(String),
     /// A piece of the text, at most [`CHUNK`] bytes and no line break.
     Text(Range<usize>),
     /// A piece of the text laid out in tones, at most [`CHUNK`] bytes and
@@ -86,8 +74,6 @@ enum Row {
     Styled(Range<usize>, Vec<(usize, Tone)>),
     /// Said in place of text there is none of.
     Note(&'static str),
-    /// Between the two parts.
-    Blank,
 }
 
 /// What a key in the view asks the shell to do.
@@ -99,100 +85,9 @@ pub enum Outcome {
     Close,
 }
 
-/// A call as the shell holds it for the view: everything the start and the
-/// end of it carried that the view shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recorded {
-    /// The tool's name, as the backend spells it.
-    pub name: String,
-    /// What the call does, in one line.
-    pub what: String,
-    /// The arguments it ran with.
-    pub input: String,
-    /// What it returned, its size in bytes and how it ended; `None` while it
-    /// runs. Where Niobe trimmed it, this is the copy the model read and the
-    /// size is of the whole.
-    pub ended: Option<(String, u64, ToolOutcome)>,
-    /// What it returned before Niobe trimmed it, where it did.
-    pub untrimmed: Option<String>,
-}
-
 impl Detail {
-    /// The view of `call`, at its top.
-    pub fn of(call: &Recorded) -> Self {
-        let untrimmed = call.untrimmed.as_deref().filter(|_| call.ended.is_some());
-        let mut text = String::with_capacity(
-            call.input.len()
-                + call.ended.as_ref().map_or(0, |(output, ..)| output.len())
-                + untrimmed.map_or(0, str::len),
-        );
-        let mut rows = vec![Row::Heading(format!(
-            "input · {}",
-            sized(call.input.len() as u64)
-        ))];
-        push_text(&mut text, &mut rows, &call.input, "no arguments");
-        rows.push(Row::Blank);
-        let mut other = None;
-        match &call.ended {
-            Some((output, bytes, outcome)) => {
-                let mut whole = rows.clone();
-                match untrimmed {
-                    Some(untrimmed) => {
-                        rows.push(Row::Heading(format!(
-                            "output, trimmed by niobe · {}, of {} whole{}",
-                            sized(output.len() as u64),
-                            sized(*bytes),
-                            ended(*outcome)
-                        )));
-                        whole.push(Row::Heading(format!(
-                            "output, whole · {}{}",
-                            sized(*bytes),
-                            ended(*outcome)
-                        )));
-                        push_text(&mut text, &mut rows, output, "nothing returned");
-                        push_text(&mut text, &mut whole, untrimmed, "nothing returned");
-                        other = Some(whole);
-                    }
-                    None => {
-                        rows.push(Row::Heading(format!(
-                            "output · {}{}",
-                            sized(*bytes),
-                            ended(*outcome)
-                        )));
-                        push_text(&mut text, &mut rows, output, "nothing returned");
-                    }
-                }
-            }
-            None => {
-                rows.push(Row::Heading("output".to_owned()));
-                rows.push(Row::Note("still running"));
-            }
-        }
-        Self {
-            title: format!("{} · {}", call.name, call.what),
-            text,
-            rows,
-            top: (0, 0),
-            drawn: None,
-            words: false,
-            other,
-        }
-    }
-
-    /// The view of `call` again, now that its end has arrived, scrolled
-    /// where it was: the arguments above the output are the rows they were.
-    pub fn ended(&mut self, call: &Recorded) {
-        let (top, drawn) = (self.top, self.drawn);
-        *self = Self::of(call);
-        self.drawn = drawn;
-        self.top = (top.0.min(self.rows.len().saturating_sub(1)), top.1);
-        if let Some((width, room)) = drawn {
-            self.top = self.top.min(self.end(width, room));
-        }
-    }
-
-    /// A page of `text` under `title`, read whole as a call is, with `none`
-    /// standing where there is no text.
+    /// A page of `text` under `title`, its lines broken between words, with
+    /// `none` standing where there is no text.
     pub fn page(title: &str, text: &str, none: &'static str) -> Self {
         let mut held = String::with_capacity(text.len());
         let mut rows = Vec::new();
@@ -204,7 +99,6 @@ impl Detail {
             top: (0, 0),
             drawn: None,
             words: true,
-            other: None,
         }
     }
 
@@ -235,7 +129,6 @@ impl Detail {
             top: (0, 0),
             drawn: None,
             words: false,
-            other: None,
         }
     }
 
@@ -244,9 +137,7 @@ impl Detail {
         &self.title
     }
 
-    /// The text the view holds: the arguments, then what the call returned,
-    /// then the whole of that where Niobe trimmed it, byte for byte as the
-    /// event carried them.
+    /// The text the view holds, byte for byte as it was handed over.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -264,32 +155,10 @@ impl Detail {
             KeyCode::PageDown | KeyCode::Char(' ') => self.down(room.max(1), width),
             KeyCode::Home => self.top = (0, 0),
             KeyCode::End => self.top = self.end(width, room),
-            KeyCode::Char('w') => self.turn(),
             _ => {}
         }
         self.top = self.top.min(self.end(width, room));
         Outcome::Stay
-    }
-
-    /// Shows the other reading of what the call returned, where it has one,
-    /// from the top of that reading's output.
-    fn turn(&mut self) {
-        let Some(other) = self.other.as_mut() else {
-            return;
-        };
-        std::mem::swap(&mut self.rows, other);
-        let output = self
-            .rows
-            .iter()
-            .rposition(|row| matches!(row, Row::Heading(_)))
-            .unwrap_or(0);
-        self.top = (output, 0);
-    }
-
-    /// Whether `w` turns the view to another reading of what the call
-    /// returned.
-    fn turns(&self) -> bool {
-        self.other.is_some()
     }
 
     /// The lines of row `at` at `width`.
@@ -306,9 +175,8 @@ impl Detail {
                     false => lines,
                 }
             }
-            Some(Row::Heading(said)) => vec![text::truncate(said, width)],
             Some(Row::Note(said)) => vec![text::truncate(said, width)],
-            Some(Row::Blank) | None => vec![String::new()],
+            None => vec![String::new()],
         }
     }
 
@@ -400,9 +268,8 @@ impl Detail {
                 .collect()
         };
         match self.rows.get(at) {
-            Some(Row::Heading(_)) => whole(Tone::Strong),
             Some(Row::Note(_)) => whole(Tone::Dim),
-            Some(Row::Text(_) | Row::Blank) | None => whole(Tone::Plain),
+            Some(Row::Text(_)) | None => whole(Tone::Plain),
             Some(Row::Styled(_, tones)) => toned(lines, tones),
         }
     }
@@ -415,7 +282,7 @@ pub(crate) enum Tone {
     Plain,
     /// What says less than the text beside it: a label, an address, a note.
     Dim,
-    /// What the rest is under: a heading, a commit's subject.
+    /// What the rest is under: a commit's subject.
     Strong,
     /// What the eye is pointed to: a time, a commit's kind.
     Hint,
@@ -524,25 +391,6 @@ fn push_text(text: &mut String, rows: &mut Vec<Row>, said: &str, none: &'static 
     }
 }
 
-/// A size in bytes, exactly, and shortly where it is a kilobyte or more.
-fn sized(bytes: u64) -> String {
-    match bytes < 1024 {
-        true => format!("{bytes} bytes"),
-        false => format!("{bytes} bytes ({})", crate::app::human_bytes(bytes)),
-    }
-}
-
-/// What the heading over what a call returned says of how it ended, where it
-/// did not succeed.
-fn ended(outcome: ToolOutcome) -> &'static str {
-    match outcome {
-        ToolOutcome::Ok => "",
-        ToolOutcome::Failed => " · failed",
-        ToolOutcome::Denied => " · refused",
-        ToolOutcome::Interrupted => " · stopped",
-    }
-}
-
 /// Draws the view over `body`, if it is open.
 pub(crate) fn draw(frame: &mut Frame, body: Rect, app: &mut App, theme: &Theme) {
     let Some(detail) = app.detail() else {
@@ -566,10 +414,7 @@ pub(crate) fn draw(frame: &mut Frame, body: Rect, app: &mut App, theme: &Theme) 
         )
     }));
     let title = text::truncate(&text::controls_shown(&detail.title), text_width);
-    let footer = match detail.turns() {
-        true => " ↑↓ PgUp PgDn Home End scroll · w trimmed/whole · Esc close ",
-        false => " ↑↓ PgUp PgDn Home End scroll · Esc close ",
-    };
+    let footer = " ↑↓ PgUp PgDn Home End scroll · Esc close ";
     let inner = crate::ui::dialog(frame, body, (width, lines.len()), (&title, footer), theme);
     frame.render_widget(Paragraph::new(lines), inner);
     app.measured_detail(text_width, room);
@@ -620,14 +465,8 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn call(input: &str, output: &str) -> Recorded {
-        Recorded {
-            name: "Bash".to_owned(),
-            what: "cargo test".to_owned(),
-            input: input.to_owned(),
-            ended: Some((output.to_owned(), output.len() as u64, ToolOutcome::Ok)),
-            untrimmed: None,
-        }
+    fn page(text: &str) -> Detail {
+        Detail::verbatim("Commit abc", text, "nothing")
     }
 
     fn shown(detail: &Detail, width: usize, room: usize) -> Vec<String> {
@@ -735,69 +574,21 @@ mod tests {
     }
 
     #[test]
-    fn the_view_holds_the_arguments_and_the_output_byte_for_byte() {
-        let output = "line one\n\tindented  twice\n\nlast\n";
-        let detail = Detail::of(&call("{\"command\":\"cargo test\"}", output));
+    fn the_view_holds_its_text_byte_for_byte() {
+        let said = "line one\n\tindented  twice\n\nlast\n";
 
-        assert_eq!(
-            detail.text(),
-            format!("{{\"command\":\"cargo test\"}}{output}")
-        );
+        assert_eq!(page(said).text(), said);
     }
 
     #[test]
-    fn the_output_is_headed_by_its_size_and_how_the_call_ended() {
-        let mut failed = call("{}", "boom");
-        failed.ended = Some(("boom".to_owned(), 2048, ToolOutcome::Failed));
-
-        let lines = shown(&Detail::of(&failed), 60, 20);
-
-        assert_eq!(
-            lines,
-            [
-                "input · 2 bytes",
-                "{}",
-                "",
-                "output · 2048 bytes (2.0 kB) · failed",
-                "boom",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_call_still_running_says_so_where_its_output_will_be() {
-        let mut running = call("{}", "");
-        running.ended = None;
-
-        let lines = shown(&Detail::of(&running), 60, 20);
-
-        assert_eq!(lines[3..], ["output", "still running"]);
-    }
-
-    #[test]
-    fn an_end_arriving_while_the_view_is_open_shows_where_it_said_still_running() {
-        let input: String = (1..=10).map(|n| format!("{n}\n")).collect();
-        let mut running = call(input.trim_end(), "");
-        running.ended = None;
-        let mut detail = Detail::of(&running);
-        detail.measured(40, 5);
-        detail.on_key(key(KeyCode::Down));
-        detail.on_key(key(KeyCode::Down));
-
-        detail.ended(&call(input.trim_end(), "passed"));
-
-        assert_eq!(shown(&detail, 40, 5), ["2", "3", "4", "5", "6"]);
-        detail.on_key(key(KeyCode::End));
-        assert_eq!(
-            shown(&detail, 40, 5)[2..],
-            ["", "output · 6 bytes", "passed"]
-        );
+    fn an_empty_page_says_so() {
+        assert_eq!(shown(&page(""), 40, 20), ["nothing"]);
     }
 
     #[test]
     fn scrolling_stops_with_the_last_line_at_the_bottom() {
         let output: String = (1..=30).map(|n| format!("{n}\n")).collect();
-        let mut detail = Detail::of(&call("{}", output.trim_end()));
+        let mut detail = page(output.trim_end());
         detail.measured(40, 5);
 
         detail.on_key(key(KeyCode::End));
@@ -808,12 +599,12 @@ mod tests {
         detail.on_key(key(KeyCode::Up));
         assert_eq!(shown(&detail, 40, 5), ["25", "26", "27", "28", "29"]);
         detail.on_key(key(KeyCode::Home));
-        assert_eq!(shown(&detail, 40, 5)[0], "input · 2 bytes");
+        assert_eq!(shown(&detail, 40, 5)[0], "1");
     }
 
     #[test]
     fn a_wrapped_line_scrolls_a_line_at_a_time_and_back() {
-        let mut detail = Detail::of(&call("{}", &"x".repeat(25)));
+        let mut detail = page(&"x".repeat(25));
         detail.measured(10, 2);
 
         detail.on_key(key(KeyCode::End));
@@ -825,84 +616,24 @@ mod tests {
     #[test]
     fn a_line_longer_than_a_chunk_is_shown_whole_across_its_rows() {
         let line = "é".repeat(CHUNK);
-        let detail = Detail::of(&call("{}", &line));
+        let detail = page(&line);
 
-        let joined: String = shown(&detail, 80, usize::MAX / 2)
-            .into_iter()
-            .skip(4)
-            .collect();
+        let joined: String = shown(&detail, 80, usize::MAX / 2).into_iter().collect();
 
         assert_eq!(joined, line);
     }
 
     #[test]
     fn a_control_character_in_the_output_is_shown_and_not_sent() {
-        let detail = Detail::of(&call("{}", "red\u{1b}[31m"));
+        let detail = page("red\u{1b}[31m");
 
-        assert_eq!(shown(&detail, 40, 20)[4], "red\u{241b}[31m");
-    }
-
-    fn trimmed() -> Recorded {
-        let whole = "   Compiling demo\ntest a ... ok\ntest result: ok. 1 passed\n";
-        Recorded {
-            ended: Some((
-                "test result: ok. 1 passed\n".to_owned(),
-                whole.len() as u64,
-                ToolOutcome::Ok,
-            )),
-            untrimmed: Some(whole.to_owned()),
-            ..call("{}", "")
-        }
-    }
-
-    #[test]
-    fn a_trimmed_output_opens_on_what_the_model_read_and_w_turns_it_to_the_whole_and_back() {
-        let mut detail = Detail::of(&trimmed());
-
-        assert_eq!(
-            shown(&detail, 80, 20)[3..],
-            [
-                "output, trimmed by niobe · 26 bytes, of 58 bytes whole",
-                "test result: ok. 1 passed",
-                "",
-            ]
-        );
-
-        assert_eq!(detail.on_key(key(KeyCode::Char('w'))), Outcome::Stay);
-        assert_eq!(
-            shown(&detail, 80, 20)[3..],
-            [
-                "output, whole · 58 bytes",
-                "   Compiling demo",
-                "test a ... ok",
-                "test result: ok. 1 passed",
-                "",
-            ]
-        );
-
-        detail.on_key(key(KeyCode::Char('w')));
-        detail.on_key(key(KeyCode::Home));
-        assert_eq!(
-            shown(&detail, 80, 20)[3],
-            "output, trimmed by niobe · 26 bytes, of 58 bytes whole"
-        );
-    }
-
-    #[test]
-    fn w_does_nothing_where_nothing_was_trimmed() {
-        let mut detail = Detail::of(&call("{}", "out"));
-        let before = shown(&detail, 40, 20);
-
-        detail.on_key(key(KeyCode::Char('w')));
-
-        assert_eq!(shown(&detail, 40, 20), before);
-        assert!(!detail.turns());
+        assert_eq!(shown(&detail, 40, 20)[0], "red\u{241b}[31m");
     }
 
     #[test]
     fn esc_enter_and_q_close_the_view() {
         for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
-            let mut detail = Detail::of(&call("{}", "out"));
+            let mut detail = page("out");
             assert_eq!(detail.on_key(key(code)), Outcome::Close, "{code:?}");
         }
     }

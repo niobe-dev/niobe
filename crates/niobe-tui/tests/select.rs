@@ -483,23 +483,37 @@ fn searched(output: &str) -> App {
     app
 }
 
+/// A click on a call's row, on what is drawn under it or on the line that
+/// sums a run of calls up opens nothing: the operator clicks the transcript
+/// to look at it, and a dialog over it on every click is in the way.
 #[test]
-fn a_click_on_a_calls_row_opens_the_call_whole() {
-    let mut app = searched("catalog/fetch.ts:41: etag");
+fn a_click_on_a_call_opens_nothing() {
+    let summed = running_session();
+    let mut every = running_session();
+    every.show_every_call();
+    let mut grouped = searched("catalog/fetch.ts:41: etag");
+    grouped.show_every_call();
+    for (mut app, target) in [
+        (summed, "Read 3 files"),
+        (every, "Read ×3"),
+        (running_session_every_call(), "├ catalog/cache.ts"),
+        (grouped, "⚙ Grep"),
+    ] {
+        let frame = screen(&mut app, WIDTH, 60);
+
+        click(&mut app, cell_of(&frame, target));
+
+        assert!(app.detail().is_none(), "{target} opened a call: {frame}");
+        assert!(app.picking().is_none(), "{target} opened a list: {frame}");
+        assert_eq!(app.take_handoffs(), Vec::new(), "{target}");
+    }
+}
+
+/// The running session with every call drawn on its own row.
+fn running_session_every_call() -> App {
+    let mut app = running_session();
     app.show_every_call();
-    let frame = screen(&mut app, WIDTH, HEIGHT);
-
-    click(&mut app, cell_of(&frame, "⚙ Grep"));
-
-    let detail = app.detail().expect("the click opened the call");
-    assert_eq!(
-        detail.text(),
-        "{\"pattern\":\"etag\"}catalog/fetch.ts:41: etag"
-    );
-    assert!(
-        app.take_handoffs().is_empty(),
-        "nothing went to the desktop"
-    );
+    app
 }
 
 /// A call's start, and its end returning `output`.
@@ -530,34 +544,6 @@ fn call_events(id: &str, name: &str, input: &str, output: &str) -> (Event, Event
 }
 
 #[test]
-fn a_click_on_a_call_that_ended_after_it_was_cut_short_opens_that_call() {
-    // The turn ends with the build still running, and the fold cuts it; a
-    // later call starts and ends; then the build's end arrives late, as a
-    // sub-agent's records can, and ends the build on its own row.
-    let mut app = running_session();
-    let (build, built) = call_events("b1", "Bash", "{\"command\":\"make\"}", "built ok");
-    let (grep, grepped) = call_events("g2", "Grep", "{\"pattern\":\"etag\"}", "fetch.ts:41");
-    app.apply(&Event::UserMessage {
-        text: "Build it.".to_owned(),
-    });
-    app.apply(&build);
-    app.apply(&Event::TurnEnded);
-    app.apply(&Event::UserMessage {
-        text: "Where is it used?".to_owned(),
-    });
-    app.apply(&grep);
-    app.apply(&grepped);
-    app.apply(&built);
-    app.show_every_call();
-    let frame = screen(&mut app, WIDTH, 60);
-
-    click(&mut app, cell_of(&frame, "⚙ Bash"));
-
-    let detail = app.detail().expect("the click opened a call");
-    assert_eq!(detail.text(), "{\"command\":\"make\"}built ok", "{frame}");
-}
-
-#[test]
 fn a_drag_across_a_calls_row_selects_it_and_opens_nothing() {
     let mut app = searched("catalog/fetch.ts:41: etag");
     app.show_every_call();
@@ -571,131 +557,6 @@ fn a_drag_across_a_calls_row_selects_it_and_opens_nothing() {
         app.take_handoffs().as_slice(),
         [Handoff::Copy(copied)] if copied.contains("Grep")
     ));
-}
-
-#[test]
-fn a_click_on_a_run_of_calls_opens_the_list_on_the_runs_first() {
-    let mut app = running_session();
-    app.show_every_call();
-    let frame = screen(&mut app, WIDTH, 60);
-    // The session's reads are one run; its own row names no one call.
-    click(&mut app, cell_of(&frame, "Read ×3"));
-
-    let picker = app.picking().expect("the click opened the list of calls");
-    assert_eq!(
-        picker.options[picker.at].note.as_deref(),
-        Some("catalog/fetch.ts · 7.2 kB")
-    );
-    assert!(app.detail().is_none());
-}
-
-#[test]
-fn a_click_on_a_calls_row_in_an_open_run_opens_that_call() {
-    for (row, path) in [
-        ("├ catalog/fetch.ts", "catalog/fetch.ts"),
-        ("├ catalog/cache.ts", "catalog/cache.ts"),
-        ("└ tests/fetch.test.ts", "tests/fetch.test.ts"),
-    ] {
-        let mut app = running_session();
-        app.show_every_call();
-        let frame = screen(&mut app, WIDTH, 60);
-
-        click(&mut app, cell_of(&frame, row));
-
-        let detail = app.detail().expect("the click opened the call on its row");
-        assert_eq!(detail.text(), path, "{row}");
-        assert!(app.picking().is_none(), "{row}");
-    }
-}
-
-#[test]
-fn a_click_on_what_is_drawn_under_a_call_in_an_open_run_opens_that_call() {
-    let mut app = running_session();
-    let (first, first_end) = call_events("x1", "Bash", "{\"command\":\"make a\"}", "");
-    let (second, second_end) = call_events("x2", "Bash", "{\"command\":\"make b\"}", "");
-    let failed = match first_end {
-        Event::ToolCallEnd {
-            id,
-            name,
-            input,
-            summary,
-            command,
-            untrimmed,
-            ..
-        } => Event::ToolCallEnd {
-            id,
-            name,
-            input,
-            output: "make: *** no rule to make target 'a'".to_owned(),
-            bytes: 37,
-            outcome: niobe_core::event::ToolOutcome::Failed,
-            summary,
-            exit_code: Some(2),
-            error: Some("no rule to make target 'a'".to_owned()),
-            command,
-            untrimmed,
-        },
-        other => other,
-    };
-    app.apply(&Event::UserMessage {
-        text: "Build both.".to_owned(),
-    });
-    app.apply(&first);
-    app.apply(&second);
-    app.apply(&failed);
-    app.apply(&second_end);
-    let frame = screen(&mut app, WIDTH, 60);
-
-    // The reason the first failed is drawn under its row.
-    click(&mut app, cell_of(&frame, "no rule to make target"));
-
-    let detail = app.detail().expect("the click opened the call it is under");
-    assert!(
-        detail.text().starts_with("{\"command\":\"make a\"}"),
-        "{frame}"
-    );
-}
-
-#[test]
-fn a_click_on_a_sub_agents_call_in_an_open_run_opens_it_with_the_rows_grouped_by_agent() {
-    let mut app = running_session();
-    app.apply(&Event::UserMessage {
-        text: "Look for both.".to_owned(),
-    });
-    for (id, pattern) in [("s1", "etag_first"), ("s2", "etag_second")] {
-        let input = format!("{{\"pattern\":\"{pattern}\"}}");
-        app.apply(&Event::ToolCallStart {
-            id: id.into(),
-            name: "Grep".to_owned(),
-            input: input.clone(),
-            summary: Some(pattern.to_owned()),
-            agent: Some("a1".into()),
-            touches: Vec::new(),
-        });
-        let (_, end) = call_events(id, "Grep", &input, "");
-        app.apply(&end);
-    }
-    app.group_by_agent();
-    let frame = screen(&mut app, WIDTH, 60);
-
-    click(&mut app, cell_of(&frame, "└ etag_second"));
-
-    let detail = app.detail().expect("the click opened the call on its row");
-    assert_eq!(detail.text(), "{\"pattern\":\"etag_second\"}", "{frame}");
-}
-
-#[test]
-fn a_click_on_the_line_summing_up_a_run_opens_the_list_on_the_runs_first() {
-    let mut app = running_session();
-    let frame = screen(&mut app, WIDTH, 60);
-    click(&mut app, cell_of(&frame, "Read 3 files"));
-
-    let picker = app.picking().expect("the click opened the list of calls");
-    assert_eq!(
-        picker.options[picker.at].note.as_deref(),
-        Some("catalog/fetch.ts · 7.2 kB")
-    );
-    assert!(app.detail().is_none());
 }
 
 #[test]
@@ -889,9 +750,9 @@ fn a_selection_stays_on_what_it_covered_when_an_entry_above_it_grows() {
 /// A call's row is one line, cut with `…` where what the call did is wider
 /// than the room left for it. A link cut there is not the link the call
 /// fetched, and opening the part drawn would open another page: the click
-/// opens the call instead, which shows the link whole.
+/// opens nothing.
 #[test]
-fn a_click_on_a_link_a_calls_row_cut_short_opens_the_call_and_not_the_part_drawn() {
+fn a_click_on_a_link_a_calls_row_cut_short_opens_nothing() {
     let link = format!("https://example.com/{}/end", "segment".repeat(20));
     let input = format!("{{\"url\":\"{link}\",\"prompt\":\"read it\"}}");
     let mut app = running_session();
@@ -925,8 +786,7 @@ fn a_click_on_a_link_a_calls_row_cut_short_opens_the_call_and_not_the_part_drawn
     click(&mut app, cell_of(&frame, "example.com/segment"));
 
     assert_eq!(app.take_handoffs(), Vec::new(), "{frame}");
-    let detail = app.detail().expect("the click opened the call on its row");
-    assert!(detail.text().contains(&link), "{frame}");
+    assert!(app.detail().is_none(), "{frame}");
 }
 
 /// The running session after the operator sent `prompt`, drawn as a bubble

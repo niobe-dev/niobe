@@ -571,27 +571,6 @@ fn memory_reading(p: &str) -> App {
     app
 }
 
-fn call_detail(p: &str) -> App {
-    let mut app = running_session();
-    app.apply(&Event::ToolCallEnd {
-        id: "payload".into(),
-        name: format!("mcp__{p}"),
-        input: format!("{{\"q\":\"{p}\"}}"),
-        output: format!("first {p}\nsecond {p}"),
-        bytes: 64,
-        outcome: niobe_core::event::ToolOutcome::Ok,
-        summary: Some(p.to_owned()),
-        exit_code: None,
-        error: None,
-        command: None,
-        untrimmed: None,
-    });
-    app.perform(niobe_tui::menu::Action::Calls);
-    app.on_key(key(KeyCode::Enter));
-    assert!(app.detail().is_some(), "the call did not open");
-    app
-}
-
 /// What the Activity pane lists as at work: a sub-agent spawned to do the
 /// payload, and a command in the background the backend reads as it.
 fn at_work(p: &str) -> App {
@@ -818,7 +797,6 @@ const SITES: &[Site] = &[
     ("proposed-edit-open", edit_open, "old"),
     ("proposed-write-open", write_open, "line"),
     ("proposed-command-open", command_open, "echo"),
-    ("call-detail", call_detail, "output"),
     ("overview", overview_page, "built"),
     ("commit-detail", commit_dialog, "shipped"),
     ("activity-at-work", at_work, "& tail "),

@@ -335,41 +335,6 @@ fn member(
     lines
 }
 
-/// Which of `entry`'s calls row `offset` of its [`lines`] belongs to: the
-/// one call of an entry that has one, and in a run drawn open, the call
-/// whose row it is or that it is drawn under. `None` on a run's own row and
-/// on a run drawn as that row alone, which stand for every call of the run
-/// and so name none of them.
-pub(crate) fn call_on_row(
-    entry: &Entry,
-    offset: usize,
-    width: usize,
-    detail: Detail,
-    theme: &Theme,
-) -> Option<usize> {
-    match entry.calls.as_slice() {
-        [] => None,
-        [_] => Some(0),
-        calls if !detail.diffs_open && all_memory(calls) => None,
-        calls => {
-            // The run's own row is row 0, and its calls' rows follow.
-            let mut next = 1usize;
-            if offset < next {
-                return None;
-            }
-            for (at, call) in calls.iter().enumerate() {
-                let last = at + 1 == calls.len();
-                next = next.saturating_add(member(call, last, width, detail, theme).len());
-                if offset < next {
-                    return Some(at);
-                }
-            }
-            // The blank line after the run is its last call's.
-            calls.len().checked_sub(1)
-        }
-    }
-}
-
 /// One call of a group: hung from the group's row, what it does, and its own
 /// cost on the right.
 fn child(branch: &str, call: &Call, width: usize, detail: Detail, theme: &Theme) -> Line<'static> {
