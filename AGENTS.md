@@ -513,12 +513,21 @@ reviewers that encode both, for an agent working in this tree.
   the disk's far side bent over and under the shadow, the photon ring round it, the stars
   lensed aside, each drawn as a point — `·`, `•` or `+` — once for each image of it, and none
   straight behind the hole, where it would ring the shadow, the disk's light shifted by the gas's motion and the hole's well and its
-  streaks going round at each radius's orbital pace, each light rounded to a few steps — each worked out from a seed and the
+  streaks going round at each radius's orbital pace, each light rounded to a few steps; `scene/sprawl.rs` `nexus`'s
+  night city seen from high above, running to the horizon in half-block pixels — avenues of
+  amber light converging on it with traffic flowing along them, the city's lights crowding into
+  a glow where it meets the smog and thinning toward the viewer, slab towers with lit windows and
+  blinking masts, flare stacks bursting and lighting the smoke round them, an advertising airship
+  drifting across over seventy-five seconds with its screen cycling and two searchlights sweeping
+  the haze, flying cars crossing and patrol cars with them strobing red and blue under a
+  searchlight of their own, and rain over all of it — each pixel worked out as what it shows and
+  the light on it, mixed into a value in 24-bit colour and given the one name that dominates it
+  in the sixteen — each worked out from a seed and the
   wall clock the loop last read, so two draws
   at one moment draw one frame, drawn in the theme's values or its sixteen names with no shade a
   terminal could not draw, and drawn by the loop while it shows at the frame `scene::frame` gives
-  it — 100 ms for the skyline, the black hole and the portrait, whose lights, slow disk and
-  glint read the same at ten frames a second, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
+  it — 100 ms for the skyline, the black hole, the portrait and the sprawl, whose lights, slow
+  disk, glint and drifting airship read the same at ten frames a second, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
   those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
   turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the turn's

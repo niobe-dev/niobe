@@ -19,9 +19,10 @@
 //!
 //! Every theme also carries 24-bit values, and a terminal at
 //! [`Depth::TrueColour`] draws those instead, overriding the user's scheme.
-//! The designed themes — `neo`, `cyber`, `stellar` — carry their design's own:
-//! their greens and magentas are specific ones, and the sixteen-colour
-//! reduction is a different palette rather than the same one approximated.
+//! The designed themes — `neo`, `cyber`, `stellar`, `nexus` — carry their
+//! design's own: their greens and magentas are specific ones, and the
+//! sixteen-colour reduction is a different palette rather than the same one
+//! approximated.
 //! `classic` carries the CGA palette's, which the sixteen names were made
 //! from, so its two tables are one palette: the sixteen read through [`cga`].
 //!
@@ -111,6 +112,11 @@ pub enum Scene {
     /// shadow, a ring of light round it, the stars behind pulled into arcs
     /// and the disk's gas flowing round.
     BlackHole,
+    /// A night city seen from high above, running to the horizon: avenues
+    /// of light with traffic on them, slab towers, flare stacks bursting,
+    /// an advertising airship drifting over with its searchlights, flying
+    /// cars and patrol cars crossing, and rain.
+    Sprawl,
 }
 
 /// What a pane's scrollbar runs along, down the pane's right border.
@@ -819,6 +825,96 @@ pub const STELLAR: Theme = Theme {
     scroll_thumb: Color::LightBlue,
 };
 
+/// Tech-noir: a smoky night lit by three kinds of light — sodium amber,
+/// searchlight blue-white and neon — as the noir science fiction of the
+/// early eighties was shot, colour kept to the light sources and the rest
+/// left near black.
+///
+/// The light falls as that photography lit a room: warm in front, cold
+/// behind. What the operator acts on — the accent, the focused pane, the
+/// keys, the cursor and their own words — is the amber of a lamp, and the
+/// chrome around it — the frames and the titles — is the cold teal of light
+/// through smoke. The agent speaks in the searchlight's cyan, commands and
+/// keywords are the pink of neon tubes, and what failed is the red of fire.
+///
+/// In the sixteen names the amber is the plain yellow, which most schemes
+/// draw darker and warmer than the bright one, so it stays apart from the
+/// bright yellow of the operator's words and of a window running low. Steel
+/// teal is the plain cyan, the searchlight the bright one. Every pane is
+/// drawn in a single line and the focused one in a double line, as the art
+/// deco the genre built its interiors from doubled its edges.
+///
+/// This is the sixteen-colour table; [`NEXUS_TRUE`] is the design's own.
+pub const NEXUS: Theme = Theme {
+    name: "NEXUS",
+    scene: Scene::Sprawl,
+    border: BorderType::Plain,
+    border_focus: BorderType::Double,
+
+    pane_bg: Color::Black,
+    frame: Color::Cyan,
+    frame_focus: Color::Yellow,
+    title: Color::LightCyan,
+    fg: Color::White,
+    dim: Color::Gray,
+    hot: Color::Yellow,
+    warn: Color::LightYellow,
+
+    menu_bg: Color::Black,
+    menu_fg: Color::White,
+    menu_hot: Color::Yellow,
+    menu_border: BorderType::Plain,
+    pulldown_fg: Color::White,
+    pulldown_frame: Color::Cyan,
+    pulldown_dim: Color::DarkGray,
+    menu_cursor_bg: Color::Yellow,
+    menu_cursor_fg: Color::Black,
+    keybar_bg: Color::Black,
+    keybar_fg: Color::Yellow,
+    fkey_bg: Color::Cyan,
+    fkey_fg: Color::Black,
+
+    add: Color::LightGreen,
+    del: Color::LightRed,
+    diff_bg: Color::Black,
+    add_bg: Color::Black,
+    del_bg: Color::Black,
+
+    user: Color::LightYellow,
+    user_bg: Color::DarkGray,
+    agent: Color::LightCyan,
+    // The frames' steel teal: a call is the machinery, and draws in the
+    // colour the machinery around the panes is drawn in.
+    tool: Color::Cyan,
+    code: Color::LightMagenta,
+    syntax: Syntax {
+        keyword: Color::LightMagenta,
+        type_name: Color::LightCyan,
+        function: Color::Yellow,
+        property: Color::Cyan,
+        string: Color::LightYellow,
+        number: Color::LightRed,
+        constant: Color::LightRed,
+        // Not the dark grey: a scheme such as Solarized draws it as its own
+        // background, and a comment would vanish.
+        comment: Color::Gray,
+        attribute: Color::Magenta,
+    },
+    command: Color::LightMagenta,
+
+    dialog_bg: Color::DarkGray,
+    dialog_fg: Color::White,
+    dialog_dim: Color::Gray,
+    dialog_frame: Color::LightCyan,
+    dialog_title: Color::LightCyan,
+    cursor_bg: Color::Yellow,
+    cursor_fg: Color::Black,
+    shadow: Color::Black,
+    shadow_fg: Color::DarkGray,
+    scroll_track: Track::Border,
+    scroll_thumb: Color::Yellow,
+};
+
 /// A colour written as the design writes it, `0xRRGGBB`.
 const fn hex(rgb: u32) -> Color {
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -1081,6 +1177,79 @@ pub const STELLAR_TRUE: Theme = Theme {
     ..STELLAR
 };
 
+/// The amber of a sodium lamp: [`NEXUS_TRUE`]'s accent, the light of the
+/// city in its scene and the wash behind the operator's words.
+const SODIUM: u32 = 0xff9a3c;
+
+/// [`NEXUS`] as designed, for a terminal that can draw it: a smoke black
+/// with a little blue in it, never black itself; frames in the steel teal of
+/// cold light on wet concrete; body text the warm off-white of paper under a
+/// lamp; and the colours of light — sodium amber, lamp glow, searchlight,
+/// neon cyan and pink, the red of fire, the brass of a room at sunset — kept
+/// to what the operator has to find.
+pub const NEXUS_TRUE: Theme = Theme {
+    pane_bg: hex(0x0a0d11),
+    frame: hex(0x23414b),
+    frame_focus: hex(SODIUM),
+    title: hex(0x3fd2d8),
+    fg: hex(0xddd6c8),
+    dim: hex(0x71858e),
+    hot: hex(SODIUM),
+    warn: hex(0xffd84a),
+
+    menu_bg: hex(0x06080b),
+    menu_fg: hex(0xddd6c8),
+    menu_hot: hex(SODIUM),
+    pulldown_fg: hex(0xddd6c8),
+    pulldown_frame: hex(0x3d6673),
+    pulldown_dim: hex(0x55666e),
+    menu_cursor_bg: hex(SODIUM),
+    menu_cursor_fg: hex(0x0a0d11),
+    keybar_bg: hex(0x06080b),
+    keybar_fg: hex(SODIUM),
+    fkey_bg: hex(0x17262d),
+    fkey_fg: hex(0xddd6c8),
+
+    add: hex(0x5fd68f),
+    del: hex(0xff4b4b),
+    diff_bg: hex(0x070a0d),
+    add_bg: wash(0x5fd68f, 0x070a0d, WASH),
+    del_bg: wash(0xff4b4b, 0x070a0d, WASH),
+
+    // The glow a lamp throws up on a face, on a bubble washed in the lamp's
+    // own amber.
+    user: hex(0xffc58a),
+    user_bg: wash(SODIUM, 0x0a0d11, BUBBLE),
+    agent: hex(0xa8dce8),
+    tool: hex(0x8197a5),
+    code: hex(0xe8c48a),
+    syntax: Syntax {
+        keyword: hex(0xff5c8a),
+        type_name: hex(0x3fd2d8),
+        function: hex(0xffb15c),
+        property: hex(0xa8c4d2),
+        string: hex(0xe8c48a),
+        number: hex(0xff8a65),
+        constant: hex(0xff8a65),
+        comment: hex(0x63777f),
+        attribute: hex(0xc49bff),
+    },
+    command: hex(0xff5c8a),
+
+    dialog_bg: hex(0x121c22),
+    dialog_fg: hex(0xddd6c8),
+    dialog_dim: hex(0x7f949d),
+    dialog_frame: hex(0x3fd2d8),
+    dialog_title: hex(0x3fd2d8),
+    cursor_bg: hex(SODIUM),
+    cursor_fg: hex(0x0a0d11),
+    shadow: hex(0x000000),
+    shadow_fg: wash(0xddd6c8, 0x000000, SHADED),
+    scroll_thumb: hex(SODIUM),
+
+    ..NEXUS
+};
+
 /// The names a built-in theme went by before, and the name it goes by now:
 /// `stellar` was `modern` until it took VS Code's newer palette and a black
 /// hole for its scene.
@@ -1088,10 +1257,11 @@ const FORMER_NAMES: [(&str, &str); 1] = [("modern", "stellar")];
 
 /// Every theme there is, as its sixteen-colour table, in the order the theme
 /// list offers them. The first is the default.
-pub const THEMES: [Theme; 4] = [CYBER, CLASSIC, NEO, STELLAR];
+pub const THEMES: [Theme; 5] = [CYBER, CLASSIC, NEO, STELLAR, NEXUS];
 
 impl Theme {
-    /// The theme `name` selects — `cyber`, `classic`, `neo`, `stellar` — as
+    /// The theme `name` selects — `cyber`, `classic`, `neo`, `stellar`,
+    /// `nexus` — as
     /// its sixteen-colour table, or `None` where no theme is called that.
     ///
     /// Case is ignored: the name is written in a config file and on a command
@@ -1136,7 +1306,7 @@ impl Theme {
         let sixteen = Self::by_name(self.name).unwrap_or(self);
         match depth {
             Depth::Sixteen => sixteen,
-            Depth::TrueColour => [CLASSIC_TRUE, NEO_TRUE, CYBER_TRUE, STELLAR_TRUE]
+            Depth::TrueColour => [CLASSIC_TRUE, NEO_TRUE, CYBER_TRUE, STELLAR_TRUE, NEXUS_TRUE]
                 .into_iter()
                 .chain(user_themes().iter().map(|user| user.deep))
                 .find(|deep| deep.name == sixteen.name)
@@ -1791,7 +1961,7 @@ mod tests {
     /// what it said.
     #[test]
     fn every_truecolor_palette_draws_a_tool_darker_than_a_reply() {
-        for theme in [CYBER, NEO, STELLAR] {
+        for theme in [CYBER, NEO, STELLAR, NEXUS] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 contrast(t.tool, t.pane_bg) < contrast(t.fg, t.pane_bg),
@@ -2105,9 +2275,38 @@ mod tests {
         assert_eq!(cyber.at(Depth::Sixteen), CYBER);
     }
 
+    /// `nexus` lights a room as noir photography did, warm in front and
+    /// cold behind: everything the operator acts on in the lamp's amber,
+    /// the chrome around it in the teal of light through smoke, at both
+    /// depths.
+    #[test]
+    fn nexus_lights_what_the_operator_acts_on_amber_and_its_chrome_teal() {
+        let deep = NEXUS.at(Depth::TrueColour);
+        assert_eq!(deep.name, "NEXUS");
+        for (t, amber, teal, neon) in [
+            (deep, hex(SODIUM), hex(0x3fd2d8), hex(0xff5c8a)),
+            (NEXUS, Color::Yellow, Color::LightCyan, Color::LightMagenta),
+        ] {
+            for (drawn, what) in [
+                (t.hot, "the accent"),
+                (t.frame_focus, "the focused pane"),
+                (t.keybar_fg, "the keys"),
+                (t.cursor_bg, "a dialog's cursor"),
+                (t.menu_cursor_bg, "a menu's cursor"),
+                (t.scroll_thumb, "a scrollbar's thumb"),
+            ] {
+                assert_eq!(drawn, amber, "{}: {what}", t.name);
+            }
+            assert_eq!(t.title, teal, "{}: the titles", t.name);
+            assert_eq!(t.command, neon, "{}: a command", t.name);
+        }
+        assert_eq!(deep.at(Depth::Sixteen), NEXUS);
+        assert_eq!(deep.scene, Scene::Sprawl);
+    }
+
     #[test]
     fn a_designed_theme_on_a_deep_terminal_is_drawn_in_nothing_but_its_design() {
-        for theme in [CYBER, CLASSIC, NEO, STELLAR] {
+        for theme in THEMES {
             let deep = theme.at(Depth::TrueColour);
             for colour in colours(&deep) {
                 assert!(
@@ -2127,7 +2326,7 @@ mod tests {
     /// palette choosing near-neighbours, not a certification.
     #[test]
     fn every_truecolor_palette_draws_its_text_legibly() {
-        for theme in [CYBER, NEO, STELLAR] {
+        for theme in [CYBER, NEO, STELLAR, NEXUS] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 t.illegible().is_empty(),
@@ -2189,7 +2388,7 @@ mod tests {
 
     #[test]
     fn the_border_is_the_designs_turbo_vision_doubles_and_editor_single_lines() {
-        for t in [CLASSIC, NEO] {
+        for t in [CLASSIC, NEO, NEXUS] {
             assert_eq!(
                 (t.border, t.border_focus),
                 (BorderType::Plain, BorderType::Double)
@@ -2206,7 +2405,8 @@ mod tests {
     #[test]
     fn cycling_from_a_truecolor_palette_moves_to_the_next_theme() {
         assert_eq!(CYBER.at(Depth::TrueColour).next(), CLASSIC);
-        assert_eq!(STELLAR.at(Depth::TrueColour).next(), CYBER);
+        assert_eq!(STELLAR.at(Depth::TrueColour).next(), NEXUS);
+        assert_eq!(NEXUS.at(Depth::TrueColour).next(), CYBER);
     }
 
     #[test]
@@ -2225,6 +2425,8 @@ mod tests {
         assert_eq!(Theme::by_name("cyber"), Some(CYBER));
         assert_eq!(Theme::by_name("stellar"), Some(STELLAR));
         assert_eq!(Theme::by_name("neo"), Some(NEO));
+        assert_eq!(Theme::by_name("nexus"), Some(NEXUS));
+        assert_eq!(Theme::by_name("Nexus"), Some(NEXUS));
         assert_eq!(Theme::by_name("NEO"), Some(NEO));
         assert_eq!(Theme::by_name("Neo"), Some(NEO));
         assert_eq!(Theme::by_name("matrix"), None);
@@ -2294,7 +2496,7 @@ mod tests {
 
     #[test]
     fn the_names_are_listed_the_way_a_sentence_lists_them() {
-        assert_eq!(listed(), "`cyber`, `classic`, `neo` or `stellar`");
+        assert_eq!(listed(), "`cyber`, `classic`, `neo`, `stellar` or `nexus`");
     }
 
     #[test]

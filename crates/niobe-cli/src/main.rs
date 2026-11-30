@@ -2386,8 +2386,8 @@ OPTIONS:
     --profile <name>       Run under this profile instead of the default one
     --budget <amount>      Stop the session once it has cost this many dollars
                            (refused on a profile billed as a plan)
-    --theme <name>         Draw the shell in this palette: cyber, classic, neo
-                           or stellar
+    --theme <name>         Draw the shell in this palette: cyber, classic, neo,
+                           stellar or nexus
     --terse <on|off>       Ask a new conversation for terse replies, or not, beating the
                            config's terse
     --allow <rule>         For -p and bench: answer the calls this rule covers, as a
@@ -2826,8 +2826,9 @@ MODE AND MODEL:
 
 THEME:
     cyber is green and magenta on black, classic is DOS blue, neo is green on
-    black and stellar is VS Code's dark grey with a black hole's gold, and
-    still answers to modern, its former name. --theme <name> opens the shell
+    black, stellar is VS Code's dark grey with a black hole's gold, and
+    still answers to modern, its former name, and nexus is tech-noir: amber
+    and neon in smoke. --theme <name> opens the shell
     in one, theme = \"neo\" at the top of a config makes it the one every
     session opens in, and View › Theme… picks another, which the next session
     in the same repository opens in, over the config's, until another is

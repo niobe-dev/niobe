@@ -109,7 +109,7 @@ pub use run::{Around, Ended, ask_trust, run};
 pub use shell::{NoShell, OPERATOR_SHELL, Ran, Shell, ShellError};
 pub use terminal::{Shutdown, Stop, TerminalGuard, install_panic_hook};
 pub use text::{controls_shown, width};
-pub use theme::{CLASSIC, CYBER, NEO, STELLAR, Theme};
+pub use theme::{CLASSIC, CYBER, NEO, NEXUS, STELLAR, Theme};
 pub use ui::{Billed, MIN_SIZE, OLDER_RECORDING, WIDE_COLUMNS, cost_of, draw, session_cost};
 pub use watch::{Unwatched, Watch};
 

@@ -18,6 +18,7 @@ mod blackhole;
 mod portrait;
 mod rain;
 mod skyline;
+mod sprawl;
 
 use std::time::Duration;
 
@@ -52,6 +53,7 @@ pub(crate) fn draw(
         Scene::Skyline => skyline::draw(buffer, area, millis, seed, theme),
         Scene::Portrait => portrait::draw(buffer, area, millis, seed, theme, over),
         Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme),
+        Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
     }
 }
 
@@ -65,11 +67,15 @@ pub(crate) fn draw(
 /// iTerm2 spent 15 to 25% on it. The black hole's disk flows a few pixels a
 /// second at its fastest and its stars twinkle every second or so, which ten
 /// frames show as well as thirty. The portrait moves only by a glint
-/// crossing it at a few cells a second. Falling glyphs step visibly at ten,
-/// so the rain keeps thirty.
+/// crossing it at a few cells a second, and the sprawl by an airship drifting
+/// across in seventy-five seconds, cars crossing at twelve to thirty cells a
+/// second and searchlights swinging over seven to ten. Falling glyphs step
+/// visibly at ten, so the rain keeps thirty.
 pub(crate) fn frame(scene: Scene) -> Duration {
     match scene {
-        Scene::Skyline | Scene::BlackHole | Scene::Portrait => Duration::from_millis(100),
+        Scene::Skyline | Scene::BlackHole | Scene::Portrait | Scene::Sprawl => {
+            Duration::from_millis(100)
+        }
         Scene::Rain => Duration::from_millis(33),
     }
 }
@@ -204,6 +210,7 @@ mod tests {
             Scene::Skyline,
             Scene::Portrait,
             Scene::BlackHole,
+            Scene::Sprawl,
         ] {
             assert_eq!(
                 scenes.iter().filter(|drawn| **drawn == scene).count(),
