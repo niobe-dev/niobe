@@ -501,7 +501,8 @@ reviewers that encode both, for an agent working in this tree.
   a block of the street the seed picks — a terminal moves a drawing by whole cells, so a sliding
   row jumps and rewrites every cell it covers — each near tower showing the side that faces the
   pane's middle, with lit windows, flickering neon signs, blinking masts, twinkling stars and
-  craft crossing, a few cells a frame;
+  craft crossing, a few cells a frame — its towers, each built from its key and standing from
+  a top row to a base row, drawn by the same code wherever they stand, `nexus`'s too;
   `scene/portrait.rs` `classic`'s Mona Lisa, her head and shoulders, on the pane's own blue
   in a gilt frame three pixels deep and lit from the top left, hung as large as the pane allows
   and beside or under the greeting and the row under it saying no backend is attached, which
@@ -530,9 +531,9 @@ reviewers that encode both, for an agent working in this tree.
   a glow where it meets the smog, avenues every few blocks carrying headlights one way and tail
   lights the other, a river winding through it bridged at the avenues with the lights shimmering
   on it, the city's lights crowding toward the horizon and the far edge of the city standing
-  against it, slab towers lit on one face and shadowed on the other, some stepped back or
-  carrying a spire, with lit windows, strips of light along their floors, neon signs down their
-  edges and blinking masts, flare stacks bursting, lighting the smoke round them and trailing a
+  against it, `cyber`'s towers standing over it at depths of their own, the nearer lower and
+  larger, drawn a cell at a time by `scene/skyline.rs` with the cars and the airship flying in
+  front of them, flare stacks bursting, lighting the smoke round them and trailing a
   plume, searchlights sweeping up from the ground into clouds lit from below, an advertising
   airship with ribs and fins drifting across over seventy-five seconds, its screen cycling
   between colour and a ticker and two searchlights sweeping the haze, flying cars crossing with
