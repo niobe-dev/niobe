@@ -660,9 +660,11 @@ reviewers that encode both, for an agent working in this tree.
   session's translator starts from the spend its last `cost-state` records, because the CLI
   restores those running totals on `--resume` — and from nothing once a bill holds less of a
   model than that, which only a process that restored nothing writes, as the reader counts an
-  accounting that names a start of its own — where the file cannot be read, that spend is
-  unknown, the session says so and counts nothing of its first bill, rather than bill the
-  earlier session again — and a record the CLI was cut off writing, even inside a character,
+  accounting that names a start of its own — that last `cost-state` read from the file's end by
+  `backward.rs`, a few kilobytes whatever the history before it, so a transcript too long to
+  read back still says what it spent; where the file cannot be read, or holds no such record in
+  its last gibibyte, that spend is unknown, the session says so and counts nothing of its first
+  bill, rather than bill the earlier session again — and a record the CLI was cut off writing, even inside a character,
   is left out while the rest still reads, and only a regular file of at most 256 MiB is read,
   so a FIFO or a vast file in the CLI's directory is refused rather than waited on or held in
   memory — and no more than a million records, the session's and its sub-agents' together, the

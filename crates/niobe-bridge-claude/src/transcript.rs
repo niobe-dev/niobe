@@ -75,6 +75,7 @@ use serde::Deserialize;
 
 use niobe_core::event::{Backend, CompactTrigger, Event, SessionMeta};
 
+use crate::backward::{self, Found};
 use crate::conformance;
 use crate::spilled;
 use crate::stamp;
@@ -89,7 +90,8 @@ const PROJECTS: &str = "projects";
 /// The extension the CLI gives a transcript.
 const EXTENSION: &str = "jsonl";
 
-/// The largest transcript read, in bytes.
+/// The largest transcript read back whole, in bytes. What a session last
+/// recorded spending is read from the file's end, at any size; see [`spent`].
 ///
 /// The largest of the 1,052 transcripts on the machine this was written on,
 /// 3 October 2026, was 49 MB. A file five times that is not a session anyone
@@ -419,6 +421,20 @@ pub fn list(dir: &Path, cwd: &Path) -> Result<Vec<Transcript>, TranscriptError> 
     Ok(transcripts)
 }
 
+/// How far from its end a transcript is searched for the last `cost-state`.
+///
+/// The CLI writes one as each process leaves, so a session resumed after a
+/// clean exit has it among its last lines; what comes after one is a process
+/// that ran without leaving cleanly, and a gibibyte of that is not a session
+/// the CLI could resume. The bound is for a file that is not a transcript at
+/// all — a sparse file of terabytes would otherwise be read to its start.
+const SPENT_REACH: u64 = 1024 * 1024 * 1024;
+
+/// The longest `cost-state` record read. One holds a few hundred bytes for
+/// each model the session ran; a line longer than this is read by its start,
+/// which is a record cut off where it is the CLI's accounting.
+const COST_STATE_LONGEST: usize = 1024 * 1024;
+
 /// What the transcript at `path` last recorded the session as spending: the
 /// running totals the CLI restores when that session is resumed, which the
 /// resumed process's first turn reports on top of. Nothing where the CLI never
@@ -429,27 +445,47 @@ pub fn list(dir: &Path, cwd: &Path) -> Result<Vec<Transcript>, TranscriptError> 
 /// the CLI was cut off writing — the spend is [`Spent::unknown`] and not an
 /// older record's figure, which would count the turns in between again as
 /// measured on the resumed session's first result.
+///
+/// The file is read from its end, so a history too long to read back whole
+/// still says what it spent: the record the CLI writes as it leaves is among
+/// its last lines.
 pub fn spent(path: &Path) -> Result<Spent, TranscriptError> {
-    let text = read(path)?;
-    for line in text
-        .lines()
-        .rev()
-        .filter(|line| line.contains(r#""cost-state""#))
-    {
-        match wire::from_line::<Line>(line).map(|(record, _)| record) {
-            Ok(Line::CostState(record)) => return Ok(Spent::from_model_usage(&record.model_usage)),
-            // Another record that happens to name the type, a message that
-            // talks about it: not the CLI's accounting.
-            Ok(_) => {}
-            Err(error) if is_cost_state(line) => {
-                return Ok(Spent::unknown(format!(
-                    "the transcript's last cost-state record cannot be read: {error}"
-                )));
-            }
-            Err(_) => {}
+    spent_within(path, SPENT_REACH)
+}
+
+/// [`spent`], searching no further than `reach` bytes from the file's end.
+fn spent_within(path: &Path, reach: u64) -> Result<Spent, TranscriptError> {
+    let found = backward::find(path, reach, COST_STATE_LONGEST, last_spent).map_err(|error| {
+        TranscriptError::File {
+            path: path.to_path_buf(),
+            error,
         }
+    })?;
+    Ok(match found {
+        Found::Line(spent) => spent,
+        Found::Nothing => Spent::default(),
+        Found::Beyond => Spent::unknown(format!(
+            "no cost-state record in the transcript's last {} MiB",
+            reach / (1024 * 1024)
+        )),
+    })
+}
+
+/// What `line` says was spent, where it is the CLI's `cost-state` record.
+fn last_spent(line: &str) -> Option<Spent> {
+    if !line.contains(r#""cost-state""#) {
+        return None;
     }
-    Ok(Spent::default())
+    match wire::from_line::<Line>(line).map(|(record, _)| record) {
+        Ok(Line::CostState(record)) => Some(Spent::from_model_usage(&record.model_usage)),
+        // Another record that happens to name the type, a message that talks
+        // about it: not the CLI's accounting.
+        Ok(_) => None,
+        Err(error) if is_cost_state(line) => Some(Spent::unknown(format!(
+            "the transcript's last cost-state record cannot be read: {error}"
+        ))),
+        Err(_) => None,
+    }
 }
 
 /// Whether `line`, which this build could not read as a record, is a
@@ -3167,19 +3203,87 @@ mod tests {
         assert!(spent.ends_with("not a regular file"), "{spent}");
     }
 
+    /// A file of `LIMIT` zero bytes, never written, and then the line `last`.
+    fn vast(dir: &Path, last: &str) -> PathBuf {
+        use std::io::{Seek, SeekFrom, Write};
+        let path = dir.join(format!("vast.{EXTENSION}"));
+        let mut file = File::create(&path).expect("the file is made");
+        file.set_len(LIMIT).expect("the file is sized");
+        file.seek(SeekFrom::End(0)).expect("the file seeks");
+        writeln!(file, "\n{last}").expect("the file is written");
+        path
+    }
+
     #[test]
     fn a_transcript_past_the_limit_is_refused_without_reading_it() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
-        File::create(dir.path().join(format!("vast.{EXTENSION}")))
-            .expect("the file is made")
-            .set_len(LIMIT + 1)
-            .expect("the file is sized");
+        let path = vast(dir.path(), r#"{"type":"system"}"#);
 
-        let (first_prompt, events, spent) = read_every_way(dir.path(), "vast");
+        let listed = promptly({
+            let dir = dir.path().to_path_buf();
+            move || list(&dir, Path::new("/repo")).expect("the directory lists")
+        });
+        let events = promptly(move || {
+            events(&path, "max", Path::new("/repo"))
+                .expect_err("the file is refused")
+                .to_string()
+        });
 
-        assert_eq!(first_prompt, None);
+        assert_eq!(listed[0].first_prompt, None);
         assert!(events.ends_with("larger than 256 MiB"), "{events}");
-        assert!(spent.ends_with("larger than 256 MiB"), "{spent}");
+    }
+
+    /// What a session spent is its last record's, which the CLI writes as it
+    /// leaves: a history too long to read back still says it, read from the
+    /// end.
+    #[test]
+    fn what_a_transcript_past_the_limit_last_recorded_spending_is_read_from_its_end() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = vast(dir.path(), COST_STATE);
+
+        let spent = promptly(move || spent(&path).expect("the file's end reads"));
+
+        assert!(spent.is_known());
+        assert_eq!(spent.cost_usd("claude-sonnet-5"), Some(2.5));
+    }
+
+    const COST_STATE: &str = r#"{"type":"cost-state","sessionId":"s","totalCostUSD":2.5,"modelUsage":{"claude-sonnet-5":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":2.5}}}"#;
+
+    /// A record further back than the search reaches is not taken for
+    /// nothing spent: the CLI may still restore it, and the first turn would
+    /// bill it again.
+    #[test]
+    fn a_cost_state_further_back_than_the_search_reaches_leaves_the_spend_unknown() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join(format!("long.{EXTENSION}"));
+        let after = r#"{"type":"user","message":{"role":"user","content":"go on"}}"#;
+        std::fs::write(&path, format!("{COST_STATE}\n{after}\n{after}\n"))
+            .expect("the temporary directory is writable");
+
+        let near = spent_within(&path, 2 * 1024 * 1024).expect("the file reads");
+        let far = spent_within(&path, after.len() as u64 + 1).expect("the file reads");
+
+        assert_eq!(near.cost_usd("claude-sonnet-5"), Some(2.5));
+        assert!(!far.is_known());
+        assert_eq!(far.cost_usd("claude-sonnet-5"), None);
+    }
+
+    #[test]
+    fn a_cost_state_record_too_long_to_hold_is_read_as_one_cut_off() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join(format!("padded.{EXTENSION}"));
+        let padded = COST_STATE.replacen(
+            r#""sessionId":"s""#,
+            &format!(r#""sessionId":"{}""#, "s".repeat(COST_STATE_LONGEST)),
+            1,
+        );
+        std::fs::write(&path, format!("{COST_STATE}\n{padded}\n"))
+            .expect("the temporary directory is writable");
+
+        let spent = spent(&path).expect("the file reads");
+
+        assert!(!spent.is_known());
+        assert_eq!(spent.cost_usd("claude-sonnet-5"), None);
     }
 
     #[test]
