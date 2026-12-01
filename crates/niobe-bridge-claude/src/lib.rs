@@ -51,9 +51,11 @@ mod goal;
 mod group;
 mod spilled;
 mod stamp;
+mod tail;
 mod tap;
 mod translate;
 mod wire;
+mod woken;
 
 pub mod conformance;
 pub mod memory;

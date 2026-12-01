@@ -125,7 +125,9 @@ use niobe_core::work::{self, Deed};
 use crate::conformance;
 use crate::goal;
 use crate::stamp;
+use crate::tail::ReadTail;
 use crate::wire;
+use crate::woken;
 
 /// The names of the tool whose call is a sub-agent rather than an action.
 ///
@@ -548,6 +550,10 @@ pub struct Translator {
     /// The shell commands the CLI moved to the background and has not said
     /// the end of, by the id of the call that started each: its command.
     background: BTreeMap<String, String>,
+    /// The shell commands the CLI moved to the background whose end it has
+    /// said, so that a notification of that end read again later is known as
+    /// news already told.
+    background_ended: BTreeSet<String>,
     /// The model each sub-agent was last reported answering with, by the id of
     /// the call that spawned it, so that a model is reported when it changes
     /// rather than with every message the agent writes.
@@ -755,6 +761,14 @@ pub struct Translator {
     /// caller handed them in. `None` leaves a goal met unsaid: the stream
     /// has no record of it.
     read_goal: Option<(ReadGoal, PathBuf)>,
+    /// What reads the end of the CLI's transcript for what a turn the CLI
+    /// started on its own was started to tell the agent, and the directory
+    /// the CLI keeps this session's transcript in. `None` leaves it unsaid:
+    /// the stream has no record of it.
+    read_woken: Option<(ReadTail, PathBuf)>,
+    /// The last record of the CLI's that opened a turn of its own and was
+    /// said, so a turn's notifications are said once.
+    woken_by: Option<String>,
     /// Whether the CLI's last request state was `compacting`, so that the
     /// state after it is reported as the compaction's end.
     compacting: bool,
@@ -816,6 +830,7 @@ impl Translator {
             withdrawn: Vec::new(),
             agents: BTreeMap::new(),
             background: BTreeMap::new(),
+            background_ended: BTreeSet::new(),
             agent_models: BTreeMap::new(),
             recorded_agents: BTreeMap::new(),
             denied: BTreeMap::new(),
@@ -869,6 +884,8 @@ impl Translator {
             file_exists: None,
             goal: None,
             read_goal: None,
+            read_woken: None,
+            woken_by: None,
             compacting: false,
             mode: None,
         }
@@ -1050,6 +1067,18 @@ impl Translator {
     #[must_use]
     pub(crate) fn reading_goal_with(mut self, read: ReadGoal, transcripts: PathBuf) -> Self {
         self.read_goal = Some((read, transcripts));
+        self
+    }
+
+    /// The same translator, reading with `read` the end of the session's
+    /// transcript under `transcripts` for what a turn the CLI started on its
+    /// own was started to tell the agent, which its stream does not say.
+    ///
+    /// Only a live session's translator reads it: a transcript read back
+    /// holds each such record where the turn opened.
+    #[must_use]
+    pub(crate) fn reading_wakes_with(mut self, read: ReadTail, transcripts: PathBuf) -> Self {
+        self.read_woken = Some((read, transcripts));
         self
     }
 
@@ -1882,6 +1911,9 @@ impl Translator {
     fn system(&mut self, system: wire::System, out: &mut Vec<Event>) {
         match system.subtype.as_deref() {
             Some("init") => {
+                // A turn no message of the operator's started is one the CLI
+                // started on its own, on news of background work.
+                let own = !self.turn_under_way && self.commands_started.is_empty();
                 // What ended before the turn started is what it starts on.
                 self.turn_under_way = true;
                 self.untaken_end = false;
@@ -1903,6 +1935,9 @@ impl Translator {
                 }
                 if let Some(mode) = system.permission_mode {
                     self.reported_mode(mode, out);
+                }
+                if own {
+                    self.woken(out);
                 }
             }
             Some("compact_boundary") => {
@@ -2048,6 +2083,43 @@ impl Translator {
         id.is_some_and(|id| self.agents.contains_key(id))
     }
 
+    /// The notices for what the CLI's notifications in `text` told the agent
+    /// that nothing this session reported says: a monitor's events and end,
+    /// and background work started before the session could see it start.
+    /// A sub-agent's end and a background command's are said by the events
+    /// of their own the notification's call already gave.
+    pub(crate) fn told(&self, text: &str) -> Vec<Event> {
+        woken::notifications(text)
+            .filter(|notification| {
+                !crate::transcript::tag(notification, "tool-use-id").is_some_and(|id| {
+                    self.is_agent(Some(id))
+                        || self.background.contains_key(id)
+                        || self.background_ended.contains(id)
+                })
+            })
+            .filter_map(woken::notice)
+            .collect()
+    }
+
+    /// Says what the turn the CLI just started on its own was started to
+    /// tell the agent, read from the end of the CLI's transcript, which
+    /// holds it before the turn's `init` reaches the stream.
+    fn woken(&mut self, out: &mut Vec<Event>) {
+        let (Some((read, transcripts)), Some(session)) = (&self.read_woken, &self.backend_session)
+        else {
+            return;
+        };
+        let Some(tail) = read(&transcripts.join(format!("{session}.jsonl"))) else {
+            return;
+        };
+        for opening in woken::opening(&tail, self.woken_by.as_deref()) {
+            out.extend(self.told(&opening.text));
+            if opening.uuid.is_some() {
+                self.woken_by = opening.uuid;
+            }
+        }
+    }
+
     /// The CLI's word, on the live stream, that something it ran in the
     /// background has stopped.
     ///
@@ -2145,6 +2217,7 @@ impl Translator {
     ) -> Vec<Event> {
         let mut out = Vec::new();
         if let Some(command) = self.background.remove(id) {
+            self.background_ended.insert(id.to_owned());
             out.push(background_ended(&command, status, summary));
             out.push(Event::BackgroundCommandEnded {
                 id: ToolCallId::new(id),
@@ -11167,6 +11240,114 @@ mod tests {
             ]
         );
         assert!(again.is_empty(), "{again:?}");
+    }
+
+    /// The end of the CLI's transcript as a monitor started before a
+    /// `/clear` expired, in the shapes Claude Code 2.1.333 wrote it: the
+    /// operator's last turn, its reply, and the notification the CLI started
+    /// a turn of its own on.
+    const WOKE_ON_EXPIRY: &str = concat!(
+        r#"{"type":"user","message":{"role":"user","content":"/clear"},"uuid":"p1","origin":{"kind":"human"}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Cleared."}]},"uuid":"a1"}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bj2u282zx</task-id>\n<summary>Monitor event: \"gate.log\"</summary>\n<event>[Monitor expired after 30m with 2 events delivered.]</event>\n</task-notification>"},"uuid":"n1","origin":{"kind":"task-notification","producer":"session-task"}}"#,
+        "\n",
+    );
+
+    /// The same, where what the CLI started its turn on is the end of the
+    /// background command `toolu_bash`, which its stream said first.
+    const WOKE_ON_COMMAND: &str = concat!(
+        r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"It runs."}]},"uuid":"a1"}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_bash</tool-use-id>\n<status>failed</status>\n<summary>Background command \"Run the tests\" failed with exit code 101</summary>\n</task-notification>"},"uuid":"n2","origin":{"kind":"task-notification"}}"#,
+        "\n",
+    );
+
+    fn transcript_woke_on_expiry(path: &Path) -> Option<String> {
+        (path == Path::new("/claude/projects/repo/s-1.jsonl")).then(|| WOKE_ON_EXPIRY.to_owned())
+    }
+
+    fn transcript_woke_on_command(path: &Path) -> Option<String> {
+        (path == Path::new("/claude/projects/repo/s-1.jsonl")).then(|| WOKE_ON_COMMAND.to_owned())
+    }
+
+    const EXPIRY_TOLD: &str = "the CLI started this turn to tell the agent: Monitor event: \
+                               \"gate.log\" — [Monitor expired after 30m with 2 events delivered.]";
+
+    /// A turn the CLI starts on its own to pass a monitor's news on opens
+    /// with nothing on the stream to say so, and its reply would follow the
+    /// last prompt, or nothing at all on a screen `/clear` emptied. What it
+    /// was started on is said as its first line, once; a turn the operator's
+    /// message started reads nothing, whatever the transcript ends in.
+    #[test]
+    fn a_turn_the_cli_starts_on_its_own_says_first_what_it_was_started_to_tell_the_agent() {
+        let said = |id: &str, state: &str| {
+            format!(r#"{{"type":"command_lifecycle","command_uuid":"{id}","state":"{state}"}}"#)
+        };
+        let init = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false}"#;
+        let mut translator = Translator::new("max").reading_wakes_with(
+            transcript_woke_on_expiry,
+            PathBuf::from("/claude/projects/repo"),
+        );
+        translator.line(&said("p", "queued"));
+        translator.line(&said("p", "started"));
+        assert_eq!(notices(&translator.line(init)), Vec::<String>::new());
+        translator.line(result);
+        translator.line(&said("p", "completed"));
+
+        let woken = translator.line(init);
+        assert_eq!(notices(&woken), [EXPIRY_TOLD]);
+        translator.line(result);
+        assert_eq!(
+            notices(&translator.line(init)),
+            Vec::<String>::new(),
+            "told once"
+        );
+    }
+
+    /// A background command's end is said from the stream's own notification
+    /// of it, before the turn the CLI starts on it; the same news read again
+    /// at that turn's start is not said twice.
+    #[test]
+    fn news_the_stream_already_gave_is_not_said_again_when_the_turn_on_it_starts() {
+        let mut translator = Translator::new("max").reading_wakes_with(
+            transcript_woke_on_command,
+            PathBuf::from("/claude/projects/repo"),
+        );
+        for line in [
+            r#"{"type":"command_lifecycle","command_uuid":"p","state":"queued"}"#,
+            r#"{"type":"command_lifecycle","command_uuid":"p","state":"started"}"#,
+            r#"{"type":"system","subtype":"init","session_id":"s-1","model":"opus-5"}"#,
+        ] {
+            translator.line(line);
+        }
+        backgrounded(&mut translator, "cargo test");
+        translator.line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        translator.line(r#"{"type":"command_lifecycle","command_uuid":"p","state":"completed"}"#);
+        let ended = translator.line(&command_notified(
+            "failed",
+            r#"Background command \"Run the tests\" failed with exit code 101"#,
+        ));
+        assert_eq!(notices(&ended).len(), 1, "{ended:?}");
+
+        let woken = translator.line(r#"{"type":"system","subtype":"init","session_id":"s-1"}"#);
+        assert_eq!(notices(&woken), Vec::<String>::new());
+    }
+
+    /// Where the transcript cannot be read, or no reader was handed in, the
+    /// turn starts as it did: nothing is guessed.
+    #[test]
+    fn a_turn_started_on_its_own_with_no_transcript_to_read_says_nothing() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"s-2"}"#;
+        let mut unreadable = Translator::new("max").reading_wakes_with(
+            transcript_woke_on_expiry,
+            PathBuf::from("/claude/projects/repo"),
+        );
+        assert_eq!(notices(&unreadable.line(init)), Vec::<String>::new());
+        let mut unread = Translator::new("max");
+        assert_eq!(notices(&unread.line(init)), Vec::<String>::new());
     }
 
     #[test]

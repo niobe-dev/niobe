@@ -24,7 +24,6 @@
 
 use niobe_core::GoalReport;
 use serde::Deserialize;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// How the CLI's reply to `/goal <condition>` opens.
@@ -37,11 +36,6 @@ const CLEARED: &str = "Goal cleared: ";
 /// The goal's check is a stop hook of the CLI's own, named by its condition
 /// in brackets.
 const FEEDBACK: &str = "Stop hook feedback:\n";
-
-/// How much of the transcript's end is read for the last check. What the CLI
-/// writes after the check and before the turn's `result` is a line or two of
-/// its own bookkeeping; the rest of this is room for a long reason.
-const TAIL: u64 = 1024 * 1024;
 
 /// What the CLI's own reply `said` reports of the goal: one set, with its
 /// condition, or one cleared.
@@ -79,44 +73,22 @@ pub(crate) fn met(path: &Path, condition: &str) -> Option<GoalReport> {
 /// The condition of the goal still set where the transcript at `path`
 /// ends, which the CLI restores with the conversation it resumes and says
 /// nothing of on its stream. `None` where the last goal record in the
-/// transcript's last [`TAIL`] bytes ended its goal, or there is none there.
+/// transcript's last [`TAIL`](crate::tail::TAIL) bytes ended its goal, or there is none there.
 pub(crate) fn pursued(path: &Path) -> Option<String> {
     let last = last_status(path)?;
     (!last.met).then_some(last.condition).flatten()
 }
 
 /// The last `goal_status` the transcript at `path` holds in its last
-/// [`TAIL`] bytes.
+/// [`TAIL`](crate::tail::TAIL) bytes.
 fn last_status(path: &Path) -> Option<Status> {
-    tail(path)?
+    crate::tail::read(path)?
         .lines()
         .rev()
         .filter(|line| line.contains("\"goal_status\""))
         .filter_map(|line| serde_json::from_str::<Record>(line).ok())
         .filter_map(|record| record.attachment)
         .find(|status| status.kind == "goal_status")
-}
-
-/// The last [`TAIL`] bytes of the regular file at `path`, from the first
-/// whole line in them, as text.
-fn tail(path: &Path) -> Option<String> {
-    let mut file = crate::spilled::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    let from = metadata.len().saturating_sub(TAIL);
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(TAIL).read_to_end(&mut bytes).ok()?;
-    let whole = match from {
-        0 => &bytes[..],
-        _ => {
-            let first = bytes.iter().position(|byte| *byte == b'\n')?;
-            &bytes[first + 1..]
-        }
-    };
-    Some(String::from_utf8_lossy(whole).into_owned())
 }
 
 /// A transcript line, read for the attachment it carries.
@@ -243,7 +215,7 @@ mod tests {
         lines.push(NOT_MET_LINE);
         lines.push(MET_LINE);
         let file = transcript(&lines);
-        assert!(std::fs::metadata(file.path()).expect("written").len() > TAIL);
+        assert!(std::fs::metadata(file.path()).expect("written").len() > crate::tail::TAIL);
         assert!(met(file.path(), "two replies").is_some());
 
         let mut early = vec![MET_LINE];

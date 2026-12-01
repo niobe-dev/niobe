@@ -361,7 +361,9 @@ pub struct Options {
     /// The directory the CLI keeps this working directory's transcripts in,
     /// where the caller knows it. A check that found the goal the operator
     /// set met is recorded only there, so without it a goal met reads as
-    /// still set; see [`crate::goal`].
+    /// still set; see [`crate::goal`]. So is what a turn the CLI starts on
+    /// its own was started to tell the agent, so without it that turn's
+    /// reply follows nothing; see [`crate::woken`].
     pub transcripts: Option<PathBuf>,
     /// The prompts sent to the conversation so far, oldest first, each by the
     /// id it was sent with, which is what a rewind names. Kept by the session
@@ -836,6 +838,7 @@ impl Session {
                 .and_then(|id| crate::goal::pursued(&transcripts.join(format!("{id}.jsonl"))));
             translator = translator
                 .reading_goal_with(crate::goal::met, transcripts.clone())
+                .reading_wakes_with(crate::tail::read, transcripts.clone())
                 .pursuing_goal(resumed);
         }
         if let Some(billing) = options.billing {

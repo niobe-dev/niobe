@@ -121,21 +121,6 @@ const CLI_WROTE_IT: [&str; 4] = [
     "<bash-stdout>",
 ];
 
-/// The `origin.kind` of the turn the CLI writes when background work stops.
-///
-/// Read off the transcripts on the machine this was written on, 19 September
-/// 2026: 1,111 such turns from twenty-two releases between 2.1.231 and
-/// 2.1.277, each one a `<task-notification>`. 932 of them name the call that
-/// started the work in `<tool-use-id>` and how it ended in `<status>`; the
-/// rest name no call, so there is no agent to match them to and they are
-/// passed over.
-const TASK_NOTIFICATION: &str = "task-notification";
-
-/// The tag each notification of background work stopping opens with, in the
-/// turn or the attachment that carries it. Read off the same transcripts, 1
-/// November 2026: each of the 3,505 that named a call named it inside one.
-const NOTIFICATION: &str = "<task-notification>";
-
 /// What the CLI puts where a message's model would be when it wrote the
 /// message itself rather than asking a model for it — the line it shows when a
 /// request failed, and the like. Read off the transcripts above, where it
@@ -1746,6 +1731,13 @@ impl Fold {
         if record.notifies() {
             if let Some(text) = record.message.content.as_ref().and_then(said) {
                 self.notified(&text);
+                // The turn is the CLI's own, started on this news, and the
+                // reply that follows answers it; the live session reads the
+                // same record as the turn starts.
+                if agent.is_none() {
+                    let told = self.translator.told(&text);
+                    self.out.extend(told);
+                }
             }
             return;
         }
@@ -1884,7 +1876,7 @@ impl Fold {
     /// each is read on its own: a tag read off the whole text would be the
     /// first notification's, and the others' work would never end.
     fn notified(&mut self, text: &str) {
-        for notification in text.split(NOTIFICATION).skip(1) {
+        for notification in crate::woken::notifications(text) {
             if let Some(id) = tag(notification, "tool-use-id") {
                 let mut ended = self.translator.task_stopped(
                     id,
@@ -2163,7 +2155,7 @@ fn typed_command(text: &str) -> Option<String> {
 
 /// The text of the first `<name>` element in a turn the CLI wrote in its own
 /// markup, such as a task notification.
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = text.find(&open)?.checked_add(open.len())?;
@@ -2431,7 +2423,7 @@ impl User {
             .as_ref()
             .and_then(|origin| origin.get("kind"))
             .and_then(serde_json::Value::as_str)
-            == Some(TASK_NOTIFICATION)
+            == Some(crate::woken::TASK_NOTIFICATION)
     }
 }
 
@@ -4539,7 +4531,15 @@ mod tests {
         let about_a_command = notification("toolu_bash", "completed");
         let events = folded(&[&about_a_command]);
 
-        assert_eq!(events, []);
+        assert_eq!(
+            events,
+            [Event::Notice {
+                message: "the CLI started this turn to tell the agent: Agent \"Summarize \
+                          catalog/cache.py\" finished"
+                    .to_owned()
+            }],
+            "said as the CLI's own news of work this transcript never showed starting"
+        );
     }
 
     /// An edit as the CLI writes it to its own transcript: the report of the
@@ -4680,6 +4680,45 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A turn the CLI started on its own to pass a monitor's news on reads
+    /// back as it read live: what it was started to tell the agent first,
+    /// then the reply. A background command's end, which its own notice
+    /// says, is not said a second time.
+    #[test]
+    fn a_turn_the_cli_started_on_a_monitors_news_says_that_news_before_its_reply() {
+        let [called, moved] = agent_backgrounds("toolu_bg", "b1");
+        let expired = r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bj2u282zx</task-id>\n<summary>Monitor event: \"gate.log\"</summary>\n<event>[Monitor expired after 30m with 2 events delivered.]</event>\n</task-notification>"},"uuid":"n1","origin":{"kind":"task-notification","producer":"session-task"},"promptSource":"system","turnOrigin":"task_notification"}"#;
+        let command_ended = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"{}"}},"origin":{{"kind":"task-notification"}}}}"#,
+            stopped(
+                "toolu_bg",
+                "b1",
+                "completed",
+                r#"Background command \"cargo build\" completed (exit code 0)"#
+            ),
+        );
+        let reply = r#"{"type":"assistant","message":{"id":"msg_r","model":"claude-opus-5","content":[{"type":"text","text":"The monitor expired."}]}}"#;
+        let events = folded(&[&called, &moved, expired, reply, &command_ended]);
+
+        let said: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Notice { message } => Some(message.clone()),
+                Event::AssistantMessage { text, .. } => Some(format!("reply: {text}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "the CLI started this turn to tell the agent: Monitor event: \"gate.log\" — \
+                 [Monitor expired after 30m with 2 events delivered.]",
+                "reply: The monitor expired.",
+                "the background command `cargo build` finished with exit code 0",
+            ]
+        );
     }
 
     /// In a sub-agent's own file the CLI marks the turn that says its

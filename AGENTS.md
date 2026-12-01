@@ -641,6 +641,13 @@ reviewers that encode both, for an agent working in this tree.
   set, since the CLI writes it there before the turn's `result`, and the goal a resumed
   conversation still has set, which the CLI restores without a word, from the same transcript as
   the CLI starts; a transcript read back reads each `goal_status` where it stands;
+  `woken.rs` reads, from the same transcript as a turn the CLI started on its own begins — one
+  whose `init` no message of the operator's started — the notifications it started that turn on,
+  a monitor's event or expiry among them, of which the stream carries not a line and which a
+  monitor still sends after `/clear`, and says each as a notice before the reply — but news a
+  sub-agent's or a background command's own events already said — as a transcript read back says
+  it where the turn opens; `tail.rs` is the end of the transcript both read, its last mebibyte
+  from the first whole line, only from a regular file;
   `memory.rs` finds the files the CLI gives the agent as memory by the CLI's documented lookup —
   the user's, every directory's from the root down, the rules under each one's `rules`
   directory that name no `paths`, their `@` imports and the CLI's
