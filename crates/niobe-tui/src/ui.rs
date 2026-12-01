@@ -4184,7 +4184,9 @@ fn question_lines(
     };
     let indent = " ".repeat(GUTTER);
 
-    let body = question_body(app, ask, inner, theme);
+    let plan = plan_title(ask, outer);
+    let titled = plan.as_ref().is_some_and(|(_, heading)| *heading);
+    let body = question_body(app, ask, (inner, titled), theme);
     // The frame's top and bottom rows and the blank row under it.
     let framing = 3;
     let fits = app.diffs_open() || body.len() + framing <= height;
@@ -4197,7 +4199,13 @@ fn question_lines(
     let first = 1 + body.head.len() + body.call.rows.len() + body.consequences.len() + 1;
     let answers = first..first + body.answers.len().saturating_sub(1);
 
-    let mut lines = vec![question_top(app, ask, outer, theme)];
+    let mut lines = vec![question_top(
+        app,
+        ask,
+        plan.map(|(title, _)| title),
+        outer,
+        theme,
+    )];
     lines.extend(body.whole().into_iter().map(|line| {
         // Measured as ratatui draws it: `Line::width` counts a control
         // character as a cell, which ratatui does not draw, so a row holding
@@ -4334,7 +4342,15 @@ impl QuestionBody {
 /// What is inside a question's frame, `inner` columns wide: what would run,
 /// the numbered answers, any consequence too long for its column said whole,
 /// the answer being written, and the keys.
-fn question_body(app: &App, ask: &Ask, inner: usize, theme: &Theme) -> QuestionBody {
+///
+/// A plan's question says nothing of the tool it runs, being titled `Plan`,
+/// and leaves out the heading the plan opens with where it is `titled` by it.
+fn question_body(
+    app: &App,
+    ask: &Ask,
+    (inner, titled): (usize, bool),
+    theme: &Theme,
+) -> QuestionBody {
     let plain = Style::new().fg(theme.fg);
 
     let focus = app.ask_focus();
@@ -4351,10 +4367,15 @@ fn question_body(app: &App, ask: &Ask, inner: usize, theme: &Theme) -> QuestionB
             .proposed
             .as_ref()
             .and_then(crate::proposed::Proposed::skill);
-        let mut head = match (app.question_on_screen(), skill) {
-            (Some((question, _)), _) => put_question(question, inner, theme),
-            (None, Some(skill)) => question_head(USE_SKILL, &skill_label(skill), inner, plain),
-            (None, None) => question_head(TO_RUN, &label, inner, plain),
+        let plan = ask
+            .proposed
+            .as_ref()
+            .is_some_and(crate::proposed::Proposed::is_plan);
+        let mut head = match (app.question_on_screen(), skill, plan) {
+            (Some((question, _)), _, _) => put_question(question, inner, theme),
+            (None, Some(skill), _) => question_head(USE_SKILL, &skill_label(skill), inner, plain),
+            (None, None, true) => Vec::new(),
+            (None, None, false) => question_head(TO_RUN, &label, inner, plain),
         };
         head.extend(question_reason(ask, inner, theme));
         let words: Vec<(Answer, String, String)> = app
@@ -4414,7 +4435,7 @@ fn question_body(app: &App, ask: &Ask, inner: usize, theme: &Theme) -> QuestionB
         }
         (
             head,
-            question_call(app, ask, inner, theme),
+            question_call(app, ask, (inner, titled), theme),
             words,
             consequences,
         )
@@ -4570,12 +4591,17 @@ fn consequence_rows(said: &str, inner: usize, theme: &Theme) -> Vec<Line<'static
 /// arguments, an argument to a row. Ctrl+T draws the arguments as they are
 /// sent instead of by key, and under what the call does, since they are what
 /// is approved.
-fn question_call(app: &App, ask: &Ask, inner: usize, theme: &Theme) -> crate::proposed::Call {
+fn question_call(
+    app: &App,
+    ask: &Ask,
+    (inner, titled): (usize, bool),
+    theme: &Theme,
+) -> crate::proposed::Call {
     let open = app.diffs_open();
     let proposed = ask
         .proposed
         .as_ref()
-        .and_then(|proposed| proposed.call(&ask.input, inner, open, theme));
+        .and_then(|proposed| proposed.call(&ask.input, (inner, open), titled, theme));
     if let Some(mut call) = proposed {
         if open {
             call.rows.push(Line::from(""));
@@ -4800,16 +4826,27 @@ fn skill_label(skill: &str) -> String {
 /// A frame putting the agent's questions to the operator is titled by the
 /// question on screen instead — `┌ Deploy · question 1 of 2 ──┐` — since that
 /// is what the operator reads first; the turn it holds up is left unsaid, and
-/// a sub-agent that asks is named at the right.
-fn question_top(app: &App, ask: &Ask, outer: usize, theme: &Theme) -> Line<'static> {
+/// a sub-agent that asks is named at the right. A plan's frame is titled the
+/// same way, by its `plan` title (see [`plan_title`]), never by the tool the
+/// backend ends planning with.
+fn question_top(
+    app: &App,
+    ask: &Ask,
+    plan: Option<String>,
+    outer: usize,
+    theme: &Theme,
+) -> Line<'static> {
     let border = Style::new().fg(theme.hot);
     let waiting = match app.asks_waiting() {
         0 => None,
         n => Some(format!("{n} more waiting")),
     };
-    let (title, aside) = match app.question_on_screen().and_then(|(question, step)| {
-        question_place(question, step, ask.questions().map_or(1, <[_]>::len))
-    }) {
+    let place = plan.or_else(|| {
+        app.question_on_screen().and_then(|(question, step)| {
+            question_place(question, step, ask.questions().map_or(1, <[_]>::len))
+        })
+    });
+    let (title, aside) = match place {
         Some(place) => {
             let asker = ask
                 .agent
@@ -4847,6 +4884,33 @@ fn question_top(app: &App, ask: &Ask, outer: usize, theme: &Theme) -> Line<'stat
         Span::styled("┐", border),
     ])
 }
+
+/// What titles the frame of a plan's question `outer` columns wide: `Plan · `
+/// and the heading the plan opens with where the border holds the two whole
+/// beside a cell of its rule, and `Plan` otherwise — and whether the heading
+/// is in it, which the body then leaves out. `None` for a call that is no
+/// plan.
+///
+/// A heading the border cannot hold is never cut there: a plan is approved as
+/// written, so the heading stays in the body, every word of it drawn.
+fn plan_title(ask: &Ask, outer: usize) -> Option<(String, bool)> {
+    let proposed = ask
+        .proposed
+        .as_ref()
+        .filter(|proposed| proposed.is_plan())?;
+    let room = outer.saturating_sub(2);
+    let titled = proposed
+        .plan_heading()
+        .map(|(heading, _)| format!("{PLAN} · {}", text::controls_shown(heading)))
+        .filter(|title| text::width(title) + 3 <= room);
+    Some(match titled {
+        Some(title) => (title, true),
+        None => (PLAN.to_owned(), false),
+    })
+}
+
+/// What a plan's question is titled by.
+const PLAN: &str = "Plan";
 
 /// What titles the frame of question `step` of `of`: the word it is filed
 /// under and how far through them it is — or neither, for the one question

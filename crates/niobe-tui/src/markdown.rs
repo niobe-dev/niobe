@@ -262,6 +262,21 @@ pub(crate) fn unbroken(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words of the heading `source` opens with, as [`render`] draws them on
+/// one line, and the byte where what follows the heading starts — or `None`
+/// where `source` opens with anything else, or with a heading of no words.
+///
+/// For a plan, whose opening heading is what its question is titled by.
+pub(crate) fn opening_heading(source: &str) -> Option<(String, usize)> {
+    let mut events = Parser::new_ext(source, options()).into_offset_iter();
+    let (Event::Start(Tag::Heading { .. }), range) = events.next()? else {
+        return None;
+    };
+    let words = unbroken(source.get(range.clone())?).join(" ");
+    let words = words.trim();
+    (!words.is_empty()).then(|| (words.to_owned(), range.end))
+}
+
 /// Whether [`render`] would leave some of `source`'s words undrawn, as
 /// markdown means it to: a link reference definition, which only lends its
 /// destination and title to the links that name it, a link's or an image's
@@ -1298,6 +1313,29 @@ mod tests {
         assert!(!hides_text(
             "# Plan\n\n1. **Guard** the list.\n2. Run `cargo test`.\n\n```sh\nls\n```\n\n> quoted\n\n<!-- note -->\n[^1]\n\n[^1]: a note\n"
         ));
+    }
+
+    /// The heading is read as markdown draws it — its marks and emphasis
+    /// gone, an underlined one too — and what follows starts past it.
+    #[test]
+    fn the_heading_a_source_opens_with_is_its_drawn_words_and_where_the_rest_starts() {
+        let source = "\n# Views, and the **Editor** `view` #\n\nContext\n";
+        let (words, end) = opening_heading(source).expect("it opens with a heading");
+        assert_eq!(words, "Views, and the Editor view");
+        assert_eq!(source[end..].trim(), "Context");
+
+        let (words, end) =
+            opening_heading("The plan\n========\nStep one.\n").expect("a setext heading");
+        assert_eq!(words, "The plan");
+        assert_eq!(end, "The plan\n========\n".len());
+    }
+
+    #[test]
+    fn a_source_opening_with_anything_but_a_worded_heading_has_none() {
+        assert_eq!(opening_heading("1. Guard it.\n\n# Later\n"), None);
+        assert_eq!(opening_heading("#\n\nStep one.\n"), None);
+        assert_eq!(opening_heading("> # Quoted\n"), None);
+        assert_eq!(opening_heading(""), None);
     }
 
     fn drawn(source: &str, width: usize) -> Vec<String> {

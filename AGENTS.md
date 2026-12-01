@@ -468,7 +468,9 @@ reviewers that encode both, for an agent working in this tree.
   backend read it — an edit as the lines it removes and adds, wrapped and cut where a transcript
   diff is, a file written as the lines it will hold and whether what it held is lost, a command
   once, its first three rows until Ctrl+T, a plan whole as its markdown — or as written, where that markdown would draw
-  some of its words as nothing or the plan holds a control or text that draws as nothing — with no standing answer offered and its refusal named
+  some of its words as nothing or the plan holds a control or text that draws as nothing — the frame titled
+  `Plan · ` and the heading it opens with where the border holds that whole, the body then leaving
+  the heading out, and `Plan` otherwise, with no standing answer offered and its refusal named
   "keep planning", a skill as `to use skill <name>` with the first line the CLI describes it
   with and what it is handed, its standing answers that skill and every skill — and the
   arguments that reading does not cover by key; the questions a call

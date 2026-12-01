@@ -9388,6 +9388,77 @@ fn a_plan_question_shows_every_line_of_the_plan_however_its_markdown_would_draw(
     }
 }
 
+/// The question about plan `plan`, asked by the session's agent.
+fn session_asked_to_go_ahead_with(plan: &str) -> App {
+    session_asked(
+        "ExitPlanMode",
+        serde_json::json!({ "plan": plan }),
+        Proposal::new(
+            Action::Plan {
+                plan: plan.to_owned(),
+            },
+            ["plan"],
+        ),
+    )
+}
+
+/// A plan's frame is titled by the plan, as a question's is by the question:
+/// `Plan · ` and the heading it opens with, which the body then leaves out,
+/// with neither the tool the backend ends planning with nor the turn it holds
+/// up said.
+#[test]
+fn a_plan_question_is_titled_by_the_heading_the_plan_opens_with() {
+    let mut app = session_asked_to_go_ahead_with(
+        "# Views, and the Editor view\n\n## Context\n\nNiobe is one screen today.\n",
+    );
+    let frame = screen(&mut app, 100, 30);
+
+    assert_eq!(
+        question_title(&frame).as_deref(),
+        Some("Plan · Views, and the Editor view"),
+        "{frame}"
+    );
+    let under_title = frame
+        .lines()
+        .skip_while(|row| !row.contains("┌─ Plan"))
+        .nth(1)
+        .and_then(|row| row.split('│').nth(1))
+        .map(str::trim);
+    assert_eq!(under_title, Some("Context"), "{frame}");
+    let rows = question_rows(&frame);
+    assert!(
+        !rows.iter().any(|row| row.contains("Editor view")),
+        "{frame}"
+    );
+    assert!(rows.iter().any(|row| row == "Niobe is one screen today."));
+    assert!(!frame.contains("to run"), "{frame}");
+    assert!(!frame.contains("ExitPlanMode"), "{frame}");
+    assert!(!frame.contains("claude asks"), "{frame}");
+    assert!(!frame.contains("blocks"), "{frame}");
+}
+
+/// A plan that opens with no heading, or with one the border cannot hold
+/// whole, is titled `Plan`, and every word of it stays in the body: a plan is
+/// approved as written, so none of it is cut off at the frame's corner.
+#[test]
+fn a_plan_with_no_heading_the_border_holds_is_titled_plan_and_drawn_whole() {
+    let long = format!("# {}\n\n1. Guard it.\n", "word ".repeat(30).trim_end());
+    for plan in ["1. Guard the empty list.\n", long.as_str()] {
+        let mut app = session_asked_to_go_ahead_with(plan);
+        let frame = screen(&mut app, 100, 30);
+
+        assert_eq!(question_title(&frame).as_deref(), Some("Plan"), "{frame}");
+        let drawn = question_rows(&frame).join(" ");
+        let words = plan
+            .split_whitespace()
+            .filter(|word| *word != "#")
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(drawn.contains(&words), "{frame}");
+        assert!(!frame.contains("to run"), "{frame}");
+    }
+}
+
 /// The running session with a shell call started and many replies after it,
 /// and the call's end, which draws what it failed with under its row.
 fn a_call_left_running_above_many_replies() -> (App, Event) {

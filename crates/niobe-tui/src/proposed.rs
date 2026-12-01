@@ -41,6 +41,10 @@ pub struct Proposed {
     /// The rows the change wraps to in all, at the width they were counted
     /// at: counting them reads every line of it.
     change_count: hunks::RowCount,
+    /// The words of the heading a plan opens with and where what follows it
+    /// starts, worked out the first time the question is titled: the title is
+    /// drawn with every tick, and finding the heading parses the whole plan.
+    heading: std::cell::OnceCell<Option<(String, usize)>>,
 }
 
 /// What a question's call is drawn as, with what the rows leave out.
@@ -121,7 +125,27 @@ impl Proposed {
             others: std::cell::OnceCell::new(),
             subject_count: std::cell::Cell::new(None),
             change_count: hunks::RowCount::default(),
+            heading: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The words of the heading a plan opens with, and the byte of the plan
+    /// where what follows it starts — `None` for a plan that opens otherwise,
+    /// one drawn as written, whose every line stays where it was written, and
+    /// a call that is no plan.
+    pub(crate) fn plan_heading(&self) -> Option<(&str, usize)> {
+        self.heading
+            .get_or_init(|| match self.proposal.action() {
+                Action::Plan { plan } if !drawn_as_written(plan) => markdown::opening_heading(plan),
+                Action::Plan { .. }
+                | Action::Replace { .. }
+                | Action::Write { .. }
+                | Action::Command { .. }
+                | Action::Questions { .. }
+                | Action::Skill { .. } => None,
+            })
+            .as_ref()
+            .map(|(words, end)| (words.as_str(), *end))
     }
 
     /// The call as what it would do, `width` cells wide, then the arguments
@@ -138,15 +162,18 @@ impl Proposed {
         open: bool,
         theme: &Theme,
     ) -> Option<Vec<Line<'static>>> {
-        self.call(input, width, open, theme).map(|call| call.rows)
+        self.call(input, (width, open), false, theme)
+            .map(|call| call.rows)
     }
 
-    /// [`Proposed::lines`], with the rows that stand for lines not drawn.
+    /// [`Proposed::lines`], with the rows that stand for lines not drawn —
+    /// a plan without its [`Proposed::plan_heading`] where the question is
+    /// `titled` by it.
     pub(crate) fn call(
         &self,
         input: &str,
-        width: usize,
-        open: bool,
+        (width, open): (usize, bool),
+        titled: bool,
         theme: &Theme,
     ) -> Option<Call> {
         let plain = Style::new().fg(theme.fg);
@@ -162,12 +189,14 @@ impl Proposed {
             // since the agent carries out every word of it — and so is one
             // holding a control or text that draws as nothing, which
             // markdown would drop unseen and the text layer shows.
-            let hidden = markdown::hides_text(plan)
-                || matches!(
-                    text::controls_shown_in_rows(plan),
-                    std::borrow::Cow::Owned(_)
-                );
-            match (plan.trim().is_empty(), hidden) {
+            let hidden = drawn_as_written(plan);
+            let empty = plan.trim().is_empty();
+            // The heading the question is titled by is said there, whole.
+            let plan = match self.plan_heading().filter(|_| titled) {
+                Some((_, end)) => plan.get(end..).unwrap_or_default(),
+                None => plan,
+            };
+            match (empty, hidden) {
                 (true, _) => rows.extend(
                     text::wrap(NO_PLAN, width)
                         .into_iter()
@@ -414,6 +443,18 @@ const NO_PLAN: &str = "No plan came with this question.";
 /// above the plan drawn as written.
 const PLAN_AS_WRITTEN: &str =
     "Drawn as written: as markdown, some of this plan would not be shown.";
+
+/// Whether `plan` is drawn as written rather than as markdown: its markdown
+/// would draw some of its words as nothing, or it holds a control or text
+/// that draws as nothing, which markdown would drop unseen and the text layer
+/// shows.
+fn drawn_as_written(plan: &str) -> bool {
+    markdown::hides_text(plan)
+        || matches!(
+            text::controls_shown_in_rows(plan),
+            std::borrow::Cow::Owned(_)
+        )
+}
 
 /// Under a subject laid out in part, the row that says how many of its rows
 /// are not drawn — `beyond` of them — marked as standing for them.
@@ -751,7 +792,7 @@ mod tests {
     fn a_long_command_is_drawn_in_its_first_rows_and_counts_the_rest() {
         let (proposal, input) = long_command(BRIEF_ROWS + 10);
         let call = Proposed::new(proposal)
-            .call(&input, 80, false, &CLASSIC)
+            .call(&input, (80, false), false, &CLASSIC)
             .expect("a command has a view");
         let rows: Vec<String> = call.rows.iter().map(said).collect();
         assert_eq!(
@@ -773,7 +814,7 @@ mod tests {
     fn a_command_one_row_over_the_brief_is_drawn_whole() {
         let (proposal, input) = long_command(BRIEF_ROWS + 1);
         let call = Proposed::new(proposal)
-            .call(&input, 80, false, &CLASSIC)
+            .call(&input, (80, false), false, &CLASSIC)
             .expect("a command has a view");
         assert_eq!(call.rows.len(), BRIEF_ROWS + 1);
         assert!(call.markers.is_empty());
@@ -783,7 +824,7 @@ mod tests {
     fn under_ctrl_t_a_command_too_long_to_lay_out_whole_is_drawn_to_the_rows_a_change_is() {
         let (proposal, input) = long_command(hunks::OPEN_ROWS + 500);
         let call = Proposed::new(proposal)
-            .call(&input, 80, true, &CLASSIC)
+            .call(&input, (80, true), false, &CLASSIC)
             .expect("a command has a view");
         assert_eq!(call.rows.len(), hunks::OPEN_ROWS + 1);
         let last = said(&call.rows[hunks::OPEN_ROWS]);

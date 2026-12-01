@@ -1205,6 +1205,20 @@ fn questions(text: &str) -> Vec<(&'static str, App)> {
                 )),
             ),
         ),
+        (
+            "plan heading",
+            ask(
+                "ExitPlanMode",
+                serde_json::json!({ "plan": format!("# Read {text}\n\n1. Then this.") }),
+                None,
+                Some(Proposal::new(
+                    Action::Plan {
+                        plan: format!("# Read {text}\n\n1. Then this."),
+                    },
+                    ["plan"],
+                )),
+            ),
+        ),
     ]
 }
 
