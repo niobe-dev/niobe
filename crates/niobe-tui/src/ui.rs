@@ -2396,7 +2396,7 @@ fn draw_transcript(
             (notice, Rect::new(area.x, area.y + below, width, 1))
         });
         // The scene is told of the notice as well as the greeting, so a
-        // portrait hangs clear of both rather than under the notice's row.
+        // cube hangs clear of both rather than under the notice's row.
         let over = match (card, notice.as_ref().map(|(_, row)| *row)) {
             (Some(card), Some(row)) => card.union(row),
             (Some(one), None) | (None, Some(one)) => one,

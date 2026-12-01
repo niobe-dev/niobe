@@ -502,17 +502,17 @@ reviewers that encode both, for an agent working in this tree.
   row jumps and rewrites every cell it covers — each near tower showing the side that faces the
   pane's middle, with lit windows, flickering neon signs, blinking masts, twinkling stars and
   craft crossing, a few cells a frame;
-  `scene/portrait.rs` `classic`'s Mona Lisa, her head and shoulders, on the pane's own blue
-  in a gilt frame three pixels deep and lit from the top left, hung as large as the pane allows
-  and beside or under the greeting and the row under it saying no backend is attached, which
-  `scene::draw` is told the place of — every cell two square pixels, each the average of the
-  stretch of `scene/portrait/painting.rs` under it, sharpened a little — a 128-pixel-wide crop
-  of a public-domain photograph of the panel in sixty-four colours — drawn in 24-bit colour as
-  an upper half block, the top pixel its ink and the bottom its paper, and in the sixteen names
-  by `scene/portrait/ansi.rs` as ANSI art shaded: the blank, `░▒▓` shade or half block of two
-  of them nearest the pair in Oklab, a shade mixing only two neighbours on one ramp of the
-  sixteen and a half block any two — with a glint of light crossing it corner to corner and
-  coming round again, which changes the colours and never a glyph; `scene/blackhole.rs` `stellar`'s black hole, seen from
+  `scene/rubik.rs` `classic`'s Rubik's cube on the pane's own blue, turning so three faces
+  show, hung as large as the pane allows beside or under the greeting and the row under it
+  saying no backend is attached, which `scene::draw` is told the place of — each round's
+  scramble drawn from the seed and the round's number, the cube solving itself by playing it
+  back a quarter turn at a time, resting solved while its twenty-seven pieces drift apart and
+  back, and shuffling itself by the next round's scramble, so where it stands at any moment is
+  the solved cube with the turns before that moment made — each piece a black block with its
+  stickers, two triangles each, seen in perspective and filled a pixel at a time, the nearest
+  kept, two to a cell in half blocks for the cell's shape, its stickers in the theme's
+  operator, agent, added, tool, removed and warning colours, lit in 24-bit colour and whole in
+  the sixteen names; `scene/blackhole.rs` `stellar`'s black hole, seen from
   all but in the plane of its accretion disk by a camera all but level, as the film's was, the
   far side a round halo about the shadow and the near side a thin band across it, rising a little
   to the right round a hole right of the middle — a ray from every pixel, two to a cell in half
@@ -548,9 +548,9 @@ reviewers that encode both, for an agent working in this tree.
   wall clock the loop last read, so two draws
   at one moment draw one frame, drawn in the theme's values or its sixteen names with no shade a
   terminal could not draw, and drawn by the loop while it shows at the frame `scene::frame` gives
-  it — 100 ms for the skyline, the black hole, the portrait, the sprawl and the Earth rising,
-  whose lights, slow disk, glint, drifting airship and turning Earth read the same at ten frames
-  a second, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
+  it — 100 ms for the skyline, the black hole, the sprawl and the Earth rising,
+  whose lights, slow disk, drifting airship and turning Earth read the same at ten frames
+  a second, 50 ms for the cube, whose quarter turns would jump at ten, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
   those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
   turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the turn's

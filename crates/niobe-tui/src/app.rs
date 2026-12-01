@@ -28440,9 +28440,9 @@ mod tests {
 
     /// Each frame of a scene is one the terminal repaints whole, so a scene
     /// asks for no more of them than its motion needs: the skyline's lights,
-    /// the black hole's flowing disk, the glint on the portrait, the
-    /// sprawl's drifting airship and the slowly rising Earth read the same at
-    /// ten a second, and the rain falls at thirty. A session pane that
+    /// the black hole's flowing disk, the sprawl's drifting airship and the
+    /// slowly rising Earth read the same at ten a second, the cube's quarter
+    /// turns want twenty, and the rain falls at thirty. A session pane that
     /// shows no scene asks for none.
     #[test]
     fn a_scene_asks_to_be_drawn_only_as_often_as_its_motion_needs() {
@@ -28451,7 +28451,6 @@ mod tests {
         for theme in [
             crate::theme::CYBER,
             crate::theme::STELLAR,
-            crate::theme::CLASSIC,
             crate::theme::NEXUS,
             crate::theme::HAL,
         ] {
@@ -28462,6 +28461,11 @@ mod tests {
                 theme.name
             );
         }
+        assert_eq!(
+            frame(crate::theme::CLASSIC),
+            Some(Duration::from_millis(50)),
+            "the cube"
+        );
         assert_eq!(
             frame(crate::theme::NEO),
             Some(Duration::from_millis(33)),

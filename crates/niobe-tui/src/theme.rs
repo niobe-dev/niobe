@@ -102,11 +102,11 @@ pub enum Scene {
     /// A night city at street level: two rows of towers standing still,
     /// lit windows, neon signs, blinking masts and craft crossing between.
     Skyline,
-    /// Leonardo's portrait of Lisa Gherardini, her head and shoulders, two
-    /// pixels to a cell in half blocks, or shaded as ANSI art in the
-    /// sixteen names, hung in a gilt frame on the pane's own colour, a
-    /// glint of light crossing it.
-    Portrait,
+    /// A Rubik's cube turning on the pane's own colour, two pixels to a cell
+    /// in half blocks, that solves itself a face turn at a time, rests
+    /// solved while its pieces drift apart and back, and shuffles itself
+    /// again.
+    Rubik,
     /// A black hole seen from just above its accretion disk, ray traced in
     /// half-block pixels: the disk's far side bent over and under the
     /// shadow, a ring of light round it, the stars behind pulled into arcs
@@ -346,7 +346,7 @@ pub struct Theme {
 /// bright red of what has run out.
 pub const CLASSIC: Theme = Theme {
     name: "CLASSIC",
-    scene: Scene::Portrait,
+    scene: Scene::Rubik,
     border: BorderType::Plain,
     border_focus: BorderType::Double,
 

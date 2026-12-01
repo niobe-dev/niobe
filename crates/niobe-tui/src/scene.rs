@@ -16,8 +16,8 @@
 
 mod blackhole;
 mod earthrise;
-mod portrait;
 mod rain;
+mod rubik;
 mod skyline;
 mod sprawl;
 
@@ -37,7 +37,7 @@ use crate::theme::{Scene, Theme};
 /// `over` is the part of `area` something will be drawn over — the
 /// greeting, in the pane's top-left corner, and under it the row saying no
 /// backend is attached — which a scene with a subject
-/// of its own, the portrait, hangs it clear of; a scene that fills the pane
+/// of its own, the cube, hangs it clear of; a scene that fills the pane
 /// with a pattern lets it be covered. Empty where nothing will be.
 ///
 /// `aspect` is how many times taller than wide the terminal's cell is, so a
@@ -58,7 +58,7 @@ pub(crate) fn draw(
     match theme.scene {
         Scene::Rain => rain::draw(buffer, area, millis, seed, theme),
         Scene::Skyline => skyline::draw(buffer, area, millis, seed, theme),
-        Scene::Portrait => portrait::draw(buffer, area, millis, seed, theme, over),
+        Scene::Rubik => rubik::draw(buffer, area, millis, seed, theme, over, pixel),
         Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme, pixel),
         Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
         Scene::Earthrise => earthrise::draw(buffer, area, millis, seed, theme),
@@ -81,17 +81,19 @@ fn pixel_shape(aspect: Option<f32>) -> f32 {
 /// thirteen cells a second, which reads the same at ten frames; at ten,
 /// iTerm2 spent 15 to 25% on it. The black hole's disk flows a few pixels a
 /// second at its fastest and its stars twinkle every second or so, which ten
-/// frames show as well as thirty. The portrait moves only by a glint
-/// crossing it at a few cells a second, the sprawl by an airship drifting
+/// frames show as well as thirty. The sprawl moves by an airship drifting
 /// across in seventy-five seconds, cars crossing at twelve to thirty cells a
 /// second and searchlights swinging over seven to ten, and the Earth by
 /// rising over three minutes, turning and twinkling stars. Falling glyphs step
-/// visibly at ten, so the rain keeps thirty.
+/// visibly at ten, so the rain keeps thirty. The cube turns a layer a quarter
+/// turn in under six tenths of a second, which ten frames show as a few
+/// jumps, so it draws twenty.
 pub(crate) fn frame(scene: Scene) -> Duration {
     match scene {
-        Scene::Skyline | Scene::BlackHole | Scene::Portrait | Scene::Sprawl | Scene::Earthrise => {
+        Scene::Skyline | Scene::BlackHole | Scene::Sprawl | Scene::Earthrise => {
             Duration::from_millis(100)
         }
+        Scene::Rubik => Duration::from_millis(50),
         Scene::Rain => Duration::from_millis(33),
     }
 }
@@ -155,24 +157,6 @@ fn darker(colour: Color) -> Color {
         Color::LightMagenta => Color::Magenta,
         Color::White => Color::Gray,
         Color::Gray => Color::DarkGray,
-        other => other,
-    }
-}
-
-/// The bright counterpart of one of the sixteen, which is what a light laid
-/// over it lifts it to when the terminal draws only those: the sixteen have
-/// no shades between.
-fn lighter(colour: Color) -> Color {
-    match colour {
-        Color::Green => Color::LightGreen,
-        Color::Blue => Color::LightBlue,
-        Color::Yellow => Color::LightYellow,
-        Color::Cyan => Color::LightCyan,
-        Color::Red => Color::LightRed,
-        Color::Magenta => Color::LightMagenta,
-        Color::Gray => Color::White,
-        Color::DarkGray => Color::Gray,
-        Color::Black => Color::DarkGray,
         other => other,
     }
 }
@@ -284,7 +268,7 @@ mod tests {
         for scene in [
             Scene::Rain,
             Scene::Skyline,
-            Scene::Portrait,
+            Scene::Rubik,
             Scene::BlackHole,
             Scene::Sprawl,
             Scene::Earthrise,
