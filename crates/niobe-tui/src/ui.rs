@@ -8615,18 +8615,18 @@ fn draw_fkeys(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar), area);
 }
 
-/// What the session is on.
+/// What the session is on, by the release an alias the operator chose runs
+/// on where the backend said, so a choice reads as the model it started on
+/// does.
 ///
 /// `None` until a backend has said which model it ended up on or the operator
 /// chose one: a profile names a backend, not a model, so naming one before
 /// either would be a guess in the place the operator reads to know what they
-/// are paying for. The model comes off the fold before the meta: a model the
-/// operator has just chosen is what the session is on from its next turn, and
-/// naming the one it is moving off would read as a switch that did not land.
+/// are paying for. A model the operator has just chosen is what the session
+/// is on from its next turn, and naming the one it is moving off would read
+/// as a switch that did not land.
 fn model_named(session: &SessionState) -> Option<&str> {
-    session
-        .model()
-        .or_else(|| session.meta().and_then(|meta| meta.model.as_deref()))
+    session.model_release()
 }
 
 /// Which of a session's dollar figures are money, from what was said of how
@@ -9509,6 +9509,34 @@ mod tests {
         });
 
         assert_eq!(row_of(&app).first(), Some(&"haiku".to_owned()));
+    }
+
+    /// An alias chosen in the picker is named in the row by the release the
+    /// backend said it runs on, as the model it started on is, not by the
+    /// alias with no version.
+    #[test]
+    fn a_chosen_alias_is_named_in_the_row_by_its_release() {
+        let mut app = started_on_max();
+        app.apply(&niobe_core::event::Event::ModelConfigured {
+            model: "claude-sonnet-5-5".to_owned(),
+            effort: None,
+        });
+        app.apply(&niobe_core::event::Event::Models {
+            models: vec![niobe_core::event::ModelOption {
+                id: "opus".to_owned(),
+                name: Some("Opus".to_owned()),
+                description: None,
+                resolves_to: Some("claude-opus-5-5".to_owned()),
+                auto_mode: None,
+                effort_levels: None,
+            }],
+        });
+
+        app.apply(&niobe_core::event::Event::ModelSelected {
+            model: "opus".to_owned(),
+        });
+
+        assert_eq!(row_of(&app).first(), Some(&"claude-opus-5-5".to_owned()));
     }
 
     /// A turn sent to a CLI that has not said a word since it started — not

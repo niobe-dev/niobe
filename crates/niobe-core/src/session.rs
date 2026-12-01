@@ -2055,6 +2055,25 @@ impl SessionState {
         self.model.as_deref()
     }
 
+    /// The model the session is on as the operator reads it: [`Self::model`],
+    /// but an alias the operator chose named by the release the backend said
+    /// it runs on today, as the backend names the model it reports.
+    ///
+    /// [`Self::model`] keeps the alias, since it is what the backend takes and
+    /// what a list of the models offered marks as chosen. An alias the backend
+    /// said nothing of resolving is named as it was chosen rather than guessed
+    /// at.
+    pub fn model_release(&self) -> Option<&str> {
+        let model = self.model()?;
+        Some(
+            self.models
+                .iter()
+                .find(|offer| offer.id == model)
+                .and_then(|offer| offer.resolves_to.as_deref())
+                .unwrap_or(model),
+        )
+    }
+
     /// The effort the backend's settings started the session at, where it
     /// said; a level chosen since is not folded here, since the backend does
     /// not report one.
@@ -4802,6 +4821,52 @@ mod tests {
             effort: None,
         });
         assert_eq!(state.model(), Some("claude-sonnet-5-5"));
+    }
+
+    /// An alias the operator chose is named by the release the backend said
+    /// it runs on, as the model the backend reports is, so a choice does not
+    /// read as a model with no version until the next turn names one.
+    #[test]
+    fn a_chosen_alias_is_named_by_the_release_the_backend_said_it_runs_on() {
+        let offered = |id: &str, resolves_to: Option<&str>| ModelOption {
+            id: id.to_owned(),
+            name: None,
+            description: None,
+            resolves_to: resolves_to.map(str::to_owned),
+            auto_mode: None,
+            effort_levels: None,
+        };
+        let mut state = SessionState::new();
+        state.apply(&Event::Models {
+            models: vec![
+                offered("opus", Some("claude-opus-5-5")),
+                offered("haiku", None),
+            ],
+        });
+        state.apply(&Event::ModelConfigured {
+            model: "claude-sonnet-5-5".to_owned(),
+            effort: None,
+        });
+        assert_eq!(state.model_release(), Some("claude-sonnet-5-5"));
+
+        state.apply(&Event::ModelSelected {
+            model: "opus".to_owned(),
+        });
+        assert_eq!(state.model(), Some("opus"));
+        assert_eq!(state.model_release(), Some("claude-opus-5-5"));
+
+        // An alias the backend said nothing of resolving is named as chosen,
+        // never guessed at.
+        state.apply(&Event::ModelSelected {
+            model: "haiku".to_owned(),
+        });
+        assert_eq!(state.model_release(), Some("haiku"));
+    }
+
+    /// Before the backend has said anything of a model, nothing is named.
+    #[test]
+    fn no_model_is_named_by_its_release_before_the_backend_names_one() {
+        assert_eq!(SessionState::new().model_release(), None);
     }
 
     /// A model the operator chose before the backend answered what its

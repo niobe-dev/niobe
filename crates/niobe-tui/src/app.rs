@@ -7037,12 +7037,7 @@ impl App {
             (None, Some(profile)) => format!("{} · {}", profile.backend, profile.name),
             (None, None) => "—".to_owned(),
         };
-        let model = self
-            .session
-            .model()
-            .or_else(|| self.session.meta().and_then(|meta| meta.model.as_deref()))
-            .unwrap_or("—")
-            .to_owned();
+        let model = self.session.model_release().unwrap_or("—").to_owned();
         (backend, model)
     }
 
@@ -15602,6 +15597,31 @@ mod tests {
             "a backend command is the backend's:\n{rows}"
         );
         assert!(rows.contains("Enter again"), "{rows}");
+    }
+
+    /// The Settings sheet names a model chosen by its alias as the menu row
+    /// does: by the release the backend said the alias runs on.
+    #[test]
+    fn the_settings_sheet_names_a_chosen_alias_by_its_release() {
+        let mut app = app().attached();
+        app.apply(&Event::Models {
+            models: vec![niobe_core::event::ModelOption {
+                id: "opus".to_owned(),
+                name: None,
+                description: None,
+                resolves_to: Some("claude-opus-5-5".to_owned()),
+                auto_mode: None,
+                effort_levels: None,
+            }],
+        });
+        app.apply(&Event::ModelSelected {
+            model: "opus".to_owned(),
+        });
+
+        app.perform(crate::menu::Action::Settings);
+
+        let rows = app.sheet().expect("Settings opens a sheet").rows.join("\n");
+        assert!(rows.contains("claude-opus-5-5"), "{rows}");
     }
 
     #[test]
