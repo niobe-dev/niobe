@@ -6,8 +6,10 @@
 //! disk, the disk's far side bent up over the shadow and down under it, a
 //! thin ring of light hugging the shadow's edge, the stars behind it pulled
 //! aside, and the disk's gas flowing round, faster the nearer it is. The
-//! camera is banked as the film's was, so the disk rises from the pane's
-//! lower left to its upper right, round a hole that sits right of the middle.
+//! camera is all but level and all but in the disk's plane, as the film's was
+//! over its hole, so the far side makes a round halo about the shadow and the
+//! near side a thin band across it, rising a little to the right, round a
+//! hole that sits right of the middle.
 //!
 //! The picture is ray traced. From the camera, a ray for every pixel is
 //! followed through the hole's gravity — a non-rotating hole, whose light
@@ -29,8 +31,9 @@
 //! round at the speed of an orbit at their radius, so the inner edge laps
 //! the outer one.
 //!
-//! A pixel is half a terminal cell, the upper or lower half block, so the
-//! pixels are about square and the hole is drawn in shaded colour rather
+//! A pixel is half a terminal cell, the upper or lower half block, and the
+//! rays are aimed for the cell's own shape where the terminal says it, so the
+//! shadow is round on any font; the hole is drawn in shaded colour rather
 //! than in characters. A star is the exception: a pixel of it would be a
 //! square, or two a bar, so a cell whose pixels both see the sky draws the
 //! brighter star either sees as a point — `·`, `•` or `+` by how bright —
@@ -54,14 +57,15 @@ use crate::theme::Theme;
 const DISTANCE: f32 = 26.0;
 
 /// How far above the plane of the disk the camera looks from, in radians:
-/// low enough that the disk is a band across the shadow and its far side is
-/// bent into a halo over and under it.
-const ELEVATION: f32 = 0.11;
+/// about four degrees, low enough that the disk's near side is a thin band
+/// across the shadow and its far side is bent into a halo all round it, over
+/// and under, which is what makes the hole read as round.
+const ELEVATION: f32 = 0.07;
 
-/// How far the camera is banked round the way it faces, in radians: about
-/// twenty degrees, turned so the disk rises to the right, as the film's
-/// camera was banked over its hole.
-const ROLL: f32 = -0.35;
+/// How far the camera is banked round the way it faces, in radians: under
+/// five degrees, turned so the disk rises a little to the right. Banked
+/// further, the halo and the band read together as a slanted eye.
+const ROLL: f32 = -0.08;
 
 /// Where the disk starts and ends, in the horizon's radius: the innermost
 /// orbit gas can keep round a non-rotating hole, and out to ten.
@@ -360,21 +364,25 @@ fn sky_cell(way: Vector, per_radian: f32) -> Option<(i32, i32)> {
 }
 
 /// How a pane's pixels are laid over the scene: how many pixels to the
-/// horizon's radius, at the hole's distance, and the pixel the hole is at.
+/// horizon's radius across, at the hole's distance, how many times taller
+/// than wide a pixel is, and the pixel the hole is at.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     per: f32,
+    tall: f32,
     centre: (f32, f32),
 }
 
 impl Frame {
     /// The frame of a pane `width` columns by `height` rows, two pixels to
-    /// a cell one over the other; `None` for a pane with no pixels.
-    fn of(width: u16, height: u16) -> Option<Self> {
+    /// a cell one over the other, each `tall` times taller than wide; `None`
+    /// for a pane with no pixels.
+    fn of(width: u16, height: u16, tall: f32) -> Option<Self> {
         let (columns, rows) = (f32::from(width), 2.0 * f32::from(height));
-        let per = (columns / 2.0 / HALF_WIDE).min(rows / 2.0 / HALF_TALL);
-        (per > 0.0).then_some(Self {
+        let per = (columns / 2.0 / HALF_WIDE).min(rows * tall / 2.0 / HALF_TALL);
+        (per > 0.0 && tall > 0.0).then_some(Self {
             per,
+            tall,
             centre: (columns * FOCUS.0, rows * FOCUS.1),
         })
     }
@@ -384,15 +392,16 @@ impl Frame {
     fn aim(&self, column: u16, row: u16) -> (f32, f32) {
         (
             (f32::from(column) + 0.5 - self.centre.0) / self.per,
-            (self.centre.1 - f32::from(row) - 0.5) / self.per,
+            (self.centre.1 - f32::from(row) - 0.5) * self.tall / self.per,
         )
     }
 }
 
 /// What every pixel of a pane `width` columns by `height` rows sees, two
-/// pixels to a cell one over the other, a row of pixels at a time.
-fn survey(width: u16, height: u16) -> Vec<Seen> {
-    let Some(frame) = Frame::of(width, height) else {
+/// pixels to a cell one over the other, each `tall` times taller than wide,
+/// a row of pixels at a time.
+fn survey(width: u16, height: u16, tall: f32) -> Vec<Seen> {
+    let Some(frame) = Frame::of(width, height, tall) else {
         return Vec::new();
     };
     let camera = Camera::new();
@@ -406,10 +415,11 @@ fn survey(width: u16, height: u16) -> Vec<Seen> {
         .collect()
 }
 
-/// The surveys of the last few pane sizes drawn.
+/// The surveys of the last few pane sizes and pixel shapes drawn.
 #[derive(Debug)]
 struct Charted {
     size: (u16, u16),
+    shape: u32,
     seen: Rc<[Seen]>,
 }
 
@@ -421,23 +431,36 @@ thread_local! {
     static CHARTS: RefCell<Vec<Charted>> = const { RefCell::new(Vec::new()) };
 }
 
-/// What every pixel of a pane `width` by `height` sees: surveyed the first
-/// time a pane is that size, and kept, since nothing a ray does moves.
-fn chart(width: u16, height: u16) -> Rc<[Seen]> {
+/// A pixel's shape as the key a survey is kept under: a hundredth either way
+/// moves the shadow's edge by less than a pixel.
+fn shape_key(tall: f32) -> u32 {
+    // A pixel a few times taller than wide at most, so well within a u32.
+    (tall.clamp(0.0, 16.0) * 100.0).round() as u32
+}
+
+/// What every pixel of a pane `width` by `height` sees, each pixel `tall`
+/// times taller than wide: surveyed the first time a pane is that size and
+/// shape, and kept, since nothing a ray does moves.
+fn chart(width: u16, height: u16, tall: f32) -> Rc<[Seen]> {
+    let shape = shape_key(tall);
     CHARTS.with(|charts| {
         let mut charts = charts.borrow_mut();
-        if let Some(at) = charts.iter().position(|kept| kept.size == (width, height)) {
+        if let Some(at) = charts
+            .iter()
+            .position(|kept| kept.size == (width, height) && kept.shape == shape)
+        {
             let kept = charts.remove(at);
             let seen = Rc::clone(&kept.seen);
             charts.push(kept);
             return seen;
         }
-        let seen: Rc<[Seen]> = survey(width, height).into();
+        let seen: Rc<[Seen]> = survey(width, height, tall).into();
         if charts.len() >= KEPT {
             charts.remove(0);
         }
         charts.push(Charted {
             size: (width, height),
+            shape,
             seen: Rc::clone(&seen),
         });
         seen
@@ -724,12 +747,19 @@ fn ramp(ramp: &[Vector; 4], heat: f32) -> Vector {
 }
 
 /// Draws the hole into `area` of `buffer` as it stands `millis` after the
-/// origin, from `seed`.
-pub(super) fn draw(buffer: &mut Buffer, area: Rect, millis: u64, seed: u64, theme: &Theme) {
+/// origin, from `seed`, each pixel `tall` times taller than wide.
+pub(super) fn draw(
+    buffer: &mut Buffer,
+    area: Rect,
+    millis: u64,
+    seed: u64,
+    theme: &Theme,
+    tall: f32,
+) {
     if area.is_empty() {
         return;
     }
-    let seen = chart(area.width, area.height);
+    let seen = chart(area.width, area.height, tall);
     let ink = Ink::of(theme);
     let shift = key(seed, 0x1A9, 0) % 1_000_000;
     // Laps of the outer edge, whose orbit is the inner edge's lap times its
@@ -796,6 +826,7 @@ mod tests {
             seed,
             theme,
             Rect::default(),
+            None,
         );
         buffer
     }
@@ -803,7 +834,7 @@ mod tests {
     /// What the pixel `column` across and `row` down sees, in a 90 by 30
     /// pane, two pixels to a row.
     fn seen(column: u16, row: u16) -> Seen {
-        let seen = chart(WIDTH, HEIGHT);
+        let seen = chart(WIDTH, HEIGHT, 1.0);
         seen[usize::from(row) * usize::from(WIDTH) + usize::from(column)]
     }
 
@@ -812,7 +843,7 @@ mod tests {
     }
 
     fn frame() -> Frame {
-        Frame::of(WIDTH, HEIGHT).expect("a 90 by 30 pane has pixels")
+        Frame::of(WIDTH, HEIGHT, 1.0).expect("a 90 by 30 pane has pixels")
     }
 
     /// How far across and up the camera's banked view the point `level`
@@ -911,12 +942,15 @@ mod tests {
 
     /// Along the disk the near side reaches well past the shadow on both
     /// sides, and the side coming toward the camera — the right, as the gas
-    /// is carried — is the brighter.
+    /// is carried — is the brighter. Seen from so near its plane the near
+    /// side is a thin band, a little under the hole's middle, so it is read
+    /// along two lines a pixel or so apart.
     #[test]
     fn the_disk_spreads_wide_of_the_shadow_and_its_approaching_side_is_brighter() {
         let shine = |from: f32, to: f32| {
-            line(from, to, |level| banked(level, 0.0))
+            [0.0, -0.4]
                 .into_iter()
+                .flat_map(|upright| line(from, to, move |level| banked(level, upright)))
                 .filter_map(|seen| match seen {
                     Seen::Disk(gas) => Some(gas.shine),
                     _ => None,
@@ -933,12 +967,12 @@ mod tests {
         assert!(right > left * 1.3, "left {left}, right {right}");
     }
 
-    /// The camera is banked as the film's was: the disk rises from the
+    /// The camera is banked a little: the disk rises from the
     /// pane's lower left to its upper right, round a hole that sits right of
     /// the middle.
     #[test]
     fn the_disk_rises_to_the_right_round_a_hole_right_of_the_middle() {
-        let seen = chart(WIDTH, HEIGHT);
+        let seen = chart(WIDTH, HEIGHT, 1.0);
         let frame = frame();
         let mean = |pick: &dyn Fn(Seen, f32) -> bool, of: &dyn Fn(u16, u16) -> u16| {
             let picked: Vec<f32> = (0..2 * HEIGHT)
@@ -963,6 +997,30 @@ mod tests {
             shadow > f32::from(WIDTH) / 2.0 + 2.0,
             "the shadow is about column {shadow}"
         );
+    }
+
+    /// The shadow is round on the screen whatever shape the terminal's cell
+    /// is: in pixels a seventh taller than wide, it is a seventh fewer
+    /// pixels tall than wide, so as tall as it is wide where it is drawn.
+    #[test]
+    fn the_shadow_is_round_on_a_cell_of_any_shape() {
+        for tall in [1.0, 1.15, 1.3] {
+            let seen = chart(WIDTH, HEIGHT, tall);
+            let dark: Vec<(usize, usize)> = (0..2 * usize::from(HEIGHT))
+                .flat_map(|row| (0..usize::from(WIDTH)).map(move |column| (column, row)))
+                .filter(|&(column, row)| seen[row * usize::from(WIDTH) + column] == Seen::Hole)
+                .collect();
+            let span = |pick: fn(&(usize, usize)) -> usize| {
+                let low = dark.iter().map(pick).min().expect("a shadow");
+                let high = dark.iter().map(pick).max().expect("a shadow");
+                (high - low + 1) as f32
+            };
+            let (wide, high) = (span(|at| at.0), span(|at| at.1) * tall);
+            assert!(
+                (high / wide - 1.0).abs() < 0.08,
+                "at {tall}: {wide} wide, {high} tall"
+            );
+        }
     }
 
     /// Light from the gas nearest the hole climbs out of its well, and the
@@ -999,10 +1057,10 @@ mod tests {
     /// pane resized and back finds it still kept.
     #[test]
     fn the_survey_of_a_pane_is_worked_out_once_for_its_size() {
-        let first = chart(40, 12);
-        assert!(Rc::ptr_eq(&first, &chart(40, 12)));
-        let _ = chart(41, 12);
-        assert!(Rc::ptr_eq(&first, &chart(40, 12)));
+        let first = chart(40, 12, 1.0);
+        assert!(Rc::ptr_eq(&first, &chart(40, 12, 1.0)));
+        let _ = chart(41, 12, 1.0);
+        assert!(Rc::ptr_eq(&first, &chart(40, 12, 1.0)));
         assert_eq!(first.len(), 40 * 24);
     }
 
@@ -1012,7 +1070,7 @@ mod tests {
     /// a pixel half a cell tall draws as a square or, two of them, a bar.
     #[test]
     fn the_disk_is_drawn_in_pixels_of_colour_and_a_star_as_a_point_on_the_sky() {
-        let seen = chart(WIDTH, HEIGHT);
+        let seen = chart(WIDTH, HEIGHT, 1.0);
         for theme in [STELLAR, STELLAR.at(Depth::TrueColour)] {
             let drawn = hole(&theme, 4_000, 7);
             let sky = Ink::of(&theme).sky();

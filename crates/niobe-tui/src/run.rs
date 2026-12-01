@@ -236,6 +236,7 @@ fn open(app: App, around: Around<'_>) -> io::Result<(Ended, App)> {
         &std::collections::hash_map::RandomState::new(),
         0_u8,
     ));
+    app.shape_cells(crate::quiet::stdout_cell_aspect());
     let app = app;
 
     let mut guard = TerminalGuard::enter(io::stdout())?;
@@ -804,8 +805,9 @@ fn hand_over(app: &mut App, events: Vec<Event>) {
                 app.on_keys_read(&std::mem::take(&mut keys), arrival);
                 app.on_paste(&text);
             }
-            // The next draw reads the new size; nothing to do here.
-            Event::Resize(_, _) => {}
+            // The next draw reads the new size. A font made larger or smaller
+            // resizes the window in cells, and can change their shape.
+            Event::Resize(_, _) => app.shape_cells(crate::quiet::stdout_cell_aspect()),
             _ => {}
         }
     }

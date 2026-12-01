@@ -429,7 +429,7 @@ mod tests {
     fn drawn(theme: &Theme, area: Rect, millis: u64, over: Rect) -> Buffer {
         let mut buffer = Buffer::empty(area);
         let clock = std::time::Duration::from_millis(millis);
-        super::super::draw(&mut buffer, area, clock, 7, theme, over);
+        super::super::draw(&mut buffer, area, clock, 7, theme, over, None);
         buffer
     }
 

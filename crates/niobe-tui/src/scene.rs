@@ -39,6 +39,10 @@ use crate::theme::{Scene, Theme};
 /// backend is attached — which a scene with a subject
 /// of its own, the portrait, hangs it clear of; a scene that fills the pane
 /// with a pattern lets it be covered. Empty where nothing will be.
+///
+/// `aspect` is how many times taller than wide the terminal's cell is, so a
+/// scene with something round in it draws it round; `None` where the
+/// terminal did not say, and the cell is taken as twice as tall as wide.
 pub(crate) fn draw(
     buffer: &mut Buffer,
     area: Rect,
@@ -46,17 +50,26 @@ pub(crate) fn draw(
     seed: u64,
     theme: &Theme,
     over: Rect,
+    aspect: Option<f32>,
 ) {
     clear(buffer, area, theme);
     let millis = u64::try_from(clock.as_millis()).unwrap_or(u64::MAX);
+    let pixel = pixel_shape(aspect);
     match theme.scene {
         Scene::Rain => rain::draw(buffer, area, millis, seed, theme),
         Scene::Skyline => skyline::draw(buffer, area, millis, seed, theme),
         Scene::Portrait => portrait::draw(buffer, area, millis, seed, theme, over),
-        Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme),
+        Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme, pixel),
         Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
         Scene::Earthrise => earthrise::draw(buffer, area, millis, seed, theme),
     }
+}
+
+/// How many times taller than wide a pixel half a cell tall is, for a cell
+/// `aspect` times taller than wide: one, a square, where the terminal did not
+/// say, since a cell is most often about twice as tall as wide.
+fn pixel_shape(aspect: Option<f32>) -> f32 {
+    aspect.map_or(1.0, |aspect| aspect / 2.0)
 }
 
 /// How long one frame of `scene` lasts, which is how often the loop draws it
@@ -253,6 +266,7 @@ mod tests {
             7,
             theme,
             Rect::default(),
+            None,
         );
         buffer
     }
@@ -327,6 +341,7 @@ mod tests {
                     7,
                     &theme,
                     Rect::default(),
+                    None,
                 );
                 for y in whole.top()..whole.bottom() {
                     for x in whole.left()..whole.right() {
@@ -358,6 +373,7 @@ mod tests {
                         3,
                         &theme,
                         Rect::default(),
+                        Some(2.4),
                     );
                     for cell in buffer.content() {
                         assert_eq!(crate::text::width(cell.symbol()), 1, "{:?}", cell.symbol());

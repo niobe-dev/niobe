@@ -164,6 +164,40 @@ fn terminal_size(tty: std::os::fd::BorrowedFd<'_>) -> Option<Size> {
     (size.ws_col > 0 && size.ws_row > 0).then(|| Size::new(size.ws_col, size.ws_row))
 }
 
+/// How many times taller than wide a cell of the terminal on standard output
+/// is, from the window size in pixels its `ioctl` says; `None` where it is no
+/// terminal or leaves the pixels out, as many do.
+#[cfg(unix)]
+pub(crate) fn stdout_cell_aspect() -> Option<f32> {
+    use std::os::fd::AsFd;
+    terminal_cell_aspect(std::io::stdout().as_fd())
+}
+
+/// How many times taller than wide a cell of the terminal `tty` is, read as
+/// its size is, off a descriptor already open.
+#[cfg(unix)]
+fn terminal_cell_aspect(tty: std::os::fd::BorrowedFd<'_>) -> Option<f32> {
+    let size = rustix::termios::tcgetwinsize(tty).ok()?;
+    cell_aspect((size.ws_xpixel, size.ws_ypixel), (size.ws_col, size.ws_row))
+}
+
+/// Nothing: off Unix no window size names its pixels.
+#[cfg(not(unix))]
+pub(crate) fn stdout_cell_aspect() -> Option<f32> {
+    None
+}
+
+/// How many times taller than wide a cell is, for a window `pixels` across
+/// and down holding `cells` columns and rows; `None` where either is
+/// nothing, or the shape is none a terminal's font has — a terminal that
+/// counts its pixels wrongly is drawn for as one that does not count them.
+fn cell_aspect(pixels: (u16, u16), cells: (u16, u16)) -> Option<f32> {
+    let (wide, tall) = (f32::from(pixels.0), f32::from(pixels.1));
+    let (columns, rows) = (f32::from(cells.0), f32::from(cells.1));
+    let aspect = (tall / rows) / (wide / columns);
+    (aspect.is_finite() && (1.0..=4.0).contains(&aspect)).then_some(aspect)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,22 +271,40 @@ mod tests {
             .write(true)
             .open(std::ffi::OsStr::from_bytes(name.as_bytes()))
             .expect("the slave can be opened");
-        let sized = |columns, rows| {
+        let sized = |columns, rows, pixels: (u16, u16)| {
             rustix::termios::tcsetwinsize(
                 slave.as_fd(),
                 rustix::termios::Winsize {
                     ws_row: rows,
                     ws_col: columns,
-                    ws_xpixel: 0,
-                    ws_ypixel: 0,
+                    ws_xpixel: pixels.0,
+                    ws_ypixel: pixels.1,
                 },
             )
             .expect("a pty's size can be set");
-            terminal_size(slave.as_fd())
+            (
+                terminal_size(slave.as_fd()),
+                terminal_cell_aspect(slave.as_fd()),
+            )
         };
 
-        assert_eq!(sized(132, 43), Some(Size::new(132, 43)));
-        assert_eq!(sized(0, 0), None);
+        assert_eq!(sized(132, 43, (0, 0)), (Some(Size::new(132, 43)), None));
+        assert_eq!(sized(0, 0, (0, 0)), (None, None));
+        let (_, aspect) = sized(100, 40, (1000, 920));
+        let aspect = aspect.expect("a terminal that counts its pixels says its cell's shape");
+        assert!((aspect - 2.3).abs() < 1e-4, "{aspect}");
+    }
+
+    /// A cell is as tall as its rows' pixels over its columns' — and a
+    /// window with no pixels, or pixels no font is shaped by, says nothing.
+    #[test]
+    fn a_cells_shape_is_read_off_the_windows_pixels_or_left_unsaid() {
+        let shape = |pixels, cells| cell_aspect(pixels, cells);
+        assert_eq!(shape((800, 480), (80, 24)), Some(2.0));
+        assert_eq!(shape((0, 0), (80, 24)), None);
+        assert_eq!(shape((800, 480), (0, 0)), None);
+        assert_eq!(shape((800, 0), (80, 24)), None);
+        assert_eq!(shape((80, 2400), (80, 24)), None);
     }
 
     /// Crossterm's backend writing into `Sent`, its screen [`SCREEN`]:

@@ -2443,6 +2443,9 @@ pub struct App {
     /// text: the one its last frame before the first key was drawn at.
     /// `None` while it plays.
     scene_held: Option<std::time::Duration>,
+    /// How many times taller than wide the terminal's cell is, as the event
+    /// loop last read it; `None` where the terminal did not say.
+    cell_aspect: Option<f32>,
     /// The wall clock the same tick read, which is what every event folded in
     /// now is stamped with. `None` until the loop has ticked, which is also
     /// what a fold with no clock behind it — a JSON Lines log — leaves behind:
@@ -2954,6 +2957,7 @@ impl App {
             now: None,
             scene_seed: 0,
             scene_held: None,
+            cell_aspect: None,
             at: None,
             unsaved: None,
             asides: BTreeSet::new(),
@@ -8237,6 +8241,19 @@ impl App {
     /// play out as the last one's did.
     pub fn seed_scene(&mut self, seed: u64) {
         self.scene_seed = seed;
+    }
+
+    /// How many times taller than wide the terminal's cell is, as the event
+    /// loop last read it; `None` where the terminal did not say.
+    pub fn cell_aspect(&self) -> Option<f32> {
+        self.cell_aspect
+    }
+
+    /// Has the idle scene drawn for cells `aspect` times taller than wide, so
+    /// that what is round in it is drawn round; `None` where the terminal did
+    /// not say, and a scene takes the cell it most often is.
+    pub fn shape_cells(&mut self, aspect: Option<f32>) {
+        self.cell_aspect = aspect;
     }
 
     /// What the session is about: the title the backend gave it, or else the

@@ -2409,6 +2409,7 @@ fn draw_transcript(
             app.scene_seed(),
             theme,
             over,
+            app.cell_aspect(),
         );
         if let Some((lines, card)) = welcome {
             draw_card(frame, card, lines, theme);

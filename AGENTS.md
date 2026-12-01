@@ -352,7 +352,7 @@ reviewers that encode both, for an agent working in this tree.
   cost covers yet, which it shows marked as an estimate, `quiet.rs` is the backend the shell draws
   through, which sends the terminal nothing for a frame that changed nothing — no colours reset, no
   cursor shown or placed again where it already is — since a terminal repaints for those bytes as
-  for any, and forgets what it knew of the cursor whenever the screen is cleared, and reads the terminal's size off standard output, since crossterm opens `/dev/tty` for it at every draw and an endpoint-security agent can hold that open for a second, `terminal.rs`
+  for any, and forgets what it knew of the cursor whenever the screen is cleared, and reads the terminal's size off standard output, since crossterm opens `/dev/tty` for it at every draw and an endpoint-security agent can hold that open for a second — and the shape of its cell from the pixels the same window size names, read as the shell starts and at each resize, which a scene with something round in it is drawn for — `terminal.rs`
   enters and restores the terminal — and hands it back for a stop and takes it again after — the mouse it takes for the wheel, clicks and drags, the bracketing it
   asks pastes to arrive in, and the keyboard
   enhancement it pushes where the terminal says it can tell Shift+Enter from Enter — or the
@@ -513,10 +513,14 @@ reviewers that encode both, for an agent working in this tree.
   of them nearest the pair in Oklab, a shade mixing only two neighbours on one ramp of the
   sixteen and a half block any two — with a glint of light crossing it corner to corner and
   coming round again, which changes the colours and never a glyph; `scene/blackhole.rs` `stellar`'s black hole, seen from
-  just above its accretion disk by a camera banked as the film's was, the disk rising to the
-  right round a hole right of the middle — a ray from every pixel, two to a cell in half blocks, followed
+  all but in the plane of its accretion disk by a camera all but level, as the film's was, the
+  far side a round halo about the shadow and the near side a thin band across it, rising a little
+  to the right round a hole right of the middle — a ray from every pixel, two to a cell in half
+  blocks, aimed for the cell's shape the terminal's window size says in pixels so the shadow is
+  round on any font, followed
   through a non-rotating hole's gravity until it falls in, meets the disk or leaves for the
-  stars, where each ends worked out once for a pane's size and kept for the last few sizes —
+  stars, where each ends worked out once for a pane's size and cell shape and kept for the last
+  few —
   the disk's far side bent over and under the shadow, the photon ring round it, the stars
   lensed aside, each drawn as a point — `·`, `•` or `+` — once for each image of it, and none
   straight behind the hole, where it would ring the shadow, the disk's light shifted by the gas's motion and the hole's well and its

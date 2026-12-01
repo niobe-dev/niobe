@@ -698,6 +698,7 @@ mod tests {
             7,
             theme,
             Rect::default(),
+            None,
         );
         buffer
     }
