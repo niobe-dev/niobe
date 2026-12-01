@@ -11,16 +11,14 @@
 //! Wide avenues every few blocks carry traffic, headlights coming toward the
 //! viewer on one side and tail lights going away on the other, bunching as
 //! they near the horizon; a river winds through it all, bridged at the
-//! avenues, the city's lights shimmering on it. A few lit windows thin out
-//! toward the viewer and gather toward the horizon, where the far edge of the
-//! city stands as low towers against the smog.
+//! avenues, the city's lights shimmering on it. Lit windows crowd toward the
+//! horizon, where the far edge of the city stands as low towers against the
+//! smog.
 //!
-//! Over it stand `cyber`'s towers, built and drawn as its skyline draws them
-//! — outlined in neon, their windows lit in its colours, the side toward the
-//! pane's middle showing, signs down their faces, words and masts on their
-//! roofs — each at a depth of its own, its foot lower and its body larger
-//! the nearer it stands, a cell at a time over the city's pixels, the cars
-//! and the airship flying in front of them. Flare stacks burst into fire, light the smoke
+//! Over it stand slab towers, each lit on one face and in shadow on the
+//! other, some stepped back near the top or carrying a spire, with lit
+//! windows, strips of light along their floors, neon signs hung down their
+//! edges and blinking masts. Flare stacks burst into fire, light the smoke
 //! round them and leave a plume drifting off; searchlights sweep up from the
 //! ground into clouds the city lights from below; an advertising airship
 //! drifts across, its ribs and fins lit from beneath, its screen cycling
@@ -29,7 +27,7 @@
 //! them, patrol cars strobing red and blue under a searchlight of their own;
 //! and rain falls over all of it, near and far.
 //!
-//! A pixel of the city is half a terminal cell, the upper or lower half block. Each is
+//! A pixel is half a terminal cell, the upper or lower half block. Each is
 //! worked out from where it is, the seed and the moment: what it shows, and
 //! how much smog, cloud, smoke, firelight, searchlight and rain falls on it.
 //! What is finer than a pixel — a street far off, a car on it — is drawn by
@@ -41,7 +39,7 @@
 //! Everything is drawn in the theme's own colours: the city's lights and the
 //! smog from its accent, the searchlights from its agent's colour, the fire
 //! from its warning, accent and error colours, the screen and signs from its
-//! title and command colours, the towers as `cyber` colours its own.
+//! title and command colours, the towers from its frames.
 
 use std::f32::consts::TAU;
 
@@ -49,7 +47,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use super::skyline::{self, Tower, View};
 use super::{as_f32, as_i64, channels, darker, key, lerp, lit, rgb, share, unit, value};
 use crate::theme::Theme;
 
@@ -128,6 +125,13 @@ enum Kind {
     /// The river, the city's lights shimmering on it as much as the share
     /// says.
     Water(f32),
+    /// A tower's wall, as lit as the share says: its rim, the face toward
+    /// the light or the face away.
+    Wall(f32),
+    /// A tower's lit window.
+    Window(Tint),
+    /// A light blinking on a tower's mast.
+    Mast,
     /// A flare stack's chimney.
     Stack,
     /// A stack's fire, as hot as the share says.
@@ -186,6 +190,55 @@ struct Sample {
     smoke: f32,
 }
 
+/// How a tower's top ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Crown {
+    /// Flat, a light blinking at its middle.
+    Flat,
+    /// Stepped back: its top `rows` narrower by `inset` either side.
+    Setback { rows: i64, inset: i64 },
+    /// A spire `tall` pixels over its middle, a light blinking at its tip.
+    Spire { tall: i64 },
+}
+
+/// A tower: where it stands, in pixels, the column its lit face ends at, how
+/// its top ends, whether its windows run in strips along its floors, the
+/// column a sign hangs down, if one does, and its key.
+#[derive(Debug, Clone, Copy)]
+struct Tower {
+    left: i64,
+    right: i64,
+    top: i64,
+    base: i64,
+    edge: i64,
+    crown: Crown,
+    strips: bool,
+    sign: Option<i64>,
+    key: u64,
+}
+
+impl Tower {
+    /// The columns it covers at row `y`, where it stands there.
+    fn span(&self, y: i64) -> Option<(i64, i64)> {
+        if !(self.top..self.base).contains(&y) {
+            return None;
+        }
+        match self.crown {
+            Crown::Setback { rows, inset } if y < self.top + rows => {
+                Some((self.left + inset, self.right - inset))
+            }
+            Crown::Flat | Crown::Setback { .. } | Crown::Spire { .. } => {
+                Some((self.left, self.right))
+            }
+        }
+    }
+
+    /// The column its spire or mast stands at.
+    fn middle(&self) -> i64 {
+        (self.left + self.right - 1) / 2
+    }
+}
+
 /// A flare stack: the column it stands at, the row its chimney ends at and
 /// starts from, how large it is for how near it stands, and how much of a
 /// burst it is in now, with the share of the burst gone by.
@@ -233,7 +286,6 @@ struct Frame {
     width: i64,
     height: i64,
     horizon: i64,
-    /// The towers standing over the city, in cells, far ones first.
     towers: Vec<Tower>,
     stacks: Vec<Stack>,
     beams: Vec<Beam>,
@@ -307,7 +359,7 @@ fn cycle(millis: u64, phase: u64, every: u64) -> f32 {
 impl Frame {
     fn new(width: i64, height: i64, millis: u64, seed: u64) -> Self {
         let horizon = as_i64(as_f32(height) * HORIZON);
-        let towers = towers(seed, width, height / 2, horizon / 2);
+        let towers = towers(seed, width, height, horizon);
         let stacks = stacks(seed, width, height, horizon, millis);
         let airship = airship(seed, width, height, millis);
         let cars = cars(seed, width, horizon, millis);
@@ -344,7 +396,9 @@ impl Frame {
         let haze = 1.0 - (as_f32((self.horizon - y).abs()) / as_f32(self.horizon.max(1))).min(1.0);
         let beam = match kind {
             Kind::Sky(cloud) => self.beam_at(x, y) * (0.7 + 0.6 * cloud),
-            Kind::Far | Kind::Roof(_) | Kind::Street(_) | Kind::Water(_) => self.beam_at(x, y),
+            Kind::Far | Kind::Roof(_) | Kind::Street(_) | Kind::Wall(_) | Kind::Water(_) => {
+                self.beam_at(x, y)
+            }
             _ => 0.0,
         };
         let smoke = match kind {
@@ -361,16 +415,29 @@ impl Frame {
         }
     }
 
-    /// What is at a pixel, the nearest thing first: a car or the airship,
-    /// which fly in front of the towers, then a stack's fire and the stack,
-    /// then the sky or the city. The towers are drawn over all but the
-    /// first two a cell at a time, as `cyber` draws them ([`draw`]).
+    /// What is at a pixel, the nearest thing first: a car, the airship, a
+    /// stack's fire, a tower, a stack, then the sky or the city.
     fn kind(&self, x: i64, y: i64) -> Kind {
-        if let Some(kind) = self.in_front(x, y) {
+        if let Some(kind) = self
+            .cars
+            .iter()
+            .find_map(|car| car_at(*car, x, y, self.millis))
+        {
+            return kind;
+        }
+        if let Some(kind) = self.airship_at(x, y) {
             return kind;
         }
         if let Some(fire) = self.fire_at(x, y) {
             return Kind::Fire(fire);
+        }
+        if let Some(kind) = self
+            .towers
+            .iter()
+            .rev()
+            .find_map(|tower| tower_at(tower, x, y, self.seed, self.millis))
+        {
+            return kind;
         }
         if self
             .stacks
@@ -383,14 +450,6 @@ impl Frame {
             return self.sky(x, y);
         }
         self.ground(x, y)
-    }
-
-    /// What is at a pixel in front of the towers: a car or the airship.
-    fn in_front(&self, x: i64, y: i64) -> Option<Kind> {
-        self.cars
-            .iter()
-            .find_map(|car| car_at(*car, x, y, self.millis))
-            .or_else(|| self.airship_at(x, y))
     }
 
     /// The sky at a pixel above the horizon: the far edge of the city where
@@ -447,10 +506,10 @@ impl Frame {
         let depth = below / as_f32(self.height - self.horizon).max(1.0);
         let block = key(self.seed, 0xB10C, cell(across / BLOCK, away / BLOCK_DEEP));
         let park = block.is_multiple_of(9);
-        // Far off, the lights crowd toward the horizon: one in eight pixels
-        // there, one in a hundred near the viewer, where the dark between the
-        // streets is what says how near it is.
-        let crowd = 0.01 + 0.12 * (1.0 - depth).powi(5);
+        // Far off, the lights crowd into a glow: one in two pixels at the
+        // horizon, one in twenty near the viewer, where the dark between
+        // the streets is what says how near it is.
+        let crowd = 0.05 + 0.5 * (1.0 - depth).powi(4);
         let crowd = if park { crowd * 0.2 } else { crowd };
         let n = index(x).wrapping_mul(0x1_0001).wrapping_add(index(y));
         if street < 0.5 && unit(self.seed, 0x6123, n) < crowd {
@@ -665,34 +724,128 @@ impl Frame {
     }
 }
 
-/// The towers standing over the city, in cells, far ones first so a nearer
-/// one is drawn over them: each larger and its foot lower the nearer it
-/// stands, on a pane `width` columns by `rows` rows whose horizon is at row
-/// `horizon`. Each is built as `cyber` builds its towers, from its key.
-fn towers(seed: u64, width: i64, rows: i64, horizon: i64) -> Vec<Tower> {
-    let count = (width / 11).clamp(3, 16);
+/// The slab towers standing over the city, far ones first so a nearer one
+/// is drawn over them: each smaller the further it stands, some rising well
+/// clear of the rest, some stepped back near the top or carrying a spire,
+/// some with a sign hung down their edge.
+fn towers(seed: u64, width: i64, height: i64, horizon: i64) -> Vec<Tower> {
+    let count = (width / 14).clamp(3, 16);
     let mut towers: Vec<(f32, Tower)> = (0..count)
         .map(|n| {
             let n = index(n);
             // How near it stands, from the horizon (0) to the viewer (1).
-            let near = unit(seed, 0x7EA2, n).powf(1.3);
-            let base = horizon + 1 + as_i64(near * as_f32(rows - horizon) * 0.85);
-            let scale = 0.55 + near * 0.75;
-            let wide = as_i64((as_f32(6 + below(seed, 0x71DE, n, 6)) * scale).max(4.0));
-            let tall = 0.22 + 0.35 * unit(seed, 0x7A11, n);
-            let tall = as_i64((as_f32(rows) * tall * (0.45 + near * 0.8)).max(4.0));
-            let left = below(seed, 0x7C0A, n, width) - wide / 2;
-            let tower = Tower::standing(
-                key(seed, 0x70E5, n),
-                (left, left + wide),
-                (base - tall).max(1),
+            let near = unit(seed, 0x7EA2, n).powf(1.6);
+            let base = horizon + as_i64(near * as_f32(height - horizon) * 0.75) + 1;
+            let scale = 0.35 + near * 1.3;
+            let wide = as_i64((as_f32(3 + below(seed, 0x71DE, n, 4)) * scale).max(3.0));
+            let tall_share = 0.18 + 0.32 * unit(seed, 0x7A11, n);
+            let tall = as_i64((as_f32(height) * tall_share * scale).max(4.0));
+            let left = below(seed, 0x7C0A, n, width);
+            let top = (base - tall).max(1);
+            let crown = match key(seed, 0x7C20, n) % 4 {
+                0 if wide >= 5 => Crown::Setback {
+                    rows: (tall / 5).max(2),
+                    inset: (wide / 4).max(1),
+                },
+                1 => Crown::Spire { tall: 2 + tall / 8 },
+                _ => Crown::Flat,
+            };
+            let sign =
+                (wide >= 4 && key(seed, 0x7516, n).is_multiple_of(3)).then_some(left + wide - 1);
+            let tower = Tower {
+                left,
+                right: left + wide,
+                top,
                 base,
-            );
+                edge: left + (wide * 3 / 5).max(1),
+                crown,
+                strips: key(seed, 0x7577, n).is_multiple_of(3),
+                sign,
+                key: key(seed, 0x70E5, n),
+            };
             (near, tower)
         })
         .collect();
     towers.sort_by(|a, b| a.0.total_cmp(&b.0));
     towers.into_iter().map(|(_, tower)| tower).collect()
+}
+
+/// What a tower shows at a pixel, where it stands there: its spire, a mast
+/// light blinking on its roof, its sign, a lit window, or its wall, lit on
+/// one face and in shadow on the other.
+fn tower_at(tower: &Tower, x: i64, y: i64, seed: u64, millis: u64) -> Option<Kind> {
+    let blink = (millis / 900 + tower.key % 7).is_multiple_of(3);
+    if let Crown::Spire { tall } = tower.crown
+        && x == tower.middle()
+        && (tower.top - tall..tower.top).contains(&y)
+    {
+        let tip = y == tower.top - tall;
+        return Some(if tip && blink {
+            Kind::Mast
+        } else {
+            Kind::Wall(0.35)
+        });
+    }
+    let (left, right) = tower.span(y)?;
+    if !(left..right).contains(&x) {
+        return None;
+    }
+    if y == tower.top && x == tower.middle() && blink && tower.crown == Crown::Flat {
+        return Some(Kind::Mast);
+    }
+    let down = y - tower.top;
+    if let Some(column) = tower.sign
+        && x == column
+    {
+        return Some(sign(tower, down, millis));
+    }
+    let wall = match x {
+        _ if x == left => 0.9,
+        _ if x < tower.edge => 0.55,
+        _ => 0.2,
+    };
+    let inner = x > left && x < right - 1 && x != tower.edge && down >= 2;
+    if !inner {
+        return Some(Kind::Wall(wall));
+    }
+    let across = x - left;
+    let n = index(across * 997 + down);
+    let pace = 20_000 + key(seed, tower.key, n) % 40_000;
+    let epoch = millis.wrapping_add(key(seed, tower.key ^ 0xE90C, n) % pace) / pace;
+    let roll = key(seed, tower.key ^ 0x11A7, n ^ epoch.wrapping_mul(0x9E37)) % 100;
+    let window = match tower.strips {
+        // A strip of light along every third floor, broken where a room is
+        // dark.
+        true => down % 3 == 0 && roll >= 20,
+        false => across % 2 == 1 && down % 2 == 0 && roll <= 42,
+    };
+    if !window {
+        return Some(Kind::Wall(wall));
+    }
+    Some(Kind::Window(match roll % 43 {
+        34..=41 => Tint::Screen,
+        42 => Tint::Sign,
+        _ => Tint::Lamp,
+    }))
+}
+
+/// A tower's sign at `down` rows from its top: a run of lit blocks, each its
+/// own colour, flickering now and then, from a little under the roof to a
+/// third of the way down.
+fn sign(tower: &Tower, down: i64, millis: u64) -> Kind {
+    let tall = (tower.base - tower.top) / 3;
+    if !(2..2 + tall.max(3)).contains(&down) {
+        return Kind::Wall(0.2);
+    }
+    let flicker = key(tower.key, 0x51C4, millis / 130).is_multiple_of(23);
+    if flicker || down % 3 == 1 {
+        return Kind::Window(Tint::Off);
+    }
+    Kind::Window(match (tower.key >> 8).wrapping_add(index(down / 3)) % 3 {
+        0 => Tint::Sign,
+        1 => Tint::Screen,
+        _ => Tint::Lamp,
+    })
 }
 
 /// The flare stacks across the city, one to every twenty-five columns or
@@ -970,6 +1123,7 @@ struct Ink {
     sodium: [f32; 3],
     water: [f32; 3],
     tower: [f32; 3],
+    wall: [[f32; 3]; 2],
     fire: [[f32; 3]; 3],
     firelight: [f32; 3],
     smoke: [f32; 3],
@@ -1011,6 +1165,7 @@ impl Ink {
             sodium: lerp(hot, warn, 0.25),
             water: lerp([0.0; 3], night, 0.2),
             tower,
+            wall: [lerp(shade, frame, 0.12), lerp(shade, frame, 0.7)],
             fire: [del, hot, lerp(warn, [255.0; 3], 0.35)],
             firelight: lerp(hot, del, 0.30),
             smoke: lerp(lerp(night, frame, 0.4), hot, 0.08),
@@ -1035,11 +1190,19 @@ impl Ink {
             }
             Kind::Far => lerp(self.tower, self.smog, 0.5),
             Kind::Roof(shade) => lerp(roof, self.tower, shade * 0.6),
-            Kind::Street(lit) => lerp(roof, self.sodium, lit * 0.2),
+            Kind::Street(lit) => lerp(roof, self.sodium, lit * 0.32),
             Kind::Light(bright) => lerp(roof, self.lights, bright * 0.85),
             Kind::Avenue(bright) => lerp(self.ground_far, self.lights, bright),
             Kind::Water(shimmer) => lerp(self.water, self.sodium, shimmer * 0.5),
+            Kind::Wall(light) => lerp(
+                lerp(self.wall[0], self.wall[1], light),
+                self.smog,
+                sample.haze * 0.25,
+            ),
             Kind::Stack => lerp(self.tower, self.smog, sample.haze * 0.25),
+            Kind::Window(Tint::Off) => self.wall[0],
+            Kind::Window(tint) => lerp(self.tower, self.window(tint), 0.75),
+            Kind::Mast => self.fire[0],
             Kind::Fire(heat) => {
                 let [cool, warm, hottest] = self.fire;
                 return match heat < 0.5 {
@@ -1086,7 +1249,7 @@ impl Ink {
         let t = &self.theme;
         let checker = (x + y) % 2 == 0;
         match sample.kind {
-            Kind::Sky(_) | Kind::Roof(_) | Kind::Street(_) | Kind::Far
+            Kind::Sky(_) | Kind::Roof(_) | Kind::Street(_) | Kind::Wall(_) | Kind::Far
                 if sample.beam > 0.5 && checker =>
             {
                 Color::Gray
@@ -1094,7 +1257,7 @@ impl Ink {
             Kind::Sky(_) if sample.rain > 0.6 => Color::DarkGray,
             Kind::Sky(_) if sample.smoke > 0.5 && checker => Color::DarkGray,
             Kind::Sky(_) if sample.haze > 0.92 && checker => Color::DarkGray,
-            Kind::Sky(_) | Kind::Roof(_) | Kind::Car => Color::Black,
+            Kind::Sky(_) | Kind::Roof(_) | Kind::Car | Kind::Window(Tint::Off) => Color::Black,
             Kind::Screen(Tint::Off) | Kind::Trail(_) => Color::Black,
             Kind::Street(lit) if lit > 0.85 => darker(t.hot),
             Kind::Street(_) => Color::Black,
@@ -1104,11 +1267,12 @@ impl Ink {
             Kind::Light(_) => darker(t.hot),
             Kind::Avenue(bright) if bright > 0.9 => t.warn,
             Kind::Avenue(_) => t.hot,
-            Kind::Stack | Kind::Far | Kind::Fin => Color::DarkGray,
-            Kind::Screen(Tint::Screen) => t.title,
-            Kind::Screen(Tint::Sign) => t.command,
+            Kind::Wall(_) | Kind::Stack | Kind::Far | Kind::Fin => Color::DarkGray,
+            Kind::Window(Tint::Lamp) => t.hot,
+            Kind::Window(Tint::Screen) | Kind::Screen(Tint::Screen) => t.title,
+            Kind::Window(Tint::Sign) | Kind::Screen(Tint::Sign) => t.command,
             Kind::Screen(Tint::Lamp) => t.hot,
-            Kind::Lamp(Lamp::Tail | Lamp::Red) => darker(t.del),
+            Kind::Mast | Kind::Lamp(Lamp::Tail | Lamp::Red) => darker(t.del),
             Kind::Lamp(Lamp::Blue) => Color::LightBlue,
             Kind::Lamp(Lamp::Head) => Color::White,
             Kind::Fire(heat) if heat > 0.75 => t.warn,
@@ -1128,9 +1292,7 @@ impl Ink {
 }
 
 /// Draws the sprawl into `area` of `buffer` as it stands at `millis`, from
-/// `seed`: the city two pixels to a cell, the towers over it a cell at a time
-/// as `cyber` draws its own, and the cars, the airship and the stacks' fire
-/// in front of them.
+/// `seed`, two pixels to a cell.
 pub(super) fn draw(buffer: &mut Buffer, area: Rect, millis: u64, seed: u64, theme: &Theme) {
     if area.is_empty() {
         return;
@@ -1138,65 +1300,21 @@ pub(super) fn draw(buffer: &mut Buffer, area: Rect, millis: u64, seed: u64, them
     let (width, rows) = (i64::from(area.width), i64::from(area.height));
     let frame = Frame::new(width, rows * 2, millis, seed);
     let ink = Ink::of(theme);
-    let towers = skyline::Ink::of(theme);
-    let view = View {
-        centre: width / 2,
-        width,
-    };
     for row in 0..rows {
         for column in 0..width {
-            let (Ok(x), Ok(y)) = (u16::try_from(column), u16::try_from(row)) else {
-                continue;
-            };
             let [upper, lower] =
                 [row * 2, row * 2 + 1].map(|y| ink.colour(frame.sample(column, y), column, y));
-            let in_front = [row * 2, row * 2 + 1]
-                .iter()
-                .any(|y| frame.in_front(column, *y).is_some());
-            let tower = (!in_front)
-                .then(|| frame.tower_cell((column, row), view, &towers, lower))
-                .flatten();
-            let (glyph, style) = match (tower, upper == lower) {
-                (Some((glyph, style)), _) => (glyph, style.bg(behind(style, lower, theme))),
-                (None, true) => (' ', Style::new().bg(lower)),
-                (None, false) => ('▀', Style::new().fg(upper).bg(lower)),
+            let (glyph, style) = match upper == lower {
+                true => (' ', Style::new().bg(lower)),
+                false => ('▀', Style::new().fg(upper).bg(lower)),
+            };
+            let (Ok(x), Ok(y)) = (u16::try_from(column), u16::try_from(row)) else {
+                continue;
             };
             buffer[(area.x + x, area.y + y)]
                 .set_char(glyph)
                 .set_style(style);
         }
-    }
-}
-
-/// The paper a tower's glyph is drawn on: its own, where it has one, or else
-/// `city`, the colour the city is there — a mast or a roof's sign stands
-/// against the sky — but the pane's own where that is the glyph's colour, as
-/// the sixteen names can make the haze and a mast's grey.
-fn behind(style: Style, city: Color, theme: &Theme) -> Color {
-    match style.bg {
-        Some(paper) => paper,
-        None if style.fg == Some(city) => theme.pane_bg,
-        None => city,
-    }
-}
-
-impl Frame {
-    /// What the towers show at cell `(column, row)`, seen from `view`, over
-    /// `behind`, the colour the city is there: the nearest tower's front, or
-    /// the side it turns toward the middle; `None` where no tower stands.
-    fn tower_cell(
-        &self,
-        (column, row): (i64, i64),
-        view: View,
-        ink: &skyline::Ink,
-        behind: Color,
-    ) -> Option<(char, Style)> {
-        self.towers.iter().rev().find_map(|tower| {
-            skyline::near_cell(tower, column, row, self.millis, ink).or_else(|| {
-                let side = tower.side(column, view)?;
-                skyline::side_cell(tower, (column, row), side, self.millis, ink, behind)
-            })
-        })
     }
 }
 
@@ -1320,29 +1438,27 @@ mod tests {
         );
     }
 
-    /// The towers are `cyber`'s: outlined in neon down their walls, each
-    /// standing on the city with its foot below the horizon, nearer ones
-    /// lower and larger, and the city does not show through them.
+    /// A tower is lit on one face and in shadow on the other.
     #[test]
-    fn the_towers_stand_in_the_city_drawn_as_cyber_draws_them() {
+    fn a_tower_is_lit_on_one_face_and_in_shadow_on_the_other() {
         let frame = Frame::new(120, 60, 1_000, 7);
-        let horizon = frame.horizon / 2;
-        for tower in &frame.towers {
-            assert!(
-                (horizon + 1..=30).contains(&tower.base),
-                "{} under a horizon at {horizon}",
-                tower.base
-            );
-        }
-        let nearest = frame.towers.last().copied().expect("towers");
-        let farthest = frame.towers.first().copied().expect("towers");
-        assert!(nearest.base >= farthest.base);
-        let buffer = drawn(&NEXUS.at(Depth::TrueColour), 1_000);
-        let row = nearest.base - 1;
-        let (Ok(x), Ok(y)) = (u16::try_from(nearest.left), u16::try_from(row)) else {
-            panic!("the nearest tower's wall is on the pane: {nearest:?}");
-        };
-        assert_eq!(buffer[(x, y)].symbol(), "│", "{nearest:?}");
+        let tower = frame
+            .towers
+            .iter()
+            .find(|tower| tower.right - tower.left >= 4 && tower.sign.is_none())
+            .copied()
+            .expect("a tower wide enough to show two faces");
+        let y = tower.base - 1;
+        let walls: Vec<f32> = (tower.left..tower.right)
+            .filter_map(|x| match tower_at(&tower, x, y, 7, 1_000) {
+                Some(Kind::Wall(light)) => Some(light),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            walls.first() > walls.last(),
+            "lit on the left, in shadow on the right: {walls:?}"
+        );
     }
 
     #[test]

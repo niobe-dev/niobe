@@ -108,16 +108,13 @@ enum Roof {
 }
 
 /// One tower where it stands along the street, in columns from where the
-/// street starts, and in rows from the top of the pane. The `nexus` city
-/// stands the same towers among its streets.
+/// street starts, and in rows from the top of the pane.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Tower {
+struct Tower {
     key: u64,
-    pub(super) left: i64,
-    pub(super) right: i64,
-    pub(super) top: i64,
-    /// The row under its foot: the pane's bottom, for a tower on the street.
-    pub(super) base: i64,
+    left: i64,
+    right: i64,
+    top: i64,
     /// How many rows at the top are narrower, by two columns each side.
     setback: i64,
     roof: Roof,
@@ -168,26 +165,6 @@ impl Row {
         let right = start + self.plot - pick(key >> 7, self.plot / 4 + 1);
         let tall = self.tall.0 + pick(key >> 11, self.tall.1 - self.tall.0 + 1);
         let rows = (height * tall / 100).max(3).min(height);
-        Some(Tower::standing(key, (left, right), height - rows, height))
-    }
-
-    /// The tower standing at column `at` of the street, if one does.
-    fn at(&self, seed: u64, at: i64, height: i64) -> Option<Tower> {
-        self.tower(seed, at.div_euclid(self.plot), height)
-            .filter(|tower| (tower.left..tower.right).contains(&at))
-    }
-}
-
-impl Tower {
-    /// The tower `key` stands for, over the columns `left` to before
-    /// `right`, from row `top` down to before row `base`: what stands on its
-    /// roof, whether it is stepped back, whether a sign runs down its face,
-    /// the colour it is lit in and how many of its windows are lit, all read
-    /// from its key.
-    pub(super) fn standing(key: u64, (left, right): (i64, i64), top: i64, base: i64) -> Self {
-        let pick =
-            |bits: u64, span: i64| i64::try_from(bits % span.max(1).unsigned_abs()).unwrap_or(0);
-        let rows = base - top;
         let width = right - left;
         let roof = match (key >> 19) % 6 {
             0 | 1 => Roof::Mast(2 + pick(key >> 23, 3)),
@@ -201,28 +178,35 @@ impl Tower {
         let below_setback = rows - setback;
         let sign = ((key >> 31).is_multiple_of(3) && width >= 6 && below_setback >= 9)
             .then(|| (3 + pick(key >> 33, 4)).min(below_setback - 4));
-        Self {
+        Some(Tower {
             key,
             left,
             right,
-            top,
-            base,
+            top: height - rows,
             setback,
             roof,
             tint: usize::try_from((key >> 37) % 4).unwrap_or(0),
             lit: 25 + (key >> 41) % 45,
             sign,
-        }
+        })
     }
 
-    /// Whether the tower takes up column `x`, row `y`: below its roof and
-    /// above its foot, and inside its setback at the top.
+    /// The tower standing at column `at` of the street, if one does.
+    fn at(&self, seed: u64, at: i64, height: i64) -> Option<Tower> {
+        self.tower(seed, at.div_euclid(self.plot), height)
+            .filter(|tower| (tower.left..tower.right).contains(&at))
+    }
+}
+
+impl Tower {
+    /// Whether the tower takes up column `x`, row `y`: below its roof, and
+    /// inside its setback at the top.
     fn holds(&self, x: i64, y: i64) -> bool {
         let inset = match y < self.top + self.setback {
             true => 2,
             false => 0,
         };
-        (self.top..self.base).contains(&y) && x >= self.left + inset && x < self.right - inset
+        y >= self.top && x >= self.left + inset && x < self.right - inset
     }
 
     /// The column of the middle of its roof, where a mast stands and a sign
@@ -260,7 +244,7 @@ impl Tower {
     /// in halves of a row. The edge drops half a row a column away from the
     /// front, which on a cell twice as tall as it is wide slopes it at the
     /// angle a roof's edge recedes at.
-    pub(super) fn side(&self, x: i64, view: View) -> Option<(i64, i64)> {
+    fn side(&self, x: i64, view: View) -> Option<(i64, i64)> {
         let depth = self.depth(view);
         let rightward = self.middle() < view.centre;
         self.blocks()
@@ -282,13 +266,13 @@ impl Tower {
 /// Where the pane looks at the near row from: the street column at its
 /// middle, and how wide it is.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct View {
-    pub(super) centre: i64,
-    pub(super) width: i64,
+struct View {
+    centre: i64,
+    width: i64,
 }
 
 /// The colours the city is drawn in.
-pub(super) struct Ink {
+struct Ink {
     deep: bool,
     pane: Color,
     /// The neon colours a window or sign is lit in.
@@ -311,7 +295,7 @@ pub(super) struct Ink {
 }
 
 impl Ink {
-    pub(super) fn of(theme: &Theme) -> Self {
+    fn of(theme: &Theme) -> Self {
         let pane = theme.pane_bg;
         let deep = rgb(pane).is_some();
         let far = faded(haze(theme), pane, 14, Color::Magenta);
@@ -439,7 +423,7 @@ fn star(seed: u64, x: i64, y: i64, height: i64, millis: u64, ink: &Ink) -> Optio
     if key % 1000 >= 14 {
         return None;
     }
-    let beat = millis.wrapping_add((key >> 10) % 5_000) / (700 + (key >> 24) % 1_500);
+    let beat = (millis + (key >> 10) % 5_000) / (700 + (key >> 24) % 1_500);
     let glyph = match mix(key ^ beat) % 6 {
         0 => '·',
         1 => '+',
@@ -468,13 +452,7 @@ fn far_cell(tower: &Tower, x: i64, y: i64, ink: &Ink) -> (char, Style) {
 
 /// What a near tower shows at column `x` of the street, row `y`, if
 /// anything: what stands on its roof, its outline, its sign or a window.
-pub(super) fn near_cell(
-    tower: &Tower,
-    x: i64,
-    y: i64,
-    millis: u64,
-    ink: &Ink,
-) -> Option<(char, Style)> {
+fn near_cell(tower: &Tower, x: i64, y: i64, millis: u64, ink: &Ink) -> Option<(char, Style)> {
     if y < tower.top {
         return roof(tower, x, y, millis, ink);
     }
@@ -535,7 +513,7 @@ fn lit(tower: &Tower, x: i64, y: i64, millis: u64, ink: &Ink) -> Option<Color> {
         (x.cast_unsigned() << 20) ^ y.cast_unsigned(),
     );
     let pace = 9_000 + (key >> 8) % 40_000;
-    let spell = millis.wrapping_add((key >> 24) % pace) / pace;
+    let spell = (millis + (key >> 24) % pace) / pace;
     let roll = mix(key ^ spell);
     if roll % 100 >= tower.lit {
         return None;
@@ -552,7 +530,7 @@ fn lit(tower: &Tower, x: i64, y: i64, millis: u64, ink: &Ink) -> Option<Color> {
 /// half-row `top`, over `behind`, the colour already drawn there: the upper
 /// half of a cell the edge halves, its shade below, and a window lit now and
 /// then on every other column, dimmer than the front's for facing away.
-pub(super) fn side_cell(
+fn side_cell(
     tower: &Tower,
     (x, y): (i64, i64),
     (out, top): (i64, i64),
@@ -560,7 +538,7 @@ pub(super) fn side_cell(
     ink: &Ink,
     behind: Color,
 ) -> Option<(char, Style)> {
-    if 2 * y + 1 < top || y >= tower.base {
+    if 2 * y + 1 < top {
         return None;
     }
     let shade = ink.sides[tower.tint % ink.sides.len()];
@@ -611,7 +589,7 @@ fn roof(tower: &Tower, x: i64, y: i64, millis: u64, ink: &Ink) -> Option<(char, 
             if above < tall {
                 return Some(('│', ink.mast));
             }
-            let blink = millis.wrapping_add(tower.key % 1_000) % 1_600 < 800;
+            let blink = (millis + tower.key % 1_000) % 1_600 < 800;
             Some(match blink {
                 true => ('*', ink.beacon),
                 false => ('·', ink.mast),
@@ -658,10 +636,9 @@ fn craft(buffer: &mut Buffer, area: Rect, seed: u64, millis: u64, ink: &Ink) {
         let lane = height * (12 + i64::try_from((key >> 4) % 44).unwrap_or(0)) / 100;
         let speed = 4 + (key >> 12) % 10;
         let span = (width + 8).cast_unsigned();
-        let along =
-            i64::try_from((millis.saturating_mul(speed) / 1000).wrapping_add(key >> 20) % span)
-                .unwrap_or(0)
-                - 4;
+        let along = i64::try_from((millis.saturating_mul(speed) / 1000 + (key >> 20)) % span)
+            .unwrap_or(0)
+            - 4;
         let rightward = key.is_multiple_of(2);
         let (x, step) = match rightward {
             true => (along, -1),
@@ -811,7 +788,6 @@ mod tests {
             left,
             right: left + 8,
             top: 10,
-            base: i64::MAX,
             setback: 0,
             roof: Roof::Flat,
             tint: 0,
@@ -915,7 +891,6 @@ mod tests {
             left: 0,
             right: 40,
             top: 0,
-            base: i64::MAX,
             setback: 0,
             roof: Roof::Flat,
             tint: 0,
@@ -953,7 +928,6 @@ mod tests {
             left: 0,
             right: 10,
             top: 2,
-            base: i64::MAX,
             setback: 3,
             roof: Roof::Flat,
             tint: 0,
@@ -1007,7 +981,6 @@ mod tests {
             left: 10,
             right: 20,
             top: 8,
-            base: i64::MAX,
             setback: 0,
             roof: Roof::Sign(1),
             tint: 0,
