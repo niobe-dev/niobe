@@ -38,7 +38,7 @@ use niobe_core::event::{
     AgentId, Billing, Context, Overage, SlashCommand, UsageWindow, UsageWindows,
 };
 use niobe_core::goal::Goal;
-use niobe_core::resources::{Cpu, Disk, Memory};
+use niobe_core::resources::{Disk, Memory};
 use niobe_core::session::{SessionState, ToolTotals, Totals, WorkTotals};
 
 use crate::app::{
@@ -1241,9 +1241,10 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
 
     draw_session(frame, left, true, app, theme);
 
-    // Usage takes the rows its figures need and no more, and Changes takes
-    // what remains. A pane the operator hid gives its rows to the other, and
-    // Usage alone leaves desktop under it.
+    // Usage takes the rows its figures need and no more — none where it has
+    // nothing to say — and Changes takes what remains. A pane the operator
+    // hid gives its rows to the other, and Usage alone leaves desktop under
+    // it.
     let usage_rows = usage_height(app).min(right.height);
     let mut constraints: Vec<Constraint> = shown
         .iter()
@@ -1260,6 +1261,7 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
 
     for (pane, at) in shown.iter().zip(areas.iter()) {
         match pane {
+            SidePane::Usage if at.height == 0 => {}
             SidePane::Usage => draw_usage(frame, *at, app, theme),
             SidePane::Changes => draw_changes(frame, *at, app, theme),
         }
@@ -5559,18 +5561,24 @@ fn usage_height(app: &App) -> u16 {
     let money = money_rows(app);
     let windows = window_rows(app);
     let spend = spend_rows(app);
-    let context = context_rows(app);
-    let machine = machine_rows(app);
-    // Two rows of border; the windows, the
-    // models and the money in the order the shape puts them, with a rule
-    // between the windows and the models on a plan wherever both have rows,
-    // and always under the money on a metered account; then the context,
-    // under a rule of its own, where there is one to show.
-    let blocks = match metered(app) {
-        true => money + windows + 1 + spend,
-        false => windows + usize::from(windows > 0 && spend > 0) + spend + money,
+    // The groups [`arranged`] puts the blocks in, a rule between each two
+    // that have rows, and two rows of border round them — and no pane at all
+    // where none has a row, since a frame with nothing in it says nothing.
+    let groups = match metered(app) {
+        true => [money + windows, spend],
+        false => [windows, spend + money],
     };
-    let rows = 2 + blocks + usize::from(context > 0) + context + usize::from(machine > 0) + machine;
+    let groups = groups
+        .into_iter()
+        .chain([context_rows(app), machine_rows(app)])
+        .filter(|rows| *rows > 0);
+    let (shown, rows) = groups.fold((0usize, 0usize), |(shown, rows), group| {
+        (shown + 1, rows + group)
+    });
+    let rows = match shown {
+        0 => 0,
+        _ => 2 + rows + (shown - 1),
+    };
     u16::try_from(rows).unwrap_or(u16::MAX)
 }
 
@@ -5619,7 +5627,7 @@ fn usage_label_widest(app: &App) -> usize {
         .max()
         .unwrap_or(0),
     };
-    // With no model to list, the block is one line saying so, not a row.
+    // With no model to list, the block has no rows.
     let spent = models(app);
     let models = match spent.is_empty() {
         true => 0,
@@ -5680,9 +5688,8 @@ fn usage_figure_columns(app: &App) -> usize {
         None => context_rows(app) * text::width(NO_FIGURE),
     };
     let machine = app.resources().map_or(0, |reading| {
-        let cpu = share + text::width(&cpu_figure(reading.cpu.as_ref()));
-        cpu.max(text::width(&memory_figure(reading.memory.as_ref())))
-            .max(text::width(&disk_figure(reading.disk.as_ref())))
+        let memory = share + text::width(&memory_figure(reading.memory.as_ref()));
+        memory.max(text::width(&disk_figure(reading.disk.as_ref())))
     });
     windows.max(spend).max(context).max(machine)
 }
@@ -6097,16 +6104,15 @@ fn model_cost_columns(app: &App) -> usize {
 /// column they are drawn in is the same.
 const CACHE_LABEL: &str = "cache hit";
 
-/// How many rows the tokens block takes: one per model that spent something,
-/// one for the cache, or one line saying the session has been billed for
-/// nothing yet — and one more where the backend's turn totals carried tokens
-/// no message reported.
+/// How many rows the tokens block takes: one per model that spent something
+/// and one for the cache, none where nothing has been billed yet — and one
+/// more where the backend's turn totals carried tokens no message reported.
 ///
 /// The pane is sized from this before it is drawn, so it has to agree with
 /// [`spend_lines`] exactly; a test holds the two together.
 fn spend_rows(app: &App) -> usize {
     let models = match models(app).len() {
-        0 => 1,
+        0 => 0,
         rows => rows + 1,
     };
     models + usize::from(beyond_messages(app) > 0) + usize::from(app.spike().is_some())
@@ -6184,10 +6190,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let beyond = (beyond > 0).then(|| beyond_messages_line(beyond, width, theme));
     let spike = app.spike().map(|spike| spike_line(spike, width, theme));
     if spent.is_empty() {
-        let mut lines = vec![Line::from("no tokens reported yet").style(dim)];
-        lines.extend(beyond);
-        lines.extend(spike);
-        return lines;
+        return beyond.into_iter().chain(spike).collect();
     }
 
     let columns = usage_label_column(app, width);
@@ -6433,9 +6436,9 @@ fn machine_rows(app: &App) -> usize {
 }
 
 /// What the agent's work took from the machine, in the pane's grid: how
-/// busy it keeps the machine's processors now, on the share's column and a
-/// meter, and the CPU time it has used beside it; the memory it holds now
-/// and the most it was seen holding; and how much the repository grew.
+/// busy it keeps the machine's processors now and the share of the
+/// machine's memory it holds, each on the share's column and a meter, the
+/// memory with how much that is beside it; and how much the repository grew.
 fn machine_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let Some(reading) = app.resources() else {
         return Vec::new();
@@ -6444,21 +6447,29 @@ fn machine_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let labels = usage_label_column(app, width);
     let label = |name: &str| Span::styled(usage_label(name, labels), dim);
     let [cpu, memory, disk] = MACHINE_LABELS;
+    let busy = reading.cpu.and_then(|cpu| cpu.busy);
+    let held = reading.memory.as_ref();
     vec![
         Line::from(
             [
                 vec![label(cpu)],
-                cpu_spans(reading.cpu.as_ref(), labels, width, theme),
+                share_spans(busy, String::new(), labels, width, theme),
             ]
             .concat(),
         ),
-        Line::from(vec![
-            label(memory),
-            Span::styled(
-                memory_figure(reading.memory.as_ref()),
-                Style::new().fg(theme.fg),
-            ),
-        ]),
+        Line::from(
+            [
+                vec![label(memory)],
+                share_spans(
+                    held.and_then(Memory::share),
+                    memory_figure(held),
+                    labels,
+                    width,
+                    theme,
+                ),
+            ]
+            .concat(),
+        ),
         Line::from(vec![
             label(disk),
             Span::styled(
@@ -6469,15 +6480,21 @@ fn machine_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     ]
 }
 
-/// The CPU row after its label: how busy the machine is kept, its meter as
-/// long as the row has room for once the time is paid for, and the time.
-/// With no share to show yet — a first reading has nothing to measure the
-/// time between against — the share is a dash and no meter is drawn, since
-/// an empty one would read as an idle machine.
-fn cpu_spans(cpu: Option<&Cpu>, labels: usize, width: usize, theme: &Theme) -> Vec<Span<'static>> {
+/// A machine row after its label: the share, its meter as long as the row
+/// has room for once `figure` is paid for, and `figure`. With no share to
+/// show — a first reading has nothing to measure the time between against,
+/// and a machine whose memory could not be read has nothing to take a share
+/// of — the share is a dash and no meter is drawn, since an empty one would
+/// read as nothing used.
+fn share_spans(
+    share: Option<f64>,
+    figure: String,
+    labels: usize,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
     let dim = Style::new().fg(theme.dim);
-    let figure = cpu_figure(cpu);
-    let Some(busy) = cpu.and_then(|cpu| cpu.busy) else {
+    let Some(share) = share else {
         return vec![
             Span::styled(format!("{:>3} ", NO_FIGURE), dim),
             Span::styled(figure, dim),
@@ -6488,13 +6505,13 @@ fn cpu_spans(cpu: Option<&Cpu>, labels: usize, width: usize, theme: &Theme) -> V
         .saturating_sub(beside)
         .saturating_sub(text::width(&figure))
         .min(METER_CELLS);
-    let (filled, track) = meter(busy, cells);
-    let style = match busy >= BUDGET_SHOWN_HOT {
+    let (filled, track) = meter(share, cells);
+    let style = match share >= BUDGET_SHOWN_HOT {
         true => Style::new().fg(theme.hot),
         false => Style::new().fg(theme.fg),
     };
     vec![
-        Span::styled(window_share(busy), style.bold()),
+        Span::styled(window_share(share), style.bold()),
         Span::raw(SHARE_GAP),
         Span::styled(filled, style),
         Span::styled(track, dim),
@@ -6502,25 +6519,12 @@ fn cpu_spans(cpu: Option<&Cpu>, labels: usize, width: usize, theme: &Theme) -> V
     ]
 }
 
-/// The CPU time the agent's work used, after a space, marked `≥` where it
-/// counts only what was seen running; a dash where the processes could not
-/// be listed.
-fn cpu_figure(cpu: Option<&Cpu>) -> String {
-    match cpu {
-        Some(cpu) if cpu.floor => format!(" ≥{}", niobe_core::resources::cpu_time(cpu.time)),
-        Some(cpu) => format!(" {}", niobe_core::resources::cpu_time(cpu.time)),
-        None => format!(" {NO_FIGURE}"),
-    }
-}
-
-/// The memory the agent's processes hold now and the most they were seen
-/// holding; a dash where they could not be listed.
+/// The memory the agent's processes hold now, after a space; nothing where
+/// they could not be listed, which the share's dash already says.
 fn memory_figure(memory: Option<&Memory>) -> String {
-    use niobe_core::resources::bytes;
-    match memory {
-        Some(memory) => format!("{} · peak {}", bytes(memory.now), bytes(memory.peak)),
-        None => NO_FIGURE.to_owned(),
-    }
+    memory.map_or_else(String::new, |memory| {
+        format!(" {}", niobe_core::resources::bytes(memory.now))
+    })
 }
 
 /// How much the repository grew, saying it is the repository so the figure
@@ -10572,6 +10576,15 @@ mod tests {
         assert_eq!(budget_row(Billing::Plan, &[priced(None)], 40), "budget —");
     }
 
+    /// The rows a pane drawing `lines` takes: those and its frame, or none
+    /// where it has nothing to draw.
+    fn framed(lines: usize) -> usize {
+        match lines {
+            0 => 0,
+            lines => lines + 2,
+        }
+    }
+
     #[test]
     fn the_usage_pane_asks_for_exactly_the_rows_it_draws() {
         let windows = niobe_core::event::Event::UsageWindows(UsageWindows {
@@ -10615,7 +10628,7 @@ mod tests {
                     }
                     assert_eq!(
                         usize::from(usage_height(&app)),
-                        usage_lines(&app, 40, &crate::theme::CLASSIC).len() + 2,
+                        framed(usage_lines(&app, 40, &crate::theme::CLASSIC).len()),
                         "{billing:?} {events:?} {budget:?} {measured:?}"
                     );
                 }
@@ -10630,7 +10643,7 @@ mod tests {
         for app in [fresh(None), fresh(Some(carried))] {
             assert_eq!(
                 usize::from(usage_height(&app)),
-                usage_lines(&app, 40, &crate::theme::CLASSIC).len() + 2,
+                framed(usage_lines(&app, 40, &crate::theme::CLASSIC).len()),
                 "{:?}",
                 app.plan_windows()
             );
@@ -11676,11 +11689,11 @@ mod tests {
     }
 
     /// A model nothing was billed under is not a model at 0%: the row is
-    /// absent, and with no model at all the block says so rather than drawing
-    /// a bar at nothing.
+    /// absent, and with no model at all the block has no rows, rather than
+    /// a bar at nothing or a line saying there is none.
     #[test]
     fn a_model_that_spent_nothing_gets_no_row() {
-        assert_eq!(spend_of(&spending(&[]), 66), ["no tokens reported yet"]);
+        assert!(spend_of(&spending(&[]), 66).is_empty());
 
         let nothing_spent = spending(&[("opus-5", 0)]);
         assert_eq!(
@@ -11688,7 +11701,7 @@ mod tests {
             1,
             "the record was folded"
         );
-        assert_eq!(spend_of(&nothing_spent, 66), ["no tokens reported yet"]);
+        assert!(spend_of(&nothing_spent, 66).is_empty());
     }
 
     /// The label column is as wide as the widest label in the block, so the

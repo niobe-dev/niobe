@@ -1,14 +1,14 @@
  Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
- ┃                                                                           ┃ │ no tokens reported yet               │
- ┃  Welcome to Niobe, the coding agent that                                  ┃ └──────────────────────────────────────┘
- ┃  makes building things with agents                                        ┃ ┌────────────── Changes ───────────────┐
- ┃  transparent and fun.                           -=>  +                    ┃ │ ⎇ main                               │
- ┃  Start by entering your prompt down below. .                           *  ┃ │ ▾ Working tree  3 files  +≥4 −0      │
- ┃                                                        ·               │  ┃ │   ▾ sub/dir/                         │
- ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │     inner.txt              new +3    │
- ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   kept.txt                     +1 −0 │
- ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │   large.txt                new  —    │
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌────────────── Changes ───────────────┐
+ ┃                                                                           ┃ │ ⎇ main                               │
+ ┃  Welcome to Niobe, the coding agent that                                  ┃ │ ▾ Working tree  3 files  +≥4 −0      │
+ ┃  makes building things with agents                                        ┃ │   ▾ sub/dir/                         │
+ ┃  transparent and fun.                           -=>  +                    ┃ │     inner.txt              new +3    │
+ ┃  Start by entering your prompt down below. .                           *  ┃ │   kept.txt                     +1 −0 │
+ ┃                                                        ·               │  ┃ │   large.txt                new  —    │
+ ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │                                      │
+ ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │                                      │
+ ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│ ▪   ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪   │░░░░│     ┃ │                                      │
  ┃ .         ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾎ│   ░░░│     │░░┌─┘ ▪   ┃ │                                      │

@@ -4138,9 +4138,10 @@ fn a_session_with_no_windows_and_no_billing_draws_neither() {
     assert_snapshot("unmetered-120x30", &frame);
 }
 
-/// What the agent's work took from the machine: the CPU time and how busy it
-/// keeps the machine now, the memory now and at its peak, and how much the
-/// repository grew — under the context, in the pane's grid.
+/// What the agent's work took from the machine: how busy it keeps the
+/// machine's processors now, the share of the machine's memory it holds and
+/// how much that is, and how much the repository grew — under the context,
+/// in the pane's grid, the shares on meters and no CPU time beside them.
 #[test]
 fn the_usage_pane_says_what_the_agents_work_took_from_the_machine() {
     let mut app = unmetered_session();
@@ -4151,28 +4152,31 @@ fn the_usage_pane_says_what_the_agents_work_took_from_the_machine() {
             floor: false,
         }),
         memory: Some(Memory {
-            now: 1_234_000_000,
-            peak: 3_400_000_000,
+            now: 4_000_000_000,
+            peak: 6_400_000_000,
             processes: 4,
+            machine: Some(16_000_000_000),
         }),
         disk: Some(Disk {
             grown: 2_100_000_000,
         }),
     });
     let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("cpu        35% ▓▓▓▓░░░░░░░░  "), "{frame}");
+    assert!(!frame.contains("4m 12s"), "{frame}");
     assert!(
-        frame.contains("cpu        35% ▓▓▓▓░░░░░░░░ 4m 12s"),
+        frame.contains("memory     25% ▓▓▓░░░░░░░░░ 4.0 GB"),
         "{frame}"
     );
-    assert!(frame.contains("memory    1.2 GB · peak 3.4 GB"), "{frame}");
+    assert!(!frame.contains("peak"), "{frame}");
     assert!(frame.contains("disk      +2.1 GB in the repo"), "{frame}");
     assert_snapshot("machine-120x30", &frame);
 }
 
-/// A part of the reading nothing could take is an em dash, never a zero; a
+/// A part of the reading nothing could take is an em dash, never a zero: a
 /// first reading, with nothing to say how busy the machine is between two,
-/// draws the time alone; and a time that counts only what was seen running
-/// says it is a floor.
+/// draws a dash and no meter, and so does a memory whose machine's own could
+/// not be read, beside what it holds.
 #[test]
 fn a_part_of_the_machine_nothing_measured_reads_as_a_dash() {
     let mut app = unmetered_session();
@@ -4186,10 +4190,33 @@ fn a_part_of_the_machine_nothing_measured_reads_as_a_dash() {
         disk: None,
     });
     let frame = screen(&mut app, 120, 30);
-    assert!(frame.contains("cpu         —  ≥0.4s "), "{frame}");
-    assert!(frame.contains("memory    — "), "{frame}");
+    let cpu = frame.lines().find(|line| line.contains("cpu  "));
+    assert!(
+        cpu.is_some_and(|row| row.contains("cpu         —    ") && !row.contains("0.4s")),
+        "the CPU time is not drawn:\n{frame}"
+    );
+    assert!(frame.contains("memory      —    "), "{frame}");
     assert!(frame.contains("disk      — "), "{frame}");
     assert!(!frame.contains(" 0 B"), "{frame}");
+
+    app.set_resources(Reading {
+        cpu: None,
+        memory: Some(Memory {
+            now: 1_234_000_000,
+            peak: 1_234_000_000,
+            processes: 2,
+            machine: None,
+        }),
+        disk: None,
+    });
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("cpu         —    "), "{frame}");
+    assert!(frame.contains("memory      —  1.2 GB "), "{frame}");
+    let row = frame.lines().find(|line| line.contains("memory  "));
+    assert!(
+        row.is_some_and(|row| !row.contains('░')),
+        "no meter is drawn for a share nobody read:\n{frame}"
+    );
 }
 
 /// With nothing reading the machine — a log read back, no backend — the pane
@@ -4575,7 +4602,9 @@ fn the_cache_row_is_a_hit_rate_and_says_so() {
 }
 
 /// A session nothing has been billed for yet has no rate to report — which is
-/// not a cache that missed. Nor does it get a row per model it never ran.
+/// not a cache that missed. Nor does it get a row per model it never ran, or
+/// a row saying so: a block with nothing in it is not drawn, and a pane with
+/// nothing in it neither.
 #[test]
 fn a_session_with_nothing_reported_yet_draws_no_share_and_no_rate() {
     let mut app = empty_session();
@@ -4583,9 +4612,10 @@ fn a_session_with_nothing_reported_yet_draws_no_share_and_no_rate() {
 
     assert!(!frame.contains("cache hit   0%"), "{frame}");
     assert!(!frame.contains("100%"), "{frame}");
+    assert!(!frame.contains("no tokens reported yet"), "{frame}");
     assert!(
-        frame.contains("no tokens reported yet"),
-        "the block says it is empty rather than drawing zeroes:\n{frame}"
+        !frame.contains("─ Usage "),
+        "an empty pane is not drawn:\n{frame}"
     );
 }
 
@@ -4819,11 +4849,10 @@ fn nothing_the_backends_did_not_report_appears_as_a_number() {
     assert!(pane.contains("session unpriced"), "{pane}");
     assert!(pane.contains("budget —/$5.00"), "{pane}");
 
-    // An empty session has no cost at all, and the pane says so itself
-    // rather than draw a figure for it.
-    let empty = usage_pane(&screen(&mut empty_session(), 120, 30)).join("\n");
-    assert!(empty.contains("no tokens reported yet"), "{empty}");
-    assert!(!empty.contains('$') && !empty.contains('0'), "{empty}");
+    // An empty session has no cost at all, and no pane to say it in.
+    let empty = screen(&mut empty_session(), 120, 30);
+    assert!(!empty.contains("─ Usage "), "{empty}");
+    assert!(!empty.contains('$'), "{empty}");
 }
 
 /// The column of desktop between the session pane and the right-hand stack,

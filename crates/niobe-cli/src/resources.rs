@@ -142,6 +142,7 @@ mod tests {
                 now: 1_234_000_000,
                 peak: 3_400_000_000,
                 processes: 4,
+                machine: Some(16_000_000_000),
             }),
             disk: Some(Disk {
                 grown: 2_100_000_000,

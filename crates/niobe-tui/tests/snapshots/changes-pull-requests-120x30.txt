@@ -1,16 +1,16 @@
  Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
- ┃                                                                           ┃ │ no tokens reported yet               │
- ┃  Welcome to Niobe, the coding agent that                                  ┃ └──────────────────────────────────────┘
- ┃  makes building things with agents                                        ┃ ┌────────────── Changes ───────────────┐
- ┃  transparent and fun.                           -=>  +                    ┃ │ ⎇ feature                            │
- ┃  Start by entering your prompt down below. .                           *  ┃ │ ▾ Working tree  no files  +0 −0      │
- ┃                                                        ·               │  ┃ │   nothing changed yet                │
- ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │ ▾ Pull requests  2 open · 1 merged   │
- ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   #31 open the branch's own          │
- ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │   #30 draft half done                │
- ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│ ▪   ┃ │   #27 merged landed earlier          │
- ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪   │░░░░│     ┃ │   #25 closed abandoned               │
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌────────────── Changes ───────────────┐
+ ┃                                                                           ┃ │ ⎇ feature                            │
+ ┃  Welcome to Niobe, the coding agent that                                  ┃ │ ▾ Working tree  no files  +0 −0      │
+ ┃  makes building things with agents                                        ┃ │   nothing changed yet                │
+ ┃  transparent and fun.                           -=>  +                    ┃ │ ▾ Pull requests  2 open · 1 merged   │
+ ┃  Start by entering your prompt down below. .                           *  ┃ │   #31 open the branch's own          │
+ ┃                                                        ·               │  ┃ │   #30 draft half done                │
+ ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │   #27 merged landed earlier          │
+ ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   #25 closed abandoned               │
+ ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │                                      │
+ ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│ ▪   ┃ │                                      │
+ ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪   │░░░░│     ┃ │                                      │
  ┃ .         ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾎ│   ░░░│     │░░┌─┘ ▪   ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾄ│   ░░░│   ▪ │░░│       ┃ │                                      │
  ┃ ░░  ░░░░░┌───────┐░░░      ░░░░░  ░░░░░ ░░░│      │   ░░░│     │░░│     ▪ ┃ │                                      │

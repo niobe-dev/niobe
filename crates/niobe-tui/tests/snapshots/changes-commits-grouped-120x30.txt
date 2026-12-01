@@ -1,16 +1,16 @@
  Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
- ┃                                                                           ┃ │ no tokens reported yet               │
- ┃  Welcome to Niobe, the coding agent that                                  ┃ └──────────────────────────────────────┘
- ┃  makes building things with agents                                        ┃ ┌────────────── Changes ───────────────┐
- ┃  transparent and fun.                           -=>  +                    ┃ │ ⎇ feature                            │
- ┃  Start by entering your prompt down below. .                           *  ┃ │ ▾ Working tree  no files  +0 −0      │
- ┃                                                        ·               │  ┃ │   nothing changed yet                │
- ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │ ▾ Commits  4 this session            │
- ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   ▾ not pushed  1                    │
- ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │     abfdd03 still local              │
- ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│ ▪   ┃ │   ▸ pushed  2                        │
- ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪   │░░░░│     ┃ │   ▸ merged into origin/main  1       │
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌────────────── Changes ───────────────┐
+ ┃                                                                           ┃ │ ⎇ feature                            │
+ ┃  Welcome to Niobe, the coding agent that                                  ┃ │ ▾ Working tree  no files  +0 −0      │
+ ┃  makes building things with agents                                        ┃ │   nothing changed yet                │
+ ┃  transparent and fun.                           -=>  +                    ┃ │ ▾ Commits  4 this session            │
+ ┃  Start by entering your prompt down below. .                           *  ┃ │   ▾ not pushed  1                    │
+ ┃                                                        ·               │  ┃ │     abfdd03 still local              │
+ ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │   ▸ pushed  2                        │
+ ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   ▸ merged into origin/main  1       │
+ ┃          <=-   ░░░░░░      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │                                      │
+ ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│ ▪   ┃ │                                      │
+ ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪   │░░░░│     ┃ │                                      │
  ┃ .         ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾎ│   ░░░│     │░░┌─┘ ▪   ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾄ│   ░░░│   ▪ │░░│       ┃ │                                      │
  ┃ ░░  ░░░░░┌───────┐░░░      ░░░░░  ░░░░░ ░░░│      │   ░░░│     │░░│     ▪ ┃ │                                      │

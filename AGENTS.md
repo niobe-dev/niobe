@@ -125,7 +125,8 @@ reviewers that encode both, for an agent working in this tree.
   `resources.rs` is what the agent's work has taken from the machine — the CPU time the backend's
   process and everything it started used, each process that ended summed into the parent that
   waited for it, and the share of the machine's processors they kept busy between two readings,
-  the memory they hold now and the most they were seen holding, and how much the repository grew —
+  the memory they hold now and the most they were seen holding, beside the machine's physical
+  memory that is a share of, and how much the repository grew —
   as the binary last read it, never folded or recorded, each part `None` where it could not be
   read, and the CPU time marked a floor where it counts only what was seen running. Depends on
   no other
@@ -260,10 +261,10 @@ reviewers that encode both, for an agent working in this tree.
   in and kept, or said as never sent, only then, Esc asking it to drop what it holds — and takes
   events from, `resources.rs` the one it asks what the agent's work has taken from the machine,
   which the Usage pane draws under the context behind a rule of its own — the share of the
-  machine's processors kept busy on a meter beside the CPU time, `≥` where it is a floor, the
-  memory now and at its peak,
-  and how much the repository grew, a part nobody could read a dash — and leaves out where nothing
-  reads it, `watch.rs` the one it asks what the
+  machine's processors kept busy on a meter, and the share of its memory held now on one beside
+  how much that is, and how much the repository grew, a part nobody could read a dash — and
+  leaves out where nothing reads it, as it leaves out a block with no rows and the pane itself
+  where none has any, a session nothing was billed for yet saying nothing of tokens, `watch.rs` the one it asks what the
   repository looks like now, and for a commit read whole, `files.rs` the one it asks for a
   file the Editor opens — answered on a later tick, already split into lines with where the
   highlighter stands every 256 of them, so a frame anywhere in a file of any length highlights a
@@ -722,7 +723,8 @@ reviewers that encode both, for an agent working in this tree.
   alone. `sampler.rs` reads what the agent's work takes on a thread of its own, every two seconds:
   `ps` for the CLI's process, everything descending from it and everything left in a group one of
   them led, for the memory they hold now and the CPU time of those still running, the wrapper's
-  records for what each command that ended took, and the repository's size, walked as `du -x`
+  records for what each command that ended took, the machine's physical memory once — `sysctl
+  hw.memsize` on macOS, `/proc/meminfo` on Linux — and the repository's size, walked as `du -x`
   counts it with `.niobe/` left out, at the start and every half minute or more, never more often
   than twenty times as long as the last walk took and given up past two million entries; it hands
   the shell each reading that differs and writes it, as JSON, to the file `NIOBE_RESOURCES` names,

@@ -1,9 +1,9 @@
  Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
- ┃  No backend attached. `niobe profiles` shows what is defined.             ┃ │ no tokens reported yet               │
- ┃      +  .                                                                 ┃ └──────────────────────────────────────┘
- ┃                         .                                                 ┃ ┌────────────── Changes ───────────────┐
- ┃                                    .            -=>  +                    ┃ │ ⎇ main                               │
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌────────────── Changes ───────────────┐
+ ┃  No backend attached. `niobe profiles` shows what is defined.             ┃ │ ⎇ main                               │
+ ┃      +  .                                                                 ┃ │ ▾ Working tree  —                    │
+ ┃                         .                                                 ┃ │   not read yet                       │
+ ┃                                    .            -=>  +                    ┃ │                                      │
  ┃                ┏━━━━━━━━━━━━━━━━━━━━━━━━ Trust this repository's config? ━━━━━━━━━━━━━━━━━━━━━━━━━┓                │
  ┃                ┃                                                                                  ┃                │
  ┃                ┃  /home/me/src/niobe/.niobe/config.toml                                           ┃                │

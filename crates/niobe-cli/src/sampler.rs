@@ -175,7 +175,7 @@ impl Sampler {
                     root,
                     leaders,
                     files: thread_files,
-                    account: Account::new(cores(), measured),
+                    account: Account::new(cores(), measured, machine_memory()),
                     records_read: 0,
                     walk: Walk::default(),
                     last: None,
@@ -388,6 +388,8 @@ fn agents<'a>(
 #[derive(Debug)]
 struct Account {
     cores: u32,
+    /// The machine's physical memory, where it could be read.
+    machine: Option<u64>,
     /// Whether the wrapper's records cover every shell command.
     measured: bool,
     /// Every backend process this session started, the newest last.
@@ -412,9 +414,10 @@ struct Account {
 }
 
 impl Account {
-    fn new(cores: u32, measured: bool) -> Self {
+    fn new(cores: u32, measured: bool, machine: Option<u64>) -> Self {
         Self {
             cores: cores.max(1),
+            machine,
             measured,
             leaders: Vec::new(),
             groups: HashSet::new(),
@@ -474,6 +477,7 @@ impl Account {
                 now: resident,
                 peak: self.memory_peak,
                 processes,
+                machine: self.machine,
             }),
         )
     }
@@ -482,9 +486,17 @@ impl Account {
 /// What `ps` lists of every process, or `None` where it could not be run or
 /// did not answer within [`PS_DEADLINE`].
 fn ps() -> Option<String> {
-    let mut command = Command::new("ps");
+    printed("ps", &["-A", "-o", "pid=,ppid=,pgid=,rss=,time="])
+}
+
+/// What `program` run with `args` printed, read to [`PS_BYTES`], or `None`
+/// where it could not be run, failed, or did not answer within
+/// [`PS_DEADLINE`] — in a process group of its own, so nothing it starts
+/// is taken for the agent's.
+fn printed(program: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(program);
     command
-        .args(["-A", "-o", "pid=,ppid=,pgid=,rss=,time="])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -508,6 +520,58 @@ fn ps() -> Option<String> {
     }
     let printed = printed?.join().ok()?;
     String::from_utf8(printed).ok()
+}
+
+/// The machine's physical memory in bytes, which the memory the agent's
+/// work holds is a share of: what `sysctl` says on macOS and
+/// `/proc/meminfo` on Linux, read once, since it does not change while the
+/// machine runs; `None` where neither can be read.
+#[cfg(target_os = "macos")]
+fn machine_memory() -> Option<u64> {
+    printed("sysctl", &["-n", "hw.memsize"]).and_then(|printed| memsize(&printed))
+}
+
+#[cfg(target_os = "linux")]
+fn machine_memory() -> Option<u64> {
+    proc_meminfo().and_then(|meminfo| meminfo_total(&meminfo))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn machine_memory() -> Option<u64> {
+    None
+}
+
+/// `/proc/meminfo`, up to the few kilobytes it holds.
+#[cfg(target_os = "linux")]
+fn proc_meminfo() -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open("/proc/meminfo")
+        .ok()?
+        .take(MEMINFO_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+/// The most of `/proc/meminfo` read: it is a few kilobytes on any kernel.
+#[cfg(target_os = "linux")]
+const MEMINFO_BYTES: u64 = 64 * 1024;
+
+/// The bytes `sysctl -n hw.memsize` printed, where they are some.
+#[cfg(any(target_os = "macos", test))]
+fn memsize(printed: &str) -> Option<u64> {
+    printed.trim().parse().ok().filter(|bytes| *bytes > 0)
+}
+
+/// The bytes `/proc/meminfo`'s `MemTotal` line says, which it counts in
+/// kibibytes and names `kB`.
+#[cfg(any(target_os = "linux", test))]
+fn meminfo_total(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    kib.checked_mul(1024).filter(|bytes| *bytes > 0)
 }
 
 /// The records appended to `path` since `read` bytes in, whole lines only,
@@ -755,7 +819,7 @@ mod tests {
     #[test]
     fn the_cpu_time_adds_the_backend_what_runs_and_what_ended_and_never_goes_back() {
         let start = Instant::now();
-        let mut account = Account::new(4, true);
+        let mut account = Account::new(4, true, None);
         account.lead(100);
         let (cpu, memory) = account.listed(&[at(100, 10, 100, 3), at(200, 100, 200, 5)], start);
         let cpu = cpu.expect("a listing says the CPU time");
@@ -789,7 +853,7 @@ mod tests {
     #[test]
     fn a_backend_started_again_keeps_what_the_one_before_used() {
         let start = Instant::now();
-        let mut account = Account::new(1, true);
+        let mut account = Account::new(1, true, None);
         account.lead(100);
         account.listed(&[at(100, 10, 100, 30)], start);
         account.lead(101);
@@ -799,10 +863,44 @@ mod tests {
 
     #[test]
     fn without_the_wrapper_the_cpu_time_is_a_floor() {
-        let mut account = Account::new(1, false);
+        let mut account = Account::new(1, false, None);
         account.lead(100);
         let (cpu, _) = account.listed(&[at(100, 10, 100, 3)], Instant::now());
         assert!(cpu.expect("a reading").floor);
+    }
+
+    #[test]
+    fn the_memory_says_how_much_the_machine_has() {
+        let mut account = Account::new(1, true, Some(16_000_000_000));
+        account.lead(100);
+        let (_, memory) = account.listed(&[at(100, 10, 100, 3)], Instant::now());
+        assert_eq!(memory.expect("a reading").machine, Some(16_000_000_000));
+    }
+
+    #[test]
+    fn the_machines_memory_reads_as_sysctl_and_proc_meminfo_say_it() {
+        assert_eq!(memsize("17179869184\n"), Some(17_179_869_184));
+        assert_eq!(
+            meminfo_total("MemTotal:       16303428 kB\nMemFree:         1234 kB\n"),
+            Some(16_303_428 * 1024)
+        );
+        for unread in ["", "x", "-1", "0"] {
+            assert_eq!(memsize(unread), None, "{unread:?}");
+        }
+        for unread in [
+            "",
+            "MemFree: 12 kB\n",
+            "MemTotal: x kB\n",
+            "MemTotal: 12 MB\n",
+        ] {
+            assert_eq!(meminfo_total(unread), None, "{unread:?}");
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn this_machine_says_how_much_memory_it_has() {
+        assert!(machine_memory().is_some_and(|bytes| bytes > 0));
     }
 
     #[test]

@@ -184,17 +184,19 @@ one approach taken over another — on a line that opens `DECISION:`. The projec
 `niobe overview`, or `o` in a side pane — lists them, marked as the agent's own account of its
 reasoning, which it may have wrong. `decisions = false` at the top of a config stops asking; `niobe -p` never asks.
 
-The Usage pane says what the agent's work has taken from the machine: the CPU time the `claude`
-process and everything it started have used, with how busy they keep the machine's processors now,
-the memory they hold now and the most they were seen holding, and how much the repository's
-directory has grown since the session began — build output included, Niobe's own `.niobe/` not.
+The Usage pane says what the agent's work has taken from the machine: how busy the `claude`
+process and everything it started keep the machine's processors now, the share of the machine's
+memory they hold now and how much that is, and how much the repository's directory has grown
+since the session began — build output included, Niobe's own `.niobe/` not. `niobe resources`
+adds the CPU time they have used and the most memory they were seen holding.
 So that a build's compilers and a test run's binaries, which mostly end between two readings, are
 counted, the CLI runs each shell command through `niobe` (`CLAUDE_CODE_SHELL_PREFIX`), which runs
 it in the shell the CLI would have and says what it took as it ends; a prefix you set yourself
 still wraps each command. Each new conversation is told it can read these figures with
 `niobe resources` and asked to be sparing with the machine: build and test what a change touches
 before everything, stop what it leaves running. `resources = false` at the top of a config turns
-both off, and the CPU time is then only what was seen running, marked `≥`. A `CLAUDE_CODE_SHELL_PREFIX`
+both off, and the CPU time `niobe resources` reports is then only what was seen running, marked
+`at least`. A `CLAUDE_CODE_SHELL_PREFIX`
 a settings file's `env` sets takes the CLI's commands out of Niobe's reach, with the same result.
 How much the words save is not measured yet.
 

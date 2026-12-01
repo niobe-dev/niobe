@@ -5,8 +5,8 @@
  ┃                                                                           ┃ │ ──────────────────────────────────── │
  ┃   Read 3 files, used Notion 2 times                                       █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃                                                                           █ │ ──────────────────────────────────── │
- ┃ ✗ Notion·update… {}                                                failed █ │ cpu        35% ▓▓▓▓░░░░░░░░ 4m 12s   │
- ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ memory    1.2 GB · peak 3.4 GB       │
+ ┃ ✗ Notion·update… {}                                                failed █ │ cpu        35% ▓▓▓▓░░░░░░░░          │
+ ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ memory     25% ▓▓▓░░░░░░░░░ 4.0 GB   │
  ┃                                                                           █ │ disk      +2.1 GB in the repo        │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ └──────────────────────────────────────┘
  ┃                                                                           █ ┌────────────── Changes ───────────────┐

@@ -1,15 +1,15 @@
  Niobe  Session  Context  Model  View  Help              niobe                                   ○ not attached  13:41
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐
- ┃                                                                           ┃ │ no tokens reported yet               │
- ┃  Welcome to Niobe, the coding agent that                                  ┃ └──────────────────────────────────────┘
- ┃  makes building things with agents                                        ┃ ┌────────────── Changes ───────────────┐
- ┃  transparent and fun.                                .                    ┃ │ ⎇ main                               │
- ┃  Start by entering your prompt down below. .                           ·  ┃ │ ▾ Working tree  no files  +0 −0      │
- ┃                                                        .               │  ┃ │   nothing changed yet                │
- ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │ ▾ Commits  2 this session            │
- ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │   ▾ not pushed  2                    │
- ┃                ░░░<=-      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │     abfdd03 13:05 draw modern's cyb… │
- ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│   ▪ ┃ │     f18f976 Thu 22:10 skyline start… │
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌────────────── Changes ───────────────┐
+ ┃                                                                           ┃ │ ⎇ main                               │
+ ┃  Welcome to Niobe, the coding agent that                                  ┃ │ ▾ Working tree  no files  +0 −0      │
+ ┃  makes building things with agents                                        ┃ │   nothing changed yet                │
+ ┃  transparent and fun.                                .                    ┃ │ ▾ Commits  2 this session            │
+ ┃  Start by entering your prompt down below. .                           ·  ┃ │   ▾ not pushed  2                    │
+ ┃                                                        .               │  ┃ │     abfdd03 13:05 draw modern's cyb… │
+ ┃  No backend attached. `niobe profiles` shows what is defined.  .       │  ┃ │     f18f976 Thu 22:10 skyline start… │
+ ┃                ░░░░░░      ░░░░░             NIOBE        HOTEL     ┌──── ┃ │                                      │
+ ┃                ░░░<=-      ░░░░░        ░░░┌──────┐      ┌─────┐ .░░│     ┃ │                                      │
+ ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│      │    ░░│     │░░░░│   ▪ ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│   ▪ ｻ│   ░░░│ ▪ ▪ │░░░░│     ┃ │                                      │
  ┃ .         ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾎ│   ░░░│     │░░┌─┘   ▪ ┃ │                                      │
  ┃           ░░░░ ░░░░░░      ░░░░░  ░░░░░ ░░░│     ﾄ│   ░░░│ ▪ ▪ │░░│       ┃ │                                      │

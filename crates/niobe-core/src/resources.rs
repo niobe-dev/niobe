@@ -58,6 +58,20 @@ pub struct Memory {
     /// How many processes the agent's work is running now, its backend's
     /// own among them.
     pub processes: u32,
+    /// The machine's physical memory, in bytes, where it could be read:
+    /// what [`Memory::share`] is a share of.
+    pub machine: Option<u64>,
+}
+
+impl Memory {
+    /// The share of the machine's physical memory the processes hold now —
+    /// `None` where the machine's could not be read. Pages two processes
+    /// share are counted for each, so it can pass the whole, and is left
+    /// there rather than cut to it: the sum is what was measured.
+    pub fn share(&self) -> Option<f64> {
+        let machine = self.machine.filter(|machine| *machine > 0)?;
+        Some(self.now as f64 / machine as f64)
+    }
 }
 
 /// How much the repository grew while the session ran.
@@ -136,6 +150,24 @@ mod tests {
         assert_eq!(grown(2_100_000_000), "+2.1 GB");
         assert_eq!(grown(-34_000), "−34 kB");
         assert_eq!(grown(i64::MIN), "−9223 PB");
+    }
+
+    #[test]
+    fn a_share_of_memory_is_of_the_machines_and_unknown_without_it() {
+        let held = |machine| Memory {
+            now: 4_000_000_000,
+            peak: 4_000_000_000,
+            processes: 3,
+            machine,
+        };
+        assert_eq!(held(Some(16_000_000_000)).share(), Some(0.25));
+        assert_eq!(held(None).share(), None);
+        assert_eq!(held(Some(0)).share(), None, "no machine has no memory");
+        assert_eq!(
+            held(Some(2_000_000_000)).share(),
+            Some(2.0),
+            "shared pages counted twice are not cut to the whole"
+        );
     }
 
     #[test]
