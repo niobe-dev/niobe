@@ -211,7 +211,7 @@ fn sessions_are_listed_newest_first_with_their_first_prompt_and_size() {
         Some("add etag support")
     );
     assert_eq!(sessions[0].first_prompt, None);
-    assert!(sessions[1].last_at.is_some());
+    assert!(sessions[1].used_at.is_some());
 }
 
 #[test]
@@ -898,6 +898,133 @@ fn sessions_are_listed_by_when_they_were_last_used() {
         listed.iter().map(|s| s.id).collect::<Vec<_>>(),
         [carried_on, left]
     );
+}
+
+/// Opening a session and leaving it without a prompt records what the backend
+/// and the shell say as it attaches — the account, the commands, the model,
+/// the mode — and none of that is the session being used: it keeps its place
+/// in the list, and its date, below the one last worked in.
+#[test]
+fn a_session_opened_and_left_without_a_prompt_keeps_its_place_in_the_list() {
+    let store = Store::open_in_memory().expect("an in-memory store opens");
+    let day = |n: u64| UNIX_EPOCH + Duration::from_secs(86_400 * n);
+    let looked_at = store.create_session().expect("a session is created");
+    let worked_in = store.create_session().expect("a session is created");
+    store
+        .append_at(looked_at, &user("an old task"), day(1))
+        .expect("a session in a temporary store takes an event");
+    store
+        .append_at(worked_in, &user("today's task"), day(2))
+        .expect("a session in a temporary store takes an event");
+    store
+        .append_at(
+            worked_in,
+            &Event::ToolCallEnd {
+                id: "call".into(),
+                name: "Bash".to_owned(),
+                input: "{}".to_owned(),
+                output: String::new(),
+                bytes: 0,
+                outcome: niobe_core::event::ToolOutcome::Ok,
+                summary: None,
+                exit_code: None,
+                error: None,
+                command: None,
+                untrimmed: None,
+            },
+            day(3),
+        )
+        .expect("a session in a temporary store takes an event");
+    for event in [
+        Event::Account {
+            plan: Some("Claude Max".to_owned()),
+        },
+        meta("resumed"),
+        Event::ModeSelected {
+            mode: niobe_core::event::Mode::Auto,
+        },
+        Event::TurnEnded,
+        Event::SessionLeft,
+    ] {
+        store
+            .append_at(looked_at, &event, day(4))
+            .expect("a session in a temporary store takes an event");
+    }
+
+    let listed = store.sessions().expect("listing works");
+
+    assert_eq!(
+        listed.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [worked_in, looked_at]
+    );
+    assert_eq!(listed[0].used_at, Some(day(3)));
+    assert_eq!(listed[1].used_at, Some(day(1)));
+}
+
+/// Each thing that is the session being used dates it on its own: the
+/// operator's prompt, their `!` commands handed to the agent, a file they
+/// saved in the Editor, the agent's reply and a call it finished.
+#[test]
+fn each_kind_of_use_dates_the_session() {
+    let at = UNIX_EPOCH + Duration::from_secs(86_400);
+    let uses = [
+        user("a prompt"),
+        Event::CommandsHanded {
+            commands: vec!["ls".to_owned()],
+            text: "ran ls".to_owned(),
+        },
+        Event::OperatorEdit {
+            path: "src/lib.rs".to_owned(),
+            added: Some(1),
+            removed: Some(0),
+            hunks: Vec::new(),
+        },
+        Event::AssistantMessage {
+            text: "done".to_owned(),
+            agent: None,
+        },
+        Event::ToolCallEnd {
+            id: "call".into(),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            output: String::new(),
+            bytes: 0,
+            outcome: niobe_core::event::ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+        },
+    ];
+    for event in uses {
+        let store = Store::open_in_memory().expect("an in-memory store opens");
+        let session = store.create_session().expect("a session is created");
+        store
+            .append_at(session, &event, at)
+            .expect("a session in a temporary store takes an event");
+
+        let listed = store.sessions().expect("listing works");
+
+        assert_eq!(listed[0].used_at, Some(at), "{event:?}");
+    }
+}
+
+/// A session nothing was done in — one a `/clear` opened and the operator
+/// quit — is dated by when it was created, and not as used at all.
+#[test]
+fn a_session_nobody_used_is_dated_by_nothing() {
+    let store = Store::open_in_memory().expect("an in-memory store opens");
+    let session = store.create_session().expect("a session is created");
+    for event in [Event::Cleared, meta("new"), Event::TurnEnded] {
+        store
+            .append(session, &event)
+            .expect("a session in a temporary store takes an event");
+    }
+
+    let listed = store.sessions().expect("listing works");
+
+    assert_eq!(listed[0].used_at, None);
 }
 
 /// A command typed after a space is still a command: the CLI reads it as one.

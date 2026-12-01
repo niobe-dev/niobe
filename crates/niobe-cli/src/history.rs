@@ -125,7 +125,7 @@ fn read(root: &Path, transcripts: Option<&Path>, clock: &Clock) -> Past {
                 .filter(|session| session.events > 0)
                 .map(|session| PastSession {
                     target: Target::Recorded(session.id.to_string()),
-                    last: dated(session.last_at.unwrap_or(session.started_at)),
+                    last: dated(session.used_at.unwrap_or(session.started_at)),
                     first_prompt: session.first_prompt,
                     title: session.title,
                     open_elsewhere: store.held.contains(&session.id),

@@ -38,7 +38,7 @@ pub fn table(sessions: &[SessionSummary]) -> Vec<String> {
         format!(
             "{:>id_width$}  {:<16}  {:>6}  {}",
             s.id,
-            utc_minute(s.last_at.unwrap_or(s.started_at)),
+            utc_minute(s.used_at.unwrap_or(s.started_at)),
             s.events,
             s.title
                 .as_deref()
@@ -190,7 +190,7 @@ mod tests {
             SessionSummary {
                 id: "12".parse().expect("a number is a session id"),
                 started_at: at(1_789_000_000),
-                last_at: Some(at(1_789_000_060)),
+                used_at: Some(at(1_789_000_060)),
                 events: 200,
                 first_prompt: Some("add etag support".to_owned()),
                 title: None,
@@ -198,7 +198,7 @@ mod tests {
             SessionSummary {
                 id: "3".parse().expect("a number is a session id"),
                 started_at: at(0),
-                last_at: None,
+                used_at: None,
                 events: 0,
                 first_prompt: None,
                 title: None,
@@ -210,7 +210,7 @@ mod tests {
             [
                 "ID  LAST (UTC)        EVENTS  TITLE OR FIRST PROMPT",
                 "12  2026-09-10 00:27     200  add etag support",
-                // Nothing recorded in it: dated by when it was created.
+                // Nothing done in it: dated by when it was created.
                 " 3  1970-01-01 00:00       0  —",
             ]
         );
@@ -223,7 +223,7 @@ mod tests {
         let sessions = [SessionSummary {
             id: "24".parse().expect("a number is a session id"),
             started_at: at(1_789_000_000),
-            last_at: Some(at(1_789_000_060)),
+            used_at: Some(at(1_789_000_060)),
             events: 9,
             first_prompt: Some("be sure to stop commits at 8am".to_owned()),
             title: Some("Stop commits at 8am".to_owned()),

@@ -170,8 +170,14 @@ pub struct SessionSummary {
     pub id: SessionId,
     /// When the session was created.
     pub started_at: SystemTime,
-    /// When its newest event was stored; `None` for a session with no events.
-    pub last_at: Option<SystemTime>,
+    /// When it was last used: its newest prompt, reply, finished call or
+    /// edit of the operator's, by the time each is dated; `None` for a
+    /// session nothing was done in.
+    ///
+    /// Not its newest event: opening a session records what the backend and
+    /// the shell say as they attach, and a session opened and left was not
+    /// used.
+    pub used_at: Option<SystemTime>,
     /// How many events it holds.
     pub events: u64,
     /// The text of its first user message, if it has one.
@@ -607,9 +613,18 @@ impl Store {
     }
 
     /// Every session in the store, the one used last first: by its newest
-    /// event, or where it has none, by when it was created. A session carried
-    /// on today is the one most likely to be carried on again, whichever was
-    /// created first, and the history dialog lists them in this order too.
+    /// prompt, reply, finished call or edit of the operator's, or where it
+    /// has none, by when it was created. A session carried on today is the
+    /// one most likely to be carried on again, whichever was created first,
+    /// and the history dialog lists them in this order too.
+    ///
+    /// Not by its newest event of any kind: opening a session records what
+    /// the backend says of itself as it starts and what the shell says as it
+    /// attaches and leaves, so a session opened to look at and left would
+    /// otherwise go to the top as used just now, above the one worked in. A
+    /// reply's streamed fragments and a call's start are passed over too,
+    /// since the message and the call's end that follow them say as much;
+    /// a turn cut off mid-reply is dated by what it finished before.
     ///
     /// A slash command is passed over when looking for the first prompt, as
     /// is a prompt of nothing but blanks: the command is an instruction to
@@ -628,7 +643,14 @@ impl Store {
     /// UTF-8 reads with U+FFFD in place of what is not, for the same reason.
     pub fn sessions(&self) -> Result<Vec<SessionSummary>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT s.id, s.started_at, COUNT(e.seq), MAX(e.at),
+            "SELECT s.id, s.started_at, COUNT(e.seq),
+                    MAX(CASE WHEN (CASE WHEN json_valid(e.event)
+                                        THEN json_extract(e.event, '$.type')
+                                   END) IN ('user_message', 'commands_handed',
+                                            'operator_edit', 'assistant_message',
+                                            'tool_call_end')
+                             THEN e.at
+                        END) AS used_at,
                     (SELECT json_extract(f.event, '$.text')
                        FROM events f
                       WHERE f.session_id = s.id
@@ -653,7 +675,7 @@ impl Store {
                FROM sessions s
                LEFT JOIN events e ON e.session_id = s.id
               GROUP BY s.id
-              ORDER BY COALESCE(MAX(e.at), s.started_at) DESC, s.id DESC",
+              ORDER BY COALESCE(used_at, s.started_at) DESC, s.id DESC",
         )?;
 
         let rows = statement.query_map([], |row| {
@@ -661,7 +683,7 @@ impl Store {
                 id: SessionId(row.get(0)?),
                 started_at: from_unix_millis(row.get(1)?),
                 events: row.get::<_, i64>(2)?.unsigned_abs(),
-                last_at: row.get::<_, Option<i64>>(3)?.map(from_unix_millis),
+                used_at: row.get::<_, Option<i64>>(3)?.map(from_unix_millis),
                 first_prompt: stored_text(row.get_ref(4)?),
                 title: stored_text(row.get_ref(5)?),
             })
