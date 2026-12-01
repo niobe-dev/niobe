@@ -4352,7 +4352,7 @@ fn question_body(app: &App, ask: &Ask, inner: usize, theme: &Theme) -> QuestionB
             .as_ref()
             .and_then(crate::proposed::Proposed::skill);
         let mut head = match (app.question_on_screen(), skill) {
-            (Some((question, step)), _) => put_question(question, step, ask, inner, theme),
+            (Some((question, _)), _) => put_question(question, inner, theme),
             (None, Some(skill)) => question_head(USE_SKILL, &skill_label(skill), inner, plain),
             (None, None) => question_head(TO_RUN, &label, inner, plain),
         };
@@ -4796,29 +4796,72 @@ fn skill_label(skill: &str) -> String {
 /// `┌ ? claude asks ──── blocks turn 3 ┐`: who is asking at the left, in the
 /// title colour — a sub-agent by the name its calls' rows give it — and what
 /// is waiting on the answer at the right, dimmed.
+///
+/// A frame putting the agent's questions to the operator is titled by the
+/// question on screen instead — `┌ Deploy · question 1 of 2 ──┐` — since that
+/// is what the operator reads first; the turn it holds up is left unsaid, and
+/// a sub-agent that asks is named at the right.
 fn question_top(app: &App, ask: &Ask, outer: usize, theme: &Theme) -> Line<'static> {
     let border = Style::new().fg(theme.hot);
-    let asks = format!(" ? {} asks ", app.asker(ask));
-    let blocks = match ask.turn {
-        0 => "blocks this turn".to_owned(),
-        turn => format!("blocks turn {turn}"),
+    let waiting = match app.asks_waiting() {
+        0 => None,
+        n => Some(format!("{n} more waiting")),
     };
-    let blocks = match app.asks_waiting() {
-        0 => format!(" {blocks} "),
-        n => format!(" {blocks} · {n} more waiting "),
+    let (title, aside) = match app.question_on_screen().and_then(|(question, step)| {
+        question_place(question, step, ask.questions().map_or(1, <[_]>::len))
+    }) {
+        Some(place) => {
+            let asker = ask
+                .agent
+                .as_ref()
+                .map(|_| format!("{} asks", app.asker(ask)));
+            (place, [asker, waiting])
+        }
+        None => {
+            let blocks = match ask.turn {
+                0 => "blocks this turn".to_owned(),
+                turn => format!("blocks turn {turn}"),
+            };
+            (
+                format!("? {} asks", app.asker(ask)),
+                [Some(blocks), waiting],
+            )
+        }
+    };
+    let aside = aside.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let title = format!(" {title} ");
+    let aside = match aside.is_empty() {
+        true => aside,
+        false => format!(" {aside} "),
     };
     let room = outer.saturating_sub(2);
-    let asks = text::truncate(&asks, room);
-    let blocks = text::truncate(&blocks, room.saturating_sub(text::width(&asks) + 1));
-    let rule = room.saturating_sub(text::width(&asks) + text::width(&blocks) + 1);
+    let title = text::truncate(&title, room);
+    let aside = text::truncate(&aside, room.saturating_sub(text::width(&title) + 1));
+    let rule = room.saturating_sub(text::width(&title) + text::width(&aside) + 1);
     Line::from(vec![
         Span::raw(" ".repeat(GUTTER)),
         Span::styled("┌─", border),
-        Span::styled(asks, Style::new().fg(theme.title).bold()),
+        Span::styled(title, Style::new().fg(theme.title).bold()),
         Span::styled("─".repeat(rule), border),
-        Span::styled(blocks, Style::new().fg(theme.dim)),
+        Span::styled(aside, Style::new().fg(theme.dim)),
         Span::styled("┐", border),
     ])
+}
+
+/// What titles the frame of question `step` of `of`: the word it is filed
+/// under and how far through them it is — or neither, for the one question
+/// filed under nothing, whose frame says who asks instead.
+fn question_place(question: &niobe_core::Question, step: usize, of: usize) -> Option<String> {
+    let filed = question
+        .header
+        .as_deref()
+        .map(|header| text::controls_shown(header.trim()).into_owned());
+    match (filed, of) {
+        (Some(header), 1) => Some(header),
+        (Some(header), of) => Some(format!("{header} · question {} of {of}", step + 1)),
+        (None, 1) => None,
+        (None, of) => Some(format!("question {} of {of}", step + 1)),
+    }
 }
 
 /// The most of an answer's hint its row reads: more bytes than any row has
@@ -5066,32 +5109,16 @@ fn agent_markdown(said: &str, width: usize, theme: &Theme, style: Style) -> Vec<
 }
 
 /// The question on screen of those a call puts to the operator, `inner`
-/// columns wide, in place of the tool it runs: the word it is filed under
-/// and how far through them it is, dimmed, then what is asked, drawn as the
-/// markdown the agent wrote it in. How the call's arguments were sent is
-/// still behind Ctrl+T.
+/// columns wide, in place of the tool it runs: what is asked, drawn as the
+/// markdown the agent wrote it in — the word it is filed under and how far
+/// through them it is being the frame's title. How the call's arguments were
+/// sent is still behind Ctrl+T.
 fn put_question(
     question: &niobe_core::Question,
-    step: usize,
-    ask: &Ask,
     inner: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let of = ask.questions().map_or(1, <[_]>::len);
-    let filed = question
-        .header
-        .as_deref()
-        .map(|header| text::controls_shown(header.trim()).into_owned());
-    let place = match (filed, of) {
-        (Some(header), 1) => Some(header),
-        (Some(header), of) => Some(format!("{header} · question {} of {of}", step + 1)),
-        (None, 1) => None,
-        (None, of) => Some(format!("question {} of {of}", step + 1)),
-    };
-    let mut rows: Vec<Line<'static>> = place
-        .map(|place| agent_words(&place, inner, Style::new().fg(theme.dim)))
-        .unwrap_or_default();
-    rows.extend(agent_markdown(&question.text, inner, theme, Style::new()));
+    let mut rows = agent_markdown(&question.text, inner, theme, Style::new());
     if question.options.is_empty() {
         rows.extend(agent_words(
             "It offers no answers to choose from: Tab writes yours.",

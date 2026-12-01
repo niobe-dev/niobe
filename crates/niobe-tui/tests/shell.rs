@@ -851,6 +851,85 @@ fn a_sub_agents_question_and_its_refusal_say_which_agent_asked() {
     assert_snapshot("agents-asking-120x30", &frame);
 }
 
+/// A sub-agent's questions are titled by the question, as the session's are,
+/// and the frame says at its right which agent asks and what waits behind it.
+#[test]
+fn a_sub_agents_questions_say_at_the_right_who_asks_and_what_waits() {
+    let mut app = session_with_two_agents_at_work();
+    let question = |header: Option<&str>| niobe_core::Question {
+        header: header.map(str::to_owned),
+        text: "Which port does the probe use?".to_owned(),
+        options: Vec::new(),
+        multiple: false,
+    };
+    app.apply(&Event::PermissionRequest {
+        id: "c2".into(),
+        tool: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        target: None,
+        proposal: Some(Proposal::new(
+            Action::Questions {
+                questions: vec![question(Some("Port"))],
+            },
+            ["questions"],
+        )),
+        reason: None,
+        agent: Some(AgentId::new("toolu_cache")),
+    });
+    app.apply(&Event::PermissionRequest {
+        id: "c3".into(),
+        tool: "Bash".to_owned(),
+        input: r#"{"command":"python3 probe.py"}"#.to_owned(),
+        target: Some("python3 probe.py".to_owned()),
+        proposal: ran("python3 probe.py"),
+        reason: None,
+        agent: None,
+    });
+
+    let frame = screen(&mut app, 120, 30);
+    assert_eq!(question_title(&frame).as_deref(), Some("Port"), "{frame}");
+    let top = frame
+        .lines()
+        .find(|row| row.contains("┌─ Port "))
+        .expect("the question is framed");
+    assert!(top.contains("─ deep2 asks · 1 more waiting ┐"), "{frame}");
+    assert!(!frame.contains("blocks"), "{frame}");
+}
+
+/// A lone question filed under no word has nothing to be titled by, so its
+/// frame says who asks and what it holds up, as a tool's question does.
+#[test]
+fn a_lone_question_filed_under_nothing_is_titled_by_who_asks() {
+    let mut app = running_session();
+    app.apply(&Event::PermissionRequest {
+        id: "toolu_lone".into(),
+        tool: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        target: None,
+        proposal: Some(Proposal::new(
+            Action::Questions {
+                questions: vec![niobe_core::Question {
+                    header: None,
+                    text: "Ship it?".to_owned(),
+                    options: Vec::new(),
+                    multiple: false,
+                }],
+            },
+            ["questions"],
+        )),
+        reason: None,
+        agent: None,
+    });
+
+    let frame = screen(&mut app, 100, 30);
+    assert_eq!(
+        question_title(&frame).as_deref(),
+        Some("? claude asks"),
+        "{frame}"
+    );
+    assert!(frame.contains("─ blocks turn 1 ┐"), "{frame}");
+}
+
 /// The CLI stops on a command it could not check, and says so: the question
 /// carries that under the tool's name, where without it the command would
 /// read as any other.
@@ -2023,6 +2102,15 @@ fn session_asking_questions() -> App {
     app
 }
 
+/// The words on the top border of the question's frame, between `┌─` and the
+/// rule that runs to its corner.
+fn question_title(frame: &str) -> Option<String> {
+    let row = frame.lines().find(|row| row.contains("┌─ "))?;
+    let (_, after) = row.split_once("┌─ ")?;
+    let (title, _) = after.split_once(" ─")?;
+    Some(title.to_owned())
+}
+
 /// A question the agent puts to the operator is drawn as the question —
 /// what is asked, in words, and the answers it offers with what each means —
 /// not as a tool to allow, and with no standing answer on offer.
@@ -2040,10 +2128,17 @@ fn a_question_the_agent_asks_is_drawn_as_its_question_and_answers() {
     let rows = question_rows(&frame);
     assert!(!frame.contains("to run"), "{frame}");
     assert!(!frame.contains("Allow"), "{frame}");
-    assert!(
-        rows.iter().any(|row| row == "Deploy · question 1 of 2"),
+    assert_eq!(
+        question_title(&frame).as_deref(),
+        Some("Deploy · question 1 of 2"),
         "{frame}"
     );
+    assert!(
+        !rows.iter().any(|row| row.contains("question 1 of 2")),
+        "{frame}"
+    );
+    assert!(!frame.contains("claude asks"), "{frame}");
+    assert!(!frame.contains("blocks"), "{frame}");
     assert!(
         rows.iter()
             .any(|row| row.starts_with("The loop is done. Is pushing to main the deploy,")),
@@ -2070,8 +2165,9 @@ fn a_question_the_agent_asks_is_drawn_as_its_question_and_answers() {
     app.on_key_read(key(KeyCode::Char(' ')), alone(shown + ASK_QUIET * 4));
     let frame = screen(&mut app, 100, 30);
     let rows = question_rows(&frame);
-    assert!(
-        rows.iter().any(|row| row == "Build · question 2 of 2"),
+    assert_eq!(
+        question_title(&frame).as_deref(),
+        Some("Build · question 2 of 2"),
         "{frame}"
     );
     assert!(rows.iter().any(|row| row == "▶ 1. [x] macOS"), "{frame}");
@@ -2180,7 +2276,7 @@ fn a_question_in_markdown_is_drawn_as_markdown_across_the_transcript() {
     assert!(!frame.contains("**") && !frame.contains('`'), "{frame}");
     let top = frame
         .lines()
-        .find(|row| row.contains("? claude asks"))
+        .find(|row| row.contains("┌─ "))
         .expect("the question is framed");
     let corner = top
         .chars()

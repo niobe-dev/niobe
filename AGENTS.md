@@ -473,7 +473,8 @@ reviewers that encode both, for an agent working in this tree.
   with and what it is handed, its standing answers that skill and every skill — and the
   arguments that reading does not cover by key; the questions a call
   puts to the operator are drawn in the question's frame instead of the tool, one at a time, as the
-  agent's markdown, each with its answers and what each means, the preview of the one under the
+  agent's markdown, the frame titled by the word each is filed under and how far through them it
+  is, with no turn it holds up and a sub-agent that asks named at its right, each with its answers and what each means, the preview of the one under the
   cursor beneath them, ticked with Space where several may be chosen, Tab writing an answer of
   the operator's own and `n` notes on the one chosen, either on several lines, and "Chat about
   this" refusing them to talk them over, and go back with the leave to go ahead; the frame takes

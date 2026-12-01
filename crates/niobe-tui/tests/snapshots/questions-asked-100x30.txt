@@ -1,14 +1,14 @@
  Niobe  Session  Context  Model  View  Help    example-app                       opus-5  ○ idle 0s
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
- ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ 5h          —                  │
- ┃   └ 1 failing: fetch returns the cached body on a 304       ┃ │ 7d          —                  │
- ┃                                                             ┃ │ ────────────────────────────── │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
- ┃   still red — the 304 path asserts a body that is no longer ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░   40k │
- ┃   sent.                                                     ┃ │ ────────────────────────────── │
- ┃                                                             ┃ │ context    13% ▓░░░ 25k / 200k │
- ┃   ┌─ ? claude asks ──────────────────────── blocks turn 1 ┐ ┃ └────────────────────────────────┘
- ┃   │ Deploy · question 1 of 2                              │ ┃ ┌─────────── Changes ────────────┐
+ ┃                                                             ┃ │ 5h          —                  │
+ ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ 7d          —                  │
+ ┃   └ 1 failing: fetch returns the cached body on a 304       ┃ │ ────────────────────────────── │
+ ┃                                                             ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░   40k │
+ ┃   still red — the 304 path asserts a body that is no longer ┃ │ ────────────────────────────── │
+ ┃   sent.                                                     ┃ │ context    13% ▓░░░ 25k / 200k │
+ ┃                                                             ┃ └────────────────────────────────┘
+ ┃   ┌─ Deploy · question 1 of 2 ────────────────────────────┐ ┃ ┌─────────── Changes ────────────┐
  ┃   │ The loop is done. Is pushing to main the deploy, or   │ ┃ │ ⎇ main ↑3                      █
  ┃   │ should I also cut a release?                          │ ┃ │ ▾ Working tree  +≥977 −≥259    █
  ┃   │                                                       │ █ │   ▾ catalog/                   █
