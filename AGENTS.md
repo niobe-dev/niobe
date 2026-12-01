@@ -525,15 +525,21 @@ reviewers that encode both, for an agent working in this tree.
   lensed aside, each drawn as a point — `·`, `•` or `+` — once for each image of it, and none
   straight behind the hole, where it would ring the shadow, the disk's light shifted by the gas's motion and the hole's well and its
   streaks going round at each radius's orbital pace, each light rounded to a few steps; `scene/sprawl.rs` `nexus`'s
-  night city seen from high above, running to the horizon in half-block pixels — avenues of
-  amber light converging on it with traffic flowing along them, the city's lights crowding into
-  a glow where it meets the smog and thinning toward the viewer, slab towers with lit windows and
-  blinking masts, flare stacks bursting and lighting the smoke round them, an advertising airship
-  drifting across over seventy-five seconds with its screen cycling and two searchlights sweeping
-  the haze, flying cars crossing and patrol cars with them strobing red and blue under a
-  searchlight of their own, and rain over all of it — each pixel worked out as what it shows and
-  the light on it, mixed into a value in 24-bit colour and given the one name that dominates it
-  in the sixteen; `scene/earthrise.rs` `hal`'s Earth rising over the Moon's horizon into black
+  night city seen from high above, running to the horizon in half-block pixels — a street grid
+  laid on the ground in perspective, lamps along it and roofs lot by lot between, closing up into
+  a glow where it meets the smog, avenues every few blocks carrying headlights one way and tail
+  lights the other, a river winding through it bridged at the avenues with the lights shimmering
+  on it, the city's lights crowding toward the horizon and the far edge of the city standing
+  against it, slab towers lit on one face and shadowed on the other, some stepped back or
+  carrying a spire, with lit windows, strips of light along their floors, neon signs down their
+  edges and blinking masts, flare stacks bursting, lighting the smoke round them and trailing a
+  plume, searchlights sweeping up from the ground into clouds lit from below, an advertising
+  airship with ribs and fins drifting across over seventy-five seconds, its screen cycling
+  between colour and a ticker and two searchlights sweeping the haze, flying cars crossing with
+  their tail lights streaking and patrol cars with them strobing red and blue under a
+  searchlight of their own, and rain near and far over all of it — each pixel worked out as what
+  it shows and the light on it, what is finer than a pixel drawn by how much of it it covers,
+  mixed into a value in 24-bit colour and given the one name that dominates it in the sixteen; `scene/earthrise.rs` `hal`'s Earth rising over the Moon's horizon into black
   space, a turning sphere in half-block pixels lit from the left — ocean, land, cloud and ice,
   a bright rim of air and the lights of cities on the night side — clouds drifting faster than
   the land, rising over three minutes and setting again over as many, over grey ground whose
