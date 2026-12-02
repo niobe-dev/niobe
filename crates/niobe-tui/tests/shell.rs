@@ -9674,7 +9674,7 @@ fn a_goal_stands_on_the_rule_above_the_composer_until_the_prompt_after_it_ended(
         condition: "every test\npasses".to_owned(),
     }));
     let frame = screen(&mut app, 120, 30);
-    assert!(frame.contains("─ ◎ goal: every test passes ─"), "{frame}");
+    assert!(frame.contains("─ ◎ goal · every test passes ─"), "{frame}");
 
     for reason in ["two tests fail", "one test fails"] {
         app.apply(&goal(GoalReport::NotMet {
@@ -9683,7 +9683,7 @@ fn a_goal_stands_on_the_rule_above_the_composer_until_the_prompt_after_it_ended(
     }
     let frame = screen(&mut app, 120, 30);
     assert!(
-        frame.contains("─ ◎ goal not met after 2 checks: one test fails ─"),
+        frame.contains("─ ◎ goal · not met after 2 checks: one test fails ─"),
         "{frame}"
     );
     assert_snapshot("goal-not-met-120x30", &frame);
@@ -9694,7 +9694,7 @@ fn a_goal_stands_on_the_rule_above_the_composer_until_the_prompt_after_it_ended(
     app.apply(&Event::TurnEnded);
     let frame = screen(&mut app, 120, 30);
     assert!(
-        frame.contains("─ ✓ goal met after 3 checks: every test passes ─"),
+        frame.contains("─ ✓ goal · met after 3 checks: every test passes ─"),
         "{frame}"
     );
     assert!(frame.contains("Goal met after 3 checks"), "{frame}");
@@ -9704,7 +9704,7 @@ fn a_goal_stands_on_the_rule_above_the_composer_until_the_prompt_after_it_ended(
         text: "next".to_owned(),
     });
     let frame = screen(&mut app, 120, 30);
-    assert!(!frame.contains("goal met after"), "{frame}");
+    assert!(!frame.contains("goal · met after"), "{frame}");
     assert!(frame.contains("Goal met after 3 checks"), "{frame}");
 }
 

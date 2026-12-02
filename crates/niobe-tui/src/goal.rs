@@ -11,29 +11,60 @@
 use crate::theme::Theme;
 use niobe_core::goal::{Goal, Standing};
 use ratatui::style::Style;
+use ratatui::text::Span;
 
-/// What the rule above the composer says of `goal`, on one line, and the
-/// style it is said in.
-pub(crate) fn status(goal: &Goal, theme: &Theme) -> (String, Style) {
+/// What the rule above the composer says of `goal`, on one line: the mark
+/// that names it, in the colour of where it stands, and the rest of what is
+/// said of it, dim.
+///
+/// Nothing is bold and only the mark is in colour: the rule sits right above
+/// the prompt, and a sentence of the checking model's in the warning colour
+/// read as part of the box the operator types in.
+pub(crate) fn status(goal: &Goal, theme: &Theme) -> (Span<'static>, Span<'static>) {
     let condition = one_line(goal.condition());
     let checks = checks(goal.checks());
-    match goal.standing() {
-        Standing::Pursued { last: None } => (
-            format!("◎ goal: {condition}"),
-            Style::new().fg(theme.title).bold(),
-        ),
+    let (mark, colour, rest) = match goal.standing() {
+        Standing::Pursued { last: None } => ("◎ goal", theme.title, condition),
         Standing::Pursued { last: Some(reason) } => (
-            format!("◎ goal not met after {checks}: {}", one_line(reason)),
-            Style::new().fg(theme.title).bold(),
+            "◎ goal",
+            theme.title,
+            format!("not met after {checks}: {}", unechoed(&one_line(reason))),
         ),
         Standing::Met { .. } => (
-            format!("✓ goal met after {checks}: {condition}"),
-            Style::new().fg(theme.add).bold(),
+            "✓ goal",
+            theme.add,
+            format!("met after {checks}: {condition}"),
         ),
-        Standing::Cleared => (
-            format!("goal cleared: {condition}"),
-            Style::new().fg(theme.dim),
-        ),
+        Standing::Cleared => ("goal", theme.dim, format!("cleared: {condition}")),
+    };
+    (
+        Span::styled(mark, Style::new().fg(colour)),
+        Span::styled(format!(" · {rest}"), Style::new().fg(theme.dim)),
+    )
+}
+
+/// The opening a checking model often gives its reason, which the rule has
+/// already said.
+const ECHO: &str = "goal not met";
+
+/// `reason` without an opening that says again that the goal is not met,
+/// where something follows it, since the rule says so just before it.
+fn unechoed(reason: &str) -> &str {
+    let (Some(opening), Some(after)) = (reason.get(..ECHO.len()), reason.get(ECHO.len()..)) else {
+        return reason;
+    };
+    if !opening.eq_ignore_ascii_case(ECHO) {
+        return reason;
+    }
+    let rest = after
+        .trim_start()
+        .trim_start_matches([':', '.', '—', '–', '-'])
+        .trim_start();
+    // "Goal not metered" is not the echo: the opening must end where a word does.
+    let ended = rest.len() < after.len();
+    match ended && !rest.is_empty() {
+        true => rest,
+        false => reason,
     }
 }
 
@@ -92,30 +123,86 @@ mod tests {
         }
     }
 
+    /// What the rule says of `goal`, as one run of text.
+    fn said(goal: &Goal) -> String {
+        let (mark, rest) = status(goal, &Theme::default());
+        format!("{}{}", mark.content, rest.content)
+    }
+
     #[test]
     fn the_rule_says_the_goal_until_a_check_and_then_the_last_checks_reason() {
-        let theme = Theme::default();
-        assert_eq!(status(&goal(&[set()]), &theme).0, "◎ goal: the tests pass");
+        assert_eq!(said(&goal(&[set()])), "◎ goal · the tests pass");
         assert_eq!(
-            status(&goal(&[set(), not_met()]), &theme).0,
-            "◎ goal not met after 1 check: two fail"
+            said(&goal(&[set(), not_met()])),
+            "◎ goal · not met after 1 check: two fail"
         );
         assert_eq!(
-            status(&goal(&[set(), not_met(), not_met()]), &theme).0,
-            "◎ goal not met after 2 checks: two fail"
+            said(&goal(&[set(), not_met(), not_met()])),
+            "◎ goal · not met after 2 checks: two fail"
         );
     }
 
     #[test]
     fn the_rule_says_how_the_goal_ended() {
-        let theme = Theme::default();
         let met = goal(&[set(), not_met(), GoalReport::Met { reason: None }]);
-        assert_eq!(
-            status(&met, &theme).0,
-            "✓ goal met after 2 checks: the tests pass"
-        );
+        assert_eq!(said(&met), "✓ goal · met after 2 checks: the tests pass");
         let cleared = goal(&[set(), GoalReport::Cleared]);
-        assert_eq!(status(&cleared, &theme).0, "goal cleared: the tests pass");
+        assert_eq!(said(&cleared), "goal · cleared: the tests pass");
+    }
+
+    #[test]
+    fn a_reason_that_opens_by_saying_the_goal_is_not_met_is_not_said_twice() {
+        for opening in [
+            "Goal not met: ",
+            "goal not met. ",
+            "Goal not met — ",
+            "GOAL NOT MET:",
+        ] {
+            let echoed = goal(&[
+                set(),
+                GoalReport::NotMet {
+                    reason: format!("{opening}only 4 of 20 are done"),
+                },
+            ]);
+            assert_eq!(
+                said(&echoed),
+                "◎ goal · not met after 1 check: only 4 of 20 are done",
+                "{opening:?}"
+            );
+        }
+        let only_the_echo = goal(&[
+            set(),
+            GoalReport::NotMet {
+                reason: "Goal not met.".to_owned(),
+            },
+        ]);
+        assert_eq!(
+            said(&only_the_echo),
+            "◎ goal · not met after 1 check: Goal not met."
+        );
+        let goal_not_met_inside = goal(&[
+            set(),
+            GoalReport::NotMet {
+                reason: "Goal not metered yet".to_owned(),
+            },
+        ]);
+        assert_eq!(
+            said(&goal_not_met_inside),
+            "◎ goal · not met after 1 check: Goal not metered yet"
+        );
+    }
+
+    #[test]
+    fn only_the_mark_is_in_colour_and_nothing_is_bold() {
+        let theme = Theme::default();
+        let pursued = goal(&[set(), not_met()]);
+        let (mark, rest) = status(&pursued, &theme);
+        assert_eq!(mark.style, Style::new().fg(theme.title));
+        assert_eq!(rest.style, Style::new().fg(theme.dim));
+        let met = goal(&[set(), GoalReport::Met { reason: None }]);
+        let (mark, rest) = status(&met, &theme);
+        assert_eq!(mark.style, Style::new().fg(theme.add));
+        assert_eq!(rest.style, Style::new().fg(theme.dim));
     }
 
     #[test]

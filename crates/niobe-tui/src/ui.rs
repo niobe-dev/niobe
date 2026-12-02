@@ -1470,7 +1470,9 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
 /// recalled prompt can fill every column of the bar, and this is the one
 /// thing the operator must not miss about it. The goal is on it because it
 /// is about every turn to come, and the rule is drawn whatever the
-/// transcript shows.
+/// transcript shows; it takes no more than [`GOAL_COLUMNS`] and three
+/// quarters of the rule, so however long the reason a check gave, a stretch
+/// of plain rule parts it from the prompt.
 fn divider_line(
     label: Option<String>,
     goal: Option<&Goal>,
@@ -1479,22 +1481,52 @@ fn divider_line(
 ) -> Line<'static> {
     let width = usize::from(width);
     let labels = label
-        .map(|label| (label, Style::new().fg(theme.hot).bold()))
+        .map(|label| {
+            let said = Span::styled(label, Style::new().fg(theme.hot).bold());
+            (said, Span::raw(""), width)
+        })
         .into_iter()
-        .chain(goal.map(|goal| crate::goal::status(goal, theme)));
+        .chain(goal.map(|goal| {
+            let (mark, rest) = crate::goal::status(goal, theme);
+            (mark, rest, GOAL_COLUMNS.min(width * 3 / 4))
+        }));
     let mut spans = Vec::new();
     let mut room = width;
-    for (label, style) in labels {
-        if room < 2 {
+    for (mark, rest, most) in labels {
+        let columns = most.min(room.saturating_sub(1));
+        if columns < 3 {
             break;
         }
-        let label = text::truncate(&format!(" {label} "), room - 1);
-        room = room - 1 - text::width(&label);
+        let label = rule_label(mark, rest, columns);
+        let drawn: usize = label.iter().map(|span| text::width(&span.content)).sum();
+        room = room.saturating_sub(1).saturating_sub(drawn);
         spans.push(Span::raw("─"));
-        spans.push(Span::styled(label, style));
+        spans.extend(label);
     }
     spans.push(Span::raw("─".repeat(room)));
     Line::from(spans)
+}
+
+/// The most columns the goal takes on the rule: enough for the mark, the
+/// verdict and the opening of the reason a check gave, which is where it
+/// says what is missing.
+const GOAL_COLUMNS: usize = 72;
+
+/// `mark` and `rest` as one label on the rule, a space either side, cut to
+/// `columns` cells as one run of text would be, each part in its own style.
+fn rule_label(mark: Span<'static>, rest: Span<'static>, columns: usize) -> Vec<Span<'static>> {
+    let said = text::truncate(
+        &format!("{}{}", mark.content, rest.content),
+        columns.saturating_sub(2),
+    );
+    let (marked, rested) = match said.strip_prefix(mark.content.as_ref()) {
+        Some(rested) => (mark.content.into_owned(), rested.to_owned()),
+        None => (said, String::new()),
+    };
+    vec![
+        Span::styled(format!(" {marked}"), mark.style),
+        Span::styled(format!("{rested} "), rest.style),
+    ]
 }
 
 /// The files an `@` word could name, or the backend's commands the `/` that
@@ -9205,6 +9237,45 @@ mod tests {
             .find(|span| span.content.contains("Like"))
             .expect("the words are drawn");
         assert_eq!(words.style.fg, Some(theme.dim));
+    }
+
+    /// The goal's label on the rule is held to [`GOAL_COLUMNS`] and three
+    /// quarters of it, however long the reason the check gave, so a stretch
+    /// of plain rule always parts it from the prompt below; a recalled
+    /// prompt's label is not held so.
+    #[test]
+    fn the_goal_on_the_rule_leaves_a_stretch_of_it_plain() {
+        let theme = Theme::default();
+        let goal = [
+            niobe_core::GoalReport::Set {
+                condition: "every task is done".to_owned(),
+            },
+            niobe_core::GoalReport::NotMet {
+                reason: "only 4 of the required 20 tasks are complete ".repeat(10),
+            },
+        ]
+        .iter()
+        .fold(None, Goal::after)
+        .expect("the reports set a goal");
+        for (width, held) in [(200, 72), (80, 60)] {
+            let rule = line_text(&divider_line(None, Some(&goal), width, &theme));
+            assert_eq!(text::width(&rule), usize::from(width), "{rule}");
+            assert!(
+                rule.starts_with("─ ◎ goal · not met after 1 check: only 4"),
+                "{rule}"
+            );
+            let label = rule.trim_start_matches('─').trim_end_matches('─');
+            assert_eq!(text::width(label), held, "{rule}");
+            assert!(label.ends_with("… "), "{rule}");
+        }
+
+        let recalled = "a recalled prompt ".repeat(10);
+        let rule = line_text(&divider_line(Some(recalled), None, 100, &theme));
+        assert_eq!(text::width(&rule), 100, "{rule}");
+        assert!(
+            rule.ends_with("… "),
+            "a recalled prompt is cut only at the rule's end: {rule}"
+        );
     }
 
     /// A folded directory's row keeps the marker that says it is folded
