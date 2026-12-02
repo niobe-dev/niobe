@@ -85,6 +85,7 @@ pub mod trust;
 pub mod ui;
 pub mod usage;
 pub mod watch;
+mod written;
 
 pub use alert::{Alert, Alerts, Notification};
 pub use app::{

@@ -2335,6 +2335,35 @@ fn an_answer_being_written_is_not_explained_under_itself() {
     );
 }
 
+/// The cursor of an answer being written is drawn where the arrows left it,
+/// and what is typed goes in there.
+#[test]
+fn an_answer_being_written_draws_its_cursor_where_the_arrows_left_it() {
+    use niobe_tui::app::ASK_QUIET;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Instant;
+
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let mut app = session_asking_in_markdown().attached();
+    let shown = Instant::now();
+    app.tick(shown, None);
+    app.on_key_read(key(KeyCode::Tab), alone(shown + ASK_QUIET * 2));
+    for c in "grat".chars() {
+        app.on_key(key(KeyCode::Char(c)));
+    }
+    for _ in 0..2 {
+        app.on_key(key(KeyCode::Left));
+    }
+    let frame = screen(&mut app, 100, 30);
+    let rows = question_rows(&frame);
+    assert!(rows.iter().any(|row| row == "› gr▏at"), "{frame}");
+
+    app.on_key(key(KeyCode::Char('e')));
+    let frame = screen(&mut app, 100, 30);
+    let rows = question_rows(&frame);
+    assert!(rows.iter().any(|row| row == "› gre▏at"), "{frame}");
+}
+
 /// A question put aside with Esc says so where the keys went — the prompt —
 /// and on itself, and a click on it brings the keyboard back to it.
 #[test]

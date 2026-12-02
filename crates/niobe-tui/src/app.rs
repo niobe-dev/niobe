@@ -42,6 +42,7 @@ use crate::syntax::Language;
 use crate::text::{could_be_tag_flag, is_tag, is_tag_flag};
 use crate::theme::{Depth, Theme};
 use crate::trust;
+use crate::written::Written;
 
 /// Where the session is running, for the pane title and the Changes pane.
 ///
@@ -2247,11 +2248,11 @@ pub struct App {
     /// The answer being written in place of the numbered ones: at most
     /// [`COMPOSER_CAP`] bytes, since it goes into the prompt if its question
     /// is taken away.
-    ask_draft: String,
+    ask_draft: Written,
     /// The notes written about the answer to the question on screen, at
     /// most [`NOTES_CHARS`] characters, handed over with whichever answer it
     /// is given.
-    ask_notes: String,
+    ask_notes: Written,
     /// What the operator answered of the questions the front prompt puts to
     /// them, in order: the question on screen is the one after these.
     ask_answers: Vec<niobe_core::Answered>,
@@ -2902,8 +2903,8 @@ impl App {
             taken_up: false,
             ask_selected: 0,
             ask_focus: AskFocus::Choosing,
-            ask_draft: String::new(),
-            ask_notes: String::new(),
+            ask_draft: Written::default(),
+            ask_notes: Written::default(),
             ask_answers: Vec::new(),
             ask_ticked: BTreeSet::new(),
             allowed: Allowlist::new(),
@@ -4942,14 +4943,11 @@ impl App {
     fn front_ask_taken_away(&mut self) {
         // Notes are the operator's words as much as an answer is, and are
         // kept the same way, after it.
-        let draft = [
-            std::mem::take(&mut self.ask_draft),
-            std::mem::take(&mut self.ask_notes),
-        ]
-        .into_iter()
-        .filter(|words| !words.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+        let draft = [self.ask_draft.take(), self.ask_notes.take()]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         let had_keyboard = self.ask_focus != AskFocus::Deferred;
         self.ask_selected = 0;
         self.ask_answers.clear();
@@ -5063,7 +5061,7 @@ impl App {
         else {
             return;
         };
-        let notes = std::mem::take(&mut self.ask_notes);
+        let notes = self.ask_notes.take();
         let notes = notes.trim();
         let answered = niobe_core::Answered {
             question,
@@ -5112,11 +5110,21 @@ impl App {
 
     /// What the operator has written so far in place of the numbered answers.
     pub fn ask_draft(&self) -> &str {
+        self.ask_draft.as_str()
+    }
+
+    /// The answer being written, with where its cursor is.
+    pub(crate) fn ask_draft_written(&self) -> &Written {
         &self.ask_draft
     }
 
     /// The notes written so far about the answer to the question on screen.
     pub fn ask_notes(&self) -> &str {
+        self.ask_notes.as_str()
+    }
+
+    /// The notes being written, with where their cursor is.
+    pub(crate) fn ask_notes_written(&self) -> &Written {
         &self.ask_notes
     }
 
@@ -5263,7 +5271,7 @@ impl App {
         // written on it, rather than that its call was refused.
         let message = match (answer, ask.questions()) {
             (Answer::No, Some(questions)) => {
-                let notes = std::mem::take(&mut self.ask_notes);
+                let notes = self.ask_notes.take();
                 let notes = Some(notes.trim()).filter(|notes| !notes.is_empty());
                 Some(niobe_core::wants_to_talk(
                     questions,
@@ -10701,7 +10709,7 @@ impl App {
                 // taken away.
                 AskFocus::Writing => {
                     if self.draft_has_room_for(text.len()) {
-                        self.ask_draft.push_str(&text);
+                        self.ask_draft.insert(&text);
                     }
                     return;
                 }
@@ -11607,7 +11615,7 @@ impl App {
         use ratatui::crossterm::event::KeyCode;
 
         if answer_key(key) == Some(KeyCode::Enter) && !opens_a_line(key) {
-            let words = self.ask_draft.clone();
+            let words = self.ask_draft.as_str().to_owned();
             self.answer_saying(&words);
             return;
         }
@@ -11655,7 +11663,7 @@ impl App {
             self.ask_focus = AskFocus::Choosing;
             return;
         }
-        let room = NOTES_CHARS.saturating_sub(self.ask_notes.chars().count());
+        let room = NOTES_CHARS.saturating_sub(self.ask_notes.as_str().chars().count());
         if !edit_words(&mut self.ask_notes, key, room) {
             self.hint = Some(NOTES_FULL_HINT.to_owned());
         }
@@ -11687,12 +11695,12 @@ impl App {
 
     /// `text` added to the notes being written, as far as they have room.
     fn note(&mut self, text: &str) {
-        let room = NOTES_CHARS.saturating_sub(self.ask_notes.chars().count());
+        let room = NOTES_CHARS.saturating_sub(self.ask_notes.as_str().chars().count());
         let kept: String = text.chars().take(room).collect();
         if kept.len() < text.len() {
             self.hint = Some(NOTES_FULL_HINT.to_owned());
         }
-        self.ask_notes.push_str(&kept);
+        self.ask_notes.insert(&kept);
     }
 
     /// Hands in the clock, once per pass of the event loop.
@@ -13690,11 +13698,13 @@ fn answer_key(
 
 /// `key` applied to `words` someone is writing at a question, at most `room`
 /// characters more: a new line from the keys that open one in the prompt, a
-/// character that is drawn, or the last one taken off with Backspace. Held
-/// to what is drawn, as the composer is: the words reach the model as they
-/// are, and a word drawn as nothing would be sent where the operator never
-/// saw it. Returns `false` only where a character did not fit in `room`.
-fn edit_words(words: &mut String, key: ratatui::crossterm::event::KeyEvent, room: usize) -> bool {
+/// character that is drawn, put in at the cursor; the glyph before or after
+/// the cursor taken off with Backspace or Delete; the cursor moved with the
+/// arrows, Home and End. Held to what is drawn, as the composer is: the words
+/// reach the model as they are, and a word drawn as nothing would be sent
+/// where the operator never saw it. Returns `false` only where a character
+/// did not fit in `room`.
+fn edit_words(words: &mut Written, key: ratatui::crossterm::event::KeyEvent, room: usize) -> bool {
     use ratatui::crossterm::event::KeyCode;
 
     let typed = match opens_a_line(key) {
@@ -13702,11 +13712,35 @@ fn edit_words(words: &mut String, key: ratatui::crossterm::event::KeyEvent, room
         false => match answer_key(key) {
             Some(KeyCode::Char(c)) => Some(c),
             Some(KeyCode::Backspace) => {
-                let kept = words
-                    .grapheme_indices(true)
-                    .next_back()
-                    .map_or(0, |(at, _)| at);
-                words.truncate(kept);
+                words.erase_back();
+                None
+            }
+            Some(KeyCode::Delete) => {
+                words.erase_forward();
+                None
+            }
+            Some(KeyCode::Left) => {
+                words.left();
+                None
+            }
+            Some(KeyCode::Right) => {
+                words.right();
+                None
+            }
+            Some(KeyCode::Up) => {
+                words.up();
+                None
+            }
+            Some(KeyCode::Down) => {
+                words.down();
+                None
+            }
+            Some(KeyCode::Home) => {
+                words.home();
+                None
+            }
+            Some(KeyCode::End) => {
+                words.end();
                 None
             }
             _ => None,
@@ -13719,11 +13753,12 @@ fn edit_words(words: &mut String, key: ratatui::crossterm::event::KeyEvent, room
         return false;
     }
     let before = match is_tag(c) {
-        true => words.graphemes(true).next_back().unwrap_or(""),
+        true => words.glyph_before(),
         false => "",
     };
     if drawn_when_typed(before, c) {
-        words.push(c);
+        let mut bytes = [0; 4];
+        words.insert(c.encode_utf8(&mut bytes));
     }
     true
 }
@@ -21059,6 +21094,78 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT));
 
         assert_eq!(app.ask_draft(), "helloW");
+    }
+
+    #[test]
+    fn the_arrows_move_through_a_written_answer_to_mend_it() {
+        let mut app = asked(Some("ls"));
+        press(&mut app, KeyCode::Tab);
+        for c in "use rg".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        for c in "only ".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(app.ask_draft(), "use only rg");
+
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Delete);
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char('!'));
+        assert_eq!(app.ask_draft(), "Use only g!");
+        assert_eq!(
+            app.ask_focus(),
+            AskFocus::Writing,
+            "no arrow left the field"
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_between_the_lines_of_a_written_answer() {
+        let mut app = asked(Some("ls"));
+        press(&mut app, KeyCode::Tab);
+        for c in "ab".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        for c in "cd".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('X'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('Y'));
+
+        assert_eq!(app.ask_draft(), "abX\ncdY");
+        assert_eq!(
+            app.ask_selected(),
+            Answer::Once,
+            "the arrows chose no answer"
+        );
+    }
+
+    #[test]
+    fn the_arrows_move_through_notes_and_a_paste_goes_in_at_the_cursor() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut app = app().attached();
+        app.apply(&questions_asked());
+        app.on_key(key(KeyCode::Char('2')));
+        app.on_key(key(KeyCode::Char('n')));
+        for c in "after it".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        for _ in 0..2 {
+            app.on_key(key(KeyCode::Left));
+        }
+        app.on_paste("all ");
+
+        assert_eq!(app.ask_notes(), "after all it");
     }
 
     #[test]

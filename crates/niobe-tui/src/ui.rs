@@ -4512,7 +4512,7 @@ fn question_body(
         rest.push(Line::from(""));
         rest.extend(typed_rows(
             NOTES_MARK,
-            app.ask_notes(),
+            app.ask_notes_written(),
             noting,
             inner,
             Style::new().fg(theme.hot),
@@ -4521,7 +4521,7 @@ fn question_body(
     if focus == AskFocus::Writing {
         rest.push(Line::from(""));
         rest.extend(written_answer(
-            app.ask_draft(),
+            app.ask_draft_written(),
             on_screen.is_some(),
             inner,
             theme,
@@ -5095,21 +5095,22 @@ fn answer_words(answer: Answer, ask: &Ask, spelled: bool) -> (String, String) {
 const ANSWER_MARK: &str = "› ";
 
 /// `words` someone is writing, `width` columns wide in `style`, after `mark`,
-/// with a cursor at their end where `cursor`: each line they broke wrapped on
+/// with the cursor drawn where it stands where `cursor`: each line they broke wrapped on
 /// its own, under the first's text rather than under the mark, so the words
 /// read as one block.
 fn typed_rows(
     mark: &str,
-    words: &str,
+    words: &crate::written::Written,
     cursor: bool,
     width: usize,
     style: Style,
 ) -> Vec<Line<'static>> {
     let indent = " ".repeat(text::width(mark));
     let room = width.saturating_sub(indent.len()).max(1);
+    let (before, after) = words.as_str().split_at(words.cursor());
     let typed = match cursor {
-        true => format!("{words}▏"),
-        false => words.to_owned(),
+        true => format!("{before}▏{after}"),
+        false => words.as_str().to_owned(),
     };
     let mut lines = Vec::new();
     for (at, line) in typed.split('\n').enumerate() {
@@ -5124,12 +5125,17 @@ fn typed_rows(
     lines
 }
 
-/// The answer being written in place of the numbered ones, wrapped, with a
-/// cursor at its end — and, written in place of leave to run a call, a line
+/// The answer being written in place of the numbered ones, wrapped, with its
+/// cursor — and, written in place of leave to run a call, a line
 /// saying that the call is refused with it. Written at a question, it is
 /// plainly the answer, and a line saying so only stood between the operator
 /// and what they were writing.
-fn written_answer(draft: &str, question: bool, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+fn written_answer(
+    draft: &crate::written::Written,
+    question: bool,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let mut lines = typed_rows(ANSWER_MARK, draft, true, width, Style::new().fg(theme.hot));
     if !question {
         lines.extend(

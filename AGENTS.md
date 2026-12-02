@@ -488,7 +488,8 @@ reviewers that encode both, for an agent working in this tree.
   is, with no turn it holds up and a sub-agent that asks named at its right, each with its answers and what each means, the preview of the one under the
   cursor beneath them, both line for line as the agent wrote them and the code in either in the
   code's colours, ticked with Space where several may be chosen, Tab writing an answer of
-  the operator's own and `n` notes on the one chosen, either on several lines, and "Chat about
+  the operator's own and `n` notes on the one chosen, either on several lines and either
+  edited where `written.rs`'s cursor stands, which the arrows, Home and End move, and "Chat about
   this" refusing them to talk them over, and go back with the leave to go ahead; the frame takes
   the transcript's width, and one put aside with Esc says so on the prompt, and a click on it
   brings it back, `tags.rs` names each sub-agent by one short word of the kind of agent
