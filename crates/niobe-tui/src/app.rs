@@ -3329,8 +3329,8 @@ impl App {
             .collect();
         self.cleared_prompts.extend(sent);
         self.entries.clear();
-        // Each names a turn, and the next conversation counts its turns from
-        // the first again.
+        // A spike is measured against its own conversation's turns, and the
+        // next conversation has none yet.
         self.spike = None;
         self.queued_prompts.clear();
         self.tool_entries.clear();
@@ -5707,8 +5707,8 @@ impl App {
 
     /// The newest turn of this conversation that spent more than three times
     /// what the turns before it averaged, where one did.
-    pub(crate) fn spike(&self) -> Option<crate::spike::Spike> {
-        self.spike
+    pub(crate) fn spike(&self) -> Option<&crate::spike::Spike> {
+        self.spike.as_ref()
     }
 
     /// Keeps the newest turn that ended since the last call and spent more
@@ -19254,11 +19254,12 @@ mod tests {
         assert_eq!(dial.and_then(|dial| dial.level()), None);
     }
 
-    /// A turn that spent `input` tokens and ended.
+    /// A turn the prompt `spend <input>` began, which spent `input` tokens
+    /// and ended.
     fn turn_of(input: u64) -> [Event; 3] {
         [
             Event::UserMessage {
-                text: "go on".to_owned(),
+                text: format!("spend {input}"),
             },
             Event::Usage(Usage {
                 input,
@@ -19278,7 +19279,7 @@ mod tests {
 
     /// The spike the Usage pane says, where there is one.
     fn spikes(app: &App) -> Vec<crate::spike::Spike> {
-        app.spike().into_iter().collect()
+        app.spike().cloned().into_iter().collect()
     }
 
     #[test]
@@ -19310,10 +19311,11 @@ mod tests {
         assert_eq!(errors, ["", "in turn 2"]);
     }
 
-    /// A turn past three times the average is kept for the Usage pane by its
-    /// number and figures, and nothing is said of it in the transcript.
+    /// A turn past three times the average is kept for the Usage pane by the
+    /// prompt it began with and its figures, and nothing is said of it in the
+    /// transcript.
     #[test]
-    fn a_turn_past_three_times_the_average_is_named_once_by_its_number() {
+    fn a_turn_past_three_times_the_average_is_named_once_by_its_prompt() {
         let mut app = app();
         app.settle_spikes();
         for input in [1_000, 1_200, 5_000] {
@@ -19328,7 +19330,7 @@ mod tests {
         assert_eq!(
             spikes,
             [crate::spike::Spike {
-                turn: 3,
+                prompt: Some("spend 5000".to_owned()),
                 tokens: 5_000,
                 average: 1_100,
                 times: 4,
@@ -19379,10 +19381,11 @@ mod tests {
             }
             app.settle_spikes();
         }
-        let turns: Vec<u64> = spikes(&app).iter().map(|spike| spike.turn).collect();
+        let named: Vec<Option<String>> =
+            spikes(&app).into_iter().map(|spike| spike.prompt).collect();
         assert_eq!(
-            turns,
-            [3],
+            named,
+            [Some("spend 900".to_owned())],
             "the third turn of the conversation the clear began"
         );
 

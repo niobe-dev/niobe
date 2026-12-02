@@ -6267,21 +6267,51 @@ fn spend_rows(app: &App) -> usize {
         0 => 0,
         rows => rows + 1,
     };
-    models + usize::from(beyond_messages(app) > 0) + usize::from(app.spike().is_some())
+    models + usize::from(beyond_messages(app) > 0) + app.spike().map_or(0, |_| SPIKE_ROWS)
 }
 
-/// `turn 10 spent 3× the average`: the newest turn of the conversation that
-/// spent more than three times the tokens its turns before it averaged, in
-/// the theme's warning colour, cut to the pane.
-fn spike_line(spike: crate::spike::Spike, width: usize, theme: &Theme) -> Line<'static> {
-    let row = format!(
-        "turn {} spent {}× the average ({} vs {})",
-        spike.turn,
-        spike.times,
+/// How many rows [`spike_lines`] draws.
+const SPIKE_ROWS: usize = 2;
+
+/// What a turn no prompt of the operator's began is named by.
+const UNPROMPTED_SPIKE: &str = "a turn no prompt of yours began";
+
+/// The newest turn of the conversation that spent more than three times the
+/// tokens its turns before it averaged, in the theme's warning colour, each
+/// row cut to the pane:
+///
+/// ```text
+/// “fix the wrap at a wide character…”
+/// took 28.6M tokens, 3× an average turn (7.7M)
+/// ```
+///
+/// Named by the prompt that began it, which is what the operator can act on —
+/// ask less of the agent at once, or clear before such a prompt — where a turn
+/// number counts turns nobody counted. The figure says what it is measured
+/// against, since a bare `3×` leaves the reader to guess.
+fn spike_lines(
+    spike: &crate::spike::Spike,
+    width: usize,
+    theme: &Theme,
+) -> [Line<'static>; SPIKE_ROWS] {
+    let warn = Style::new().fg(theme.warn);
+    let named = match &spike.prompt {
+        Some(prompt) => format!(
+            "“{}”",
+            text::truncate(&text::controls_shown(prompt), width.saturating_sub(2))
+        ),
+        None => text::truncate(UNPROMPTED_SPIKE, width),
+    };
+    let took = format!(
+        "took {} tokens, {}× an average turn ({})",
         compact(spike.tokens),
+        spike.times,
         compact(spike.average),
     );
-    Line::from(text::truncate(&row, width)).style(Style::new().fg(theme.warn))
+    [
+        Line::from(named).style(warn),
+        Line::from(text::truncate(&took, width)).style(warn),
+    ]
 }
 
 /// The tokens the backend's turn totals carried beyond what the turns'
@@ -6340,7 +6370,10 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let spent = models(app);
     let beyond = beyond_messages(app);
     let beyond = (beyond > 0).then(|| beyond_messages_line(beyond, width, theme));
-    let spike = app.spike().map(|spike| spike_line(spike, width, theme));
+    let spike = app
+        .spike()
+        .into_iter()
+        .flat_map(|spike| spike_lines(spike, width, theme));
     if spent.is_empty() {
         return beyond.into_iter().chain(spike).collect();
     }
@@ -11644,6 +11677,102 @@ mod tests {
             .iter()
             .map(Line::to_string)
             .collect()
+    }
+
+    /// A session whose turns, each begun with the prompt beside it, spent the
+    /// tokens beside it, judged for a spike as each ended.
+    fn turns_spending(turns: &[(&str, u64)]) -> App {
+        let mut app = spending(&[]);
+        app.settle_spikes();
+        for (prompt, input) in turns {
+            app.apply(&niobe_core::event::Event::UserMessage {
+                text: (*prompt).to_owned(),
+            });
+            app.apply(&niobe_core::event::Event::Usage(Usage {
+                input: *input,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: Some(0),
+                reasoning: 0,
+                model: "opus-5".to_owned(),
+                cost_usd: None,
+                settles_model: Some(false),
+                fast: false,
+            }));
+            app.apply(&niobe_core::event::Event::TurnEnded);
+            app.settle_spikes();
+        }
+        app
+    }
+
+    /// A turn past three times the average is named by the prompt that began
+    /// it, and what it spent is said against what a turn averages — never by
+    /// a turn number, which counts turns nobody counted.
+    #[test]
+    fn a_spike_is_named_by_its_prompt_and_says_what_it_took_against_an_average_turn() {
+        let app = turns_spending(&[
+            ("read the fold", 7_000_000),
+            ("and the pane", 8_400_000),
+            (
+                "fix the wrap at a wide character\nthen run the tests",
+                28_600_000,
+            ),
+        ]);
+
+        let rows = spend_of(&app, 66);
+        assert_eq!(
+            rows[rows.len() - 2..],
+            [
+                "“fix the wrap at a wide character…”",
+                "took 28.6M tokens, 3× an average turn (7.7M)",
+            ],
+            "{rows:?}"
+        );
+        assert_eq!(spend_rows(&app), rows.len());
+    }
+
+    /// A prompt wider than the pane is cut inside its quotes, so the row
+    /// still reads as one quoted prompt.
+    #[test]
+    fn a_spikes_prompt_wider_than_the_pane_is_cut_inside_its_quotes() {
+        let app = turns_spending(&[
+            ("a", 1_000),
+            ("b", 1_000),
+            ("rewrite every reader of the transcript", 9_000),
+        ]);
+
+        let rows = spend_of(&app, 20);
+        assert_eq!(rows[rows.len() - 2], "“rewrite every rea…”", "{rows:?}");
+    }
+
+    /// A turn no prompt of the operator's began — the backend's own, once
+    /// work it left in the background ended — says so where the prompt would
+    /// be.
+    #[test]
+    fn a_spike_no_prompt_began_says_so() {
+        let mut app = turns_spending(&[("a", 1_000), ("b", 1_000)]);
+        app.apply(&niobe_core::event::Event::AssistantMessage {
+            text: "the build finished".to_owned(),
+            agent: None,
+        });
+        app.apply(&niobe_core::event::Event::Usage(Usage {
+            input: 9_000,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: "opus-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        }));
+        app.apply(&niobe_core::event::Event::TurnEnded);
+        app.settle_spikes();
+
+        let rows = spend_of(&app, 66);
+        assert_eq!(rows[rows.len() - 2], "a turn no prompt of yours began");
     }
 
     /// A table of published windows with one model in it, standing in for

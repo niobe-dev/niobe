@@ -728,12 +728,12 @@ impl TestRunRecord {
     }
 }
 
-/// One finished turn's own figures: what it spent between the prompt that
-/// opened it and the end that closed it.
+/// One finished turn's own figures — what it spent between the prompt that
+/// opened it and the end that closed it — and the prompt it is known by.
 ///
 /// No time is in here, because the event model carries none: how long a turn
 /// took is read off whatever clock the consumer stamped the two ends with.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnRecord {
     /// Which turn this was, counted from one in the order turns ended.
     pub number: u64,
@@ -780,6 +780,12 @@ pub struct TurnRecord {
     /// ran one: a turn the operator opened to compact, or one the backend
     /// compacted part-way through.
     pub compacted: Option<CompactTrigger>,
+    /// The first prompt the operator sent in the turn, as sent: what the
+    /// operator knows the turn by, where its number tells them nothing.
+    /// `None` for a turn none of theirs reached — one the backend started
+    /// of itself as work it left in the background ended, or one the words
+    /// of the operator's `!` commands opened.
+    pub prompt: Option<String>,
 }
 
 /// Something a process spent before it said how it is billed, which waits to
@@ -959,6 +965,9 @@ pub struct SessionState {
     /// Where the running turn began. `None` between turns, and for a turn the
     /// fold never saw begin.
     turn_began: Option<TurnMark>,
+    /// The first prompt the operator sent in the running turn, for its
+    /// record. `None` between turns and until one is sent.
+    turn_prompt: Option<String>,
     /// Where the last turn ended, which is where a turn that ends without
     /// having been seen to begin is counted from.
     turn_last_ended: TurnMark,
@@ -1235,6 +1244,9 @@ impl SessionState {
                     self.first_prompt = Some(text.clone());
                 }
                 self.prompted();
+                if self.turn_prompt.is_none() {
+                    self.turn_prompt = Some(text.clone());
+                }
             }
 
             // The operator's commands handed to the agent open a turn, or
@@ -1920,6 +1932,7 @@ impl SessionState {
             five_hour_share,
             cut,
             compacted: self.compacted.take(),
+            prompt: self.turn_prompt.take(),
         });
         self.turn_last_ended = ended;
         self.window_reported = false;
@@ -6502,6 +6515,63 @@ mod tests {
         assert_eq!(*state.beyond_messages(), counts(2, 8, 118_070, 2_811));
         assert_eq!(state.totals().tokens(), 0);
         assert_eq!(state.errors(), 0);
+    }
+
+    #[test]
+    fn a_turn_keeps_the_first_prompt_the_operator_sent_in_it() {
+        let state = SessionState::replay(&[
+            said("fix the wrap"),
+            cached(100, 10, 0, 0),
+            said("and its test"),
+            Event::TurnEnded,
+            said("now the docs"),
+            Event::TurnEnded,
+        ]);
+        let prompts: Vec<Option<&str>> = state
+            .turns()
+            .iter()
+            .map(|turn| turn.prompt.as_deref())
+            .collect();
+        assert_eq!(prompts, [Some("fix the wrap"), Some("now the docs")]);
+    }
+
+    #[test]
+    fn a_turn_no_prompt_of_the_operators_reached_keeps_none() {
+        let state = SessionState::replay(&[
+            prompt(),
+            Event::TurnEnded,
+            Event::AssistantMessage {
+                text: "the build finished".to_owned(),
+                agent: None,
+            },
+            Event::TurnEnded,
+            Event::CommandsHanded {
+                commands: vec!["ls".to_owned()],
+                text: "I ran `ls`".to_owned(),
+            },
+            Event::TurnEnded,
+        ]);
+        let prompts: Vec<Option<&str>> = state
+            .turns()
+            .iter()
+            .map(|turn| turn.prompt.as_deref())
+            .collect();
+        assert_eq!(prompts, [Some("go on"), None, None]);
+    }
+
+    #[test]
+    fn the_first_turn_after_a_clear_keeps_the_prompt_sent_after_it() {
+        let state = SessionState::replay(&[
+            said("before"),
+            Event::TurnEnded,
+            said("/clear"),
+            Event::Cleared,
+            said("after"),
+            cached(100, 10, 0, 0),
+            Event::TurnEnded,
+        ]);
+        assert_eq!(state.turns().len(), 1);
+        assert_eq!(state.turns()[0].prompt.as_deref(), Some("after"));
     }
 
     #[test]

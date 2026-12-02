@@ -736,6 +736,35 @@ fn suggested(p: &str) -> App {
     ])
 }
 
+/// A turn past three times the average, begun by a prompt holding `p`, which
+/// the Usage pane names.
+fn spiked(p: &str) -> App {
+    let mut app = running_session();
+    app.settle_spikes();
+    for (prompt, input) in [
+        ("first".to_owned(), 1_000),
+        ("second".to_owned(), 1_000),
+        (format!("spend {p} much"), 90_000),
+    ] {
+        app.apply(&Event::UserMessage { text: prompt });
+        app.apply(&Event::Usage(niobe_core::event::Usage {
+            input,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: "opus-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        }));
+        app.apply(&Event::TurnEnded);
+        app.settle_spikes();
+    }
+    app
+}
+
 fn configured(p: &str) -> App {
     with(vec![
         Event::Account {
@@ -803,6 +832,7 @@ type Site = (&'static str, fn(&str) -> App, &'static str);
 const SITES: &[Site] = &[
     ("suggestion", suggested, "Tab takes suggestion"),
     ("configured", configured, "effort"),
+    ("spike", spiked, "average turn"),
     ("mcp-list", mcp_list, "srv"),
     ("mcp-detail", mcp_detail, "reports"),
     ("memory-list", memory_list, "notes/"),

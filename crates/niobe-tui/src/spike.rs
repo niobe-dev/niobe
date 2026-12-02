@@ -8,6 +8,9 @@
 //! backend reported in dollars is reported with the tokens it bought. The
 //! comparison is against the turns before the one judged, so a turn is never
 //! part of its own average.
+//!
+//! A spike is named by the prompt its turn began with, which is what the
+//! operator knows the turn by: its number counts turns nobody counted.
 
 use niobe_core::session::TurnRecord;
 
@@ -19,12 +22,18 @@ const SPIKE: u64 = 3;
 /// of most sessions does more than a greeting did.
 const ENOUGH: u64 = 2;
 
+/// How many characters of a prompt's first line a spike keeps to name it by:
+/// more than the widest pane draws, and a bound on what a frame cuts to fit,
+/// whatever was pasted into the prompt.
+const OPENING: usize = 200;
+
 /// A turn that spent more than [`SPIKE`] times what the session's earlier
 /// turns averaged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Spike {
-    /// The turn's number, as its rule draws it.
-    pub(crate) turn: u64,
+    /// The opening of the prompt the turn began with, as [`opening`] makes
+    /// it; `None` for a turn no prompt of the operator's began.
+    pub(crate) prompt: Option<String>,
     /// What the turn spent.
     pub(crate) tokens: u64,
     /// What the earlier turns spent on average, rounded down.
@@ -67,11 +76,31 @@ pub(crate) fn at(turns: &[TurnRecord], index: usize) -> Option<Spike> {
     let times = u64::try_from(u128::from(tokens).saturating_mul(u128::from(count)) / sum)
         .unwrap_or(u64::MAX);
     Some(Spike {
-        turn: turn.number,
+        prompt: turn.prompt.as_deref().map(opening),
         tokens,
         average,
         times,
     })
+}
+
+/// The first line of `prompt` that says something, trimmed, cut to its first
+/// [`OPENING`] characters, ending in `…` where anything of the prompt was left
+/// out.
+///
+/// The first line rather than the prompt on one line: a pasted log or a
+/// second paragraph is not what the operator asked, and the line it opens
+/// with is.
+fn opening(prompt: &str) -> String {
+    let mut lines = prompt
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or_default();
+    let mut named: String = first.chars().take(OPENING).collect();
+    if named.len() < first.len() || lines.next().is_some() {
+        named.push('…');
+    }
+    named
 }
 
 /// What a turn spent, where it is one an average is made of.
@@ -95,6 +124,7 @@ mod tests {
             five_hour_share: None,
             cut: false,
             compacted: None,
+            prompt: Some(format!("prompt {number}")),
         }
     }
 
@@ -106,17 +136,47 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_past_three_times_the_earlier_average_is_a_spike_named_by_its_number() {
+    fn a_turn_past_three_times_the_earlier_average_is_a_spike_named_by_its_prompt() {
         let turns = turns(&[Some(10_000), Some(20_000), Some(46_000)]);
         assert_eq!(
             at(&turns, 2),
             Some(Spike {
-                turn: 3,
+                prompt: Some("prompt 3".to_owned()),
                 tokens: 46_000,
                 average: 15_000,
                 times: 3,
             })
         );
+    }
+
+    #[test]
+    fn a_spike_no_prompt_of_the_operators_started_names_none() {
+        let mut turns = turns(&[Some(10_000), Some(20_000), Some(46_000)]);
+        turns[2].prompt = None;
+        assert_eq!(at(&turns, 2).and_then(|spike| spike.prompt), None);
+    }
+
+    #[test]
+    fn a_prompt_is_named_by_its_first_line_that_says_something() {
+        assert_eq!(
+            opening("\n  \n  fix the wrap  \nand its test"),
+            "fix the wrap…"
+        );
+        assert_eq!(opening("fix the wrap\r\n"), "fix the wrap");
+        assert_eq!(opening("one line"), "one line");
+    }
+
+    #[test]
+    fn a_long_prompt_is_named_by_no_more_than_its_opening() {
+        let long = "é".repeat(OPENING * 4);
+        let named = opening(&long);
+        assert_eq!(named.chars().count(), OPENING + 1);
+        assert!(named.ends_with('…'), "{named}");
+    }
+
+    #[test]
+    fn a_prompt_of_nothing_but_blank_lines_is_named_by_nothing() {
+        assert_eq!(opening(" \n\t\n"), "");
     }
 
     #[test]

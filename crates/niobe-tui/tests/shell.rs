@@ -127,7 +127,7 @@ fn a_question_about_a_skill_says_which_skill_and_what_it_is_for() {
 
 /// What the shell finds about a turn of its own — a turn that spent far more
 /// than the turns before it — is the panes' to show, not the conversation's:
-/// the Usage pane says the turn and the transcript does not. The Changes pane
+/// the Usage pane names the turn by its prompt and the transcript does not. The Changes pane
 /// lists what the turn changed with its counts and no tag but `new`, however
 /// it was changed.
 #[test]
@@ -149,9 +149,16 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
     };
     let mut app = App::new(read(Vec::new()));
     app.settle_spikes();
-    for (step, input) in [1_000_u64, 1_200, 5_000].into_iter().enumerate() {
+    for (step, (prompt, input)) in [
+        ("read it", 1_000_u64),
+        ("go on", 1_200),
+        ("now fix it", 5_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         app.apply(&Event::UserMessage {
-            text: "go on".to_owned(),
+            text: prompt.to_owned(),
         });
         app.apply(&Event::Usage(Usage {
             input,
@@ -184,8 +191,9 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
     };
     assert!(row("main.rs").contains("+2 −2"), "{frame}");
     assert!(!frame.contains("by shell"), "{frame}");
+    assert!(frame.contains("“now fix it”"), "{frame}");
     assert!(
-        frame.contains("turn 3 spent 4× the average (5000 vs 1100)"),
+        frame.contains("took 5000 tokens, 4× an average turn (1100)"),
         "{frame}"
     );
     assert!(

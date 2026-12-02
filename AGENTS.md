@@ -60,7 +60,8 @@ reviewers that encode both, for an agent working in this tree.
   and whether such a path is a place below that directory (`is_inside`), neither it nor a climb
   out of it nor absolute;
   `session.rs` is `SessionState`, the fold every consumer derives its
-  numbers from, for each turn that has ended as well as for the whole session, and of the calls
+  numbers from, for each turn that has ended — and the first prompt the operator sent in it — as
+  well as for the whole session, and of the calls
   still running where each works (`open_touches`, the newest call's first), which a call that ends
   or is cut short leaves, and each agent's newest of them by the order they started
   (`newest_in_flight`), never a `!` command, and a number that moves only when where they work,
@@ -564,8 +565,9 @@ reviewers that encode both, for an agent working in this tree.
   a second, 50 ms for the cube, whose quarter turns would jump at ten, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
   those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
-  turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the turn's
-  number, which is not said in the transcript; and
+  turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the opening
+  of the prompt that began it, quoted, and what it took against an average turn — never by a
+  turn number — which is not said in the transcript; and
   `clock.rs` is the time the shell draws by, read by the loop once a tick and handed
   in, and absent where the machine has no timezone or a log recorded no times. `alert.rs` is how
   the shell calls the operator back — the bell, and the `OSC 9` or `OSC 777` notification the
