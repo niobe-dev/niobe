@@ -7007,24 +7007,34 @@ impl App {
         )
     }
 
-    /// What this program is.
+    /// What this program is: the release, the backends it can drive, the
+    /// licence and who holds the copyright. Nothing of the session — the
+    /// profile and model it runs under are Settings', and a profile's name
+    /// read here would pass for the account's plan.
     fn about(&self) -> Sheet {
-        let (backend, model) = self.running_under();
+        let mut rows = vec![
+            format!("niobe {}", env!("CARGO_PKG_VERSION")),
+            String::new(),
+            "A terminal coding agent that keeps you aware of what is being built and \
+             how: what the agent did, what it decided, what it touched, what it is \
+             doing now and what it cost."
+                .to_owned(),
+            String::new(),
+            "Supported backends".to_owned(),
+        ];
+        rows.extend(
+            SUPPORTED_BACKENDS
+                .iter()
+                .map(|backend| format!("  {backend}")),
+        );
+        rows.extend([
+            String::new(),
+            format!("{} · {REPOSITORY}", env!("CARGO_PKG_LICENSE")),
+            format!("Copyright (c) {}", env!("CARGO_PKG_AUTHORS")),
+        ]);
         Sheet {
             title: "About".to_owned(),
-            rows: vec![
-                format!("niobe {}", env!("CARGO_PKG_VERSION")),
-                String::new(),
-                "A terminal coding agent that keeps you aware of what is being built and \
-                 how: what the agent did, what it decided, what it touched, what it is \
-                 doing now and what it cost."
-                    .to_owned(),
-                String::new(),
-                format!("{:<10}{backend}", "Backend"),
-                format!("{:<10}{model}", "Model"),
-                String::new(),
-                format!("Apache-2.0 · {REPOSITORY}"),
-            ],
+            rows,
             link: Some(REPOSITORY.to_owned()),
             scroll: 0,
         }
@@ -13879,6 +13889,11 @@ const ESC_IN_A_FILE: &str = "Esc in a file stops no turn — Ctrl+B to the tree,
 /// Where this project is published, which the About sheet names and the Help
 /// menu's links go to.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// The backends a session can run on today, as the About sheet lists them.
+/// A `codex` profile can be written, but its bridge does not start the CLI,
+/// and the native loop has no provider yet, so neither is listed.
+const SUPPORTED_BACKENDS: &[&str] = &["Claude Code — the `claude` CLI"];
 
 /// How many lines PgUp and PgDn move a sheet.
 const SHEET_PAGE: usize = 10;
@@ -23289,6 +23304,39 @@ mod tests {
         app.on_mouse(click_at(column, row));
 
         assert_eq!(app.picking().map(|picker| picker.at), Some(50));
+    }
+
+    /// About names the program, not the session: the backends niobe can
+    /// drive, and the licence with its copyright under it, never the profile
+    /// or the model, which Settings shows and a profile's name can misread as
+    /// a plan.
+    #[test]
+    fn about_lists_the_supported_backends_and_the_copyright_under_the_licence() {
+        let mut app = app();
+        app.apply(&Event::SessionMeta(SessionMeta {
+            backend: niobe_core::event::Backend::Claude,
+            profile: "max".to_owned(),
+            model: Some("claude-opus-4-7".to_owned()),
+            backend_session: None,
+        }));
+        app.perform(crate::menu::Action::About);
+        let rows = &app.sheet().expect("About opens a sheet").rows;
+
+        assert!(rows.iter().all(|row| !row.contains("max")), "{rows:?}");
+        assert!(rows.iter().all(|row| !row.contains("opus")), "{rows:?}");
+        let at = rows
+            .iter()
+            .position(|row| row == "Supported backends")
+            .expect("About lists the backends");
+        assert_eq!(rows[at + 1], "  Claude Code — the `claude` CLI");
+        let licence = rows
+            .iter()
+            .position(|row| row.starts_with("Apache-2.0 · "))
+            .expect("About names the licence");
+        assert_eq!(
+            rows.get(licence + 1).map(String::as_str),
+            Some("Copyright (c) Viacheslav Shynkarenko")
+        );
     }
 
     /// A sheet keeps a click inside it, and closes on one outside it.
