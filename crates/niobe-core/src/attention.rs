@@ -75,6 +75,7 @@ impl Attention {
             Event::SessionMeta(_)
             | Event::Narration { .. }
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::ToolCallStart { .. }
             | Event::ToolCallEnd { .. }

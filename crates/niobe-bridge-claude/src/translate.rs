@@ -1515,6 +1515,7 @@ impl Translator {
             // none of it is counted or shown.
             wire::Message::ToolProgress(_) => {}
             wire::Message::CommandLifecycle(lifecycle) => self.lifecycle(lifecycle, &mut out),
+            wire::Message::PromptSuggestion(suggestion) => out.extend(suggested(suggestion)),
             // Only the line a message arrived on says what type it was, so
             // whoever read that line is the one that can report it.
             wire::Message::Unknown => {}
@@ -1560,6 +1561,7 @@ impl Translator {
             | wire::Message::RateLimitEvent(_)
             | wire::Message::ToolProgress(_)
             | wire::Message::CommandLifecycle(_)
+            | wire::Message::PromptSuggestion(_)
             | wire::Message::Unknown => TextEnds::No,
         }
     }
@@ -4366,6 +4368,28 @@ pub(crate) fn read_mode(mode: &str) -> Option<Mode> {
         "auto" => Some(Mode::Auto),
         _ => None,
     }
+}
+
+/// The most characters of a suggestion the shell is offered. The CLI keeps
+/// its own guesses under 100 and to one sentence; one past this is no guess
+/// at a prompt the operator would type, and is passed over rather than cut,
+/// since half a prompt sent in the operator's name is a different prompt.
+const SUGGESTION_CHARS: usize = 200;
+
+/// The suggestion a `prompt_suggestion` line carries, trimmed, where it is
+/// one the shell may offer: some words, on one line, with no control
+/// character a terminal would act on and none past [`SUGGESTION_CHARS`].
+/// Anything else is passed over without a word, as the CLI passes over a
+/// guess of its own it does not like: it is a guess, and nothing was lost.
+fn suggested(suggestion: wire::Suggestion) -> Option<Event> {
+    let text = suggestion.suggestion?;
+    let text = text.trim();
+    let fits = !text.is_empty()
+        && text.chars().count() <= SUGGESTION_CHARS
+        && !text.chars().any(char::is_control);
+    fits.then(|| Event::PromptSuggested {
+        text: text.to_owned(),
+    })
 }
 
 /// What the CLI's answer to a request for the session's title says, where
@@ -9786,6 +9810,56 @@ mod tests {
             }]
         );
         assert!(older.is_empty(), "{older:?}");
+    }
+
+    /// The line as Claude Code 2.1.333 sent it, a second after a turn's
+    /// `result`, with `promptSuggestions` asked for in `initialize`.
+    #[test]
+    fn the_prompt_the_cli_guesses_comes_next_is_a_suggestion() {
+        let mut translator = translator();
+
+        let events = translator.line(
+            r#"{"type":"prompt_suggestion","suggestion":"run hello.py","uuid":"69519bfa-ef0c-4273-bf3f-3b2bf6e55e22","session_id":"6b4879bb-e413-4cb0-acb6-4346c1befc9e","written_at":"2026-12-02T00:25:39.261Z"}"#,
+        );
+
+        assert_eq!(
+            events,
+            [Event::PromptSuggested {
+                text: "run hello.py".to_owned()
+            }]
+        );
+    }
+
+    /// The CLI keeps its own guesses to a short line, so one that is not is
+    /// nothing the shell should offer to send in the operator's name.
+    #[test]
+    fn a_suggestion_that_is_blank_long_or_holds_a_control_character_is_passed_over() {
+        let mut translator = translator();
+        let line = |text: &str| {
+            serde_json::json!({ "type": "prompt_suggestion", "suggestion": text }).to_string()
+        };
+
+        for text in [
+            "",
+            "   ",
+            "run it\nthen commit",
+            "run\u{1b}[8m it",
+            &"run it ".repeat(40),
+        ] {
+            let events = translator.line(&line(text));
+            assert!(events.is_empty(), "{text:?} gave {events:?}");
+        }
+        assert!(
+            translator
+                .line(r#"{"type":"prompt_suggestion"}"#)
+                .is_empty()
+        );
+        assert_eq!(
+            translator.line(&line("  commit this  ")),
+            [Event::PromptSuggested {
+                text: "commit this".to_owned()
+            }]
+        );
     }
 
     /// A session asks for a title after every prompt, so a CLI that does not

@@ -353,6 +353,19 @@ pub struct Options {
     /// started again on the conversation titles it from them all and from
     /// nothing before the clear.
     pub titled_from: Vec<String>,
+    /// Whether the CLI is asked, in `initialize`, to guess the operator's next
+    /// prompt once each turn ends, which it sends as `prompt_suggestion`.
+    ///
+    /// The CLI makes the guess with a request of its own on the session's
+    /// model, from the conversation's cache, and bills it into the session's
+    /// running totals, where the next turn's `result` reports it: 506 input,
+    /// 33,638 cache-read, 86 cache-write and 4 output tokens for one guess,
+    /// measured on Claude Code 2.1.333 with Sonnet. It makes none after a
+    /// session's first turn, none while the cache is cold, in plan mode or
+    /// near a rate limit, and none where the user's own settings turn
+    /// `promptSuggestionEnabled` off. Off unless asked for: a session that
+    /// draws no composer has no use for one.
+    pub suggest_prompts: bool,
     /// A directory to keep a copy of what crosses the CLI's pipes in, one
     /// file per process, where one is asked for; see [`crate::tap`]. The file
     /// holds the whole conversation, so the caller decides where it may go:
@@ -370,6 +383,17 @@ pub struct Options {
     /// as it sends them, so a CLI started again on the conversation can still
     /// be asked to go back before one.
     pub sent: Vec<Sent>,
+}
+
+/// The body of the `initialize` request a session opens with: what the CLI
+/// is asked to offer, which is its prompt suggestions where `options` wants
+/// them ([`Options::suggest_prompts`]) and its defaults otherwise.
+fn initialize_body(options: &Options) -> serde_json::Value {
+    let mut body = serde_json::json!({ "subtype": "initialize" });
+    if options.suggest_prompts {
+        body["promptSuggestions"] = serde_json::Value::Bool(true);
+    }
+    body
 }
 
 /// The effort a session starts the CLI at, over a profile's own `--effort`.
@@ -438,6 +462,7 @@ impl Options {
             carry_on: false,
             ask_title: false,
             titled_from: Vec::new(),
+            suggest_prompts: false,
             tap: None,
             transcripts: None,
             sent: Vec::new(),
@@ -1085,10 +1110,8 @@ impl Session {
     /// CLI takes the request once, before anything else, so it goes out here.
     fn initialize(&mut self) -> std::io::Result<()> {
         let id = self.next_request_id();
-        self.ask(&control_request(
-            &id,
-            serde_json::json!({ "subtype": "initialize" }),
-        ))
+        let body = initialize_body(&self.next);
+        self.ask(&control_request(&id, body))
     }
 
     /// Sends one turn, with the images the operator attached to it.
@@ -3109,6 +3132,21 @@ mod tests {
         options.cwd = dir.path().to_path_buf();
         configure(&mut options);
         (spawn_written(&options), dir)
+    }
+
+    #[test]
+    fn the_cli_is_asked_for_suggestions_only_where_the_session_wants_them() {
+        let mut options = options();
+        assert_eq!(
+            initialize_body(&options),
+            serde_json::json!({ "subtype": "initialize" })
+        );
+
+        options.suggest_prompts = true;
+        assert_eq!(
+            initialize_body(&options),
+            serde_json::json!({ "subtype": "initialize", "promptSuggestions": true })
+        );
     }
 
     /// With the tap on, the process leaves one file with the arguments it was

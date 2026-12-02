@@ -2228,6 +2228,15 @@ fn bar_key_hints(app: &App, panes: bool, theme: &Theme) -> Vec<Hint> {
     let question_holds = app.asking().is_some() && app.ask_focus() != AskFocus::Deferred;
     // The grouping key is offered only where there are agents to group.
     let grouping = (!app.agents().is_empty()).then(|| app.grouped_by_agent());
+    let tab = if question_holds {
+        TabDoes::Nothing
+    } else if app.tab_takes_suggestion().is_some() {
+        TabDoes::TakeSuggestion
+    } else if panes && app.tab_moves_panes() {
+        TabDoes::MovePanes
+    } else {
+        TabDoes::Nothing
+    };
     key_hints(
         app.session().mode().is_some(),
         (
@@ -2236,17 +2245,29 @@ fn bar_key_hints(app: &App, panes: bool, theme: &Theme) -> Vec<Hint> {
             app.tools_by_name(),
             app.notable_only(),
         ),
-        panes && !question_holds && app.tab_moves_panes(),
+        tab,
         (app.newline_key(), app.sends_enter_for_shift_enter()),
         theme,
     )
 }
 
+/// What Tab does from the composer, which the bar names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDoes {
+    /// Nothing the bar need name: a list under the prompt takes it, or a
+    /// question has the keyboard, or there is no pane to move to.
+    Nothing,
+    /// Moves the keyboard to the next pane beside the session.
+    MovePanes,
+    /// Puts the backend's guess at the next prompt into the empty composer.
+    TakeSuggestion,
+}
+
 /// The keys the bar answers to, in the order the bar shows them.
 ///
 /// With a right-hand pane focused, the keys that differ are that pane's: the
-/// arrows and Enter are not the composer's while it has them. `panes` is
-/// whether there is a pane beside the session for Tab to move to, `reported`
+/// arrows and Enter are not the composer's while it has them. `tab` is what
+/// Tab does from the composer, `reported`
 /// whether a mode has been reported for the badge to name, and `newline` the
 /// key that opens a line on this terminal and whether Enter is sent for
 /// Shift+Enter on it.
@@ -2259,7 +2280,7 @@ fn bar_key_hints(app: &App, panes: bool, theme: &Theme) -> Vec<Hint> {
 fn key_hints(
     reported: bool,
     (focus, grouping, by_name, notable_only): (Focus, Option<bool>, bool, bool),
-    panes: bool,
+    tab: TabDoes,
     newline: (&str, bool),
     theme: &Theme,
 ) -> Vec<Hint> {
@@ -2278,8 +2299,10 @@ fn key_hints(
         Focus::Session => {
             let (newline, mistaken) = newline;
             hints.push(key(&format!("{newline} newline"), mistaken));
-            if panes {
-                hints.push(key("Tab panes", false));
+            match tab {
+                TabDoes::MovePanes => hints.push(key("Tab panes", false)),
+                TabDoes::TakeSuggestion => hints.push(key("Tab takes suggestion", false)),
+                TabDoes::Nothing => {}
             }
         }
         Focus::Pane(pane) => {
@@ -10017,6 +10040,43 @@ mod tests {
             .into_iter()
             .map(|s| s.text)
             .collect()
+    }
+
+    /// The backend's guess shows where the composer's placeholder would, and
+    /// the bar says Tab takes it rather than moving to the panes.
+    #[test]
+    fn an_empty_composer_shows_the_suggestion_and_the_bar_says_tab_takes_it() {
+        let mut app = App::new(crate::app::Repo::default()).attached();
+        for event in [
+            niobe_core::Event::UserMessage {
+                text: "fix the bug".to_owned(),
+            },
+            niobe_core::Event::TurnEnded,
+            niobe_core::Event::PromptSuggested {
+                text: "run the tests".to_owned(),
+            },
+        ] {
+            app.apply(&event);
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("drawing never fails on a test backend");
+        let buffer = terminal.backend().buffer();
+        let bar = (0..40)
+            .map(|y| {
+                (0..140)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .find(|row| row.contains("Shift+Tab"))
+            .unwrap_or_default();
+
+        assert!(bar.contains("run the tests"), "{bar}");
+        assert!(bar.contains("Tab takes suggestion"), "{bar}");
+        assert!(!bar.contains("Tab panes"), "{bar}");
+        assert!(!bar.contains("Ask for a change"), "{bar}");
     }
 
     /// Where Tab finishes the word being typed, the bar does not offer it as

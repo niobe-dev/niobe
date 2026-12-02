@@ -67,7 +67,10 @@ reviewers that encode both, for an agent working in this tree.
   what the session changed, a question, the turn or the sub-agents running may have moved
   (`touches_revision`), so a reader builds what it marks again only then, and of each file the
   session changed where those lines sit in it now (`FileChanges::marks`), each added line with
-  the hash of what it wrote there, unknown from the first change that did not say which lines; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  the hash of what it wrote there, unknown from the first change that did not say which lines,
+  and the prompt the backend last guessed the operator sends next (`suggestion`, from a
+  `PromptSuggested` that came while no turn ran), until a turn begins or the conversation is
+  cleared; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
@@ -157,7 +160,10 @@ reviewers that encode both, for an agent working in this tree.
   whether the agent reads cargo's output trimmed (`trim`, the same), whether what the
   operator's `!` commands did is sent to the agent (`hand_commands`, on unless a file turns it
   off, which a file nobody trusted may do and may not undo), whether the agent is told with the
-  next prompt which files the operator saved in the Editor (`hand_edits`, on the same terms), and
+  next prompt which files the operator saved in the Editor (`hand_edits`, on the same terms),
+  whether the backend is asked to guess the operator's next prompt after each turn, which the
+  composer offers (`suggestions`, on the same terms, since each guess is a request the account
+  pays for), and
   whether the shell rings the bell and sends a
   desktop notification when it calls the operator back (`[notify]`), and whether the Changes
   pane lists the branch's pull requests (`[changes] pull_requests`), off unless the user's
@@ -386,7 +392,9 @@ reviewers that encode both, for an agent working in this tree.
   after them where a prompt opens with `/`, so Tab completes `/mem` too and never moves the
   panes from a command being typed there — and finds where a prompt names one, which the
   composer and the transcript draw in the theme's command colour — the transcript is searched
-  with Ctrl+F — `shell.rs` is the trait the loop
+  with Ctrl+F — an empty composer shows the backend's guess at the next prompt, its controls
+  shown, where its placeholder would be, and Tab from the composer puts it there to send or edit
+  rather than moving the panes, which the bar says — `shell.rs` is the trait the loop
   hands the operator's `!` commands to, and where who allows them and what they reach is written
   down — and the words the agent is sent of what they did once they end, as a turn of its own
   once no turn runs, which the fold keeps as `CommandsHanded`, no prompt of the operator's — a
@@ -628,7 +636,11 @@ reviewers that encode both, for an agent working in this tree.
   something, a bare slash command being none, from the opening of its first prompt and of its newest
   three (`generate_session_title`, which the CLI answers from its small model, in the order it
   finishes them, and bills into the session's running totals; the first title kept in the CLI's
-  transcript, an answer older than one already heard passed over), and the only place the models the signed-in account can run are
+  transcript, an answer older than one already heard passed over), asks it in `initialize`,
+  where the config leaves `suggestions` on and a shell will offer them, for `promptSuggestions`,
+  which it answers after each turn but the first with a `prompt_suggestion` line, read as a
+  `PromptSuggested` where it is some words on one line with no control character, and a request
+  it bills into its running totals, which the next turn's `result` reports — and the only place the models the signed-in account can run are
   listed, which the model picker offers, with the effort beside them that ←→ move — keeps its
   standard input open for the life of the session and writes it from a queue on a thread of its
   own, so a CLI that is not reading never holds up the screen, answers the permission prompts the CLI
@@ -938,7 +950,7 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    is not where that line is crossed either: a profile it defines does not set an `env`, pass
    `args`, name a `settings` file, run an `auth_refresh` or say how the account is billed, the
    file does not choose the default profile, its `[permissions]` rules answer no prompt, its
-   `titles = "model"` and `hand_commands = true` turn nothing on, and it does not replace a
+   `titles = "model"`, `hand_commands = true` and `suggestions = true` turn nothing on, and it does not replace a
    profile the user's file defines, until the operator has trusted that file's contents.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull

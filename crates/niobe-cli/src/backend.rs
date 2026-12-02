@@ -65,6 +65,11 @@ pub struct Attach {
     /// left to be started again by a next prompt that never comes: its end
     /// is the session's, which a run waiting on its background work ends on.
     pub one_turn: bool,
+    /// Whether the backend is asked to guess the operator's next prompt once
+    /// each turn ends, which only a shell with a composer to offer it in
+    /// wants. Unlike [`Attach::title`] it holds for a conversation carried on
+    /// too: the CLI is asked at every start.
+    pub suggestions: bool,
     /// How the agent's shell commands are measured, and the agent told it
     /// can ask for the figures, where the config leaves `resources` on.
     /// Unlike the words a new conversation is given, the measuring holds
@@ -779,6 +784,7 @@ fn claude_options(
     // something stops it between turns: see `Claude::carry_on`.
     options.carry_on = !with.one_turn;
     options.ask_title = with.title && with.resume.is_none();
+    options.suggest_prompts = with.suggestions;
     Ok(options)
 }
 
@@ -1355,6 +1361,7 @@ mod tests {
                 model: None,
                 effort: None,
                 one_turn: false,
+                suggestions: false,
                 measure: None,
             },
             Some(claude.path().as_os_str().to_owned()),
@@ -1654,6 +1661,34 @@ mod tests {
             r#"{"env":{"A":"1"}}"#,
             "the profile's own file is left as it was"
         );
+    }
+
+    /// Unlike a title, a guess is asked of every process the CLI is started
+    /// as, a conversation carried on included: `initialize` asks it, and the
+    /// CLI keeps no word of having been asked.
+    #[test]
+    fn the_cli_is_asked_to_suggest_prompts_only_where_suggestions_are_on() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let asks = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+                .expect("the profile names no settings file to be missing")
+                .suggest_prompts
+        };
+
+        assert!(!asks(&Attach::default()), "off unless the shell asks");
+        assert!(asks(&Attach {
+            suggestions: true,
+            ..Attach::default()
+        }));
+        assert!(asks(&Attach {
+            suggestions: true,
+            resume: Some("s-1".to_owned()),
+            ..Attach::default()
+        }));
     }
 
     #[test]
@@ -2123,6 +2158,7 @@ mod tests {
                 model: None,
                 effort: None,
                 one_turn: false,
+                suggestions: false,
                 measure: None,
             },
             NO_HOME,

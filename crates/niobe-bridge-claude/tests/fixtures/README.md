@@ -1787,3 +1787,66 @@ So `tests/stream.rs` asserts that the messages add up to every `result`'s
 `usage` with no `TurnTotalDiffers`, that each message is filed at 10 input
 and 5 output tokens, and that the context the meter reads after each is the
 10-token prompt rather than nothing.
+
+## `prompt-suggestion.jsonl`
+
+Three turns on `claude-sonnet-5-5`, recorded from Claude Code 2.1.333 on 2
+December 2026 under
+
+```sh
+claude -p --input-format stream-json --output-format stream-json --verbose \
+  --include-partial-messages --setting-sources project --model sonnet \
+  --permission-prompt-tool stdio
+```
+
+in an empty directory, the driver's own flags, with the session opened by an
+`initialize` request carrying `"promptSuggestions": true` and every
+permission prompt allowed. The prompts were: create `hello.py` printing hello
+world; add a `greet(name)` function to it and call it from `main`; add a
+docstring to `greet`. The lines are the CLI's own. The only edits: the answer
+to `initialize` and `system`/`commands_changed` left out, since they hold the
+account's sign-in and the machine's commands; `system`/`init` cut down to the
+keys that say what ran; `system`/`status`, `content_block_start`,
+`content_block_stop` and `message_stop` left out, because the bridge reads
+none of them; and the working directory rewritten to `/repo`.
+
+It exists for the two `prompt_suggestion` lines, each a second or so after a
+turn's `result`:
+
+```sh
+jq -c 'select(.type=="prompt_suggestion") | .suggestion' prompt-suggestion.jsonl
+```
+
+| After turn | `suggestion` |
+| ---------- | ------------ |
+| 1 | none: the CLI guesses nothing while the conversation has fewer than two replies |
+| 2 | `run it` |
+| 3 | `run hello.py` |
+
+Each guess is a request of its own on the session's model, which no turn's
+`message_delta` counts and the CLI bills into its running totals, so the
+`result` after it reports it. Each `result`'s own `usage` against the
+difference its cumulative `modelUsage` made:
+
+```sh
+jq -c 'select(.type=="result") | [.usage.input_tokens, .usage.output_tokens,
+  .usage.cache_read_input_tokens, .usage.cache_creation_input_tokens,
+  (.modelUsage[] | [.inputTokens, .outputTokens, .cacheReadInputTokens,
+  .cacheCreationInputTokens, .costUSD])]' prompt-suggestion.jsonl
+```
+
+| Turn | `usage` (in, out, read, write) | cumulative `modelUsage` | difference beyond `usage` |
+| ---- | ------------------------------ | ----------------------- | ------------------------- |
+| 1 | 4, 149, 33,982, 19,848 | 4, 149, 33,982, 19,848 | none |
+| 2 | 6, 236, 66,778, 290 | 10, 385, 100,760, 20,138 | none |
+| 3 | 6, 186, 67,460, 219 | 522, 575, 201,858, 20,443 | 506, 4, 33,638, 86 |
+
+The third row's difference is the guess after turn 2. The `message_delta`
+counts add up to the three turns' `usage` (16, 571, 168,220, 20,357), and the
+guess after turn 3 is in no `result` the recording holds. The last
+`total_cost_usd` is $0.1087518.
+
+`tests/stream.rs` folds it and asserts the two suggestions and no notice or
+warning, that the session offers `run hello.py` after its three turns, and that
+its totals are the last cumulative `modelUsage` whole — 522, 575, 201,858,
+20,443 and $0.1087518 — guess included; `tests/conformance.rs` lists the shape.

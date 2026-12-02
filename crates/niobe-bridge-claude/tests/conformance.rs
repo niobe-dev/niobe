@@ -110,6 +110,10 @@ const SHAPES: &[&str] = &[
     // screen before its check.
     "command_lifecycle",
     "system/permission_check_status",
+    // The prompt the CLI guesses the operator sends next, recorded from Claude
+    // Code 2.1.333 (`prompt-suggestion.jsonl`) once `initialize` asked for
+    // `promptSuggestions`: offered in an empty composer, never sent unasked.
+    "prompt_suggestion",
     // `/clear`, recorded from Claude Code 2.1.282: the conversation starts
     // over and the CLI's running totals with it, which the translator reads as
     // the point the totals are measured from again.

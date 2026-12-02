@@ -239,21 +239,23 @@ fn open(target: &Target, profile: Option<&str>, asked: &Asked) -> Result<Option<
 }
 
 /// What the shell asks of a conversation as it starts — a title from its
-/// prompts, terse replies, its decisions stated — under `loaded`'s config and
-/// what the command line `asked` for, as a [`backend::Attach`] the rest of
-/// whose fields are left at their defaults.
+/// prompts, terse replies, its decisions stated, a guess at the operator's
+/// next prompt after each turn — under `loaded`'s config and what the command
+/// line `asked` for, as a [`backend::Attach`] the rest of whose fields are
+/// left at their defaults.
 ///
 /// One answer for every shell, whether it opens new, on a recorded session or
 /// on the CLI's own transcript: whether a conversation is carried on is for
 /// [`backend::attach`] to read off [`backend::Attach::resume`], and it asks
-/// none of this of one, since the CLI keeps the system prompt and the title it
-/// began with. A recorded session that never reached a turn has no
+/// none but the guesses of one, since the CLI keeps the system prompt and the
+/// title it began with. A recorded session that never reached a turn has no
 /// conversation to carry on, and the one it starts is new.
 fn asked_of_a_new_conversation(loaded: &config::Loaded, asked: &Asked) -> backend::Attach {
     backend::Attach {
         title: loaded.config.titles() == niobe_config::Titles::Model,
         terse: asked.terse.unwrap_or(loaded.config.terse()),
         decisions: loaded.config.decisions(),
+        suggestions: loaded.config.suggestions(),
         ..backend::Attach::default()
     }
 }
@@ -2544,6 +2546,17 @@ PROFILES:
     niobe resources. On by default. The Usage pane then counts only the CPU
     time it saw running, marked ≥.
 
+    suggestions = false, at the top of a config, stops asking the backend to
+    guess your next prompt once each turn ends, which an empty prompt shows
+    until you type, and Tab puts in it. On by default. The claude CLI makes
+    the guess with a request of its own on the session's model, from the
+    conversation's cache, and bills it into the session, where the next turn
+    counts it: some thirty-four thousand cached tokens and four written, on
+    Sonnet. It makes none after a session's first turn, none while the cache
+    is cold or in plan mode, and none where its own promptSuggestionEnabled
+    setting is off. A repository's config nobody has trusted can turn it off
+    and not on.
+
     trim = true, at the top of a config, has the agent read a cargo command's
     output without cargo's build progress and the tests that passed; every
     failure, error and test result is kept, and the whole output is written
@@ -2699,7 +2712,9 @@ IN THE SHELL:
     Ctrl+W                 Delete the word before the cursor
     Ctrl+U, Ctrl+K         Delete to the start, or to the end, of the line
     Tab                    Move the keyboard between the transcript and the
-                           side panes
+                           side panes; in an empty prompt that shows the
+                           backend's guess at your next one, put it in the
+                           prompt to send or edit
     Up / Down, Enter       In a side pane, move the cursor and fold the
                            section under it
     a                      In a side pane, group sub-agent rows by agent

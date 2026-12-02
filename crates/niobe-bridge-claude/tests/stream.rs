@@ -2948,3 +2948,68 @@ mod background {
         assert_eq!(statuses, [None, None]);
     }
 }
+
+/// Three turns on Claude Code 2.1.333 with `promptSuggestions` asked for in
+/// `initialize`, after the second and third of which the CLI guessed the next
+/// prompt. The figures are the recording's own, as `tests/fixtures/README.md`
+/// sets out.
+mod prompt_suggestion {
+    use super::*;
+
+    const PROMPT_SUGGESTION: &str = include_str!("fixtures/prompt-suggestion.jsonl");
+
+    fn suggestions(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PromptSuggested { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_guess_the_cli_sent_is_a_suggestion_and_nothing_else_is_said() {
+        let events = translate(PROMPT_SUGGESTION);
+
+        assert_eq!(suggestions(&events), ["run it", "run hello.py"]);
+        assert!(notices(&events).is_empty(), "{:?}", notices(&events));
+        assert!(warnings(&events).is_empty(), "{:?}", warnings(&events));
+    }
+
+    /// The last guess came after the last turn, so it is the one the
+    /// session still offers; the first was dropped by the turn after it.
+    #[test]
+    fn the_session_offers_the_guess_made_after_its_last_turn() {
+        let state = SessionState::replay(&translate(PROMPT_SUGGESTION));
+
+        assert_eq!(state.suggestion(), Some("run hello.py"));
+        assert_eq!(state.turns().len(), 3);
+    }
+
+    /// The guess after the second turn was a request of its own, which no
+    /// turn's `message_delta` counted: the CLI billed it into its running
+    /// totals, so the third `result` reports it, and the session's totals
+    /// are the CLI's last running totals whole.
+    #[test]
+    fn what_a_guess_cost_is_in_the_sessions_totals() {
+        let totals = SessionState::replay(&translate(PROMPT_SUGGESTION))
+            .totals()
+            .clone();
+
+        assert_eq!(
+            (
+                totals.input,
+                totals.output,
+                totals.cache_read,
+                totals.cache_write
+            ),
+            (522, 575, 201_858, 20_443)
+        );
+        assert!(
+            (totals.reported_cost_usd - 0.108_751_8).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+    }
+}

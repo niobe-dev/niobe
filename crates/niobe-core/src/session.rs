@@ -838,6 +838,7 @@ fn moves_touches(event: &Event) -> bool {
         Event::PromptNotSent { .. }
         | Event::EditsHanded { .. }
         | Event::Titled { .. }
+        | Event::PromptSuggested { .. }
         | Event::AssistantDelta { .. }
         | Event::AssistantMessage { .. }
         | Event::Narration { .. }
@@ -984,6 +985,9 @@ pub struct SessionState {
     user_messages: u64,
     /// The last title the backend gave the session.
     title: Option<String>,
+    /// The prompt the backend last guessed the operator might send next,
+    /// until a turn begins or the conversation is cleared.
+    suggestion: Option<String>,
     /// The first thing the operator said, which captions a session the
     /// backend gave no title.
     first_prompt: Option<String>,
@@ -1103,6 +1107,15 @@ impl SessionState {
         {
             return;
         }
+        // A guess at the next prompt is not something that happened in the
+        // conversation either. One made while a turn runs is about a
+        // conversation that has already moved past it.
+        if let Event::PromptSuggested { text } = event {
+            if !self.turn_running {
+                self.suggestion = Some(text.clone());
+            }
+            return;
+        }
         let was_running = self.turn_running;
         let shape = self.touch_shape();
         if self.opens_a_turn(event) {
@@ -1117,6 +1130,7 @@ impl SessionState {
         // process and not the session, which is still counted as reporting it.
         if self.turn_running && !was_running {
             self.fatal_error = None;
+            self.suggestion = None;
         }
         self.ended_last = matches!(
             event,
@@ -1204,8 +1218,9 @@ impl SessionState {
             Event::Titled { title } => self.title = Some(title.clone()),
 
             // Nothing was asked, so nothing is counted: no turn, no prompt
-            // and no caption. `apply` passes it over before it reaches here.
-            Event::PromptNotSent { .. } => {}
+            // and no caption. `apply` passes it over before it reaches here,
+            // and keeps a suggestion there for the same reason.
+            Event::PromptNotSent { .. } | Event::PromptSuggested { .. } => {}
 
             // A prompt sent while a turn runs joins it: the turn began with
             // the first one. So does one sent while the turn that typed a
@@ -2333,6 +2348,15 @@ impl SessionState {
     /// given none.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    /// The prompt the backend last guessed the operator might send next
+    /// ([`Event::PromptSuggested`]), as it worded it. `None` where it guessed
+    /// none since the last turn began, or since the conversation was cleared:
+    /// a guess made before either is a guess about a conversation that has
+    /// moved on.
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
     }
 
     /// What the session is about, on one line: the last title the backend
@@ -5979,6 +6003,64 @@ mod tests {
         Event::Titled {
             title: title.to_owned(),
         }
+    }
+
+    fn suggested(text: &str) -> Event {
+        Event::PromptSuggested {
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_newest_suggestion_after_a_turn_is_kept_until_the_next_prompt() {
+        let mut state = SessionState::replay(&[
+            said("fix the bug"),
+            Event::TurnEnded,
+            suggested("run the tests"),
+            suggested("run the tests and commit"),
+        ]);
+        assert_eq!(state.suggestion(), Some("run the tests and commit"));
+
+        state.apply(&said("run the tests and commit"));
+        assert_eq!(state.suggestion(), None);
+    }
+
+    #[test]
+    fn a_suggestion_is_dropped_by_a_turn_the_backend_starts_on_its_own_and_by_a_clear() {
+        let woken = SessionState::replay(&[
+            said("fix the bug"),
+            Event::TurnEnded,
+            suggested("run the tests"),
+            Event::AssistantDelta {
+                text: "The agent finished.".to_owned(),
+            },
+        ]);
+        assert_eq!(woken.suggestion(), None);
+
+        let cleared =
+            SessionState::replay(&[said("fix it"), Event::TurnEnded, suggested("commit")]);
+        let mut cleared = cleared;
+        cleared.apply(&Event::Cleared);
+        assert_eq!(cleared.suggestion(), None);
+    }
+
+    #[test]
+    fn a_suggestion_that_arrives_while_a_turn_runs_is_not_kept() {
+        let state = SessionState::replay(&[said("fix the bug"), suggested("run the tests")]);
+        assert_eq!(state.suggestion(), None);
+    }
+
+    #[test]
+    fn a_suggestion_is_no_part_of_the_conversation() {
+        let ended = SessionState::replay(&[said("fix the bug"), Event::TurnEnded]);
+        let mut suggested_after = ended.clone();
+        suggested_after.apply(&suggested("run the tests"));
+        // A turn's end said again after the suggestion is still said again.
+        suggested_after.apply(&Event::TurnEnded);
+
+        assert_eq!(suggested_after.turns(), ended.turns());
+        assert_eq!(suggested_after.user_messages(), 1);
+        assert_eq!(suggested_after.caption().as_deref(), Some("fix the bug"));
     }
 
     #[test]

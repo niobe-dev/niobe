@@ -50,6 +50,9 @@ pub(crate) enum Message {
     /// Where a message the operator sent stands: queued, started, completed
     /// or cancelled.
     CommandLifecycle(Lifecycle),
+    /// The prompt the CLI's model guesses the operator sends next, sent once
+    /// a turn has ended where `initialize` asked for `promptSuggestions`.
+    PromptSuggestion(Suggestion),
     /// The end of a turn, with the turn's totals.
     Result(Outcome),
     /// A `type` this bridge does not know.
@@ -1208,6 +1211,19 @@ pub(crate) struct Progress {}
 pub(crate) struct Lifecycle {
     pub(crate) command_uuid: Option<String>,
     pub(crate) state: Option<String>,
+}
+
+/// `prompt_suggestion`: what the CLI's model guesses the operator types
+/// next, a few words long.
+///
+/// Recorded from Claude Code 2.1.333, a second or so after the `result` of
+/// every turn but the session's first, with `uuid`, `session_id` and
+/// `written_at` beside it, none of which is read. The CLI makes it with a
+/// request of its own on the session's model, which its running totals count
+/// and the next `result` reports.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Suggestion {
+    pub(crate) suggestion: Option<String>,
 }
 
 /// The `result` line that closes a turn.

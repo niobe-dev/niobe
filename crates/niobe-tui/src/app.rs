@@ -3267,6 +3267,7 @@ impl App {
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { agent: Some(_), .. }
             | Event::Narration { .. }
@@ -4236,6 +4237,7 @@ impl App {
             // it is running as, and the title is the session pane's caption.
             Event::SessionMeta(_)
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::Usage(_)
             | Event::ModeSelected { .. }
             | Event::ModeUnknown
@@ -8400,7 +8402,35 @@ impl App {
             .slash()
             .is_some_and(|slash| slash.opens_the_prompt() || !self.offered_commands().0.is_empty());
         let in_a_mention = self.mention().is_some() && !self.mention_files().0.is_empty();
-        !in_a_command && !in_a_mention
+        !in_a_command && !in_a_mention && self.tab_takes_suggestion().is_none()
+    }
+
+    /// The backend's guess at the next prompt, as the empty composer shows
+    /// it, where Tab takes it: from the composer, and only while it shows one.
+    /// The bar names Tab's take by the same rule.
+    pub fn tab_takes_suggestion(&self) -> Option<std::borrow::Cow<'_, str>> {
+        (self.focus == Focus::Session)
+            .then(|| self.offered_suggestion())
+            .flatten()
+    }
+
+    /// The backend's guess at the next prompt
+    /// ([`niobe_core::session::SessionState::suggestion`]), with every
+    /// control character in it shown, where an empty composer offers it in
+    /// its placeholder's place:
+    /// not for a `!` command, nor over the word that a question was put
+    /// aside, which says how to go back to what the turn waits on.
+    ///
+    /// Shown as the operator will read it, and taken so, since the words
+    /// are the backend's model's and what is sent in the operator's name has
+    /// to be what they saw.
+    fn offered_suggestion(&self) -> Option<std::borrow::Cow<'_, str>> {
+        let aside = self.asking().is_some() && self.ask_focus == AskFocus::Deferred;
+        let empty = self.composer.lines().iter().all(String::is_empty);
+        if self.shell_mode || aside || !empty {
+            return None;
+        }
+        self.session.suggestion().map(crate::text::controls_shown)
     }
 
     /// Gives the keyboard to the next pane on screen, round to the session.
@@ -8852,6 +8882,7 @@ impl App {
             | Event::Error { .. }
             | Event::PromptNotSent { .. }
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { .. }
             | Event::Narration { .. }
@@ -9201,14 +9232,17 @@ impl App {
             // which an operator who put it aside by typing past it may not
             // know: the prompt says how to go back to it.
             (false, true) => ASIDE_PLACEHOLDER.to_owned(),
-            (false, false) => placeholder(
-                columns,
-                Offers {
-                    files: !self.repo.files.is_empty(),
-                    shell: self.runs_commands,
-                    commands: !self.session.commands().is_empty(),
-                },
-            ),
+            (false, false) => match self.offered_suggestion() {
+                Some(suggestion) => crate::text::truncate(&suggestion, columns),
+                None => placeholder(
+                    columns,
+                    Offers {
+                        files: !self.repo.files.is_empty(),
+                        shell: self.runs_commands,
+                        commands: !self.session.commands().is_empty(),
+                    },
+                ),
+            },
         };
         if self.composer.placeholder_text() != said {
             self.composer.set_placeholder_text(said);
@@ -11071,9 +11105,14 @@ impl App {
         match (key.code, key.modifiers) {
             // Tab has nothing else to do in a prompt, and Shift+Tab already
             // cycles the mode, so the plain key is the one that moves the
-            // focus — but not out of a command being typed.
+            // focus — but not out of a command being typed, and not past a
+            // suggestion the empty composer offers, which it takes instead:
+            // into the composer, to be sent or edited, never sent by itself.
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                if self.tab_moves_panes() {
+                if let Some(suggestion) = self.tab_takes_suggestion() {
+                    let suggestion = suggestion.into_owned();
+                    self.show_in_composer(&suggestion, false);
+                } else if self.tab_moves_panes() {
                     self.focus_next();
                 }
             }
@@ -14271,6 +14310,100 @@ mod tests {
         assert_eq!(app.focus(), Focus::Pane(Pane::Activity));
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus(), Focus::Session, "the cycle wraps");
+    }
+
+    /// `app` after a turn the backend followed with a guess at the next
+    /// prompt.
+    fn suggesting(mut app: App, suggestion: &str) -> App {
+        app.apply(&Event::UserMessage {
+            text: "fix the bug".to_owned(),
+        });
+        app.apply(&Event::TurnEnded);
+        app.apply(&Event::PromptSuggested {
+            text: suggestion.to_owned(),
+        });
+        app.fit_placeholder(200);
+        app
+    }
+
+    #[test]
+    fn a_suggestion_shows_in_the_empty_composer_and_tab_takes_it_to_edit_or_send() {
+        let mut app = suggesting(laid_out(), "run the tests");
+        assert_eq!(app.composer.placeholder_text(), "run the tests");
+        assert!(!app.tab_moves_panes());
+
+        app.on_key(key(KeyCode::Tab));
+
+        assert_eq!(app.composed(), "run the tests");
+        assert_eq!(
+            app.focus(),
+            Focus::Session,
+            "Tab took it, and moved nothing"
+        );
+        assert!(app.take_produced().is_empty(), "nothing is sent unasked");
+    }
+
+    #[test]
+    fn tab_moves_the_panes_again_once_the_composer_holds_text_or_a_turn_began() {
+        let mut typed = suggesting(laid_out(), "run the tests");
+        typed.on_key(key(KeyCode::Char('x')));
+        typed.fit_placeholder(200);
+        typed.on_key(key(KeyCode::Tab));
+        assert_eq!(typed.composed(), "x");
+        assert_eq!(typed.focus(), Focus::Pane(Pane::Changes));
+
+        let mut moved_on = suggesting(laid_out(), "run the tests");
+        moved_on.apply(&Event::AssistantDelta {
+            text: "The agent finished.".to_owned(),
+        });
+        moved_on.apply(&Event::TurnEnded);
+        moved_on.fit_placeholder(200);
+        assert_ne!(moved_on.composer.placeholder_text(), "run the tests");
+        moved_on.on_key(key(KeyCode::Tab));
+        assert_eq!(moved_on.composed(), "");
+        assert_eq!(moved_on.focus(), Focus::Pane(Pane::Changes));
+    }
+
+    /// From a pane, Tab goes on round the panes: the suggestion is the
+    /// composer's, and the keyboard is not there.
+    #[test]
+    fn tab_from_a_pane_goes_on_to_the_next_one_past_a_suggestion() {
+        let mut app = suggesting(laid_out(), "run the tests");
+        app.focus = Focus::Pane(Pane::Changes);
+
+        app.on_key(key(KeyCode::Tab));
+
+        assert_eq!(app.focus(), Focus::Pane(Pane::Activity));
+        assert_eq!(app.composed(), "");
+    }
+
+    /// The backend's words go into the composer as the operator saw them:
+    /// a control character the terminal would have acted on is shown, so
+    /// what is sent is what was read.
+    #[test]
+    fn a_suggestion_is_offered_and_taken_with_its_controls_shown() {
+        let mut app = suggesting(laid_out(), "run\u{1b}[8m it\r");
+        assert_eq!(app.composer.placeholder_text(), "run␛[8m it␍");
+
+        app.on_key(key(KeyCode::Tab));
+
+        assert_eq!(app.composed(), "run␛[8m it␍");
+    }
+
+    /// A long guess is cut to the room the bar gives the placeholder, as the
+    /// placeholder is; taken, it is whole.
+    #[test]
+    fn a_suggestion_wider_than_the_bar_is_cut_there_and_taken_whole() {
+        let mut app = suggesting(laid_out(), "run the whole test suite and then commit it");
+        app.fit_placeholder(12);
+        assert_eq!(app.composer.placeholder_text(), "run the who…");
+
+        app.on_key(key(KeyCode::Tab));
+
+        assert_eq!(
+            app.composed(),
+            "run the whole test suite and then commit it"
+        );
     }
 
     /// `a` groups the transcript by agent where a pane beside it has the

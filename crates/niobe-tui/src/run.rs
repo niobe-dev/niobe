@@ -952,6 +952,7 @@ fn send_produced(
             | SessionEvent::Looked
             | SessionEvent::Goal { .. }
             | SessionEvent::Titled { .. }
+            | SessionEvent::PromptSuggested { .. }
             | SessionEvent::AssistantDelta { .. }
             | SessionEvent::AssistantMessage { .. }
             | SessionEvent::Narration { .. }

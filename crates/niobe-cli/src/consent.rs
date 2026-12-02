@@ -31,7 +31,9 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// What `config`, read whole, sets that takes effect only once it is trusted:
 /// its `[permissions]` rules, its `default_profile`, a `titles = "model"`
 /// that has the model title each new session, a `hand_commands = true` that
-/// sends the agent what the operator's `!` commands did, and for each profile what
+/// sends the agent what the operator's `!` commands did, a `hand_edits = true`
+/// that tells it which files they saved, a `suggestions = true` that has the
+/// backend guess their next prompt after every turn, and for each profile what
 /// it starts the backend with, how it says the account is billed, and whether
 /// it replaces one of `replaces`, the user's profiles. Under a profile's
 /// `settings` row go what the file `attached` holds that is put in front of the
@@ -73,6 +75,12 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
         rows.push(row(
             "hand_edits",
             "true, which tells the agent which files you saved in the Editor".to_owned(),
+        ));
+    }
+    if withheld.withholds_suggestions() {
+        rows.push(row(
+            "suggestions",
+            "true, which spends a request guessing your next prompt after every turn".to_owned(),
         ));
     }
     for (name, profile) in config.profiles() {
@@ -591,9 +599,28 @@ backend = "claude"
         );
     }
 
+    /// Trusted, the file's `true` replaces the operator's `false`, and the
+    /// backend spends a request guessing their next prompt after every turn.
+    #[test]
+    fn a_file_that_turns_suggestions_on_says_so_and_one_that_turns_them_off_is_not_a_row() {
+        assert_eq!(
+            listing(&untrusted_text("suggestions = true\n")),
+            [
+                "/r/.niobe/config.toml puts in force once trusted:",
+                "  suggestions  true, which spends a request guessing your next prompt after \
+                 every turn",
+            ]
+        );
+        assert!(
+            question(&untrusted_text("suggestions = false\n"))
+                .grants
+                .is_empty()
+        );
+    }
+
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 31] = [
+    const ONE_SETTING: [(&str, &str); 33] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -608,6 +635,8 @@ backend = "claude"
         ("hand_commands", "hand_commands = false\n"),
         ("hand_edits", "hand_edits = true\n"),
         ("hand_edits", "hand_edits = false\n"),
+        ("suggestions", "suggestions = true\n"),
+        ("suggestions", "suggestions = false\n"),
         ("trim", "trim = true\n"),
         ("trim", "trim = false\n"),
         ("permissions", "[permissions]\nallow = [\"Edit\"]\n"),

@@ -98,6 +98,15 @@
 //! hand_edits = false
 //! ```
 //!
+//! and whether the backend is asked to guess the operator's next prompt once
+//! each turn ends, which the shell offers in an empty composer; on unless a
+//! file turns it off, which a file nobody trusted may do and may not undo,
+//! since each guess is a request the operator's account pays for:
+//!
+//! ```toml
+//! suggestions = false
+//! ```
+//!
 //! and whether a cargo command's output reaches the agent without cargo's
 //! progress and the tests that passed, the whole of it kept under `.niobe/` —
 //! off unless a file turns it on:
@@ -488,6 +497,7 @@ pub struct Config {
     resources: Option<bool>,
     hand_commands: Option<bool>,
     hand_edits: Option<bool>,
+    suggestions: Option<bool>,
     trim: Option<bool>,
     pull_requests: Option<bool>,
     keys: Keymap,
@@ -508,6 +518,9 @@ pub struct Config {
     /// Whether a file that has not been trusted says `hand_edits = true`,
     /// which is not in force.
     withheld_hand_edits: bool,
+    /// Whether a file that has not been trusted says `suggestions = true`,
+    /// which is not in force.
+    withheld_suggestions: bool,
     /// The file this config's `[permissions]` rules were read from, where it
     /// is one file that has some, which is what a withheld rule is named by.
     rules_from: Option<PathBuf>,
@@ -689,6 +702,7 @@ impl Config {
         self.withheld_model_titles |= over.withheld_model_titles;
         self.withheld_hand_commands |= over.withheld_hand_commands;
         self.withheld_hand_edits |= over.withheld_hand_edits;
+        self.withheld_suggestions |= over.withheld_suggestions;
         self.rules_from = None;
         if over.theme.is_some() {
             self.theme = over.theme;
@@ -710,6 +724,9 @@ impl Config {
         }
         if over.hand_edits.is_some() {
             self.hand_edits = over.hand_edits;
+        }
+        if over.suggestions.is_some() {
+            self.suggestions = over.suggestions;
         }
         if over.trim.is_some() {
             self.trim = over.trim;
@@ -739,7 +756,9 @@ impl Config {
     /// what it says about billing; the `default_profile` is not in force;
     /// its `[permissions]` rules answer no prompt; a `titles = "model"` does
     /// not turn the model's titles on; a `hand_commands = true` does not send
-    /// the agent what the operator's `!` commands did; and laid over another
+    /// the agent what the operator's `!` commands did, a `hand_edits = true`
+    /// which files they saved, and a `suggestions = true` does not have the
+    /// backend guess their next prompt; and laid over another
     /// config it adds profiles without replacing any (see [`trust`] and
     /// [`Config::overlay`]).
     ///
@@ -781,6 +800,12 @@ impl Config {
             self.hand_edits = None;
             self.withheld_hand_edits = true;
         }
+        // A guess at the next prompt is a request the operator's account
+        // pays for, as a model's title is.
+        if self.suggestions == Some(true) {
+            self.suggestions = None;
+            self.withheld_suggestions = true;
+        }
         self.untrusted = true;
         self
     }
@@ -803,6 +828,8 @@ impl Config {
             || self.withheld_hand_commands
             || self.hand_edits == Some(true)
             || self.withheld_hand_edits
+            || self.suggestions == Some(true)
+            || self.withheld_suggestions
     }
 
     /// Whether this config says anything about which profile a session runs
@@ -837,6 +864,13 @@ impl Config {
     /// each save changed, would reach a model.
     pub fn withholds_hand_edits(&self) -> bool {
         self.withheld_hand_edits
+    }
+
+    /// Whether a file that has not been trusted says `suggestions = true`,
+    /// which it may not turn on: each guess at the operator's next prompt is
+    /// a request their account pays for.
+    pub fn withholds_suggestions(&self) -> bool {
+        self.withheld_suggestions
     }
 
     /// Whether `over` defines a profile this config defines too, which it
@@ -962,6 +996,17 @@ impl Config {
     /// on ([`Config::untrusted`]), as with [`Config::hand_commands`].
     pub fn hand_edits(&self) -> bool {
         self.hand_edits.unwrap_or(true)
+    }
+
+    /// Whether the backend is asked to guess the operator's next prompt once
+    /// each turn ends, which the shell offers in an empty composer; on unless
+    /// a config says `suggestions = false`.
+    ///
+    /// A file that has not been trusted can turn it off and cannot turn it
+    /// on ([`Config::untrusted`]), as with [`Config::titles`]: each guess is a
+    /// request the operator's account pays for.
+    pub fn suggestions(&self) -> bool {
+        self.suggestions.unwrap_or(true)
     }
 
     /// Whether the Changes pane lists the checked-out branch's pull requests,
@@ -1969,6 +2014,42 @@ backend = "codex"
     }
 
     #[test]
+    fn the_backend_suggests_prompts_until_a_file_turns_it_off_and_an_untrusted_one_only_turns_it_off()
+     {
+        assert!(parsed("").suggestions());
+        assert!(!parsed("suggestions = false\n").suggestions());
+        assert!(invalid("suggestions = \"no\"\n").contains("suggestions"));
+
+        let off = Config::parse("suggestions = false\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(
+            !parsed("").overlay(off).suggestions(),
+            "an untrusted file turns it off"
+        );
+        let off = Config::parse("suggestions = false\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(!off.needs_trust(), "turning it off spends nothing");
+
+        let on = Config::parse("suggestions = true\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(on.withholds_suggestions());
+        assert!(on.needs_trust());
+        let user_off = parsed("suggestions = false\n").overlay(on);
+        assert!(!user_off.suggestions(), "and cannot turn it back on");
+
+        let trusted_on = Config::parse("suggestions = true\n", &path("repo")).expect("parses");
+        assert!(
+            parsed("suggestions = false\n")
+                .overlay(trusted_on)
+                .suggestions(),
+            "a trusted file can"
+        );
+    }
+
+    #[test]
     fn the_operators_saves_are_told_until_a_file_turns_it_off_and_an_untrusted_one_only_turns_it_off()
      {
         assert!(parsed("").hand_edits());
@@ -2094,7 +2175,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 32] = [
+    const ONE_SETTING: [(&str, &str); 34] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -2109,6 +2190,8 @@ backend = "codex"
         ("hand_commands", "hand_commands = false\n"),
         ("hand_edits", "hand_edits = true\n"),
         ("hand_edits", "hand_edits = false\n"),
+        ("suggestions", "suggestions = true\n"),
+        ("suggestions", "suggestions = false\n"),
         ("trim", "trim = true\n"),
         ("trim", "trim = false\n"),
         ("permissions", "[permissions]\nallow = [\"Edit\"]\n"),
@@ -2285,8 +2368,8 @@ backend = "codex"
             invalid("\ndefault = \"work\"\n"),
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
-             `resources`, `hand_commands`, `hand_edits`, `trim`, `profiles`, `permissions`, \
-             `keys`, `notify` or `changes`"
+             `resources`, `hand_commands`, `hand_edits`, `suggestions`, `trim`, `profiles`, \
+             `permissions`, `keys`, `notify` or `changes`"
         );
     }
 

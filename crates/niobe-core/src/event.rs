@@ -839,6 +839,22 @@ pub enum Event {
         title: String,
     },
 
+    /// A prompt the backend's model guessed the operator might send next,
+    /// once a turn had ended: a few words — `run the tests`, `commit this` —
+    /// the shell offers in an empty composer, to be taken or ignored.
+    ///
+    /// The backend's guess, never Niobe's and never something that happened
+    /// in the conversation: it opens no turn, captions nothing and is no
+    /// prompt of the session's until the operator sends it. The fold keeps
+    /// the newest one until a turn begins or the conversation is cleared; see
+    /// [`SessionState::suggestion`].
+    ///
+    /// [`SessionState::suggestion`]: crate::session::SessionState::suggestion
+    PromptSuggested {
+        /// The suggestion, as the backend worded it.
+        text: String,
+    },
+
     /// A fragment of the assistant's reply, as it streams.
     AssistantDelta {
         /// The fragment. Consumers append; they do not replace.
@@ -1528,6 +1544,7 @@ impl Event {
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { .. }
             | Event::Narration { .. }
@@ -1591,6 +1608,7 @@ impl Event {
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
             | Event::Titled { .. }
+            | Event::PromptSuggested { .. }
             | Event::ToolCallEnd { .. }
             | Event::TurnEnded
             | Event::TurnFollows

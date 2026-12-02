@@ -65,6 +65,9 @@ fn one_of_each() -> Vec<Event> {
         Event::Titled {
             title: text("A title"),
         },
+        Event::PromptSuggested {
+            text: text("run the tests"),
+        },
         Event::AssistantDelta { text: text("he") },
         Event::AssistantMessage {
             text: text("hello"),
@@ -319,6 +322,7 @@ fn every_variant_is_listed() {
             Event::CommandsHanded { .. } => "commands_handed",
             Event::PromptNotSent { .. } => "prompt_not_sent",
             Event::Titled { .. } => "titled",
+            Event::PromptSuggested { .. } => "prompt_suggested",
             Event::AssistantDelta { .. } => "assistant_delta",
             Event::AssistantMessage { .. } => "assistant_message",
             Event::Narration { .. } => "narration",
@@ -368,7 +372,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 50, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 51, "every variant has one value: {seen:?}");
 }
 
 #[test]

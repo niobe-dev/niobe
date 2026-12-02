@@ -722,6 +722,20 @@ fn model_picker(p: &str) -> App {
 
 /// What the backend said its settings and sign-in start the session on, as
 /// the menu row names them: the model, the effort and the plan.
+/// A turn ended and the backend's guess at the next prompt, which the empty
+/// composer shows in its placeholder's place.
+fn suggested(p: &str) -> App {
+    with(vec![
+        Event::UserMessage {
+            text: "fix the bug".to_owned(),
+        },
+        Event::TurnEnded,
+        Event::PromptSuggested {
+            text: format!("run {p} now"),
+        },
+    ])
+}
+
 fn configured(p: &str) -> App {
     with(vec![
         Event::Account {
@@ -787,6 +801,7 @@ fn command_open(p: &str) -> App {
 type Site = (&'static str, fn(&str) -> App, &'static str);
 
 const SITES: &[Site] = &[
+    ("suggestion", suggested, "Tab takes suggestion"),
     ("configured", configured, "effort"),
     ("mcp-list", mcp_list, "srv"),
     ("mcp-detail", mcp_detail, "reports"),
