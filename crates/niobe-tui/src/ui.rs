@@ -4532,9 +4532,9 @@ const PREVIEW_CUT: &str = "… the rest of the preview · Ctrl+T shows it";
 const NOTES_MARK: &str = "Notes: ";
 
 /// The preview the agent drew of the answer numbered `number`, `inner`
-/// columns wide, after a blank row and a dim head naming the answer: its
-/// first [`PREVIEW_ROWS`] rows and a row saying there are more, or all of it
-/// where `open`. `None` where it drew none.
+/// columns wide and line for line as written, after a blank row and a dim
+/// head naming the answer: its first [`PREVIEW_ROWS`] rows and a row saying
+/// there are more, or all of it where `open`. `None` where it drew none.
 fn choice_preview(
     number: usize,
     choice: &niobe_core::Choice,
@@ -4548,7 +4548,12 @@ fn choice_preview(
         inner,
         Style::new().fg(theme.dim),
     ));
-    let mut preview = agent_markdown(drawn, inner, theme, Style::new());
+    let mut preview = agent_markdown(
+        drawn,
+        (inner, crate::markdown::render_as_written),
+        theme,
+        Style::new(),
+    );
     if !open && preview.len() > PREVIEW_ROWS {
         preview.truncate(PREVIEW_ROWS);
         preview
@@ -5137,12 +5142,23 @@ fn agent_words(said: &str, width: usize, style: Style) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// `said`, the agent's markdown, drawn as markdown `width` columns wide, at
+/// How the agent's markdown is drawn: [`crate::markdown::render`], or
+/// [`crate::markdown::render_as_written`] where its lines are laid out by
+/// hand.
+type MarkdownDrawn = fn(&str, usize, &Theme) -> Vec<Line<'static>>;
+
+/// `said`, the agent's markdown, drawn by `drawn` `width` columns wide, at
 /// most [`QUESTION_CHARS`] of it and a row counting the rest, with `style`
-/// laid over every span — but as words, wrapped, where markdown would draw
-/// some of them as nothing or they hold a control, as a plan is: the
+/// laid over what is drawn in the body colour — code and links keep theirs
+/// — but as words, wrapped, with `style` over every one, where markdown would
+/// draw some of them as nothing or they hold a control, as a plan is: the
 /// operator answers every word of it.
-fn agent_markdown(said: &str, width: usize, theme: &Theme, style: Style) -> Vec<Line<'static>> {
+fn agent_markdown(
+    said: &str,
+    (width, drawn): (usize, MarkdownDrawn),
+    theme: &Theme,
+    style: Style,
+) -> Vec<Line<'static>> {
     let (shown, more) = capped(said.trim(), QUESTION_CHARS);
     let hidden = crate::markdown::hides_text(shown)
         || matches!(
@@ -5152,13 +5168,17 @@ fn agent_markdown(said: &str, width: usize, theme: &Theme, style: Style) -> Vec<
     if hidden {
         return agent_words(said, width, style);
     }
-    let mut rows: Vec<Line<'static>> = crate::markdown::render(shown, width, theme)
+    let plain = |span: &Span<'_>| span.style.fg.is_none_or(|fg| fg == theme.fg);
+    let mut rows: Vec<Line<'static>> = drawn(shown, width, theme)
         .into_iter()
         .map(|line| {
             let spans = line
                 .spans
                 .into_iter()
-                .map(|span| span.patch_style(style))
+                .map(|span| match plain(&span) {
+                    true => span.patch_style(style),
+                    false => span,
+                })
                 .collect::<Vec<_>>();
             Line::from(spans).style(line.style)
         })
@@ -5183,7 +5203,12 @@ fn put_question(
     inner: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut rows = agent_markdown(&question.text, inner, theme, Style::new());
+    let mut rows = agent_markdown(
+        &question.text,
+        (inner, crate::markdown::render),
+        theme,
+        Style::new(),
+    );
     if question.options.is_empty() {
         rows.extend(agent_words(
             "It offers no answers to choose from: Tab writes yours.",
@@ -5196,7 +5221,8 @@ fn put_question(
 
 /// One answer a question offers, numbered `number`: its name on the row,
 /// with a tick box where `ticked` says whether it is ticked, and what it
-/// means under the name, dimmed, drawn as the agent's markdown. The selected
+/// means under the name, dimmed, drawn as the agent's markdown with its
+/// lines as written and its code in the code's colours. The selected
 /// answer's row is a solid bar with the `▶` beside it, as every other
 /// answer's is.
 fn choice_rows(
@@ -5244,13 +5270,18 @@ fn choice_rows(
     }
     let indent = " ".repeat(under);
     rows.extend(
-        agent_markdown(means, room, theme, Style::new().fg(theme.dim))
-            .into_iter()
-            .map(|line| {
-                let mut spans = vec![Span::raw(indent.clone())];
-                spans.extend(line.spans);
-                Line::from(spans).style(line.style)
-            }),
+        agent_markdown(
+            means,
+            (room, crate::markdown::render_as_written),
+            theme,
+            Style::new().fg(theme.dim),
+        )
+        .into_iter()
+        .map(|line| {
+            let mut spans = vec![Span::raw(indent.clone())];
+            spans.extend(line.spans);
+            Line::from(spans).style(line.style)
+        }),
     );
     rows
 }
@@ -9087,6 +9118,32 @@ pub(crate) fn compact(n: u64) -> String {
 mod tests {
     use super::*;
     use niobe_core::resources::Reading;
+
+    /// What an answer means is dimmed under its name, but the code in it is
+    /// still drawn as code: dimmed with the words, it read as the words.
+    #[test]
+    fn the_code_in_what_an_answer_means_keeps_the_code_colour() {
+        let theme = crate::theme::CLASSIC;
+        let rows = choice_rows(
+            1,
+            ("Optional borrows", "Like `let y = l[0]` spelled out."),
+            None,
+            false,
+            60,
+            &theme,
+        );
+        let spans: Vec<&Span<'_>> = rows.iter().skip(1).flat_map(|row| &row.spans).collect();
+        let code = spans
+            .iter()
+            .find(|span| span.content.contains("let y"))
+            .expect("the code span is drawn");
+        assert_eq!(code.style.fg, Some(theme.code));
+        let words = spans
+            .iter()
+            .find(|span| span.content.contains("Like"))
+            .expect("the words are drawn");
+        assert_eq!(words.style.fg, Some(theme.dim));
+    }
 
     /// A folded directory's row keeps the marker that says it is folded
     /// however little room its name has, as an open one keeps its own: the

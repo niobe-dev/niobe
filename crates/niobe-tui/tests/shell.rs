@@ -2420,6 +2420,72 @@ fn the_answer_under_the_cursor_shows_its_preview_and_n_writes_notes() {
     );
 }
 
+/// A preview the agent wrote as lines of code with no fence is drawn line
+/// for line, indented as written, as the CLI draws it in its monospace box:
+/// read as one paragraph it ran every statement into the next. So is what
+/// an answer means where the agent broke it over lines.
+#[test]
+fn a_preview_and_a_meaning_keep_the_lines_the_agent_wrote() {
+    let mut app = running_session();
+    app.apply(&Event::PermissionRequest {
+        id: "toolu_lines".into(),
+        tool: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        target: None,
+        proposal: Some(Proposal::new(
+            Action::Questions {
+                questions: vec![niobe_core::Question {
+                    header: None,
+                    text: "Which rule?".to_owned(),
+                    options: vec![niobe_core::Choice {
+                        label: "Optional borrows".to_owned(),
+                        description: Some(
+                            "y is a view of the element.\nParity with Rust.".to_owned(),
+                        ),
+                        preview: Some(
+                            "var l = List([Handle(id: 1)])\n\
+                             var y Handle? = l[0]  // borrows the element\n\
+                             if y {\n\
+                             \tprintln(y.id)  // ok, hook not run\n\
+                             }"
+                            .to_owned(),
+                        ),
+                    }],
+                    multiple: false,
+                }],
+            },
+            ["questions"],
+        )),
+        reason: None,
+        agent: None,
+    });
+    let mut app = app.attached();
+    app.tick(std::time::Instant::now(), None);
+    let frame = screen(&mut app, 120, 40);
+    let cells = question_cells(&frame);
+    let at = cells
+        .iter()
+        .position(|row| row.starts_with("var l = "))
+        .unwrap_or_else(|| panic!("the preview's first line: {frame}"));
+    let drawn: Vec<&str> = cells[at..at + 4].iter().map(|row| row.trim_end()).collect();
+    assert_eq!(
+        drawn,
+        [
+            "var l = List([Handle(id: 1)])",
+            "var y Handle? = l[0]  // borrows the element",
+            "if y {",
+            "    println(y.id)  // ok, hook not run",
+        ],
+        "{frame}"
+    );
+    let rows = question_rows(&frame);
+    let meaning = rows
+        .iter()
+        .position(|row| row == "y is a view of the element.")
+        .unwrap_or_else(|| panic!("the meaning's first line: {frame}"));
+    assert_eq!(rows[meaning + 1], "Parity with Rust.", "{frame}");
+}
+
 /// A preview longer than the pane has room for gives way before the
 /// answers it is about: they stay on screen, and Enter still answers.
 #[test]

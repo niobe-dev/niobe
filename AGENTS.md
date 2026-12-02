@@ -420,7 +420,8 @@ reviewers that encode both, for an agent working in this tree.
   from their markdown and wraps the styled text itself, so the transcript's line count stays
   exact — a code block's line too wide for the pane cut into rows, each after the first behind
   `┆` rather than the block's `│`, so the operator sees it is one line, and a block whose fence
-  names a language highlighted in it — `syntax.rs` is that highlighter, one line at a time with
+  names a language highlighted in it, and an answer's preview and meaning drawn with their lines
+  broken and spaced as written, as the CLI's monospace box draws a preview — `syntax.rs` is that highlighter, one line at a time with
   what a line leaves open carried to the next as a `State`, so a view or an editor can pick up at
   any line; `syntax/lexer.rs` passes over a character that can start nothing in the language —
   a table of them made from its table, which a test holds to reading every line as trying every
@@ -477,7 +478,8 @@ reviewers that encode both, for an agent working in this tree.
   puts to the operator are drawn in the question's frame instead of the tool, one at a time, as the
   agent's markdown, the frame titled by the word each is filed under and how far through them it
   is, with no turn it holds up and a sub-agent that asks named at its right, each with its answers and what each means, the preview of the one under the
-  cursor beneath them, ticked with Space where several may be chosen, Tab writing an answer of
+  cursor beneath them, both line for line as the agent wrote them and the code in either in the
+  code's colours, ticked with Space where several may be chosen, Tab writing an answer of
   the operator's own and `n` notes on the one chosen, either on several lines, and "Chat about
   this" refusing them to talk them over, and go back with the leave to go ahead; the frame takes
   the transcript's width, and one put aside with Esc says so on the prompt, and a click on it

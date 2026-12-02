@@ -231,6 +231,39 @@ pub fn render(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     renderer.finish()
 }
 
+/// Draws `source` as [`render`] does, but with its lines broken and spaced
+/// as written: each line of a paragraph its own row, its indentation and
+/// every space in it kept and a tab out to its stop, as the CLI draws an
+/// answer's preview — a sketch or a snippet laid out by hand, which read as
+/// one paragraph lost the layout it was drawn to show.
+///
+/// Indentation is kept outside lists and quotes only, where the source's
+/// leading whitespace is the line's own rather than the block's. A tab
+/// inside a line is put out to a stop counted from where the run of text it
+/// is in starts.
+pub fn render_as_written(source: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut renderer = Renderer::new(width.max(1), theme);
+    renderer.as_written = true;
+    let mut line_from = None;
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        if let Some(from) = line_from.take() {
+            let written = source.get(from..range.start).unwrap_or_default();
+            if written.chars().all(|c| c == ' ' || c == '\t') {
+                renderer.lead(written);
+            }
+        }
+        line_from = match &event {
+            Event::SoftBreak | Event::HardBreak => Some(range.end),
+            Event::Start(Tag::Paragraph) => source
+                .get(..range.start)
+                .map(|before| before.rfind('\n').map_or(0, |at| at + 1)),
+            _ => None,
+        };
+        renderer.event(event);
+    }
+    renderer.finish()
+}
+
 /// The room [`unbroken`] draws in: more than any line of a reply takes, yet
 /// far enough below `usize::MAX` that adding an indent to it cannot overflow.
 const UNBROKEN: usize = usize::MAX / 4;
@@ -406,6 +439,12 @@ struct Renderer<'t> {
     /// Whether the room is [`UNBROKEN`]'s, where a rule is drawn short: as
     /// wide as the room, each would be gigabytes.
     unbroken: bool,
+    /// Whether lines break and space as the source writes them
+    /// ([`render_as_written`]).
+    as_written: bool,
+    /// The spaces the line being gathered was indented with, drawn before
+    /// each row it wraps to; empty but where it is drawn as written.
+    lead: String,
 }
 
 impl<'t> Renderer<'t> {
@@ -424,6 +463,8 @@ impl<'t> Renderer<'t> {
             table: None,
             destinations: Vec::new(),
             unbroken: false,
+            as_written: false,
+            lead: String::new(),
         }
     }
 
@@ -454,6 +495,7 @@ impl<'t> Renderer<'t> {
                 let style = self.style().fg(self.theme.code);
                 self.run(&text::expand_tabs(&code), style, Spacing::Kept);
             }
+            Event::SoftBreak if self.as_written => self.flush(),
             Event::SoftBreak => self.text(" ", self.style()),
             Event::HardBreak => self.flush(),
             Event::Rule => {
@@ -709,7 +751,24 @@ impl<'t> Renderer<'t> {
     }
 
     fn text(&mut self, text: &str, style: Style) {
-        self.run(text, style, Spacing::Collapsed);
+        match self.as_written {
+            true => self.run(&text::expand_tabs(text), style, Spacing::Kept),
+            false => self.run(text, style, Spacing::Collapsed),
+        }
+    }
+
+    /// Indents the line about to be gathered by `written`, the whitespace
+    /// the source opened it with — but inside a list or a quote, whose own
+    /// indentation is part of that whitespace and is drawn as its marks.
+    fn lead(&mut self, written: &str) {
+        if !self.indents.is_empty() || self.code.is_some() || self.table.is_some() {
+            return;
+        }
+        let mut lead = text::expand_tabs(written);
+        // Spaces alone, so a byte is a cell; at most half the room, as an
+        // enclosing block's indent is, so the text keeps a column to wrap in.
+        lead.truncate(self.room() / 2);
+        self.lead = lead;
     }
 
     fn run(&mut self, text: &str, style: Style, spacing: Spacing) {
@@ -756,7 +815,12 @@ impl<'t> Renderer<'t> {
     /// Wraps the gathered runs and emits them.
     fn flush(&mut self) {
         let runs = self.runs.take();
-        for line in wrap_runs(&runs, self.room()) {
+        let lead = std::mem::take(&mut self.lead);
+        let room = self.room().saturating_sub(lead.len()).max(1);
+        for mut line in wrap_runs(&runs, room) {
+            if !lead.is_empty() {
+                line.insert(0, Span::raw(lead.clone()));
+            }
             self.emit(line);
         }
     }
@@ -1255,6 +1319,64 @@ mod tests {
             .iter()
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
+    }
+
+    /// A preview is a sketch or a snippet the agent laid out by hand: each
+    /// line it wrote is a line drawn, its indentation and the spaces lining
+    /// up its columns kept, a tab out to its stop.
+    #[test]
+    fn markdown_drawn_as_written_keeps_its_lines_and_their_spaces() {
+        let source = "var l = List()\nvar y = l[0]  // borrows\n\tif y {\n        y.drop()\n\t}";
+        assert_eq!(
+            plain(&render_as_written(source, 80, &CLASSIC)),
+            [
+                "var l = List()",
+                "var y = l[0]  // borrows",
+                "    if y {",
+                "        y.drop()",
+                "    }",
+            ]
+        );
+    }
+
+    /// Only how lines break and space is kept: the rest is markdown, as the
+    /// CLI reads a preview — a code span, a list and a fenced block in the
+    /// language its label names.
+    #[test]
+    fn markdown_drawn_as_written_is_still_markdown() {
+        let source =
+            "Keeps `l[0]`\n  **one** holder\n\n- a\n- b\n    more\n\n```rust\nlet y = 1;\n```";
+        let lines = render_as_written(source, 80, &CLASSIC);
+        assert_eq!(
+            plain(&lines),
+            [
+                "Keeps l[0]",
+                "  one holder",
+                "• a",
+                "• b",
+                "  more",
+                "",
+                "╭ rust",
+                "│ let y = 1;",
+            ]
+        );
+        let keyword = lines[7]
+            .spans
+            .iter()
+            .find(|span| span.content == "let")
+            .expect("the keyword is a span of its own");
+        assert_ne!(keyword.style.fg, Some(CLASSIC.code), "it is highlighted");
+    }
+
+    /// A line wider than the pane wraps under its own indentation, so a
+    /// nested line stays where its nesting puts it.
+    #[test]
+    fn a_line_drawn_as_written_wraps_under_its_indentation() {
+        let source = "fn f() {\n    one two three four\n}";
+        assert_eq!(
+            plain(&render_as_written(source, 14, &CLASSIC)),
+            ["fn f() {", "    one two", "    three four", "}"]
+        );
     }
 
     #[test]
