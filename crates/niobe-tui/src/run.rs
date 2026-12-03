@@ -703,14 +703,21 @@ fn fold_history(app: &mut App, journal: &dyn Journal, history: &mut dyn History)
     }
 }
 
-/// Passes on the commit the operator opened, and hands its dialog the commit
-/// once read, as [`fold_overview`] does the overview's page.
+/// Passes on the commit or the working-tree file the operator opened, and
+/// hands its dialog what was read once it is, as [`fold_overview`] does the
+/// overview's page.
 fn fold_commit(app: &mut App, watch: &mut dyn Watch) {
     if let Some(id) = app.take_commit_request() {
         watch.show(&id);
     }
     if let Some(shown) = watch.shown() {
         app.set_commit(shown);
+    }
+    if let Some(file) = app.take_change_request() {
+        watch.compare(&file);
+    }
+    if let Some(shown) = watch.compared() {
+        app.set_change(shown);
     }
 }
 

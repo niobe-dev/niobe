@@ -16,7 +16,7 @@
 //! read that worked on screen, which is also what a read that failed or is
 //! still running looks like from here.
 
-use crate::app::{Repo, ShownCommit};
+use crate::app::{Repo, ShownChange, ShownCommit, WorkingFile};
 
 /// Where the shell gets the state of the repository it is running in.
 pub trait Watch {
@@ -44,6 +44,22 @@ pub trait Watch {
     /// A commit asked for with [`Watch::show`] that has been read since the
     /// last call. Never blocks.
     fn shown(&mut self) -> Option<ShownCommit> {
+        None
+    }
+
+    /// Asks for what changed in `file`, a file the last read listed in the
+    /// working tree, against the commit checked out — or, where the
+    /// repository does not track it, every line it holds — for the dialog the
+    /// operator opened it in. Returns at once; the change arrives through
+    /// [`Watch::compared`]. A watch that reads no repository answers nothing,
+    /// and has listed no file to be opened.
+    fn compare(&mut self, file: &WorkingFile) {
+        let _ = file;
+    }
+
+    /// A change asked for with [`Watch::compare`] that has been read since
+    /// the last call. Never blocks.
+    fn compared(&mut self) -> Option<ShownChange> {
         None
     }
 }

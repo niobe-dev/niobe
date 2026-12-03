@@ -674,6 +674,63 @@ fn commit_dialog(p: &str) -> App {
     app
 }
 
+/// A working-tree file opened from the Changes pane and its change read:
+/// its path and its lines are whatever the file holds.
+fn change_dialog(p: &str) -> App {
+    use niobe_core::diff::{Hunk, Line};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let path = format!("{p}.rs");
+    let mut app = App::new(niobe_tui::app::Repo {
+        name: "niobe".into(),
+        branch: Some("main".into()),
+        read: true,
+        working: vec![niobe_tui::app::WorkingFile {
+            path: path.clone(),
+            added: Some(1),
+            removed: Some(1),
+            new: false,
+        }],
+        ..niobe_tui::app::Repo::default()
+    });
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    common::screen(&mut app, 200, 60);
+    app.on_key(key(KeyCode::Tab));
+    for _ in 0..4 {
+        if app.section_cursor(niobe_tui::app::Pane::Changes)
+            == Some(niobe_tui::app::Section::WorkingFile(path.as_str().into()))
+        {
+            break;
+        }
+        app.on_key(key(KeyCode::Down));
+        common::screen(&mut app, 200, 60);
+    }
+    app.on_key(key(KeyCode::Enter));
+    let asked = app
+        .take_change_request()
+        .map(|file| file.path)
+        .unwrap_or_default();
+    let hunk = Hunk::checked(
+        1,
+        2,
+        1,
+        2,
+        vec![
+            Line::Context(p.to_owned()),
+            Line::Removed(format!("went {p}")),
+            Line::Added(format!("came {p}")),
+        ],
+    );
+    app.set_change(niobe_tui::app::ShownChange {
+        path: asked,
+        read: Ok(niobe_tui::app::ChangeRead::Lines {
+            hunks: hunk.into_iter().collect(),
+            cut: None,
+        }),
+    });
+    app
+}
+
 fn refused_answer(p: &str) -> App {
     let mut app = with(vec![
         Event::ToolCallStart {
@@ -844,6 +901,7 @@ const SITES: &[Site] = &[
     ("proposed-command-open", command_open, "echo"),
     ("overview", overview_page, "built"),
     ("commit-detail", commit_dialog, "shipped"),
+    ("change-detail", change_dialog, "+came"),
     ("activity-at-work", at_work, "& tail "),
     ("editor-file", editor_file, "Ln "),
     ("editor-tree", editor_tree, " Files "),

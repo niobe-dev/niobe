@@ -101,7 +101,7 @@ fn message_lines(message: &str) -> impl Iterator<Item = Toned> + '_ {
 
 /// What the dialog says where it left the rest of a read out, having kept
 /// `kept` bytes of it.
-fn left_out(kept: usize) -> Toned {
+pub(crate) fn left_out(kept: usize) -> Toned {
     vec![(
         format!(
             "… the rest is left out: past {} MiB of it",

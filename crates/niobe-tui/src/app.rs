@@ -143,6 +143,10 @@ pub struct Worked {
     pub(crate) tree: std::sync::Arc<crate::tree::Tree>,
     pub(crate) by_path: std::collections::HashMap<String, WorkingFile>,
     pub(crate) under: crate::editor::marks::Under,
+    /// Each change's path, in the order of the changes, shared rather than
+    /// copied: the Changes pane names every file it lists by it on every
+    /// frame, as the section cursor's stop.
+    paths: Vec<std::sync::Arc<str>>,
 }
 
 impl Worked {
@@ -157,6 +161,10 @@ impl Worked {
             tree: std::sync::Arc::new(crate::tree::Tree::of(working)),
             under: crate::editor::marks::Under::of(by_path.keys().map(String::as_str)),
             by_path,
+            paths: working
+                .iter()
+                .map(|file| std::sync::Arc::from(file.path.as_str()))
+                .collect(),
         }
     }
 }
@@ -300,6 +308,37 @@ pub struct CommitRead {
     pub files_cut: Option<usize>,
 }
 
+/// A working-tree file's change against the last commit, read whole, as
+/// [`crate::watch::Watch::compared`] answers one opened from the Changes
+/// pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownChange {
+    /// The file's path, as it was asked for.
+    pub path: String,
+    /// What changed in it, or why that could not be read.
+    pub read: Result<ChangeRead, String>,
+}
+
+/// What changed in a file of the working tree, as the repository gave it,
+/// for the shell to lay out and colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeRead {
+    /// The lines that changed and the lines around them, a hunk for each
+    /// place, in the file's order: for a file the repository does not track,
+    /// one hunk of every line it holds. No hunk where nothing but the file's
+    /// mode changed.
+    Lines {
+        /// The hunks.
+        hunks: Vec<niobe_core::diff::Hunk>,
+        /// The bytes kept of the difference, where it was longer than is
+        /// read and the rest was left out; `None` where it was read whole.
+        cut: Option<usize>,
+    },
+    /// The repository shows no lines of it, as it shows none of a binary
+    /// file.
+    Binary,
+}
+
 /// Someone a commit names: its author or its committer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Person {
@@ -392,6 +431,9 @@ pub enum Section {
     /// One of those commits, by its whole name: it folds nothing, and Enter
     /// on it opens it whole.
     Commit(String),
+    /// A file of the working tree, by its path as the repository gives it:
+    /// it folds nothing, and Enter on it opens what changed in it.
+    WorkingFile(std::sync::Arc<str>),
     /// The checked-out branch's pull requests.
     PullRequests,
     /// The sub-agents running now.
@@ -411,6 +453,7 @@ impl Section {
             | Section::Commits
             | Section::CommitGroup(_)
             | Section::Commit(_)
+            | Section::WorkingFile(_)
             | Section::PullRequests => Pane::Changes,
             Section::SubAgents | Section::Shells | Section::Tools => Pane::Activity,
         }
@@ -427,6 +470,7 @@ impl Section {
             | Section::Directory(_)
             | Section::Commits
             | Section::Commit(_)
+            | Section::WorkingFile(_)
             | Section::PullRequests
             | Section::SubAgents
             | Section::Shells
@@ -1885,6 +1929,29 @@ pub struct Activity {
 /// it.
 const COMMIT_READING: &str = "reading the commit…";
 
+/// What a file's change's dialog says while the repository is still being
+/// asked for it.
+const CHANGE_READING: &str = "reading the change…";
+
+/// What a dialog opened from the Changes pane waits for the repository to
+/// read, and the title it is drawn under: what tells an answer read for it
+/// from one read for a dialog closed since, or opened in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Awaited {
+    /// A commit, by its whole name.
+    Commit { id: String, title: String },
+    /// A file of the working tree's change, by its path.
+    Change { path: String, title: String },
+}
+
+impl Awaited {
+    fn title(&self) -> &str {
+        match self {
+            Awaited::Commit { title, .. } | Awaited::Change { title, .. } => title,
+        }
+    }
+}
+
 /// What the working line says while the backend compacts the conversation.
 const COMPACTING: &str = "compacting context";
 
@@ -2324,13 +2391,15 @@ pub struct App {
     /// The commit opened in the Changes pane since the loop last asked, by
     /// its whole name, which the loop asks the repository for.
     commit_wanted: Option<String>,
-    /// The commit whose dialog was opened last, by its whole name, and the
-    /// title that dialog is drawn under: what tells a commit read for it from
-    /// one read for a dialog closed since.
-    commit_open: Option<(String, String)>,
+    /// The working-tree file opened in the Changes pane since the loop last
+    /// asked, which the loop asks the repository for the change of.
+    change_wanted: Option<WorkingFile>,
+    /// What the dialog opened last from the Changes pane waits for.
+    awaited: Option<Awaited>,
     /// The MCP view, while it is open.
     mcp: Option<crate::mcp::View>,
-    /// A page read whole — the overview or a commit — while it is open.
+    /// A page read whole — the overview, a commit or a file's change — while
+    /// it is open.
     detail: Option<crate::detail::Detail>,
     /// The MCP servers the operator asked to be reconnected that the loop has
     /// not handed to the backend yet, oldest first.
@@ -2925,7 +2994,8 @@ impl App {
             memory_wanted: false,
             overview_wanted: false,
             commit_wanted: None,
-            commit_open: None,
+            change_wanted: None,
+            awaited: None,
             mcp: None,
             detail: None,
             mcp_reconnects: Vec::new(),
@@ -8683,7 +8753,7 @@ impl App {
     }
 
     /// Folds the section under `pane`'s cursor, or opens it again; opens the
-    /// commit under it whole.
+    /// commit under it whole, or the change of the file under it.
     ///
     /// Unlike [`App::fold`], which puts the pane back at its top, this keeps
     /// the header in view: the operator is looking at it, and nothing above
@@ -8695,11 +8765,18 @@ impl App {
         };
         scroller.cursor = Some(section.clone());
         scroller.scroll = scroller.scroll.min(row);
-        if let Section::Commit(id) = section {
-            self.open_commit(id);
-            return;
+        match section {
+            Section::Commit(id) => self.open_commit(id),
+            Section::WorkingFile(path) => self.open_change(&path),
+            Section::WorkingTree
+            | Section::Directory(_)
+            | Section::Commits
+            | Section::CommitGroup(_)
+            | Section::PullRequests
+            | Section::SubAgents
+            | Section::Shells
+            | Section::Tools => self.toggle(section),
         }
-        self.toggle(section);
     }
 
     /// Folds `section` if it is open and opens it if it is folded.
@@ -8722,7 +8799,55 @@ impl App {
         let title = format!("Commit {hash}");
         self.detail = Some(crate::detail::Detail::verbatim(&title, "", COMMIT_READING));
         self.commit_wanted = Some(id.clone());
-        self.commit_open = Some((id, title));
+        self.awaited = Some(Awaited::Commit { id, title });
+    }
+
+    /// Opens what changed in the working tree's file at `path` on a line
+    /// saying it is being read, and asks for it with what the pane knows of
+    /// the file — whether the repository tracks it: read each time it opens,
+    /// since the file goes on changing. A file the last read no longer lists
+    /// opens nothing.
+    fn open_change(&mut self, path: &str) {
+        let Some(file) = self.repo.working.iter().find(|file| file.path == path) else {
+            return;
+        };
+        let title = file.path.clone();
+        self.detail = Some(crate::detail::Detail::verbatim(&title, "", CHANGE_READING));
+        self.change_wanted = Some(file.clone());
+        self.awaited = Some(Awaited::Change {
+            path: file.path.clone(),
+            title,
+        });
+    }
+
+    /// The working-tree file opened since this was last asked, with what
+    /// the pane knows of it.
+    pub fn take_change_request(&mut self) -> Option<WorkingFile> {
+        self.change_wanted.take()
+    }
+
+    /// The title of the dialog opened last from the Changes pane, where it
+    /// is still open and waits for what `matches` says the answer is.
+    fn awaits(&self, matches: impl FnOnce(&Awaited) -> bool) -> Option<String> {
+        let awaited = self.awaited.as_ref()?;
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|open| open.title() == awaited.title());
+        (open && matches(awaited)).then(|| awaited.title().to_owned())
+    }
+
+    /// A file's change read whole, for the dialog it was opened in. One that
+    /// lands after the dialog was closed, or once something else was opened
+    /// in its place, is dropped.
+    pub fn set_change(&mut self, shown: ShownChange) {
+        let Some(title) = self.awaits(
+            |awaited| matches!(awaited, Awaited::Change { path, .. } if *path == shown.path),
+        ) else {
+            return;
+        };
+        let lines = crate::change::lines(&shown.read);
+        self.detail = Some(crate::detail::Detail::styled(&title, lines));
     }
 
     /// The commit opened since this was last asked, by its whole name.
@@ -8734,17 +8859,11 @@ impl App {
     /// after the dialog was closed, or once something else was opened in its
     /// place, is dropped.
     pub fn set_commit(&mut self, shown: ShownCommit) {
-        let Some((id, title)) = &self.commit_open else {
+        let Some(title) =
+            self.awaits(|awaited| matches!(awaited, Awaited::Commit { id, .. } if *id == shown.id))
+        else {
             return;
         };
-        let open = self
-            .detail
-            .as_ref()
-            .is_some_and(|open| open.title() == title);
-        if *id != shown.id || !open {
-            return;
-        }
-        let title = title.clone();
         let lines = crate::commit::lines(&shown.id, &shown.read);
         self.detail = Some(crate::detail::Detail::styled(&title, lines));
     }
@@ -9053,6 +9172,12 @@ impl App {
     /// The working tree's files as the directories they are in.
     pub(crate) fn tree(&self) -> &crate::tree::Tree {
         self.tree.as_ref()
+    }
+
+    /// The path of the working tree's change at `at` in the repository's
+    /// list, shared: what the Changes pane names the file's row by.
+    pub(crate) fn working_path(&self, at: usize) -> Option<std::sync::Arc<str>> {
+        self.worked_index.paths.get(at).cloned()
     }
 
     /// The profile the operator selected, if any.

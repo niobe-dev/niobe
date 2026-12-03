@@ -30,6 +30,7 @@ pub mod bridge;
 mod browse;
 mod bubble;
 mod calls;
+mod change;
 pub mod clock;
 mod commit;
 mod compaction;

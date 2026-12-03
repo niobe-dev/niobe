@@ -84,7 +84,8 @@ window is how long it has until it resets, how fast it has been used since it be
 it lasts to the reset at that pace or when it would run out, marked `~` as an estimate. Changes has the
 branch, the commits made since niobe opened — those not pushed listed, the pushed and the merged
 each folded to a row that counts them — and the working tree as a tree of its directories,
-each of which Enter folds once Tab has put the keyboard in the pane. The View menu hides and shows each.
+each of which Enter folds once Tab has put the keyboard in the pane; Enter on a file there, or on a
+commit, opens what changed in it in a dialog. The View menu hides and shows each.
 
 What is at work is drawn at the foot of the session, under the line that says what the turn is
 doing: each shell command running — with how long it has run and, where the same command ran to

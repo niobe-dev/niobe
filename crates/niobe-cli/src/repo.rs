@@ -13,7 +13,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use niobe_store::Store;
-use niobe_tui::app::{Commit, CommitRead, Person, Repo, ShownCommit, Standing, WorkingFile};
+use niobe_tui::app::{
+    ChangeRead, Commit, CommitRead, Person, Repo, ShownChange, ShownCommit, Standing, WorkingFile,
+};
 use niobe_tui::watch::Watch;
 
 /// The directory in a repository that holds Niobe's own files.
@@ -663,6 +665,10 @@ pub struct Watcher {
     /// it from.
     shown: Sender<ShownCommit>,
     read_shown: Receiver<ShownCommit>,
+    /// Where a working-tree file's change read for its dialog is sent, and
+    /// where the loop takes it from.
+    compared: Sender<ShownChange>,
+    read_compared: Receiver<ShownChange>,
 }
 
 impl Watch for Watcher {
@@ -694,6 +700,23 @@ impl Watch for Watcher {
     fn shown(&mut self) -> Option<ShownCommit> {
         self.read_shown.try_recv().ok()
     }
+
+    fn compare(&mut self, file: &WorkingFile) {
+        // A thread of its own, as a commit is read, for the same reason.
+        let (root, file, compared) = (self.root.clone(), file.clone(), self.compared.clone());
+        std::thread::spawn(move || {
+            let read = show_change(&root, &file);
+            // A shell that has closed has no dialog to put it in.
+            let _ = compared.send(ShownChange {
+                path: file.path,
+                read,
+            });
+        });
+    }
+
+    fn compared(&mut self) -> Option<ShownChange> {
+        self.read_compared.try_recv().ok()
+    }
 }
 
 /// Starts reading the repository `cwd` is in, until the returned [`Watcher`]
@@ -718,6 +741,7 @@ pub fn watch(root: &Path, began: SystemTime, pull_requests: bool) -> Watcher {
     let pulls = pull_requests.then(|| crate::pulls::Pulls::start(&root));
     std::thread::spawn(move || keep_reading(&reading, (&name, began), (&reads, &nudged), pulls));
     let (shown, read_shown) = channel();
+    let (compared, read_compared) = channel();
 
     Watcher {
         reads: from_reads,
@@ -725,6 +749,8 @@ pub fn watch(root: &Path, began: SystemTime, pull_requests: bool) -> Watcher {
         root,
         shown,
         read_shown,
+        compared,
+        read_compared,
     }
 }
 
@@ -1798,6 +1824,166 @@ pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff
         return Err("the difference from the last commit is longer than is read".to_owned());
     }
     Ok(marks_of_diff(&printed))
+}
+
+/// What changed in `file`, a file of the working tree of the repository at
+/// `root`, for its dialog: against the commit checked out, as `git diff`
+/// with three lines around each change prints it, for a file git tracks — a
+/// rename, `old => new`, read as git pairs the two — and every line it holds
+/// for one git does not track yet. A file git would call binary has no lines
+/// shown: one it tracks as git says, by its bytes or its `diff` attribute,
+/// and one it does not by a NUL in its first 8000 bytes, git's test. Past
+/// [`SHOWN_BYTES`] of the difference the rest is left out, and the read says
+/// so; a file git does not track that holds more is not read.
+///
+/// Run as the working tree's reads are, so nothing the repository
+/// configures runs — no external diff and no converter — and each path is
+/// handed over as a path, never a pattern. A path that is not a plain path
+/// inside the repository is refused before anything is run or read; a file
+/// git does not track is read only as a regular file, by the directories on
+/// the way, none of them followed where it is a link.
+pub(crate) fn show_change(root: &Path, file: &WorkingFile) -> Result<ChangeRead, String> {
+    let paths: Vec<&str> = match (file.new, file.path.split_once(" => ")) {
+        (false, Some((from, to))) => vec![&file.path, from, to],
+        (true, _) | (false, None) => vec![&file.path],
+    };
+    for path in &paths {
+        let plain = Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if path.is_empty() || !plain {
+            return Err(format!("{path:?} is not a path in the repository"));
+        }
+    }
+    match file.new {
+        true => new_change(root, &file.path),
+        false => tracked_change(root, &paths),
+    }
+}
+
+/// What `git diff` against `HEAD` prints of `paths`: see [`show_change`].
+fn tracked_change(root: &Path, paths: &[&str]) -> Result<ChangeRead, String> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "-U3",
+        "HEAD",
+        "--",
+    ];
+    args.extend_from_slice(paths);
+    let (printed, cut) = bounded_git(root, &args)?;
+    Ok(change_of_diff(&printed, cut))
+}
+
+/// Every line of the file git does not track at `path` under `root`, as one
+/// hunk of lines added: see [`show_change`].
+fn new_change(root: &Path, path: &str) -> Result<ChangeRead, String> {
+    use niobe_config::read::Held;
+
+    let real =
+        std::fs::canonicalize(root).map_err(|e| format!("cannot find the repository: {e}"))?;
+    let limit = u64::try_from(SHOWN_BYTES).unwrap_or(u64::MAX);
+    let bytes = match niobe_config::inside::read(&real, Path::new(path), limit)
+        .map_err(|e| format!("cannot read {path}: {e}"))?
+    {
+        Held::Bytes(bytes) => bytes,
+        Held::Larger { .. } => {
+            return Err(format!(
+                "it holds more than the {} MiB a change is shown to",
+                SHOWN_BYTES / (1024 * 1024)
+            ));
+        }
+    };
+    if bytes.iter().take(8000).any(|&byte| byte == 0) {
+        return Ok(ChangeRead::Binary);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(ChangeRead::Lines {
+        hunks: niobe_core::diff::Hunk::created(&text).into_iter().collect(),
+        cut: None,
+    })
+}
+
+/// The hunks of what `git diff` printed, or that it showed no lines of a
+/// binary file. Where the read was `cut`, a hunk it ended part of the way
+/// through does not agree with its header and is left out with the rest.
+fn change_of_diff(printed: &str, cut: bool) -> ChangeRead {
+    use niobe_core::diff::Line;
+
+    let mut hunks = Vec::new();
+    let mut open: Option<Reading> = None;
+    let mut binary = false;
+    // A line's own `\r`, where the file ends its lines with `\r\n`, is left
+    // out as a new file's is: it is how the line ends, not what it holds.
+    for line in printed
+        .split_terminator('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    {
+        if let Some(header) = line.strip_prefix("@@ ") {
+            hunks.extend(open.take().and_then(Reading::close));
+            open = hunk_header(header);
+            continue;
+        }
+        let Some(reading) = open.as_mut() else {
+            binary |= line.starts_with("Binary files ") || line == "GIT binary patch";
+            continue;
+        };
+        match line.split_at_checked(1) {
+            Some((" ", text)) => reading.lines.push(Line::Context(text.to_owned())),
+            Some(("-", text)) => reading.lines.push(Line::Removed(text.to_owned())),
+            Some(("+", text)) => reading.lines.push(Line::Added(text.to_owned())),
+            // `\ No newline at end of file`, which says something of the line
+            // above and is none of the file's.
+            Some(("\\", _)) => {}
+            // The next file's header, where a rename is printed as two.
+            _ => hunks.extend(open.take().and_then(Reading::close)),
+        }
+    }
+    hunks.extend(open.and_then(Reading::close));
+    match binary && hunks.is_empty() {
+        true => ChangeRead::Binary,
+        false => ChangeRead::Lines {
+            hunks,
+            cut: cut.then_some(SHOWN_BYTES),
+        },
+    }
+}
+
+/// A hunk of `git diff`'s being read: where its header says it starts on
+/// each side and how many lines it spans there, and its lines so far.
+#[derive(Debug, PartialEq, Eq)]
+struct Reading {
+    old: (u64, u64),
+    new: (u64, u64),
+    lines: Vec<niobe_core::diff::Line>,
+}
+
+impl Reading {
+    /// The hunk read, where its lines agree with its header.
+    fn close(self) -> Option<niobe_core::diff::Hunk> {
+        let ((old, old_len), (new, new_len)) = (self.old, self.new);
+        niobe_core::diff::Hunk::checked(old, old_len, new, new_len, self.lines)
+    }
+}
+
+/// A hunk to read from its header after `@@ `: `-3,4 +3 @@ fn main` starts
+/// at 3 for 4 lines before, and at 3 for 1 after.
+fn hunk_header(header: &str) -> Option<Reading> {
+    let mut sides = header.split(' ');
+    let side = |part: Option<&str>, sign: char| -> Option<(u64, u64)> {
+        let part = part?.strip_prefix(sign)?;
+        let (start, len) = part.split_once(',').unwrap_or((part, "1"));
+        Some((start.parse().ok()?, len.parse().ok()?))
+    };
+    Some(Reading {
+        old: side(sides.next(), '-')?,
+        new: side(sides.next(), '+')?,
+        lines: Vec::new(),
+    })
 }
 
 /// A line a search found: the file's path, the line counted from one, and
@@ -3149,6 +3335,200 @@ mod tests {
             "a path is a path, never a pattern"
         );
         assert!(head_marks(work, "../outside").is_err());
+    }
+
+    /// `notes.txt` committed as a b c d e f g, then rewritten as the test
+    /// above rewrites it. `git diff -U3` prints it as one hunk,
+    /// `@@ -1,7 +1,7 @@`: a, -b, +B, c, d, +x, e, f, -g.
+    #[test]
+    fn a_tracked_files_change_is_read_as_git_diff_prints_its_hunks() {
+        use niobe_core::diff::{Hunk, Line};
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(work, &[("notes.txt", b"a\nb\nc\nd\ne\nf\ng\n")]);
+        std::fs::write(work.join("notes.txt"), "a\nB\nc\nd\nx\ne\nf\n").expect("written");
+        let context = |text: &str| Line::Context(text.to_owned());
+        let expected = Hunk::checked(
+            1,
+            7,
+            1,
+            7,
+            vec![
+                context("a"),
+                Line::Removed("b".to_owned()),
+                Line::Added("B".to_owned()),
+                context("c"),
+                context("d"),
+                Line::Added("x".to_owned()),
+                context("e"),
+                context("f"),
+                Line::Removed("g".to_owned()),
+            ],
+        )
+        .expect("the lines agree with the header");
+        let file = |path: &str| WorkingFile {
+            path: path.to_owned(),
+            new: false,
+            ..WorkingFile::default()
+        };
+        assert_eq!(
+            show_change(work, &file("notes.txt")),
+            Ok(ChangeRead::Lines {
+                hunks: vec![expected],
+                cut: None
+            })
+        );
+        assert_eq!(
+            show_change(work, &file(":(glob)*")),
+            Ok(ChangeRead::Lines {
+                hunks: Vec::new(),
+                cut: None
+            }),
+            "a path is a path, never a pattern"
+        );
+        for path in ["../outside", "/etc/hosts", ""] {
+            assert!(show_change(work, &file(path)).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_renamed_file_is_read_as_git_pairs_its_two_paths() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(work, &[("old.txt", b"one\ntwo\nthree\nfour\n")]);
+        run(work, &["mv", "old.txt", "new.txt"]);
+        std::fs::write(work.join("new.txt"), "one\ntwo\nthree\nfour\nfive\n").expect("written");
+        let read = show_change(
+            work,
+            &WorkingFile {
+                path: "old.txt => new.txt".to_owned(),
+                ..WorkingFile::default()
+            },
+        );
+        let Ok(ChangeRead::Lines { hunks, cut: None }) = read else {
+            panic!("a rename reads as lines: {read:?}");
+        };
+        let added: Vec<&str> = hunks
+            .iter()
+            .flat_map(niobe_core::diff::Hunk::lines)
+            .filter(|line| matches!(line, niobe_core::diff::Line::Added(_)))
+            .map(niobe_core::diff::Line::text)
+            .collect();
+        assert_eq!(added, ["five"], "the rename is paired, not a file added");
+    }
+
+    #[test]
+    fn a_new_file_reads_as_every_line_added_and_a_binary_one_as_binary() {
+        use niobe_core::diff::Hunk;
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(work, &[("bin.dat", b"a\0b"), ("kept.txt", b"kept\n")]);
+        std::fs::write(work.join("bin.dat"), b"a\0c").expect("written");
+        std::fs::write(work.join("fresh.txt"), "one\ntwo").expect("written");
+        std::fs::write(work.join("fresh.dat"), b"\0\x01").expect("written");
+        let file = |path: &str, new: bool| WorkingFile {
+            path: path.to_owned(),
+            new,
+            ..WorkingFile::default()
+        };
+        assert_eq!(
+            show_change(work, &file("fresh.txt", true)),
+            Ok(ChangeRead::Lines {
+                hunks: Hunk::created("one\ntwo").into_iter().collect(),
+                cut: None
+            })
+        );
+        assert_eq!(
+            show_change(work, &file("fresh.dat", true)),
+            Ok(ChangeRead::Binary)
+        );
+        assert_eq!(
+            show_change(work, &file("bin.dat", false)),
+            Ok(ChangeRead::Binary)
+        );
+        assert!(show_change(work, &file("gone.txt", true)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_that_is_a_fifo_or_behind_a_link_is_refused_without_waiting() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(work, &[("kept.txt", b"kept\n")]);
+        let made = Command::new("mkfifo")
+            .arg(work.join("pipe"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(outside.path().join("secret.txt"), "secret\n").expect("written");
+        std::os::unix::fs::symlink(outside.path(), work.join("linked")).expect("linked");
+        let new = |path: &str| WorkingFile {
+            path: path.to_owned(),
+            new: true,
+            ..WorkingFile::default()
+        };
+        assert!(show_change(work, &new("pipe")).is_err());
+        assert!(show_change(work, &new("linked/secret.txt")).is_err());
+    }
+
+    /// A repository at `work` with `files` committed in it.
+    fn committed(work: &Path, files: &[(&str, &[u8])]) {
+        run(work, &["init", "--initial-branch=main", "."]);
+        run(work, &["config", "user.email", "test@example.invalid"]);
+        run(work, &["config", "user.name", "A Test"]);
+        pin_the_config(work);
+        for (path, bytes) in files {
+            std::fs::write(work.join(path), bytes).expect("written");
+            run(work, &["add", path]);
+        }
+        run(work, &["commit", "-m", "first"]);
+    }
+
+    #[test]
+    fn a_cut_read_leaves_out_the_hunk_it_ended_in_and_says_so() {
+        let printed = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n@@ -9,3 +9,3 @@\n c\n-d\n";
+        let ChangeRead::Lines { hunks, cut } = change_of_diff(printed, true) else {
+            panic!("a text diff reads as lines");
+        };
+        assert_eq!(hunks.len(), 1, "the hunk cut off is left out");
+        assert_eq!(cut, Some(SHOWN_BYTES));
+        assert_eq!(
+            hunk_header("-3,4 +3 @@ fn main()").map(|reading| (reading.old, reading.new)),
+            Some(((3, 4), (3, 1))),
+            "a side one line long has no length written"
+        );
+        assert_eq!(hunk_header("garbage"), None);
+    }
+
+    /// A last line that gains a line break, and a line after it: git says
+    /// the old side had none in the middle of the hunk, `-a`, `\ …`, `+a`,
+    /// `+b`, and the hunk goes on past it.
+    #[test]
+    fn a_missing_line_break_said_mid_hunk_leaves_the_hunk_whole() {
+        let printed = "@@ -1 +1,2 @@\n-a\n\\ No newline at end of file\n+a\n+b\n";
+        let ChangeRead::Lines { hunks, cut: None } = change_of_diff(printed, false) else {
+            panic!("a text diff reads as lines, whole");
+        };
+        let lines: Vec<&str> = hunks
+            .iter()
+            .flat_map(niobe_core::diff::Hunk::lines)
+            .map(niobe_core::diff::Line::text)
+            .collect();
+        assert_eq!(lines, ["a", "a", "b"]);
+
+        let crlf = "@@ -1 +1 @@\r\n-a\r\n+b\r\n";
+        let ChangeRead::Lines { hunks, .. } = change_of_diff(crlf, false) else {
+            panic!("a text diff reads as lines");
+        };
+        let lines: Vec<&str> = hunks
+            .iter()
+            .flat_map(niobe_core::diff::Hunk::lines)
+            .map(niobe_core::diff::Line::text)
+            .collect();
+        assert_eq!(lines, ["a", "b"], "a line's \\r\\n ending is not its text");
     }
 
     #[test]

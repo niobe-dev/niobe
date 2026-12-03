@@ -7691,6 +7691,12 @@ impl PaneRows {
         self.rows.push(PaneRow::Drawn(line));
     }
 
+    /// A stop for the section cursor at the next row, which is laid out
+    /// once it is on screen.
+    fn stop(&mut self, section: Section) {
+        self.headers.push((section, self.rows.len()));
+    }
+
     /// A section's rows, the first of which is its header.
     fn section(&mut self, section: Section, rows: Vec<Line<'static>>) {
         self.section_of(section, rows.into_iter().map(PaneRow::Drawn).collect());
@@ -8295,12 +8301,17 @@ fn working_tree_rows(
                 Section::Directory(dir.path.clone()),
                 directory_row(dir, shut(&dir.path), columns, width, theme),
             ),
-            tree::Node::File { at, depth, under } => rows.rows.push(PaneRow::WorkingFile {
-                at: *at,
-                depth: *depth,
-                under: *under,
-                columns,
-            }),
+            tree::Node::File { at, depth, under } => {
+                if let Some(path) = app.working_path(*at) {
+                    rows.stop(Section::WorkingFile(path));
+                }
+                rows.rows.push(PaneRow::WorkingFile {
+                    at: *at,
+                    depth: *depth,
+                    under: *under,
+                    columns,
+                });
+            }
         }
     }
 }

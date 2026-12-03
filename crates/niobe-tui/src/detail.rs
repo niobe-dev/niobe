@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A page read whole in a dialog: the project overview, or a commit opened
-//! from the Changes pane.
+//! A page read whole in a dialog: the project overview, or a commit or a
+//! working-tree file's change opened from the Changes pane.
 //!
 //! Nothing is cut on the way in — the view holds the text it was handed —
 //! and nothing is laid out that is not on screen: a page can be megabytes,

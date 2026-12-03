@@ -5580,6 +5580,127 @@ fn enter_on_a_commit_opens_it_whole_in_a_dialog() {
     );
 }
 
+/// The section cursor walks onto each file the working tree changed, and
+/// Enter on one opens what changed in it in a dialog under its path: saying
+/// it is being read until the repository answers, then its hunks as git
+/// prints them, the lines removed and added in a diff's colours; an answer
+/// for a dialog closed since, or for another file, is dropped.
+#[test]
+fn enter_on_a_working_tree_file_opens_its_change_in_a_dialog() {
+    use niobe_core::diff::{Hunk, Line};
+    use niobe_tui::app::{ChangeRead, ShownChange, WorkingFile};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let file = |path: &str, new: bool| WorkingFile {
+        path: path.to_owned(),
+        added: Some(1),
+        removed: Some(u64::from(!new)),
+        new,
+    };
+    let mut app = App::new(Repo {
+        name: "niobe".to_owned(),
+        branch: Some("main".to_owned()),
+        read: true,
+        working: vec![file("src/lib.rs", false), file("notes.md", true)],
+        ..Repo::default()
+    });
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let wanted = Section::WorkingFile("src/lib.rs".into());
+    screen(&mut app, 120, 30);
+    app.on_key(key(KeyCode::Tab));
+    assert_eq!(app.focus(), niobe_tui::app::Focus::Pane(Pane::Changes));
+    while app.section_cursor(Pane::Changes) != Some(wanted.clone()) {
+        let was = app.section_cursor(Pane::Changes);
+        app.on_key(key(KeyCode::Down));
+        screen(&mut app, 120, 30);
+        assert_ne!(
+            app.section_cursor(Pane::Changes),
+            was,
+            "the cursor never reaches the file"
+        );
+    }
+    let theme = *app.theme();
+    let row = style_at(&mut app, 120, 30, "lib.rs").expect("the file's row is drawn");
+    assert!(
+        row.add_modifier
+            .contains(ratatui::style::Modifier::REVERSED),
+        "the file under the cursor is marked as a header is"
+    );
+
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(
+        app.take_change_request(),
+        Some(file("src/lib.rs", false)),
+        "the file is asked for with what the pane knows of it"
+    );
+    assert_eq!(app.take_change_request(), None, "asked once");
+    let reading = screen(&mut app, 120, 30);
+    assert!(reading.contains("src/lib.rs"), "{reading}");
+    assert!(reading.contains("reading the change…"), "{reading}");
+
+    app.set_change(ShownChange {
+        path: "notes.md".to_owned(),
+        read: Err("another file's answer".to_owned()),
+    });
+    assert!(
+        !screen(&mut app, 120, 30).contains("another file's answer"),
+        "an answer for another file is not this dialog's"
+    );
+
+    let hunk = Hunk::checked(
+        3,
+        3,
+        3,
+        3,
+        vec![
+            Line::Context("fn kept() {}".to_owned()),
+            Line::Removed("fn gone() {}".to_owned()),
+            Line::Added("fn come() {}".to_owned()),
+            Line::Context("fn after() {}".to_owned()),
+        ],
+    )
+    .expect("the hunk's lines agree with its header");
+    app.set_change(ShownChange {
+        path: "src/lib.rs".to_owned(),
+        read: Ok(ChangeRead::Lines {
+            hunks: vec![hunk],
+            cut: None,
+        }),
+    });
+    let shown = screen(&mut app, 120, 30);
+    for said in [
+        "@@ -3,3 +3,3 @@",
+        " fn kept() {}",
+        "-fn gone() {}",
+        "+fn come() {}",
+        " fn after() {}",
+    ] {
+        assert!(shown.contains(said), "{said:?} in:\n{shown}");
+    }
+    let added = style_at(&mut app, 120, 30, "+fn come").expect("the line is drawn");
+    assert_eq!((added.fg, added.bg), (Some(theme.add), Some(theme.add_bg)));
+    let removed = style_at(&mut app, 120, 30, "-fn gone").expect("the line is drawn");
+    assert_eq!(
+        (removed.fg, removed.bg),
+        (Some(theme.del), Some(theme.del_bg))
+    );
+    assert!(
+        !app.folded(Section::WorkingTree),
+        "Enter on a file folds nothing"
+    );
+
+    app.on_key(key(KeyCode::Esc));
+    app.set_change(ShownChange {
+        path: "src/lib.rs".to_owned(),
+        read: Err("late".to_owned()),
+    });
+    let closed = screen(&mut app, 120, 30);
+    assert!(
+        !closed.contains("late"),
+        "a closed dialog stays closed:\n{closed}"
+    );
+}
+
 /// The wheel goes to whatever the pointer is over. Two panes scroll, and a
 /// notch over one of them must not move the other.
 #[test]

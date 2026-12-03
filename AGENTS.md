@@ -272,7 +272,8 @@ reviewers that encode both, for an agent working in this tree.
   how much that is, and how much the repository grew, a part nobody could read a dash — and
   leaves out where nothing reads it, as it leaves out a block with no rows and the pane itself
   where none has any, a session nothing was billed for yet saying nothing of tokens, `watch.rs` the one it asks what the
-  repository looks like now, and for a commit read whole, `files.rs` the one it asks for a
+  repository looks like now, and for a commit read whole and a working-tree file's change,
+  `files.rs` the one it asks for a
   file the Editor opens — answered on a later tick, already split into lines with where the
   highlighter stands every 256 of them, so a frame anywhere in a file of any length highlights a
   few hundred lines, and which lines are plain ASCII, which a search passes over by their bytes;
@@ -504,7 +505,9 @@ reviewers that encode both, for an agent working in this tree.
   says beside how long is left, marked as an estimate — `meter.rs` the two-tone bar every share in that
   pane is drawn with, `tree.rs` hangs the working tree's files, or every file the repository
   lists, in a tree of their directories, a directory holding nothing but another joined with it into one node, each a
-  section the cursor walks to and Enter folds to a row of its files' count and lines, `scene.rs` is the animation the session pane shows while nothing has happened in it since it
+  section the cursor walks to and Enter folds to a row of its files' count and lines, and
+  in the Changes pane each file a stop too, Enter on which opens what changed in it in a dialog,
+  `scene.rs` is the animation the session pane shows while nothing has happened in it since it
   started or was cleared — a greeting over its top-left corner in every theme, a cleared
   session greeted as a new one is, with no row saying what was cleared —
   one per theme as `Theme::scene` names it and a user's theme keeps its base's — `scene/rain.rs`
@@ -576,15 +579,18 @@ reviewers that encode both, for an agent working in this tree.
   answered and the loop writes after the frame that shows it. `goal.rs` words the goal the operator set: where it stands on
   the rule above the composer — the condition until a check runs, the last check's reason while it
   is not met, and how it ended until the next prompt — and the row the transcript keeps once a
-  check found it met. `detail.rs` is a page read whole in a dialog — the project overview
-  and a commit opened from the Changes pane — nothing cut; it
+  check found it met. `detail.rs` is a page read whole in a dialog — the project overview,
+  and a commit or a working-tree file's change opened from the Changes pane — nothing cut; it
   wraps only the rows on screen, so a megabyte page pages as fast as a screenful; a row of it
   can be laid out in pieces of tones — plain, dim, strong, a hint, a commit's name, lines added or
   removed, a failure — each drawn in a colour the theme is checked to read on a dialog, the counts
   in a diff's own colours on its wash. `commit.rs` lays a commit opened from the Changes pane out
   in those tones, as `git show --format=fuller` lays it out: its name, who made it and when, the
   kind of change its subject opens with before the subject, its message, and the lines each file
-  gained and lost, a count of none dim. `s` in a side
+  gained and lost, a count of none dim. `change.rs` lays a working-tree file's change out in
+  them as `git diff` lays it out: a `@@` header for each hunk, then its lines with git's sign
+  before each, removed and added in a diff's colours, and what it says where a binary file has
+  none to show, no line differs or the read was cut. `s` in a side
   pane or View › Just one agent… narrows the transcript to one sub-agent's own entries — what the
   bridge read under that agent's id, and nothing of the session's — and its title says whose,
   until the key again shows everything. `overview.rs` is the trait the loop asks for the project
@@ -816,7 +822,12 @@ reviewers that encode both, for an agent working in this tree.
   and lost, against a merge's first parent, but not the change itself — each field read apart
   and handed to the shell as such, never as text for it to read back, with no converter or
   external diff the config names run, nothing taken but a commit's whole name, and no more
-  than four mebibytes of either;
+  than four mebibytes of either; and a working-tree file the operator opens read the same way
+  (`repo::show_change`) — one git tracks with `git --literal-pathspecs diff -M -U3 HEAD` for its
+  path, a rename's two paths paired, one it does not as every line it holds, read by
+  `niobe-config`'s `inside::read` as a regular file by the directories on the way, a NUL in its
+  first 8000 bytes making it binary — parsed into `niobe-core`'s hunks, a path that is not a
+  plain path inside the repository refused before git runs, and no more than four mebibytes read;
   `preferences.rs` keeps the shell's picks in the user's `choices.toml`, under the session's
   profile, and reads them back so that a new shell opens on the theme last picked in its
   repository, or else the one last picked anywhere — over the config's, under `--theme`, and
