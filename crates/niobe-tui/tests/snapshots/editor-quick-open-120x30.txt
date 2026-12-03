@@ -1,9 +1,9 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
- ┌─────────────── Files ────────────────┐ ┏ useCatalog.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- │ ▸ catalog/                       ◆ ● │ ┃ web/hooks/useCatalog.ts · TypeScript · 11 lines · changed                 ┃
- │ ▸ docs/                          ◆ ● │ ┃   1 import { useEffect, useState } from "react";                          ┃
- │ ▸ server/                          ● │ ┃   2                                                                       ┃
- │ ▸ tests/                           ● │ ┃   3 /* The catalogue, fetched once                                        ┃
+ ┌────────── Files ───────────┐ ┏ useCatalog.ts × ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/             ◆ ● │ ┃ web/hooks/useCatalog.ts · TypeScript · 11 lines · changed                           ┃
+ │ ▸ docs/                ◆ ● │ ┃   1 import { useEffect, useState } from "react";                                    ┃
+ │ ▸ server/                ● │ ┃   2                                                                                 ┃
+ │ ▸ tests/                 ● │ ┃   3 /* The catalogue, fetched once                                                  ┃
  │ ▾ web/   ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Open file ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓          ┃
  │   ▸ compo┃  › ts▏                                                                                       ┃          ┃
  │   ▾ hooks┃  catalog/etag.ts                                                                             ┃          ┃
@@ -23,8 +23,8 @@
  │          ┃  server/handlers/manifest.ts                                                                 ┃          ┃
  │          ┃  web/components/Manifest.tsx                                                                 ┃          ┃
  └──────────┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Enter open · Esc close ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛          ┃
- ┌─────────────── Agents ───────────────┐ ┃                                                                           ┃
- │ · claude                      1m 42s │ ┃                                                                           ┃
- │ · test                        1m 42s │ ┃                                                                           ┃
- └──────────────────────────────────────┘ ┗ Ln 1, Col 1 · follow off · ^S save · ^P open · ^F find · ^B tree ━━━━━━━━━┛
+ ┌────────── Agents ──────────┐ ┃                                                                                     ┃
+ │ · claude            1m 42s │ ┃                                                                                     ┃
+ │ · test              1m 42s │ ┃                                                                                     ┃
+ └────────────────────────────┘ ┗ VIEW · e edit · Ln 1, Col 1 · follow off · Tab tree · ^W close · ^P open · ^F find ━┛
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

@@ -1,5 +1,5 @@
  Niobe  Session  Context  Model  View  Help      opus-5  ○ not attached  13:41
- ┏ useCatalog.ts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ ┏ useCatalog.ts × ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
  ┃ web/hooks/useCatalog.ts · TypeScript · 11 lines · changed                  ┃
  ┃   1 import { useEffect, useState } from "react";                           ┃
  ┃   2                                                                        ┃
@@ -20,5 +20,5 @@
  ┃                                                                            ┃
  ┃                                                                            ┃
  ┃                                                                            ┃
- ┗ Ln 1, Col 1 · follow off · ^S save · ^P open · ^F find · ^B tree ━━━━━━━━━━┛
+ ┗ VIEW · e edit · Ln 1, Col 1 · follow off · Tab tree · ^W close · ^P open · ┛
 EscStop 1Help 2Session 3Editor 4Model 5Diff 6Rewind 7MCP 8Memory 9Settings 0Quit

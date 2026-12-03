@@ -31,7 +31,7 @@ use niobe_core::diff::Mark;
 
 use super::buffer::cursor_glyph_width;
 use super::marks::{Activity, Counts, Doing, Located};
-use super::{Buffer, Drawn, Editor, Find, Matcher, Side, agents, quick};
+use super::{Buffer, Drawn, Editor, Find, Matcher, Side, Tab, agents, quick};
 use crate::clock::Stamp;
 use crate::files::{Content, MOST_LINES, SHOWN_LINE_BYTES, shown};
 use crate::syntax::{Highlighter, paint};
@@ -40,7 +40,6 @@ use crate::theme::Theme;
 use crate::tree::{Dir, Node};
 use crate::ui::{
     Border, DESKTOP_MARGIN, DIALOG_INSET, WIDE_COLUMNS, dialog, draw_scrollbar, frame_of, pane,
-    stack_columns,
 };
 
 /// Rows of the file pane above the text: what the file shown is.
@@ -75,6 +74,22 @@ pub(crate) struct Around {
 /// Draws the Editor into `area`, the body between the menu row and the
 /// F-key bar, with what is `around` it said on the foot of the pane that has
 /// the keyboard — both panes' where both are drawn but the file's.
+/// How wide the tree's column is on a body `width` columns wide: a quarter
+/// of it, but never narrower than [`TREE_LEAST`] nor wider than
+/// [`TREE_MOST`]. The Editor is where files are read, and every column the
+/// tree does not need is a column of the file.
+pub(crate) fn tree_columns(width: u16) -> u16 {
+    (width / 4).clamp(TREE_LEAST, TREE_MOST)
+}
+
+/// The narrowest the tree's column is drawn: a file's name nested a few
+/// directories deep, with the counts and marks at its right.
+const TREE_LEAST: u16 = 28;
+
+/// The widest the tree's column is drawn, past which its rows only grow
+/// longer gaps between a name and its marks.
+const TREE_MOST: u16 = 40;
+
 pub(crate) fn draw(
     frame: &mut Frame,
     area: Rect,
@@ -87,7 +102,7 @@ pub(crate) fn draw(
     let mut drawn = Drawn::default();
     if area.width >= WIDE_COLUMNS {
         let [left, right] = Layout::horizontal([
-            Constraint::Length(stack_columns(area.width)),
+            Constraint::Length(tree_columns(area.width)),
             Constraint::Fill(1),
         ])
         .spacing(DESKTOP_MARGIN)
@@ -99,7 +114,7 @@ pub(crate) fn draw(
             Side::Tree => {
                 drawn.tree = draw_left(frame, panes, editor, Some(around), moment, theme);
             }
-            Side::Buffer => {
+            Side::Buffer | Side::Editing => {
                 (drawn.tabs, drawn.text) = draw_file(frame, panes, editor, around, moment, theme);
             }
         }
@@ -484,8 +499,9 @@ fn line_mark(marks: &[Mark], line: usize, count: usize) -> Option<LineMark> {
     (line == last && below).then_some(LineMark::RemovedBelow)
 }
 
-/// Where the names of the files open were drawn, and the columns each took.
-type Tabs = Option<(Rect, Vec<(u16, u16)>)>;
+/// Where the names of the files open were drawn, and where each one's name
+/// and `×` are.
+type Tabs = Option<(Rect, Vec<Tab>)>;
 
 /// The file pane: the files open, what the one shown is, its text, and at
 /// its foot where the cursor is and the keys that matter. Returns where the
@@ -498,7 +514,7 @@ fn draw_file(
     moment: Moment,
     theme: &Theme,
 ) -> (Tabs, Option<(Rect, u16)>) {
-    let focused = editor.side() == Side::Buffer;
+    let focused = editor.side().is_file();
     let border = Border::of(focused, theme);
     // The names along the top edge start in the column after its corner,
     // where a block draws a title.
@@ -568,11 +584,11 @@ fn draw_file(
 }
 
 /// The files open as the file pane's top edge names them, the one shown in
-/// the accent — or the pane's name where none is — and the columns each name
-/// takes, from the first a name can be drawn in; a name with no room takes
-/// none. Where they do not all fit, the first are left off until the one
-/// shown does.
-fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<(u16, u16)>) {
+/// the accent — or the pane's name where none is — each followed by the `×`
+/// a click closes it with, and where each name and `×` are, from the first
+/// column a name can be drawn in; a name with no room takes none. Where they
+/// do not all fit, the first are left off until the one shown does.
+fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<Tab>) {
     let (buffers, current) = editor.buffers();
     if buffers.is_empty() {
         return (
@@ -588,7 +604,7 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
                 " {}{unsaved} ",
                 text::controls_shown(file_name(buffer.path()))
             );
-            let width = text::width(&name);
+            let width = text::width(&name) + text::width(CLOSE);
             (name, width)
         })
         .collect();
@@ -607,7 +623,7 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
         first += 1;
     }
     let mut spans = Vec::new();
-    let mut columns = vec![(0, 0); names.len()];
+    let mut columns = vec![Tab::default(); names.len()];
     let mut at = 0usize;
     for (index, (name, width)) in names.into_iter().enumerate().skip(first) {
         if at + width > room {
@@ -617,17 +633,25 @@ fn tabs_line(width: u16, editor: &Editor, theme: &Theme) -> (Line<'static>, Vec<
             true => Style::new().fg(theme.hot).bold(),
             false => Style::new().fg(theme.title),
         };
+        let close = at + text::width(&name);
         spans.push(Span::styled(name, style));
+        spans.push(Span::styled(CLOSE, Style::new().fg(theme.dim)));
         if let Some(slot) = columns.get_mut(index) {
-            *slot = (
-                u16::try_from(at).unwrap_or(u16::MAX),
-                u16::try_from(width).unwrap_or(u16::MAX),
-            );
+            let column = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
+            *slot = Tab {
+                start: column(at),
+                width: column(width),
+                close: column(close),
+            };
         }
         at += width;
     }
     (Line::from(spans), columns)
 }
+
+/// What closes a file on its tab, after its name: the `×` a click lands on,
+/// and the space that parts it from the next name.
+const CLOSE: &str = "× ";
 
 /// What the file shown is: its path, its language, how long it is — or that
 /// it is empty — how its lines end and whether the working tree changed it,
@@ -1108,7 +1132,9 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
         spans.push(Span::styled(keys, dim));
         return Line::from(spans);
     }
+    let editing = editor.side() == Side::Editing;
     if let Some(buffer) = editor.shown() {
+        spans.extend(mode_spans(editing, theme));
         let (line, column) = buffer.cursor();
         spans.push(Span::styled(
             format!(" Ln {}, Col {} ·", line + 1, column + 1),
@@ -1120,11 +1146,30 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
         true => Span::styled("follow on", Style::new().fg(theme.hot)),
         false => Span::styled("follow off", dim),
     });
-    spans.push(Span::styled(
-        " · ^S save · ^P open · ^F find · ^B tree ",
-        dim,
-    ));
+    let keys = match editing {
+        true => " · ^S save · ^B tree · ^W close · ^F find ",
+        false => " · Tab tree · ^W close · ^P open · ^F find ",
+    };
+    spans.push(Span::styled(keys, dim));
     Line::from(spans)
+}
+
+/// Whether the file shown is being read or edited, first on the foot so a
+/// narrow pane keeps it, and the key that changes it: the word in the
+/// warning colour while what is typed goes into the file, so the two read
+/// apart without colour as well as with it.
+fn mode_spans(editing: bool, theme: &Theme) -> [Span<'static>; 2] {
+    let dim = Style::new().fg(theme.dim);
+    match editing {
+        true => [
+            Span::styled(" EDIT", Style::new().fg(theme.warn).bold()),
+            Span::styled(" · Esc view ·", dim),
+        ],
+        false => [
+            Span::styled(" VIEW", Style::new().fg(theme.fg).bold()),
+            Span::styled(" · e edit ·", dim),
+        ],
+    }
 }
 
 /// What the shell says `around` the Editor, first on a pane's foot `room`
@@ -1628,7 +1673,117 @@ mod tests {
         );
         editor.open("a.txt");
         let foot = text_of(&foot(&editor, &Around::default(), 80, &crate::theme::CYBER));
-        assert!(foot.starts_with(" Ln 1, Col 1 · follow off · "), "{foot:?}");
+        assert!(
+            foot.starts_with(" VIEW · e edit · Ln 1, Col 1 · follow off · "),
+            "{foot:?}"
+        );
+    }
+
+    #[test]
+    fn the_foot_names_the_mode_first_and_the_key_that_leaves_it() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\n");
+        let theme = &crate::theme::CYBER;
+        let read = text_of(&foot(&editor, &Around::default(), 80, theme));
+        assert!(read.starts_with(" VIEW · e edit · "), "{read:?}");
+        assert!(read.contains("Tab tree"), "{read:?}");
+        editor.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        let edited = text_of(&foot(&editor, &Around::default(), 80, theme));
+        assert!(edited.starts_with(" EDIT · Esc view · "), "{edited:?}");
+        assert!(edited.contains("^B tree"), "{edited:?}");
+        assert!(
+            !edited.contains("Tab tree"),
+            "Tab indents there: {edited:?}"
+        );
+    }
+
+    #[test]
+    fn each_tab_draws_a_cross_that_closes_its_file_and_one_with_unsaved_edits_on_a_second_click() {
+        let mut editor = editor_over(
+            &["a.rs", "b.rs", "c.rs"],
+            &["a.rs", "b.rs", "c.rs"],
+            "one\n",
+        );
+        let frame = drawn_now(&mut editor);
+        assert!(
+            frame
+                .lines()
+                .next()
+                .is_some_and(|row| row.contains(" a.rs × ")),
+            "{frame}"
+        );
+        let (tabs, cells) = editor.drawn.tabs.clone().expect("the tabs were drawn");
+        let close = |cells: &[super::super::Tab], at: usize| cells[at].close;
+
+        editor.click(tabs.x + close(&cells, 0), tabs.y);
+        assert_eq!(
+            editor
+                .buffers()
+                .0
+                .iter()
+                .map(Buffer::path)
+                .collect::<Vec<_>>(),
+            ["b.rs", "c.rs"],
+            "a file not shown closed beside the one that is"
+        );
+        assert_eq!(editor.shown().map(Buffer::path), Some("c.rs"));
+
+        editor.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        editor.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        let _ = drawn_now(&mut editor);
+        let (tabs, cells) = editor.drawn.tabs.clone().expect("the tabs were drawn");
+        editor.click(tabs.x + close(&cells, 1), tabs.y);
+        assert_eq!(
+            editor.buffers().0.len(),
+            2,
+            "unsaved edits: not on the first"
+        );
+        let said = editor.take_said().unwrap_or_default();
+        assert!(said.contains("unsaved edits"), "{said:?}");
+        editor.click(tabs.x + close(&cells, 1), tabs.y);
+        assert_eq!(
+            editor
+                .buffers()
+                .0
+                .iter()
+                .map(Buffer::path)
+                .collect::<Vec<_>>(),
+            ["b.rs"]
+        );
+
+        let _ = drawn_now(&mut editor);
+        let (tabs, cells) = editor.drawn.tabs.clone().expect("the tabs were drawn");
+        editor.click(tabs.x + cells[0].start, tabs.y);
+        assert_eq!(
+            editor.buffers().0.len(),
+            1,
+            "a click on the name only shows it"
+        );
+    }
+
+    #[test]
+    fn a_click_elsewhere_between_two_on_a_cross_asks_again() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\n");
+        editor.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        editor.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        let _ = drawn_now(&mut editor);
+        let (tabs, cells) = editor.drawn.tabs.clone().expect("the tabs were drawn");
+        let (text, _) = editor.drawn.text.expect("the text was drawn");
+        editor.click(tabs.x + cells[0].close, tabs.y);
+        editor.click(text.x + 6, text.y);
+        editor.click(tabs.x + cells[0].close, tabs.y);
+        assert_eq!(
+            editor.buffers().0.len(),
+            1,
+            "the second click was not the next"
+        );
+    }
+
+    #[test]
+    fn the_tree_takes_a_quarter_of_the_width_between_28_and_40_columns() {
+        assert_eq!(tree_columns(100), 28);
+        assert_eq!(tree_columns(120), 30);
+        assert_eq!(tree_columns(160), 40);
+        assert_eq!(tree_columns(240), 40);
     }
 
     use crate::files::Opened;
@@ -1854,7 +2009,7 @@ mod tests {
         assert_eq!(editor.shown().map(Buffer::path), Some("c.rs"));
         let _ = drawn_now(&mut editor);
 
-        editor.click(tabs.x + names[1].0, tabs.y);
+        editor.click(tabs.x + names[1].start, tabs.y);
         assert_eq!(editor.shown().map(Buffer::path), Some("src/a.rs"));
         let _ = drawn_now(&mut editor);
 

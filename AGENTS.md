@@ -286,7 +286,7 @@ reviewers that encode both, for an agent working in this tree.
   in the theme's warning colour while a question waits in it or a turn ended there unseen, Ctrl+L
   going back to the view before, and the transcript's search closed, its place given back, when
   another view comes up, `editor.rs` the Editor — the repository's files as git lists them in a tree of
-  their directories, each folded until opened and a changed one marked, beside the files opened
+  their directories, a quarter of the body wide, between 28 and 40 columns, each folded until opened and a changed one marked, beside the files opened
   from it, no more than 32 at once, cut at the pane's edge and highlighted in their language,
   resumed where the last frame's highlighting started, and edited where they are drawn —
   `editor/edit.rs` every change one replacement of the text between two spots, so a key, a paste,
@@ -300,11 +300,15 @@ reviewers that encode both, for an agent working in this tree.
   and, unless `hand_edits` is off, named with its counts after the next prompt the backend takes in — no more than twenty, the
   rest counted, never after a command — the record keeping the prompt as typed, a save refused for a change on disk kept
   beside the edits for the shell to ask whether to compare the two, write over the change or take
-  it, a file with unsaved edits never closed to make room nor by one Ctrl+W, and quitting or
+  it, a file with unsaved edits never closed to make room nor by one Ctrl+W or one click on the
+  `×` its tab draws after its name, and quitting or
   opening another session with any asking first, and what is unsaved as a signal or a closed
   terminal ends the session handed to the binary to keep, which the next session there opens
-  again holding it, unsaved, beside what the file holds where that moved on; Ctrl+B moving between the tree and the file, Tab
-  indenting in the file, `f` following the agents from the tree, Ctrl+Z undoing in the file and
+  again holding it, unsaved, beside what the file holds where that moved on; a file opened to be
+  read, what is typed there changing nothing and saying so, until `e` edits it and Esc goes back
+  to reading it, the pane's foot saying `VIEW` or `EDIT` first; Tab moving between the tree and
+  a file being read and indenting in one being edited, Ctrl+B moving either way, `f` following
+  the agents from the tree or a file being read, Ctrl+Z undoing in a file being edited and
   suspending elsewhere, Ctrl+C copying a selection and otherwise doing what it does in every
   view, and keys a terminal hands over together put into the file as one paste, Ctrl+E
   opening `editor/grep.rs`'s search of every file the repository lists — asked of the files seam

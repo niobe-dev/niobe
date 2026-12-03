@@ -98,16 +98,19 @@ F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, i
 the file open, highlighted in its language — a Markdown file's fenced code in the language each
 fence names. Enter in the tree opens a directory or a file, Ctrl+P
 opens one by a few letters of its path, `:42` there goes to a line, and Ctrl+F finds in the file.
-The file is edited where it is drawn — typed into, Shift and the arrows selecting, Ctrl+Z and Ctrl+Y
-undoing and doing again, Ctrl+C, Ctrl+X and Ctrl+V copying, cutting and pasting, Tab indenting and
-Ctrl+/ commenting — and Ctrl+S saves it, but only where it still holds what it was edited from:
-where the agent changed it meanwhile, nothing is written, and the Editor asks whether to compare
-the two, write over the change or take it. Quitting, or opening another session, with edits
-unsaved asks first. Ctrl+B moves between the tree and the file; Alt+← and Alt+→ (or Alt+b and
-Alt+f) step through the ones open. The
+A file opens to be read, and the foot of its pane says `VIEW`: what is typed changes nothing, and
+Tab moves between the tree and the file. `e` edits it where it is drawn, the foot then saying
+`EDIT` — typed into, Shift and the arrows selecting, Ctrl+Z and Ctrl+Y undoing and doing again,
+Ctrl+C, Ctrl+X and Ctrl+V copying, cutting and pasting, Tab indenting and Ctrl+/ commenting — and
+Esc goes back to reading it. Ctrl+S saves it, but only where it still holds what it was edited
+from: where the agent changed it meanwhile, nothing is written, and the Editor asks whether to
+compare the two, write over the change or take it. Quitting, or opening another session, with
+edits unsaved asks first. Ctrl+B moves between the tree and the file while Tab indents; Alt+← and
+Alt+→ (or Alt+b and Alt+f) step through the files open, and Ctrl+W, or a click on the `×` after
+a file's name, closes one — iTerm2's own tab keys are Cmd chords, which never reach it. The
 session runs on meanwhile, and a question it waits on is said at the file's foot, with the keys
 that reach it, and marks the Session's key on the bar in the theme's warning colour; Esc in the
-Editor stops a running turn, but not one waiting on a question. F2 goes back to the Session, and
+Editor's tree stops a running turn, but not one waiting on a question, and Esc in a file stops none. F2 goes back to the Session, and
 Ctrl+L flips between the two. What the agents are doing is marked as it happens: a file or
 directory being edited carries `✎` and the agent's tag, one being read or searched `»`, a file the
 session changed its `+12 −3`, and a folded directory `◆` for work under it; the agents at work are

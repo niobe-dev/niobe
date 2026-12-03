@@ -2079,6 +2079,7 @@ mod tests {
             text: Some("copied ".to_owned()),
             ..Clipboard::default()
         };
+        app.on_key(key(KeyCode::Char('e'), KeyModifiers::NONE));
         app.on_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
         fold_images(&mut app, &mut clipboard);
         assert_eq!(

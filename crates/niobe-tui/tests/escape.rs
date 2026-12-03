@@ -1071,6 +1071,7 @@ fn editor_named(p: &str) -> App {
 fn editor_edited(p: &str) -> App {
     let mut app = editor_named(p);
     app.on_key(key(KeyCode::Esc));
+    app.on_key(key(KeyCode::Char('e')));
     app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
     typed(&mut app, "edited");
     app.on_key(key(KeyCode::Home));

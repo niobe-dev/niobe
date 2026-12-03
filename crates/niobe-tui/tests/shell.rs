@@ -10266,6 +10266,7 @@ fn an_edited_file_says_it_is_unsaved_and_changed_on_disk_and_draws_its_selection
     for _ in 0..4 {
         press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     }
+    press(&mut app, KeyCode::Char('e'), KeyModifiers::NONE);
     for c in "// The hook.".chars() {
         press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
     }
@@ -10458,9 +10459,17 @@ fn editor_with_agents_at_work() -> App {
 #[test]
 fn the_editor_marks_who_is_at_work_on_each_file_and_lists_the_agents_under_the_tree() {
     let mut app = editor_with_agents_at_work();
+    let wide = screen(&mut app, 160, 30);
+    assert!(
+        wide.contains("useCatalog.ts ✎ claude +2 −2 ●"),
+        "a tree with the room says who and what changed: {wide}"
+    );
     let frame = screen(&mut app, 120, 30);
     assert!(frame.contains(" Agents "), "{frame}");
-    assert!(frame.contains("✎ claude +2 −2 ●"), "{frame}");
+    assert!(
+        frame.contains("useCatalog.ts    ✎ ●"),
+        "a shorter row keeps the mark: {frame}"
+    );
     assert!(
         frame.contains("◆ ●"),
         "a folded directory holding work: {frame}"

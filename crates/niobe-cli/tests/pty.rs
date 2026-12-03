@@ -1649,6 +1649,9 @@ fn a_file_edited_in_the_editor_is_saved_whole_and_a_quit_with_an_edit_unsaved_as
     terminal.typed(b"\r");
     terminal.shows_since(mark, "two");
     let mark = terminal.mark();
+    terminal.typed(b"e");
+    terminal.shows_since(mark, "EDIT");
+    let mark = terminal.mark();
     terminal.typed(b"zero ");
     terminal.shows_since(mark, "unsaved");
     let mark = terminal.mark();
@@ -1722,6 +1725,9 @@ fn unsaved_edits_a_sigterm_ended_the_session_on_are_offered_back_by_the_next_one
     let mark = terminal.mark();
     terminal.typed(b"\r");
     terminal.shows_since(mark, "two");
+    let mark = terminal.mark();
+    terminal.typed(b"e");
+    terminal.shows_since(mark, "EDIT");
     let mark = terminal.mark();
     terminal.typed(b"zero ");
     terminal.shows_since(mark, "unsaved");

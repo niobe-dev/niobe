@@ -2639,6 +2639,7 @@ fn a_key_typed_into_a_file_of_megabytes_lands_inside_a_frame_budget() {
     app.on_paste(":50000");
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     let _ = screen(&mut app, 200, 60);
     let mut frames: Vec<Duration> = (0..FRAMES)
         .map(|frame| {
@@ -2696,6 +2697,7 @@ fn a_key_typed_into_a_file_the_session_wrote_whole_lands_inside_a_frame_budget()
     app.on_paste(":50000");
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     app.on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     let before = screen(&mut app, 200, 60);
     assert!(
         before.contains("+ 50000"),

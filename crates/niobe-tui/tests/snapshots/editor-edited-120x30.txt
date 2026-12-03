@@ -1,30 +1,30 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
- ┌─────────────── Files ────────────────┐ ┏ useCatalog.ts ● ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- │ ▸ catalog/                       ◆ ● │ ┃ web/hooks/useCatalog.ts · changed on disk — Ctrl+S to compare, write over ┃
- │ ▸ docs/                          ◆ ● │ ┃   1 import { useEffect, useState } from "react";                          ┃
- │ ▸ server/                          ● │ ┃   2                                                                       ┃
- │ ▸ tests/                           ● │ ┃   3 /* The catalogue, fetched once                                        ┃
- │ ▾ web/                               │ ┃   4    and kept while the page is open. */                                ┃
- │   ▸ components/                    ● │ ┃   5 // The hook.                                                          ┃
- │   ▾ hooks/                           │ ┃   6 export function useCatalog(url: string) {                             ┃
- │       useCatalog.ts                ● │ ┃   7     const [items, setItems] = useState<string[]>([]);                 ┃
- │   ▸ styles/                        ● │ ┃   8     useEffect(() => {                                                 ┃
- │ ▸ scripts/                         ● │ ┃   9         fetch(url).then((r) => r.json()).then(setItems);              ┃
- │   CHANGELOG.md                     ● │ ┃  10     }, [url]);                                                        ┃
- │                                      │ ┃  11     return items;                                                     ┃
- │                                      │ ┃  12 }                                                                     ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- │                                      │ ┃                                                                           ┃
- └──────────────────────────────────────┘ ┃                                                                           ┃
- ┌─────────────── Agents ───────────────┐ ┃                                                                           ┃
- │ · claude                      1m 42s │ ┃                                                                           ┃
- │ · test                        1m 42s │ ┃                                                                           ┃
- └──────────────────────────────────────┘ ┗ Ln 8, Col 1 · follow off · ^S save · ^P open · ^F find · ^B tree ━━━━━━━━━┛
+ ┌────────── Files ───────────┐ ┏ useCatalog.ts ● × ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/             ◆ ● │ ┃ web/hooks/useCatalog.ts · changed on disk — Ctrl+S to compare, write over it or tak ┃
+ │ ▸ docs/                ◆ ● │ ┃   1 import { useEffect, useState } from "react";                                    ┃
+ │ ▸ server/                ● │ ┃   2                                                                                 ┃
+ │ ▸ tests/                 ● │ ┃   3 /* The catalogue, fetched once                                                  ┃
+ │ ▾ web/                     │ ┃   4    and kept while the page is open. */                                          ┃
+ │   ▸ components/          ● │ ┃   5 // The hook.                                                                    ┃
+ │   ▾ hooks/                 │ ┃   6 export function useCatalog(url: string) {                                       ┃
+ │       useCatalog.ts      ● │ ┃   7     const [items, setItems] = useState<string[]>([]);                           ┃
+ │   ▸ styles/              ● │ ┃   8     useEffect(() => {                                                           ┃
+ │ ▸ scripts/               ● │ ┃   9         fetch(url).then((r) => r.json()).then(setItems);                        ┃
+ │   CHANGELOG.md           ● │ ┃  10     }, [url]);                                                                  ┃
+ │                            │ ┃  11     return items;                                                               ┃
+ │                            │ ┃  12 }                                                                               ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ │                            │ ┃                                                                                     ┃
+ └────────────────────────────┘ ┃                                                                                     ┃
+ ┌────────── Agents ──────────┐ ┃                                                                                     ┃
+ │ · claude            1m 42s │ ┃                                                                                     ┃
+ │ · test              1m 42s │ ┃                                                                                     ┃
+ └────────────────────────────┘ ┗ EDIT · Esc view · Ln 8, Col 1 · follow off · ^S save · ^B tree · ^W close · ^F find ┛
 EscStop 1Help     2Session     3Editor     4Model     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

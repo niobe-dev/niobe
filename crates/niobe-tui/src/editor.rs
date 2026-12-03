@@ -65,10 +65,14 @@ pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
 
 /// The keys the Editor answers to, as the shortcuts sheet lists them.
-pub(crate) const KEYS: [(&str, &str); 21] = [
+pub(crate) const KEYS: [(&str, &str); 22] = [
     (
-        "Ctrl+B",
-        "move the keyboard between the tree and the file; Tab from the tree",
+        "Tab Ctrl+B",
+        "move the keyboard between the tree and the file; while editing, Tab indents and Ctrl+B moves",
+    ),
+    (
+        "e Esc",
+        "a file opens to be read; e edits it, Esc goes back to reading it — the pane's foot says which",
     ),
     ("↑↓ PgUp PgDn", "move through the tree or the file"),
     ("Enter →", "in the tree, open a directory or a file"),
@@ -86,12 +90,12 @@ pub(crate) const KEYS: [(&str, &str); 21] = [
         "the file opened before or after this one; Alt+b and Alt+f too",
     ),
     (
-        "Ctrl+W",
-        "close the file; with unsaved edits, press it again to close it anyway",
+        "Ctrl+W ×",
+        "close the file, or click the × on its tab; with unsaved edits, again to close it anyway",
     ),
     (
         "f",
-        "in the tree, follow the agents: open the file the newest call works in; any other key stops",
+        "in the tree or a file being read, follow the agents: open the file the newest call works in; any other key stops",
     ),
     (
         "Home End",
@@ -104,21 +108,24 @@ pub(crate) const KEYS: [(&str, &str); 21] = [
     ),
     (
         "Ctrl+Z Ctrl+Y",
-        "undo, and do again; Ctrl+Shift+Z does again too",
+        "while editing, undo, and do again; Ctrl+Shift+Z does again too",
     ),
     (
         "Ctrl+C Ctrl+X",
-        "copy or cut the selection; Ctrl+C with nothing selected does what it does elsewhere",
+        "copy the selection, or while editing cut it; Ctrl+C with nothing selected does what it does elsewhere",
     ),
     (
         "Ctrl+V",
-        "paste the clipboard's text, or what was cut or copied here where it cannot be read",
+        "while editing, paste the clipboard's text, or what was cut or copied here where it cannot be read",
     ),
     (
         "Tab Shift+Tab",
-        "indent, or put in the file's indentation; outdent",
+        "while editing, indent, or put in the file's indentation; outdent",
     ),
-    ("Ctrl+/", "make the lines a comment, or code again"),
+    (
+        "Ctrl+/",
+        "while editing, make the lines a comment, or code again",
+    ),
     (
         "Ctrl+E",
         "search every file; Enter opens a line found, Tab replaces, Ctrl+R in every file listed",
@@ -129,7 +136,7 @@ pub(crate) const KEYS: [(&str, &str); 21] = [
     ),
     (
         "Esc",
-        "let go of the selection; in a file it stops no turn, from the tree it does",
+        "let go of the selection, then stop editing; in a file it stops no turn, from the tree it does",
     ),
     (
         "click",
@@ -137,20 +144,54 @@ pub(crate) const KEYS: [(&str, &str); 21] = [
     ),
 ];
 
+/// What the Editor says of a key that would edit a file being read.
+const READ_ONLY: &str = "The file is open to read: e edits it, and Esc goes back to reading it";
+
 /// The most files open at once: opening another closes the one opened
 /// first that is not shown. Following the agents opens a file for every
 /// one they move to, and the row of names along the pane's top is laid out
 /// every frame.
 pub(crate) const MOST_OPEN: usize = 32;
 
-/// Which side of the Editor has the keyboard.
+/// Which side of the Editor has the keyboard, and, in the file, whether
+/// what is typed goes into it.
+///
+/// A file is opened to be read: the Editor is mostly where the operator
+/// reads what the agents are doing, so a key pressed out of habit changes
+/// nothing, and Tab moves between the tree and the file as it does between
+/// the shell's panes. `e` edits it, and Esc goes back to reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Side {
     /// The tree of files.
     #[default]
     Tree,
-    /// The file open beside it.
+    /// The file open beside it, read.
     Buffer,
+    /// The file open beside it, edited: what is typed goes into it.
+    Editing,
+}
+
+impl Side {
+    /// Whether the file, read or edited, has the keyboard.
+    pub(crate) const fn is_file(self) -> bool {
+        match self {
+            Self::Tree => false,
+            Self::Buffer | Self::Editing => true,
+        }
+    }
+}
+
+/// Where a file's name is drawn on the row of open files, by columns from
+/// the first a name can be drawn in: its name, which shows it, and the `×`
+/// after it, which closes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tab {
+    /// The column the name starts in.
+    pub(crate) start: u16,
+    /// The columns the name and its `×` take together.
+    pub(crate) width: u16,
+    /// The column the `×` is in.
+    pub(crate) close: u16,
 }
 
 /// The Editor's state: the tree, the files open and where each is read.
@@ -297,8 +338,8 @@ impl Quick {
 pub(crate) struct Drawn {
     /// The tree's rows.
     tree: Option<Rect>,
-    /// The row of open files, and the columns each one's name takes on it.
-    tabs: Option<(Rect, Vec<(u16, u16)>)>,
+    /// The row of open files, and where each one's name and `×` are on it.
+    tabs: Option<(Rect, Vec<Tab>)>,
     /// The file's text, and the columns its line numbers take at its left.
     text: Option<(Rect, u16)>,
     /// Quick open's box, which takes every click while it is up.
@@ -620,6 +661,8 @@ impl Editor {
                 self.marked = None;
             }
         }
+        // A file shown is read until the operator says to edit it, whichever
+        // way it came up.
         self.side = Side::Buffer;
         self.reveal(path);
     }
@@ -681,22 +724,27 @@ impl Editor {
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_quick(),
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => self.open_grep(),
             (KeyCode::Char('f'), KeyModifiers::CONTROL) if self.shown().is_some() => {
-                self.side = Side::Buffer;
+                if !self.side.is_file() {
+                    self.side = Side::Buffer;
+                }
                 self.find = Some(Find::default());
             }
             (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.close_current(),
             (KeyCode::Char('s'), KeyModifiers::CONTROL) => self.save_current(),
-            (KeyCode::Char('k'), KeyModifiers::CONTROL) if self.side == Side::Buffer => {
+            (KeyCode::Char('k'), KeyModifiers::CONTROL) if self.side.is_file() => {
                 self.name_lines();
             }
             (KeyCode::Char('b'), KeyModifiers::CONTROL) => self.switch_side(),
             (KeyCode::Left | KeyCode::Char('b'), KeyModifiers::ALT) => self.step_buffer(false),
             (KeyCode::Right | KeyCode::Char('f'), KeyModifiers::ALT) => self.step_buffer(true),
             (KeyCode::Tab, KeyModifiers::NONE) if !self.edits_shown() => self.switch_side(),
+            (KeyCode::Char('e'), KeyModifiers::NONE) if self.side == Side::Buffer => {
+                self.start_editing();
+            }
             _ => {
                 return match self.side {
                     Side::Tree => self.on_tree_key(key),
-                    Side::Buffer => self.on_buffer_key(key),
+                    Side::Buffer | Side::Editing => self.on_buffer_key(key),
                 };
             }
         }
@@ -705,7 +753,9 @@ impl Editor {
 
     /// Text pasted while the Editor is on screen, which goes to whatever is
     /// being typed into: quick open, or the search — its first line, as
-    /// much of it as the query holds. Returns whether either took it.
+    /// much of it as the query holds — or the file being edited. Pasted
+    /// into a file being read, it changes nothing and says how to edit it.
+    /// Returns whether any of them took it.
     pub(crate) fn on_paste(&mut self, pasted: &str) -> bool {
         if self.paste_into_grep(pasted) {
             return true;
@@ -730,6 +780,10 @@ impl Editor {
             if !put {
                 self.said = Some(TOO_MANY_LINES.to_owned());
             }
+            return true;
+        }
+        if self.reads_shown() {
+            self.said = Some(READ_ONLY.to_owned());
             return true;
         }
         false
@@ -757,12 +811,14 @@ impl Editor {
     }
 
     /// A click at a place on the screen: a row of the tree opens what it
-    /// names, a file's name on the row of open files shows it, and a place
-    /// in the text puts the cursor there. While quick open is up, a click
-    /// outside its box closes it and lands on nothing under it.
+    /// names, a file's name on the row of open files shows it and the `×`
+    /// after it closes it, and a place in the text puts the cursor there.
+    /// While quick open is up, a click outside its box closes it and lands
+    /// on nothing under it.
     pub(crate) fn click(&mut self, column: u16, row: u16) {
         self.unfollow();
         let at = (column, row).into();
+        let closing = self.closing.take();
         if self.quick.is_some() {
             if !self.drawn.quick.is_some_and(|area| area.contains(at)) {
                 self.quick = None;
@@ -785,12 +841,19 @@ impl Editor {
             .filter(|(area, _)| area.contains(at))
         {
             let offset = column - area.x;
-            if let Some(tab) = names
+            let clicked = names
                 .iter()
-                .position(|(start, width)| (*start..start.saturating_add(*width)).contains(&offset))
-            {
-                self.current = tab;
-                self.side = Side::Buffer;
+                .position(|tab| (tab.start..tab.start.saturating_add(tab.width)).contains(&offset));
+            let on_close = clicked
+                .and_then(|at| names.get(at))
+                .is_some_and(|tab| tab.close == offset);
+            match clicked {
+                Some(at) if on_close => {
+                    self.closing = closing;
+                    self.close_at(at);
+                }
+                Some(at) => self.show(at),
+                None => {}
             }
             return;
         }
@@ -806,7 +869,9 @@ impl Editor {
                 snap_column(buffer);
                 self.dragging = Some(buffer.cursor());
             }
-            self.side = Side::Buffer;
+            if self.side == Side::Tree {
+                self.side = Side::Buffer;
+            }
         }
     }
 
@@ -978,12 +1043,37 @@ impl Editor {
         true
     }
 
-    /// A key that edits the file shown, where it is text. Returns whether
-    /// it was one.
+    /// A key that edits the file shown, where it is text and being edited.
+    /// Returns whether it was one.
+    ///
+    /// In a file being read, selecting the whole of it and letting go of a
+    /// selection are still done, a key that would edit it changes nothing
+    /// and says how to edit it, and `f` is left to follow the agents. Esc
+    /// with nothing selected in a file being edited goes back to reading it.
     fn on_edit_key(&mut self, key: KeyEvent) -> bool {
-        if !self.edits_shown() {
+        if !self.reads_shown() {
             return false;
         }
+        let Some(edit) = self.edit_of(key) else {
+            if key.code == KeyCode::Esc && self.side == Side::Editing {
+                self.side = Side::Buffer;
+                return true;
+            }
+            return false;
+        };
+        if self.side == Side::Editing || matches!(edit, Edit::SelectAll | Edit::LetGo) {
+            self.apply(edit);
+            return true;
+        }
+        if is_follow_key(key) {
+            return false;
+        }
+        self.said = Some(READ_ONLY.to_owned());
+        true
+    }
+
+    /// The edit `key` asks for in a file, where it asks for one.
+    fn edit_of(&self, key: KeyEvent) -> Option<Edit> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let typed = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         let edit = match key.code {
@@ -1007,10 +1097,9 @@ impl Editor {
                 Edit::LetGo
             }
             KeyCode::Char(c) if typed => Edit::Type(c),
-            _ => return false,
+            _ => return None,
         };
-        self.apply(edit);
-        true
+        Some(edit)
     }
 
     /// Makes `edit` to the file shown, saying where it could not be made.
@@ -1086,7 +1175,7 @@ impl Editor {
     /// kept for Ctrl+V and returned for the clipboard. `None`, changing
     /// nothing, where nothing is selected.
     pub(crate) fn copy(&mut self, cut: bool) -> Option<String> {
-        if self.side != Side::Buffer || self.quick.is_some() || self.find.is_some() {
+        if !self.side.is_file() || self.quick.is_some() || self.find.is_some() {
             return None;
         }
         let buffer = self.buffers.get_mut(self.current)?;
@@ -1186,7 +1275,13 @@ impl Editor {
     /// Whether the file shown has the keyboard and can be edited, with
     /// nothing open over it that takes what is typed.
     pub(crate) fn edits_shown(&self) -> bool {
-        self.side == Side::Buffer
+        self.side == Side::Editing && self.reads_shown()
+    }
+
+    /// Whether the file shown has the keyboard, read or edited, and is
+    /// text, with nothing open over it that takes what is typed.
+    fn reads_shown(&self) -> bool {
+        self.side.is_file()
             && self.quick.is_none()
             && self.grep.is_none()
             && self.find.is_none()
@@ -1463,30 +1558,55 @@ impl Editor {
         }
     }
 
-    /// Ctrl+W: the file shown closed — where it has unsaved edits, only on
-    /// a second press, the first saying so.
+    /// Ctrl+W: the file shown closed, as [`Editor::close_at`] closes it.
     fn close_current(&mut self) {
-        let Some(buffer) = self.buffers.get(self.current) else {
+        self.close_at(self.current);
+    }
+
+    /// The file open `at` closed — Ctrl+W or a click on its `×`. Where it
+    /// has unsaved edits, it is shown and closed only when asked again
+    /// straight after, the first time saying so, so the edits dropped are
+    /// the ones on screen.
+    fn close_at(&mut self, at: usize) {
+        let Some(buffer) = self.buffers.get(at) else {
             return;
         };
         if buffer.is_dirty() && self.closing.as_deref() != Some(buffer.path()) {
+            let path = buffer.path().to_owned();
             self.said = Some(format!(
-                "{} has unsaved edits: Ctrl+W again closes it without saving, Ctrl+S saves it",
-                buffer.path()
+                "{path} has unsaved edits: Ctrl+W or its × again closes it without saving, \
+                 Ctrl+S saves it"
             ));
-            self.closing = Some(buffer.path().to_owned());
+            self.show(at);
+            self.closing = Some(path);
             return;
         }
         self.closing = None;
-        if self.current < self.buffers.len() {
-            let closed = self.buffers.remove(self.current);
-            self.head.forget(&closed.path);
+        let closed = self.buffers.remove(at);
+        self.head.forget(&closed.path);
+        if at == self.current {
+            self.find = None;
+            if self.side == Side::Editing {
+                self.side = Side::Buffer;
+            }
+        }
+        if at < self.current {
+            self.current -= 1;
         }
         self.current = self.current.min(self.buffers.len().saturating_sub(1));
-        self.find = None;
         if self.buffers.is_empty() {
             self.side = Side::Tree;
         }
+    }
+
+    /// Shows the file open `at`, to be read where it is not the one shown
+    /// already, and gives it the keyboard.
+    fn show(&mut self, at: usize) {
+        if at != self.current || self.side == Side::Tree {
+            self.find = None;
+            self.side = Side::Buffer;
+        }
+        self.current = at;
     }
 
     fn step_buffer(&mut self, onward: bool) {
@@ -1499,13 +1619,33 @@ impl Editor {
             false => (self.current + count - 1) % count,
         };
         self.find = None;
+        if self.side == Side::Editing {
+            self.side = Side::Buffer;
+        }
     }
 
     fn switch_side(&mut self) {
         self.side = match self.side {
             Side::Tree if !self.buffers.is_empty() => Side::Buffer,
-            Side::Tree | Side::Buffer => Side::Tree,
+            Side::Tree | Side::Buffer | Side::Editing => Side::Tree,
         };
+    }
+
+    /// `e` in a file being read: what is typed goes into it from now on,
+    /// where it is text; otherwise why it cannot be.
+    fn start_editing(&mut self) {
+        let Some(buffer) = self.shown() else {
+            return;
+        };
+        if buffer.is_editable() {
+            self.side = Side::Editing;
+            return;
+        }
+        let why = match buffer.content() {
+            None => "it is still being read",
+            Some(_) => "it is not text the Editor can edit",
+        };
+        self.said = Some(format!("{} cannot be edited: {why}", buffer.path()));
     }
 
     /// Enter on the tree's row: a directory opens or folds, a file opens.
@@ -1826,8 +1966,17 @@ mod tests {
     }
 
     /// The Editor over `a.rs`, open and read as `held`, which is version
-    /// `v1`.
+    /// `v1`, and `e` pressed to edit it.
     fn editing(held: &str) -> Editor {
+        let mut editor = viewing(held);
+        assert!(editor.on_key(key(KeyCode::Char('e'))), "e was taken");
+        assert_eq!(editor.side(), Side::Editing);
+        editor
+    }
+
+    /// The Editor over `a.rs`, open and read as `held`, which is version
+    /// `v1`, as a file opens: to be read.
+    fn viewing(held: &str) -> Editor {
         let mut editor = listed(&["a.rs", "b.rs"]);
         editor.open("a.rs");
         assert_eq!(editor.take_asked(), ["a.rs"]);
@@ -1988,6 +2137,7 @@ mod tests {
             },
             None,
         );
+        editor.on_key(key(KeyCode::Char('e')));
         editor.on_key(key(KeyCode::Char('x')));
         assert_eq!(editor.unsaved(), ["b.rs"]);
 
@@ -2197,7 +2347,7 @@ mod tests {
         assert!(
             editor
                 .take_said()
-                .is_some_and(|said| said.contains("Ctrl+W again"))
+                .is_some_and(|said| said.contains("Ctrl+W or its × again"))
         );
         editor.on_key(key(KeyCode::Left));
         editor.on_key(ctrl('w'));
@@ -2217,7 +2367,7 @@ mod tests {
         editor.open(&paths[0]);
         let _ = editor.take_asked();
         landed(&mut editor, &paths[0], "a\n", None);
-        typed(&mut editor, "x");
+        typed(&mut editor, "ex");
         for path in paths.iter().skip(1) {
             editor.open(path);
         }
@@ -2287,10 +2437,94 @@ mod tests {
         editor.on_key(ctrl('b'));
         assert_eq!(editor.side(), Side::Tree);
         editor.on_key(key(KeyCode::Tab));
-        assert_eq!(editor.side(), Side::Buffer);
+        assert_eq!(editor.side(), Side::Buffer, "back in the file, to read it");
         editor.on_key(ctrl('b'));
         editor.on_key(ctrl('b'));
         assert_eq!(editor.side(), Side::Buffer);
+    }
+
+    #[test]
+    fn a_file_opens_to_be_read_and_what_is_typed_there_changes_nothing_but_says_e_edits() {
+        let mut editor = viewing("a\n");
+        assert_eq!(editor.side(), Side::Buffer);
+        assert!(!editor.edits_shown());
+        for typed in [
+            key(KeyCode::Char('x')),
+            key(KeyCode::Enter),
+            key(KeyCode::Backspace),
+            key(KeyCode::Delete),
+            ctrl('v'),
+            ctrl('x'),
+        ] {
+            editor.on_key(typed);
+            assert_eq!(text_of(&editor), "a\n", "{typed:?} changed the file");
+            let said = editor.take_said().unwrap_or_default();
+            assert!(said.contains("e edits"), "{typed:?}: {said:?}");
+        }
+        assert!(editor.on_paste("pasted"), "a paste is taken, to say so");
+        assert_eq!(text_of(&editor), "a\n", "and not put in");
+        let said = editor.take_said().unwrap_or_default();
+        assert!(said.contains("e edits"), "{said:?}");
+    }
+
+    #[test]
+    fn tab_moves_between_the_tree_and_a_file_being_read_either_way() {
+        let mut editor = viewing("a\n");
+        editor.on_key(key(KeyCode::Tab));
+        assert_eq!(editor.side(), Side::Tree);
+        editor.on_key(key(KeyCode::Tab));
+        assert_eq!(editor.side(), Side::Buffer);
+        assert_eq!(text_of(&editor), "a\n");
+    }
+
+    #[test]
+    fn e_edits_the_file_and_esc_lets_go_of_the_selection_then_goes_back_to_reading_it() {
+        let mut editor = viewing("ab\n");
+        editor.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert!(
+            editor.shown().and_then(Buffer::anchor).is_some(),
+            "selects while read"
+        );
+        editor.on_key(key(KeyCode::Char('e')));
+        assert_eq!(editor.side(), Side::Editing);
+        assert!(editor.edits_shown());
+        editor.on_key(key(KeyCode::Esc));
+        assert_eq!(editor.side(), Side::Editing, "the first Esc lets go");
+        assert!(editor.shown().and_then(Buffer::anchor).is_none());
+        editor.on_key(key(KeyCode::Char('x')));
+        assert_eq!(text_of(&editor), "axb\n");
+        assert!(editor.on_key(key(KeyCode::Esc)));
+        assert_eq!(editor.side(), Side::Buffer);
+        assert!(
+            !editor.on_key(key(KeyCode::Esc)),
+            "Esc while reading is the shell's"
+        );
+    }
+
+    #[test]
+    fn showing_another_file_or_leaving_for_the_tree_ends_editing() {
+        let mut editor = editing("a\n");
+        editor.open("b.rs");
+        assert_eq!(editor.side(), Side::Buffer, "opened to be read");
+        editor.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(editor.shown().map(Buffer::path), Some("a.rs"));
+        editor.on_key(key(KeyCode::Char('e')));
+        editor.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+        assert_eq!(editor.side(), Side::Buffer, "stepped to another file");
+        editor.on_key(key(KeyCode::Char('e')));
+        editor.on_key(ctrl('b'));
+        editor.on_key(ctrl('b'));
+        assert_eq!(editor.side(), Side::Buffer, "back from the tree, to read");
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_says_why_e_does_not_edit_it() {
+        let mut editor = listed(&["a.rs"]);
+        editor.open("a.rs");
+        editor.on_key(key(KeyCode::Char('e')));
+        assert_eq!(editor.side(), Side::Buffer);
+        let said = editor.take_said().unwrap_or_default();
+        assert!(said.contains("cannot be edited"), "{said:?}");
     }
 
     #[test]
@@ -2593,6 +2827,7 @@ mod tests {
             Vec::new(),
             1,
         );
+        editor.on_key(key(KeyCode::Char('e')));
         editor.on_key(key(KeyCode::Enter));
         editor.on_key(key(KeyCode::Up));
         editor.on_key(key(KeyCode::Char('x')));

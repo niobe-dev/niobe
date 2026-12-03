@@ -11492,8 +11492,9 @@ impl App {
 
     /// Esc that nothing open took, in either view.
     ///
-    /// In a file being edited it stops nothing and says where Esc does, since
-    /// an editor's Esc is pressed out of habit. With a question waiting in the Session view while another is on
+    /// In a file, read or edited, it stops nothing and says where Esc does,
+    /// since an editor's Esc is pressed out of habit, and pressed again once
+    /// the first has gone back to reading the file. With a question waiting in the Session view while another is on
     /// screen, it says where the question is and stops nothing: the turn is
     /// waiting on the answer, which is not on screen to be read. Otherwise a
     /// turn running is stopped, as the CLI's own interface stops it — the
@@ -11510,7 +11511,7 @@ impl App {
                 self.keys_to_the_session()
             ));
         } else if !in_session
-            && self.editor.edits_shown()
+            && self.editor.side().is_file()
             && (self.working() || self.holds_prompts())
         {
             self.hint = Some(ESC_IN_A_FILE.to_owned());
@@ -14080,10 +14081,11 @@ fn saved_counts(added: Option<u64>, removed: Option<u64>) -> String {
 /// edited to paste it into.
 const NOT_PASTED_HINT: &str = "Not pasted: no file is being edited now";
 
-/// What the shell says of an Esc pressed in a file being edited while a turn
-/// runs: one pressed there out of an editor's habit stops nothing.
-const ESC_IN_A_FILE: &str = "Esc in a file stops no turn — Ctrl+B to the tree, then Esc, stops \
-                             it, or F2 then Esc";
+/// What the shell says of an Esc pressed in a file while a turn runs: one
+/// pressed there out of an editor's habit stops nothing. It is said once
+/// the file is being read, where Tab goes to the tree.
+const ESC_IN_A_FILE: &str = "Esc in a file stops no turn — Tab to the tree, then Esc, stops it, \
+                             or F2 then Esc";
 
 /// Where this project is published, which the About sheet names and the Help
 /// menu's links go to.
@@ -24891,8 +24893,8 @@ mod tests {
         app
     }
 
-    /// The shell in the Editor with `a.rs` read as version `v1` and an `x`
-    /// typed into it.
+    /// The shell in the Editor with `a.rs` read as version `v1`, `e`
+    /// pressed to edit it and an `x` typed into it.
     fn editor_unsaved() -> App {
         editor_unsaved_in(app())
     }
@@ -24912,6 +24914,7 @@ mod tests {
                 path,
             });
         }
+        app.on_key(key(KeyCode::Char('e')));
         app.on_key(key(KeyCode::Char('x')));
         app
     }
@@ -25416,7 +25419,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_in_a_file_being_edited_stops_no_turn_and_says_where_esc_does() {
+    fn esc_in_a_file_read_or_edited_stops_no_turn_and_says_where_esc_does() {
         let mut app = offering(&["clear"]);
         submitted(&mut app, "go on");
         app.take_produced();
@@ -25425,12 +25428,18 @@ mod tests {
         app.on_key(key(KeyCode::Esc));
         assert!(
             !app.take_interrupt(),
-            "an Esc typed in a file stops nothing"
+            "an Esc typed in a file being edited goes back to reading it"
+        );
+        assert_eq!(app.editor.side(), crate::editor::Side::Buffer);
+        app.on_key(key(KeyCode::Esc));
+        assert!(
+            !app.take_interrupt(),
+            "an Esc in a file being read stops nothing either"
         );
         let said = app.hint().expect("it says how to stop the turn").to_owned();
-        assert!(said.contains("Ctrl+B"), "{said}");
+        assert!(said.contains("Tab to the tree"), "{said}");
 
-        app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.on_key(key(KeyCode::Tab));
         app.on_key(key(KeyCode::Esc));
         assert!(app.take_interrupt(), "from the tree Esc stops the turn");
     }
