@@ -112,11 +112,17 @@ session runs on meanwhile, and a question it waits on is said at the file's foot
 that reach it, and marks the Session's key on the bar in the theme's warning colour; Esc in the
 Editor's tree stops a running turn, but not one waiting on a question, and Esc in a file stops none. F2 goes back to the Session, and
 Ctrl+L flips between the two. What the agents are doing is marked as it happens: a file or
-directory being edited carries `✎` and the agent's tag, one being read or searched `»`, a file the
-session changed its `+12 −3`, and a folded directory `◆` for work under it; the agents at work are
-listed under the tree with what each is doing and for how long, and each line the session added is
-marked `+` beside its number while it still holds what the session wrote — where one no longer
-does, the file's head says some changes are not located. A file open is read again when it
+directory being edited carries `✎` and the agent's tag, one being read or searched `»`, and the
+file's name takes the colour of what is being done to it, so the files being worked on now read
+apart from the ones already changed; a folded directory carries the glyph of the most the agents
+under it are doing. Every file the working tree changed says `+12 −3`, the lines it added and
+removed since the last commit, and a folded directory what the files under it add up to; `c` in the
+tree lists only those files, and `c` again every file. The agents at work are listed under the tree
+with what each is doing and for how long. Each line that is new or changed since the last commit is
+barred beside its number, its number in the added colour — the session's own lines with the
+heavier bar, while they still hold what the session wrote, and where one no longer does, the file's
+head says some changes are not located. Lines only taken out leave no line to mark, and are not
+marked. A file open is read again when it
 changes, keeping your place, and the lines that changed flash for a moment; `f` follows the agents,
 opening whichever file the newest call works in, at the first line the session changed there.
 

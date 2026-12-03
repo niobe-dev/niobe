@@ -10461,18 +10461,18 @@ fn the_editor_marks_who_is_at_work_on_each_file_and_lists_the_agents_under_the_t
     let mut app = editor_with_agents_at_work();
     let wide = screen(&mut app, 160, 30);
     assert!(
-        wide.contains("useCatalog.ts ✎ claude +2 −2 ●"),
+        wide.contains("useCatalog.ts ✎ claude +27 −18"),
         "a tree with the room says who and what changed: {wide}"
     );
     let frame = screen(&mut app, 120, 30);
     assert!(frame.contains(" Agents "), "{frame}");
     assert!(
-        frame.contains("useCatalog.ts    ✎ ●"),
-        "a shorter row keeps the mark: {frame}"
+        frame.contains("useCatalo… ✎ +27 −18"),
+        "a shorter row cuts the name before the counts: {frame}"
     );
     assert!(
-        frame.contains("◆ ●"),
-        "a folded directory holding work: {frame}"
+        frame.contains("▸ catalog/      » +280 −62"),
+        "a folded directory says the work under it and what changed: {frame}"
     );
     assert!(frame.contains("» explore"), "{frame}");
     assert!(frame.contains("follow off"), "{frame}");

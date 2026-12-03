@@ -1,16 +1,16 @@
  Niobe  Session  Context  Model  View  Help      opus-5  ○ not attached  13:41
- ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Files ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- ┃ ▸ catalog/                                                             ◆ ● ┃
- ┃ ▸ docs/                                                                ◆ ● ┃
- ┃ ▸ server/                                                                ● ┃
- ┃ ▸ tests/                                                                 ● ┃
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Files · c changes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ ┃ ▸ catalog/                                                      » +280 −62 ┃
+ ┃ ▸ docs/                                                          +≥98 −≥23 ┃
+ ┃ ▸ server/                                                         +149 −66 ┃
+ ┃ ▸ tests/                                                          +306 −27 ┃
  ┃ ▾ web/                                                                     ┃
- ┃   ▸ components/                                                » explore ● ┃
+ ┃   ▸ components/                                          » explore +72 −38 ┃
  ┃   ▾ hooks/                                                                 ┃
- ┃       useCatalog.ts                                       ✎ claude +2 −2 ● ┃
- ┃   ▸ styles/                                                              ● ┃
- ┃ ▸ scripts/                                                               ● ┃
- ┃   CHANGELOG.md                                                           ● ┃
+ ┃       useCatalog.ts                                       ✎ claude +27 −18 ┃
+ ┃   ▸ styles/                                                         +14 −9 ┃
+ ┃ ▸ scripts/                                                         +31 −16 ┃
+ ┃   CHANGELOG.md                                                       +0 −0 ┃
  ┃                                                                            ┃
  ┃                                                                            ┃
  ┃                                                                            ┃

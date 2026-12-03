@@ -1,16 +1,16 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
- ┌────────── Files ───────────┐ ┏ useCatalog.ts ● × ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- │ ▸ catalog/             ◆ ● │ ┃ web/hooks/useCatalog.ts · changed on disk — Ctrl+S to compare, write over it or tak ┃
- │ ▸ docs/                ◆ ● │ ┃   1 import { useEffect, useState } from "react";                                    ┃
- │ ▸ server/                ● │ ┃   2                                                                                 ┃
- │ ▸ tests/                 ● │ ┃   3 /* The catalogue, fetched once                                                  ┃
+ ┌──── Files · c changes ─────┐ ┏ useCatalog.ts ● × ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ │ ▸ catalog/        +280 −62 │ ┃ web/hooks/useCatalog.ts · changed on disk — Ctrl+S to compare, write over it or tak ┃
+ │ ▸ docs/          +≥98 −≥23 │ ┃   1 import { useEffect, useState } from "react";                                    ┃
+ │ ▸ server/         +149 −66 │ ┃   2                                                                                 ┃
+ │ ▸ tests/          +306 −27 │ ┃   3 /* The catalogue, fetched once                                                  ┃
  │ ▾ web/                     │ ┃   4    and kept while the page is open. */                                          ┃
- │   ▸ components/          ● │ ┃   5 // The hook.                                                                    ┃
+ │   ▸ components/    +72 −38 │ ┃   5 // The hook.                                                                    ┃
  │   ▾ hooks/                 │ ┃   6 export function useCatalog(url: string) {                                       ┃
- │       useCatalog.ts      ● │ ┃   7     const [items, setItems] = useState<string[]>([]);                           ┃
- │   ▸ styles/              ● │ ┃   8     useEffect(() => {                                                           ┃
- │ ▸ scripts/               ● │ ┃   9         fetch(url).then((r) => r.json()).then(setItems);                        ┃
- │   CHANGELOG.md           ● │ ┃  10     }, [url]);                                                                  ┃
+ │       useCatalog.… +27 −18 │ ┃   7     const [items, setItems] = useState<string[]>([]);                           ┃
+ │   ▸ styles/         +14 −9 │ ┃   8     useEffect(() => {                                                           ┃
+ │ ▸ scripts/         +31 −16 │ ┃   9         fetch(url).then((r) => r.json()).then(setItems);                        ┃
+ │   CHANGELOG.md       +0 −0 │ ┃  10     }, [url]);                                                                  ┃
  │                            │ ┃  11     return items;                                                               ┃
  │                            │ ┃  12 }                                                                               ┃
  │                            │ ┃                                                                                     ┃

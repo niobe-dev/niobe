@@ -30,9 +30,10 @@ use ratatui::widgets::Paragraph;
 use niobe_core::diff::Mark;
 
 use super::buffer::cursor_glyph_width;
-use super::marks::{Activity, Counts, Doing, Located};
-use super::{Buffer, Drawn, Editor, Find, Matcher, Side, Tab, agents, quick};
+use super::marks::{Activity, Doing, Located};
+use super::{Buffer, Drawn, Editor, Find, Matcher, Side, Tab, TreeView, agents, quick};
 use crate::clock::Stamp;
+use crate::counts::count_in;
 use crate::files::{Content, MOST_LINES, SHOWN_LINE_BYTES, shown};
 use crate::syntax::{Highlighter, paint};
 use crate::text;
@@ -169,7 +170,11 @@ fn draw_tree(
     theme: &Theme,
 ) -> Option<Rect> {
     let border = Border::of(editor.side() == Side::Tree, theme);
-    let mut block = pane("Files", border, theme);
+    let title = match editor.view() {
+        TreeView::All => "Files · c changes",
+        TreeView::Changes => "Changes · c all files",
+    };
+    let mut block = pane(title, border, theme);
     if let Some(around) = around {
         let room = usize::from(area.width.saturating_sub(2));
         block = block.title_bottom(around_line(around, room, theme));
@@ -179,16 +184,20 @@ fn draw_tree(
     if inner.height == 0 || inner.width == 0 {
         return None;
     }
-    if editor.files().is_empty() {
-        let note = Line::styled("No files are listed here", Style::new().fg(theme.dim));
-        frame.render_widget(Paragraph::new(note), inner);
-        return Some(inner);
-    }
     let height = usize::from(inner.height);
     editor.fit_tree(height);
     let (cursor, top) = editor.tree_view();
     let rows = editor.rows();
     let count = rows.len();
+    if count == 0 {
+        let note = match editor.view() {
+            TreeView::All => "No files are listed here",
+            TreeView::Changes => "Nothing changed yet",
+        };
+        let note = Line::styled(note, Style::new().fg(theme.dim));
+        frame.render_widget(Paragraph::new(note), inner);
+        return Some(inner);
+    }
     let width = usize::from(inner.width);
     let focused = editor.side() == Side::Tree;
     let lines: Vec<Line<'static>> = rows
@@ -210,9 +219,9 @@ fn draw_tree(
 }
 
 /// One row of the tree: a directory with whether it is open, or a file, each
-/// indented by how deep it hangs, and at its right who is at work on it, what
-/// the session changed in it and whether the working tree changed it — for a
-/// folded directory, whether anything under it holds work or changes.
+/// indented by how deep it hangs, and at its right who is at work on it now
+/// and the lines the working tree changed in it — for a folded directory,
+/// what the agents under it are doing and what changed under it.
 fn tree_row(
     editor: &Editor,
     node: &Node,
@@ -222,43 +231,56 @@ fn tree_row(
     theme: &Theme,
 ) -> Line<'static> {
     let marks = editor.marks();
-    let (indent, glyph, name, style, tail) = match node {
+    let (indent, glyph, name, counts, activity, under) = match node {
         Node::Dir(dir) => {
             let open = editor.is_unfolded(&dir.path);
             let glyph = if open { "▾ " } else { "▸ " };
-            let tail = Tail {
-                activity: dir_activity(editor, dir),
-                counts: None,
-                held: !open && marks.is_under(&dir.path),
-                changed: !open && editor.changes_under(&dir.path),
-            };
-            (
-                dir.depth,
-                glyph,
-                dir.name.as_str(),
-                Style::new().fg(theme.fg).bold(),
-                tail,
-            )
+            let counts = editor
+                .changes_under(&dir.path)
+                .filter(|_| !open)
+                .map(|(added, removed)| Counts::of(added, removed));
+            let under = marks.doing_under(&dir.path).filter(|_| !open);
+            let activity = dir_activity(editor, dir);
+            (dir.depth, glyph, dir.name.as_str(), counts, activity, under)
         }
         Node::File { at, depth, under } => {
-            let path = editor.files().get(*at).map_or("", String::as_str);
+            let path = editor.file_at(*at).unwrap_or_default();
             let name = path.get(*under..).unwrap_or(path);
-            let tail = Tail {
-                activity: marks.activity(path),
-                counts: marks.counts(path),
-                held: false,
-                changed: editor.is_changed(path),
-            };
-            (*depth, "  ", name, Style::new().fg(theme.fg), tail)
+            let counts = editor.working_file(path).map(|file| {
+                Counts::of(
+                    (file.added.unwrap_or(0), file.added.is_some()),
+                    (file.removed.unwrap_or(0), file.removed.is_some()),
+                )
+            });
+            (*depth, "  ", name, counts, marks.activity(path), None)
         }
     };
+    let tail = Tail {
+        activity,
+        under,
+        counts: counts.as_ref(),
+    };
     let lead = format!("{}{glyph}", "  ".repeat(indent));
+    let style = name_style(matches!(node, Node::Dir(_)), activity, theme);
     let name_style = match (cursor, focused) {
         (true, true) => style.add_modifier(Modifier::REVERSED),
         (true, false) => style.add_modifier(Modifier::UNDERLINED),
         (false, _) => style,
     };
     laid_row(&lead, name, &tail, width, name_style, theme)
+}
+
+/// What a row's name is drawn in: a directory in the theme's colour for
+/// one, and a file an agent is at work on now in the colour of what it does
+/// there, so the files being worked on stand out from the files that were
+/// changed, which say so by their counts alone.
+fn name_style(dir: bool, activity: Option<&Activity>, theme: &Theme) -> Style {
+    match (dir, activity.map(|activity| activity.doing)) {
+        (true, _) => Style::new().fg(theme.dir).bold(),
+        (false, Some(Doing::Editing)) => Style::new().fg(theme.hot).bold(),
+        (false, Some(Doing::Reading)) => Style::new().fg(theme.tool),
+        (false, None) => Style::new().fg(theme.fg),
+    }
 }
 
 /// The agents at work in directory `dir`, a row that may stand for several
@@ -278,16 +300,50 @@ fn dir_activity<'a>(editor: &'a Editor, dir: &Dir) -> Option<&'a Activity> {
 /// What a row of the tree says at its right, after its name.
 #[derive(Debug, Clone, Copy)]
 struct Tail<'a> {
-    /// The agents at work on it.
+    /// The agents at work on it now.
     activity: Option<&'a Activity>,
-    /// What the session changed in it.
+    /// For a folded directory, the most the agents at work under it do,
+    /// which its glyph alone says.
+    under: Option<Doing>,
+    /// What the working tree changed in it, or under a folded directory.
     counts: Option<&'a Counts>,
-    /// Whether it is a folded directory holding work or the session's
-    /// changes: `◆`.
-    held: bool,
-    /// Whether the working tree changed it, or a folded directory's file:
-    /// `●`.
-    changed: bool,
+}
+
+/// The lines the working tree changed in a file, or under a directory, as
+/// its row says them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Counts {
+    /// `+12`, `+≥12` where a file under it said none, `+1.2k`, or an em
+    /// dash where no file said.
+    added: String,
+    /// The same for the lines removed, with `−`.
+    removed: String,
+}
+
+impl Counts {
+    /// The counts of the lines added and removed, each with whether every
+    /// file they sum said.
+    fn of((added, added_said): (u64, bool), (removed, removed_said): (u64, bool)) -> Self {
+        Self {
+            added: count_in('+', added, added_said, short),
+            removed: count_in('−', removed, removed_said, short),
+        }
+    }
+}
+
+/// A count of lines in the few cells a row of the tree has for it: as it is
+/// below a thousand, then in thousands and millions, a decimal place while
+/// that is one digit, cut down and never rounded up.
+fn short(lines: u64) -> String {
+    const THOUSAND: u64 = 1_000;
+    const MILLION: u64 = 1_000_000;
+    match lines {
+        0..THOUSAND => lines.to_string(),
+        THOUSAND..10_000 => format!("{}.{}k", lines / THOUSAND, lines % THOUSAND / 100),
+        10_000..MILLION => format!("{}k", lines / THOUSAND),
+        MILLION..10_000_000 => format!("{}.{}M", lines / MILLION, lines % MILLION / 100_000),
+        _ => format!("{}M", lines / MILLION),
+    }
 }
 
 /// A row of the tree, `width` cells wide: `lead`, then `name` in
@@ -334,47 +390,41 @@ const LEAST_NAME: usize = 6;
 struct Fit {
     /// The agent's tag beside its glyph.
     tag: bool,
-    /// The session's counts.
-    counts: bool,
     /// The name whole, rather than cut to no less than [`LEAST_NAME`].
     whole_name: bool,
-    /// The last two cells, `●` or blank, and a folded directory's `◆`.
-    marks: bool,
+    /// The working tree's counts.
+    counts: bool,
     /// The agent's glyph, and how many agents.
     glyph: bool,
 }
 
 impl Fit {
-    /// Each fit in the order a row tries them.
-    const ALL: [Fit; 6] = [
-        Self::drawing(true, true, true, true),
-        Self::drawing(false, true, true, true),
-        Self::drawing(false, false, true, true),
-        Self::drawing(false, false, false, true),
-        Fit {
-            glyph: true,
-            ..Self::BARE
-        },
+    /// Each fit in the order a row tries them: the counts outlast the tag
+    /// and the whole name, and the glyph, which says an agent is at work
+    /// there now, outlasts the counts.
+    const ALL: [Fit; 5] = [
+        Self::drawing(true, true, true),
+        Self::drawing(false, true, true),
+        Self::drawing(false, false, true),
+        Self::drawing(false, false, false),
         Self::BARE,
     ];
 
     /// The name alone.
     const BARE: Fit = Fit {
         tag: false,
-        counts: false,
         whole_name: false,
-        marks: false,
+        counts: false,
         glyph: false,
     };
 
-    /// A fit that draws the glyph, and the tag, the counts, the whole name
-    /// and the marks as each says.
-    const fn drawing(tag: bool, counts: bool, whole_name: bool, marks: bool) -> Fit {
+    /// A fit that draws the glyph, and the tag, the whole name and the
+    /// counts as each says.
+    const fn drawing(tag: bool, whole_name: bool, counts: bool) -> Fit {
         Fit {
             tag,
-            counts,
             whole_name,
-            marks,
+            counts,
             glyph: true,
         }
     }
@@ -382,12 +432,12 @@ impl Fit {
     /// What this fit draws of `tail`, each part with what it is, in order.
     fn parts(self, tail: &Tail<'_>) -> Vec<(String, Part)> {
         let mut parts = Vec::new();
+        let glyph = |doing| match doing {
+            Doing::Editing => "✎",
+            Doing::Reading => "»",
+        };
         if let Some(activity) = tail.activity.filter(|_| self.glyph) {
-            let glyph = match activity.doing {
-                Doing::Editing => "✎",
-                Doing::Reading => "»",
-            };
-            let mut said = glyph.to_owned();
+            let mut said = glyph(activity.doing).to_owned();
             if self.tag {
                 said.push(' ');
                 said.push_str(&text::controls_shown(&activity.tag));
@@ -396,26 +446,23 @@ impl Fit {
                 said.push_str(&format!(" ×{}", activity.agents));
             }
             parts.push((said, Part::AtWork(activity.doing)));
+        } else if let Some(doing) = tail.under.filter(|_| self.glyph) {
+            parts.push((glyph(doing).to_owned(), Part::AtWork(doing)));
         }
         if let Some(counts) = tail.counts.filter(|_| self.counts) {
-            parts.push((format!("{} {}", counts.added, counts.removed), Part::Counts));
-        }
-        if tail.held && self.marks {
-            parts.push(("◆".to_owned(), Part::Held));
+            parts.push((counts.added.clone(), Part::Added));
+            parts.push((counts.removed.clone(), Part::Removed));
         }
         parts
     }
 
-    /// The cells this fit takes of a row after the name: a space, its
-    /// parts with a space between each, and the last two cells.
+    /// The cells this fit takes of a row after the name: a space before
+    /// each of its parts.
     fn width(self, tail: &Tail<'_>) -> usize {
-        let parts = self.parts(tail);
-        let words: usize = parts.iter().map(|(said, _)| text::width(said)).sum();
-        let spaced = match parts.len() {
-            0 => 0,
-            count => words + count,
-        };
-        spaced + if self.marks { MARK_CELLS } else { 0 }
+        self.parts(tail)
+            .iter()
+            .map(|(said, _)| 1 + text::width(said))
+            .sum()
     }
 
     /// The spans this fit draws after the name and its fill.
@@ -424,10 +471,6 @@ impl Fit {
         for (said, part) in self.parts(tail) {
             spans.push(Span::raw(" "));
             spans.push(Span::styled(said, part.style(theme)));
-        }
-        if self.marks {
-            let dot = if tail.changed { " ●" } else { "  " };
-            spans.push(Span::styled(dot, Style::new().fg(theme.hot)));
         }
         spans
     }
@@ -438,10 +481,10 @@ impl Fit {
 enum Part {
     /// The agents at work, and what the most of them does.
     AtWork(Doing),
-    /// The session's counts.
-    Counts,
-    /// A folded directory's `◆`.
-    Held,
+    /// The lines added.
+    Added,
+    /// The lines removed.
+    Removed,
 }
 
 impl Part {
@@ -449,54 +492,32 @@ impl Part {
         match self {
             Part::AtWork(Doing::Editing) => Style::new().fg(theme.hot).bold(),
             Part::AtWork(Doing::Reading) => Style::new().fg(theme.tool),
-            Part::Counts => Style::new().fg(theme.dim),
-            Part::Held => Style::new().fg(theme.hot),
+            Part::Added => Style::new().fg(theme.add),
+            Part::Removed => Style::new().fg(theme.del),
         }
     }
 }
 
-/// The cells every row keeps at its right for `●`, so that what is beside
-/// it lines up whether or not a row has one.
-const MARK_CELLS: usize = 2;
-
-/// What the gutter says of a line of a file the session changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineMark {
-    /// The session added it.
-    Added,
-    /// The session removed lines just above it.
-    RemovedAbove,
-    /// It is the last line, and the session removed lines after it.
-    RemovedBelow,
-}
-
-/// What `marks` say of line `line`, counted from 1, of a file of `count`
-/// lines.
+/// Whether `marks` say line `line`, counted from 1, is one added: new, or
+/// written in place of lines taken out. Where lines were only taken out
+/// nothing is marked, since no line of the text is theirs to mark.
 ///
 /// `marks` are in the file's order, as the fold keeps them, so the mark is
 /// found by halving rather than by reading every one for every row.
-fn line_mark(marks: &[Mark], line: usize, count: usize) -> Option<LineMark> {
-    let line = u64::try_from(line).ok()?;
-    let at = marks.partition_point(|mark| mark.place() < (line, false));
-    let added = |mark: Option<&Mark>| {
-        mark.and_then(Mark::added)
-            .is_some_and(|lines| lines.contains(&line))
+fn added_at(marks: &[Mark], line: usize) -> bool {
+    let Ok(line) = u64::try_from(line) else {
+        return false;
     };
-    if added(at.checked_sub(1).and_then(|before| marks.get(before))) {
-        return Some(LineMark::Added);
-    }
-    let here = marks.get(at..).unwrap_or_default();
-    if here.iter().take(2).any(|mark| added(Some(mark))) {
-        return Some(LineMark::Added);
-    }
-    if matches!(here.first(), Some(Mark::RemovedAbove(above)) if *above == line) {
-        return Some(LineMark::RemovedAbove);
-    }
-    let last = u64::try_from(count).ok()?;
-    let below = marks
-        .last()
-        .is_some_and(|mark| *mark == Mark::RemovedAbove(last.saturating_add(1)));
-    (line == last && below).then_some(LineMark::RemovedBelow)
+    let at = marks.partition_point(|mark| mark.place() < (line, false));
+    let added = |mark: &Mark| mark.added().is_some_and(|lines| lines.contains(&line));
+    let before = at.checked_sub(1).and_then(|before| marks.get(before));
+    before.is_some_and(added)
+        || marks
+            .get(at..)
+            .unwrap_or_default()
+            .iter()
+            .take(2)
+            .any(added)
 }
 
 /// Where the names of the files open were drawn, and where each one's name
@@ -541,7 +562,7 @@ fn draw_file(
 
     let changed = editor
         .shown()
-        .is_some_and(|buffer| editor.is_changed(buffer.path()));
+        .is_some_and(|buffer| editor.working_file(buffer.path()).is_some());
     let Some((buffer, located, head_marks, find)) = editor.shown_with_marks() else {
         let hint = [
             Line::styled("No file is open", Style::new().fg(theme.dim)),
@@ -805,7 +826,6 @@ fn draw_text(
         return 0;
     };
     let lines = file.lines();
-    let count = lines.len();
     let (top, left) = (buffer.top, buffer.left);
     let matcher = find;
     let marks = match located {
@@ -826,14 +846,9 @@ fn draw_text(
                 .as_mut()
                 .map(|highlighter| highlighter.line(&shown))
                 .unwrap_or_default();
-            let number_style = match at == buffer.line {
-                true => Style::new().fg(theme.fg).bold(),
-                false => Style::new().fg(theme.dim),
-            };
-            let (mark, mark_style) = match line_mark(marks, at + 1, count) {
-                Some(session) => gutter_mark(Some(session), theme),
-                None => head_mark(line_mark(head, at + 1, count), theme),
-            };
+            let changed = changed_line(added_at(marks, at + 1), added_at(head, at + 1));
+            let number_style = number_style(changed.is_some(), at == buffer.line, theme);
+            let (mark, mark_style) = gutter_mark(changed, theme);
             let flash = flashed.is_some_and(|flash| flash.holds(at));
             let (mark_style, number_style) = match flash {
                 // The number and the mark only: the line's own text keeps
@@ -982,29 +997,48 @@ fn catch_up(buffer: &mut Buffer) -> Option<Highlighter> {
     Some(highlighter)
 }
 
-/// What a line's mark cell draws, and in what.
-fn gutter_mark(mark: Option<LineMark>, theme: &Theme) -> (&'static str, Style) {
-    match mark {
-        Some(LineMark::Added) => ("+", Style::new().fg(theme.add)),
-        Some(LineMark::RemovedAbove) => ("‾", Style::new().fg(theme.del)),
-        Some(LineMark::RemovedBelow) => ("_", Style::new().fg(theme.del)),
+/// Who changed a line that is new or changed since the last commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Changed {
+    /// The session wrote it, and it still holds what it wrote.
+    Session,
+    /// The last commit does not hold it, and the session did not write it.
+    Uncommitted,
+}
+
+/// Who changed a line the session's marks say it added, `session`, and
+/// the last commit's say is not its, `head`: the session's word first.
+fn changed_line(session: bool, head: bool) -> Option<Changed> {
+    match (session, head) {
+        (true, _) => Some(Changed::Session),
+        (false, true) => Some(Changed::Uncommitted),
+        (false, false) => None,
+    }
+}
+
+/// What a line's mark cell draws, and in what: a bar in the added colour
+/// beside a new or changed line, the session's the heavier, so the two read
+/// apart without colour as well as with it.
+fn gutter_mark(changed: Option<Changed>, theme: &Theme) -> (&'static str, Style) {
+    match changed {
+        Some(Changed::Session) => ("▌", Style::new().fg(theme.add)),
+        Some(Changed::Uncommitted) => ("▎", Style::new().fg(theme.add)),
         None => (" ", Style::new()),
     }
 }
 
-/// What a line's mark cell draws for what its last commit does not hold,
-/// where the session marked nothing there: a bar beside a line added or
-/// rewritten since, and the session's own marks for lines taken out, dim.
-fn head_mark(mark: Option<LineMark>, theme: &Theme) -> (&'static str, Style) {
-    match mark {
-        Some(LineMark::Added) => ("│", Style::new().fg(theme.add)),
-        Some(LineMark::RemovedAbove) => {
-            ("‾", Style::new().fg(theme.del).add_modifier(Modifier::DIM))
-        }
-        Some(LineMark::RemovedBelow) => {
-            ("_", Style::new().fg(theme.del).add_modifier(Modifier::DIM))
-        }
-        None => (" ", Style::new()),
+/// What a line's number is drawn in: the added colour where the line is new
+/// or changed, so the change reads along the gutter and not by its one cell
+/// alone, and bold on the cursor's line.
+fn number_style(changed: bool, cursor: bool, theme: &Theme) -> Style {
+    let style = match (changed, cursor) {
+        (true, _) => Style::new().fg(theme.add),
+        (false, true) => Style::new().fg(theme.fg),
+        (false, false) => Style::new().fg(theme.dim),
+    };
+    match cursor {
+        true => style.bold(),
+        false => style,
     }
 }
 
@@ -1359,7 +1393,7 @@ fn file_name(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::marks::{Activity, Counts, Doing};
+    use crate::editor::marks::{Activity, Doing};
 
     fn text_of(line: &Line<'_>) -> String {
         line.spans
@@ -1389,61 +1423,52 @@ mod tests {
     }
 
     #[test]
-    fn a_row_says_who_is_at_work_on_it_and_what_the_session_changed_at_its_right() {
+    fn a_row_says_who_is_at_work_on_it_and_what_the_working_tree_changed_at_its_right() {
         let (activity, counts) = (editing(1), counts());
         let tail = Tail {
             activity: Some(&activity),
+            under: None,
             counts: Some(&counts),
-            held: false,
-            changed: true,
         };
         assert_eq!(
             laid("lib.rs", &tail, 40),
-            format!("  lib.rs{}✎ claude +12 −3 ●", " ".repeat(15))
+            format!("  lib.rs{}✎ claude +12 −3", " ".repeat(17))
         );
         let several = editing(2);
         let tail = Tail {
             activity: Some(&several),
             ..tail
         };
-        assert!(laid("lib.rs", &tail, 40).ends_with("✎ claude ×2 +12 −3 ●"));
+        assert!(laid("lib.rs", &tail, 40).ends_with("✎ claude ×2 +12 −3"));
     }
 
     #[test]
-    fn every_row_keeps_the_last_two_cells_so_the_counts_line_up() {
+    fn the_counts_end_at_the_rows_right_edge_and_a_row_with_none_is_its_name() {
         let counts = counts();
         let changed = Tail {
             activity: None,
+            under: None,
             counts: Some(&counts),
-            held: false,
-            changed: true,
         };
-        let unchanged = Tail {
-            changed: false,
-            ..changed
-        };
-        assert_eq!(laid("a.rs", &changed, 20), "  a.rs      +12 −3 ●");
-        assert_eq!(laid("a.rs", &unchanged, 20), "  a.rs      +12 −3  ");
+        assert_eq!(laid("a.rs", &changed, 20), "  a.rs        +12 −3");
         let nothing = Tail {
             counts: None,
-            ..unchanged
+            ..changed
         };
         assert_eq!(laid("a.rs", &nothing, 10), "  a.rs    ");
     }
 
     #[test]
-    fn a_short_row_drops_the_tag_then_the_counts_then_cuts_the_name_then_the_dot_and_the_glyph_last()
-     {
+    fn a_short_row_drops_the_tag_then_cuts_the_name_then_drops_the_counts_and_the_glyph_last() {
         let (activity, counts) = (editing(2), counts());
         let tail = Tail {
             activity: Some(&activity),
+            under: None,
             counts: Some(&counts),
-            held: false,
-            changed: true,
         };
-        assert_eq!(laid("lib.rs", &tail, 24), "  lib.rs   ✎ ×2 +12 −3 ●");
-        assert_eq!(laid("lib.rs", &tail, 16), "  lib.rs  ✎ ×2 ●");
-        assert_eq!(laid("a_long_name.rs", &tail, 18), "  a_long_n… ✎ ×2 ●");
+        assert_eq!(laid("lib.rs", &tail, 24), "  lib.rs     ✎ ×2 +12 −3");
+        assert_eq!(laid("a_long_name.rs", &tail, 22), "  a_long_… ✎ ×2 +12 −3");
+        assert_eq!(laid("lib.rs", &tail, 16), "  lib.rs    ✎ ×2");
         assert_eq!(laid("a_long_name.rs", &tail, 13), "  a_lon… ✎ ×2");
         assert_eq!(laid("a_long_name.rs", &tail, 8), "  a_lon…");
         for width in 0..30 {
@@ -1461,9 +1486,8 @@ mod tests {
         };
         let tail = Tail {
             activity: Some(&activity),
+            under: None,
             counts: None,
-            held: false,
-            changed: false,
         };
         let row = laid("a\x1bb.rs", &tail, 30);
         assert!(row.contains("a\u{241b}b.rs"), "{row:?}");
@@ -1471,18 +1495,73 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_directory_holding_work_or_changes_is_marked_beside_its_dot() {
+    fn a_folded_directory_says_what_the_agents_under_it_do_and_what_changed_under_it() {
+        let counts = counts();
         let tail = Tail {
             activity: None,
-            counts: None,
-            held: true,
-            changed: true,
+            under: Some(Doing::Editing),
+            counts: Some(&counts),
         };
-        assert_eq!(laid("▸ src/", &tail, 16), "  ▸ src/     ◆ ●");
+        assert_eq!(laid("▸ src/", &tail, 20), "  ▸ src/    ✎ +12 −3");
     }
 
     #[test]
-    fn a_line_is_marked_as_added_or_as_where_lines_were_removed() {
+    fn a_name_reads_as_a_directory_as_what_an_agent_is_doing_to_it_or_plain() {
+        let theme = &crate::theme::CYBER;
+        let reading = Activity {
+            doing: Doing::Reading,
+            ..editing(1)
+        };
+        assert_eq!(
+            name_style(true, None, theme),
+            Style::new().fg(theme.dir).bold()
+        );
+        assert_eq!(
+            name_style(true, Some(&editing(1)), theme),
+            Style::new().fg(theme.dir).bold(),
+            "a directory keeps its colour: the glyph says the work"
+        );
+        assert_eq!(
+            name_style(false, Some(&editing(1)), theme),
+            Style::new().fg(theme.hot).bold()
+        );
+        assert_eq!(
+            name_style(false, Some(&reading), theme),
+            Style::new().fg(theme.tool)
+        );
+        assert_eq!(name_style(false, None, theme), Style::new().fg(theme.fg));
+    }
+
+    #[test]
+    fn counts_say_both_sides_with_a_floor_or_a_dash_where_a_file_did_not_say() {
+        let said = |added, removed| {
+            let counts = Counts::of(added, removed);
+            (counts.added, counts.removed)
+        };
+        assert_eq!(said((12, true), (3, true)), ("+12".into(), "−3".into()));
+        assert_eq!(said((4, false), (0, true)), ("+≥4".into(), "−0".into()));
+        assert_eq!(said((0, false), (0, false)), ("—".into(), "—".into()));
+        assert_eq!(
+            said((1_234, true), (56_789, true)),
+            ("+1.2k".into(), "−56k".into())
+        );
+    }
+
+    #[test]
+    fn a_count_past_999_is_cut_down_to_thousands_and_millions() {
+        assert_eq!(short(999), "999");
+        assert_eq!(short(1_000), "1.0k");
+        assert_eq!(short(1_299), "1.2k");
+        assert_eq!(short(9_999), "9.9k");
+        assert_eq!(short(10_000), "10k");
+        assert_eq!(short(999_999), "999k");
+        assert_eq!(short(1_999_999), "1.9M");
+        assert_eq!(short(25_000_000), "25M");
+        assert_eq!(short(u64::MAX), format!("{}M", u64::MAX / 1_000_000));
+    }
+
+    #[test]
+    fn a_line_is_marked_where_it_is_new_or_changed_and_nowhere_lines_were_removed() {
         let added = |start: u64, count: u64| Mark::Added {
             start,
             lines: (0..count).collect(),
@@ -1493,26 +1572,13 @@ mod tests {
             added(6, 1),
             Mark::RemovedAbove(9),
         ];
-        let marked: Vec<Option<LineMark>> =
-            (1..=8).map(|line| line_mark(&marks, line, 8)).collect();
+        let marked: Vec<bool> = (1..=8).map(|line| added_at(&marks, line)).collect();
         assert_eq!(
             marked,
-            [
-                None,
-                Some(LineMark::Added),
-                Some(LineMark::Added),
-                None,
-                None,
-                Some(LineMark::Added),
-                None,
-                Some(LineMark::RemovedBelow),
-            ]
+            [false, true, true, false, false, true, false, false]
         );
-        assert_eq!(
-            line_mark(&[Mark::RemovedAbove(5)], 5, 8),
-            Some(LineMark::RemovedAbove)
-        );
-        assert_eq!(line_mark(&[], 1, 1), None);
+        assert!(!added_at(&[Mark::RemovedAbove(5)], 5));
+        assert!(!added_at(&[], 1));
     }
 
     #[test]
@@ -1856,7 +1922,20 @@ mod tests {
     }
 
     #[test]
-    fn a_line_the_last_commit_does_not_hold_has_a_bar_and_lines_it_lost_a_dim_mark() {
+    fn the_trees_title_names_its_view_and_the_key_that_switches_it() {
+        let mut editor = editor_over(&["a.rs"], &[], "");
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains(" Files · c changes "), "{frame}");
+        assert!(frame.contains("a.rs"), "{frame}");
+        editor.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains(" Changes · c all files "), "{frame}");
+        assert!(frame.contains("Nothing changed yet"), "{frame}");
+        assert!(!frame.contains("a.rs"), "{frame}");
+    }
+
+    #[test]
+    fn a_line_the_last_commit_does_not_hold_has_a_bar_and_lines_it_lost_none() {
         use niobe_core::diff::line_hash;
 
         let mut editor = editor_over(&["a.txt"], &["a.txt"], "alpha\nbeta\ngamma\n");
@@ -1876,8 +1955,8 @@ mod tests {
             ]),
         });
         let frame = drawn_now(&mut editor);
-        assert!(frame.contains("┃ │2 beta "), "{frame}");
-        assert!(frame.contains("┃ ‾3 gamma "), "{frame}");
+        assert!(frame.contains("┃ ▎2 beta "), "{frame}");
+        assert!(frame.contains("┃  3 gamma "), "{frame}");
         assert!(frame.contains("┃  1 alpha "), "{frame}");
     }
 

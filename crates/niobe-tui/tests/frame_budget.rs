@@ -2700,7 +2700,7 @@ fn a_key_typed_into_a_file_the_session_wrote_whole_lands_inside_a_frame_budget()
     app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
     let before = screen(&mut app, 200, 60);
     assert!(
-        before.contains("+ 50000"),
+        before.contains("▌ 50000"),
         "every line is the session's: {before}"
     );
     let mut frames: Vec<Duration> = (0..FRAMES)

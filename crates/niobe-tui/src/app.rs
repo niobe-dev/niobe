@@ -142,7 +142,8 @@ pub struct Worked {
     files: usize,
     pub(crate) tree: std::sync::Arc<crate::tree::Tree>,
     pub(crate) by_path: std::collections::HashMap<String, WorkingFile>,
-    pub(crate) under: crate::editor::marks::Under,
+    /// The lines changed under each directory, and whether any file is.
+    pub(crate) under: crate::editor::counted::Counted,
     /// Each change's path, in the order of the changes, shared rather than
     /// copied: the Changes pane names every file it lists by it on every
     /// frame, as the section cursor's stop.
@@ -159,13 +160,21 @@ impl Worked {
         Self {
             files: working.len(),
             tree: std::sync::Arc::new(crate::tree::Tree::of(working)),
-            under: crate::editor::marks::Under::of(by_path.keys().map(String::as_str)),
+            under: crate::editor::counted::Counted::of(working),
             by_path,
             paths: working
                 .iter()
                 .map(|file| std::sync::Arc::from(file.path.as_str()))
                 .collect(),
         }
+    }
+}
+
+impl Worked {
+    /// The path of its `at`th change, as git names it: what a row of its
+    /// tree names by [`crate::tree::Node::File::at`].
+    pub(crate) fn path(&self, at: usize) -> Option<&str> {
+        self.paths.get(at).map(|path| &**path)
     }
 }
 
@@ -25515,11 +25524,14 @@ mod tests {
                 .map(|activity| activity.doing)
         };
         assert_eq!(doing(&mut app), Some(crate::editor::marks::Doing::Editing));
-        assert!(app.editor_mut().marks().is_under("src/"));
+        assert_eq!(
+            app.editor_mut().marks().doing_under("src/"),
+            Some(crate::editor::marks::Doing::Editing)
+        );
 
         app.apply(&Event::TurnEnded);
         assert_eq!(doing(&mut app), None, "the fold cut the call short");
-        assert!(!app.editor_mut().marks().is_under("src/"));
+        assert_eq!(app.editor_mut().marks().doing_under("src/"), None);
     }
 
     #[test]
@@ -25837,11 +25849,12 @@ mod tests {
             scope: niobe_core::ChangeScope::Project,
         });
         app.apply(&Event::TurnEnded);
-        assert!(app.editor_mut().marks().counts("src/a.rs").is_some());
-        assert!(app.editor_mut().marks().is_under("src/"));
+        let located = |app: &mut App| {
+            app.editor_mut().marks().located("src/a.rs") == crate::editor::marks::Located::Untouched
+        };
+        assert!(!located(&mut app), "the session changed it");
         app.apply(&Event::Cleared);
-        assert_eq!(app.editor_mut().marks().counts("src/a.rs"), None);
-        assert!(!app.editor_mut().marks().is_under("src/"));
+        assert!(located(&mut app), "a cleared session changed nothing");
     }
 
     #[test]

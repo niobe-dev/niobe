@@ -2,8 +2,9 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! What the Editor marks in its tree and beside a file's lines, read off the
-//! session's fold: which files the agents are working in now, what the
-//! session changed in each and where those lines are.
+//! session's fold: which files the agents are working in now, and where the
+//! lines the session changed are in each file open. What the working tree
+//! changed is the repository's read, not the fold's: [`super::counted`].
 //!
 //! Built again only when where the fold's calls work may have moved
 //! ([`SessionState::touches_revision`]) or a file is opened, never per row or
@@ -38,8 +39,6 @@ use std::collections::{HashMap, HashSet};
 use niobe_core::diff::{self, Mark};
 use niobe_core::path::is_inside;
 use niobe_core::{AgentId, FileChanges, Touch, TouchKind};
-
-use crate::counts::count_in;
 
 /// What the agents are doing to one path now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,15 +88,6 @@ pub(crate) struct Touched<'a> {
     pub asked: bool,
 }
 
-/// What the session changed in a file, as its row's counts say it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Counts {
-    /// `+12`, `+≥12`, `+1.2k`, or an em dash where no call said.
-    pub added: String,
-    /// The same for the lines removed, with `−`.
-    pub removed: String,
-}
-
 /// Where the session's changes to a file are in it now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Located<'a> {
@@ -134,17 +124,17 @@ pub(crate) struct Marks {
     /// The agents at work on each path, files and directories alike, each
     /// without a trailing slash.
     activity: HashMap<String, Activity>,
-    /// What the session changed in each file.
-    counts: HashMap<String, Counts>,
     /// Where the session's changes sit in each file asked for: `None` where
     /// a change did not say.
     lines: HashMap<String, Option<Vec<Mark>>>,
     /// Those of `lines` held against each file's text as it was last read,
     /// for each file that has been.
     found: HashMap<String, Found>,
-    /// Every directory that holds a path an agent is at work on or the
-    /// session changed: what a folded directory's row marks.
+    /// Every directory that holds a path an agent is at work on: what a
+    /// folded directory's row marks.
     under: Under,
+    /// Every directory that holds a path an agent is editing.
+    under_editing: Under,
     /// The file the newest call at work reads or changes, where one does:
     /// what the Editor follows.
     newest: Option<String>,
@@ -171,15 +161,13 @@ impl Marks {
             let count = agents.len();
             marks.at_work(&touch, count, &tag);
         }
-        let changed: Vec<&FileChanges> = files.iter().filter(|file| marked(&file.path)).collect();
-        for file in &changed {
-            marks.changed(file);
-        }
-        marks.under = Under::of(
-            at_work
-                .keys()
-                .copied()
-                .chain(changed.iter().map(|file| file.path.as_str())),
+        marks.under = Under::of(at_work.keys().copied());
+        marks.under_editing = Under::of(
+            marks
+                .activity
+                .iter()
+                .filter(|(_, activity)| activity.doing == Doing::Editing)
+                .map(|(path, _)| path.as_str()),
         );
         for path in open {
             if let Some(file) = files.iter().find(|file| file.path == *path) {
@@ -221,32 +209,19 @@ impl Marks {
         }
     }
 
-    /// Marks what the session changed in `file`.
-    fn changed(&mut self, file: &FileChanges) {
-        self.counts.insert(
-            file.path.clone(),
-            Counts {
-                added: count_in('+', file.added, file.added_stated(), short),
-                removed: count_in('−', file.removed, file.removed_stated(), short),
-            },
-        );
-    }
-
     /// The agents at work on the file or directory at `path`, a directory's
     /// with or without its trailing slash.
     pub(crate) fn activity(&self, path: &str) -> Option<&Activity> {
         self.activity.get(path.strip_suffix('/').unwrap_or(path))
     }
 
-    /// What the session changed in the file at `path`, where it changed it.
-    pub(crate) fn counts(&self, path: &str) -> Option<&Counts> {
-        self.counts.get(path)
-    }
-
-    /// Whether something under the directory `dir`, slash-ended, is being
-    /// worked on or was changed by the session.
-    pub(crate) fn is_under(&self, dir: &str) -> bool {
-        self.under.holds(dir)
+    /// The most the agents at work under the directory `dir`, slash-ended,
+    /// are doing, where any is at work under it.
+    pub(crate) fn doing_under(&self, dir: &str) -> Option<Doing> {
+        if self.under_editing.holds(dir) {
+            return Some(Doing::Editing);
+        }
+        self.under.holds(dir).then_some(Doing::Reading)
     }
 
     /// Where the session's changes to the file at `path` are, for a path
@@ -583,21 +558,6 @@ impl Runs {
     }
 }
 
-/// A count of lines in the few cells a row of the tree gives it: as it is up
-/// to 999, then in thousands — `1.2k`, `12k` — and millions, each cut down,
-/// never rounded up, so a figure never claims more than was counted.
-fn short(lines: u64) -> String {
-    const THOUSAND: u64 = 1_000;
-    const MILLION: u64 = 1_000_000;
-    match lines {
-        0..THOUSAND => lines.to_string(),
-        THOUSAND..10_000 => format!("{}.{}k", lines / THOUSAND, lines % THOUSAND / 100),
-        10_000..MILLION => format!("{}k", lines / THOUSAND),
-        MILLION..10_000_000 => format!("{}.{}M", lines / MILLION, lines % MILLION / 100_000),
-        _ => format!("{}M", lines / MILLION),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,19 +683,22 @@ mod tests {
     }
 
     #[test]
-    fn every_directory_above_a_path_at_work_or_changed_holds_something() {
+    fn a_directory_says_the_most_the_agents_at_work_under_it_do_and_nothing_of_changes() {
         let files = changes(&[change("web/hooks/use.ts", Some(1), Some(0), Vec::new())]);
         let marks = Marks::build(
-            [touched("src/a/b.rs", TouchKind::Read, None)],
+            [
+                touched("src/a/b.rs", TouchKind::Read, None),
+                touched("src/c.rs", TouchKind::Edit, None),
+            ],
             &files,
             &[],
             tag,
         );
-        for dir in ["src/", "src/a/", "web/", "web/hooks/"] {
-            assert!(marks.is_under(dir), "{dir}");
-        }
-        assert!(!marks.is_under("src/a/b.rs/"));
-        assert!(!marks.is_under("docs/"));
+        assert_eq!(marks.doing_under("src/"), Some(Doing::Editing));
+        assert_eq!(marks.doing_under("src/a/"), Some(Doing::Reading));
+        assert_eq!(marks.doing_under("web/"), None, "a change is not work now");
+        assert_eq!(marks.doing_under("src/a/b.rs/"), None);
+        assert_eq!(marks.doing_under("docs/"), None);
     }
 
     /// A path past what a touch may hold is no row of a repository's tree,
@@ -777,41 +740,6 @@ mod tests {
         ]);
         assert_eq!(marks.newest(), Some("src/new.rs"));
         assert_eq!(built(Vec::new()).newest(), None);
-    }
-
-    #[test]
-    fn counts_say_both_sides_with_a_floor_or_a_dash_where_a_call_did_not_say() {
-        let files = changes(&[
-            change("whole.rs", Some(12), Some(3), Vec::new()),
-            change("floor.rs", Some(4), None, Vec::new()),
-            change("floor.rs", Some(2), Some(1), Vec::new()),
-            change("unsaid.rs", None, None, Vec::new()),
-            change("big.rs", Some(1_234), Some(56_789), Vec::new()),
-        ]);
-        let marks = Marks::build([], &files, &[], tag);
-        let said = |path: &str| {
-            marks
-                .counts(path)
-                .map(|counts| (counts.added.as_str(), counts.removed.as_str()))
-        };
-        assert_eq!(said("whole.rs"), Some(("+12", "−3")));
-        assert_eq!(said("floor.rs"), Some(("+6", "−≥1")));
-        assert_eq!(said("unsaid.rs"), Some(("—", "—")));
-        assert_eq!(said("big.rs"), Some(("+1.2k", "−56k")));
-        assert_eq!(said("other.rs"), None);
-    }
-
-    #[test]
-    fn a_count_past_999_is_cut_down_to_thousands_and_millions() {
-        assert_eq!(short(999), "999");
-        assert_eq!(short(1_000), "1.0k");
-        assert_eq!(short(1_299), "1.2k");
-        assert_eq!(short(9_999), "9.9k");
-        assert_eq!(short(10_000), "10k");
-        assert_eq!(short(999_999), "999k");
-        assert_eq!(short(1_999_999), "1.9M");
-        assert_eq!(short(25_000_000), "25M");
-        assert_eq!(short(u64::MAX), format!("{}M", u64::MAX / 1_000_000));
     }
 
     #[test]

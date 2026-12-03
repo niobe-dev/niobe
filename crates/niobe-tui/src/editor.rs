@@ -7,9 +7,9 @@
 //! The tree is every file the repository lists — tracked, staged, or new and
 //! not ignored — as the session's read of the repository hands it in, each
 //! directory folded until it is opened, and a file the working tree has
-//! changed marked. A file opened from it, or by a few letters of its path
-//! with Ctrl+P, is asked of [`crate::files::Files`] and arrives on a later
-//! tick; until it does its buffer says it is being read.
+//! changed marked with its counts. A file opened from it, or by a few letters
+//! of its path with Ctrl+P, is asked of [`crate::files::Files`] and arrives
+//! on a later tick; until it does its buffer says it is being read.
 //!
 //! A file read as text is edited where it is drawn ([`edit`]): typed into,
 //! its lines broken, indented and commented, a selection cut, copied and
@@ -24,12 +24,20 @@
 //! are open at once, and a file with unsaved edits is never closed to make
 //! room, or by Ctrl+W without a second press.
 //!
+//! `c` in the tree lists only the files the working tree changed, as the
+//! Changes pane does, each directory open until it is folded, and `c` again
+//! every file; the cursor stays on its path where both list it. A file the
+//! working tree changed says the lines it added and removed, and a folded
+//! directory what the files under it add up to ([`counted`]).
+//!
 //! What the session is doing is marked on both sides, from the fold
 //! ([`marks`]): a file or directory an agent is reading or changing now
-//! carries that agent's tag in the tree, a file the session changed its
-//! counts, a folded directory a mark for what is under it, and the lines the
-//! session changed are marked beside the text where they still hold what it
-//! wrote ([`marks::Marks::locate`]). The agents at work are listed
+//! carries that agent's glyph and tag in the tree, a file's name drawn in
+//! the colour of what it does, a folded directory the glyph of the most the
+//! agents under it do, and the lines the session changed are barred beside
+//! the text where they still hold what it wrote
+//! ([`marks::Marks::locate`]), as the lines the last commit does not hold
+//! are, more lightly. The agents at work are listed
 //! under the tree. A file open is read again when the session says it
 //! changed it, when a shell command ends or when the repository's read shows
 //! it moved, and keeps the place it is read at; the lines that came out
@@ -44,6 +52,7 @@
 
 pub(crate) mod agents;
 mod buffer;
+pub(crate) mod counted;
 mod draw;
 mod edit;
 pub(crate) mod grep;
@@ -55,6 +64,7 @@ use std::collections::{BTreeSet, HashMap};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
+use crate::app::WorkingFile;
 use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
@@ -65,7 +75,7 @@ pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
 pub(crate) use draw::{Around, Moment, draw};
 
 /// The keys the Editor answers to, as the shortcuts sheet lists them.
-pub(crate) const KEYS: [(&str, &str); 22] = [
+pub(crate) const KEYS: [(&str, &str); 23] = [
     (
         "Tab Ctrl+B",
         "move the keyboard between the tree and the file; while editing, Tab indents and Ctrl+B moves",
@@ -77,6 +87,10 @@ pub(crate) const KEYS: [(&str, &str); 22] = [
     ("↑↓ PgUp PgDn", "move through the tree or the file"),
     ("Enter →", "in the tree, open a directory or a file"),
     ("←", "in the tree, fold a directory, or go up to it"),
+    (
+        "c",
+        "in the tree, list only the files the working tree changed, or every file again",
+    ),
     (
         "Ctrl+P",
         "open a file by a few letters of its path; :42 goes to line 42",
@@ -206,7 +220,14 @@ pub(crate) struct Editor {
     /// said: a file open whose entry moves is read again.
     working: std::sync::Arc<crate::app::Worked>,
     tree: std::sync::Arc<Tree>,
+    /// The directories of the full tree the operator opened: each starts
+    /// folded, since a repository's tree opened whole is thousands of rows.
     unfolded: BTreeSet<String>,
+    /// Which files the tree lists.
+    view: TreeView,
+    /// The directories of the changes the operator folded: each starts
+    /// open, since what changed is few files and the point is to see them.
+    folded_changes: BTreeSet<String>,
     tree_cursor: usize,
     tree_top: usize,
     side: Side,
@@ -363,22 +384,95 @@ impl Editor {
         listing: u64,
     ) {
         self.listed = Some(listing);
-        if self.worked != Some(worked) {
+        let work_moved = self.worked != Some(worked);
+        let list_moved = self.files != files;
+        let shown_moved = match self.view {
+            TreeView::All => list_moved,
+            TreeView::Changes => work_moved,
+        };
+        let under = shown_moved.then(|| self.row_path()).flatten();
+        if work_moved {
             self.worked = Some(worked);
             self.work(working);
         }
-        if self.files == files {
-            return;
+        if list_moved {
+            self.files = files.to_vec();
+            self.lowered = None;
+            self.tree = tree.clone();
         }
+        if shown_moved {
+            self.place_tree_cursor(under.as_deref());
+        }
+    }
+
+    /// Puts the tree's cursor on the row of `path` where the tree as it
+    /// stands has one, and on its first row otherwise.
+    fn place_tree_cursor(&mut self, path: Option<&str>) {
+        self.tree_cursor = path
+            .and_then(|path| self.row_of(path))
+            .unwrap_or(0)
+            .min(self.row_count().saturating_sub(1));
+    }
+
+    /// Which files the tree lists.
+    pub(crate) fn view(&self) -> TreeView {
+        self.view
+    }
+
+    /// `c` in the tree: every file the repository lists, or only those the
+    /// working tree changed, the cursor kept on its path where the other
+    /// lists it.
+    fn switch_view(&mut self) {
         let under = self.row_path();
-        self.files = files.to_vec();
-        self.lowered = None;
-        self.tree = tree.clone();
-        self.tree_cursor = under.and_then(|path| self.row_of(&path)).unwrap_or(0).min(
-            self.tree
-                .visible_len(|dir| !self.unfolded.contains(dir))
-                .saturating_sub(1),
-        );
+        self.view = match self.view {
+            TreeView::All => TreeView::Changes,
+            TreeView::Changes => TreeView::All,
+        };
+        self.tree_top = 0;
+        self.place_tree_cursor(under.as_deref());
+    }
+
+    /// The tree the view lists.
+    fn shown_tree(&self) -> &Tree {
+        match self.view {
+            TreeView::All => &self.tree,
+            TreeView::Changes => &self.working.tree,
+        }
+    }
+
+    /// The path the tree's `at`th file was listed by: as the repository lists
+    /// it, or, in the changes, as git names the change — `old => new` for a
+    /// rename.
+    pub(crate) fn file_at(&self, at: usize) -> Option<&str> {
+        match self.view {
+            TreeView::All => self.files.get(at).map(String::as_str),
+            TreeView::Changes => self.working.path(at),
+        }
+    }
+
+    /// The file the tree's `at`th row opens: a rename's the file it became.
+    fn opens_at(&self, at: usize) -> Option<String> {
+        self.file_at(at).map(renamed_to)
+    }
+
+    /// Whether the directory at `dir` is folded in the tree as it is listed.
+    fn is_folded(&self, dir: &str) -> bool {
+        match self.view {
+            TreeView::All => !self.unfolded.contains(dir),
+            TreeView::Changes => self.folded_changes.contains(dir),
+        }
+    }
+
+    /// Folds the directory at `dir` in the tree as it is listed, or opens it.
+    fn set_folded(&mut self, dir: &str, folded: bool) {
+        let (set, inside) = match self.view {
+            TreeView::All => (&mut self.unfolded, !folded),
+            TreeView::Changes => (&mut self.folded_changes, folded),
+        };
+        match inside {
+            true => set.insert(dir.to_owned()),
+            false => set.remove(dir),
+        };
     }
 
     /// Takes in what the working tree has changed: see [`Editor::list`].
@@ -403,15 +497,16 @@ impl Editor {
         &self.files
     }
 
-    /// Whether the working tree has changed the file at `path`.
-    pub(crate) fn is_changed(&self, path: &str) -> bool {
-        self.working.by_path.contains_key(path)
+    /// The working tree's entry for the file at `path`, where it changed it.
+    pub(crate) fn working_file(&self, path: &str) -> Option<&WorkingFile> {
+        self.working.by_path.get(path)
     }
 
-    /// Whether the working tree has changed a file under the directory
-    /// `dir`, its path slash-ended.
-    pub(crate) fn changes_under(&self, dir: &str) -> bool {
-        self.working.under.holds(dir)
+    /// What the working tree changed under the directory `dir`, its path
+    /// slash-ended, where it changed anything: see
+    /// [`counted::Counted::under`].
+    pub(crate) fn changes_under(&self, dir: &str) -> Option<(counted::Side, counted::Side)> {
+        self.working.under.under(dir)
     }
 
     /// Hands it what the fold says of the files and the agents at work, as
@@ -547,17 +642,17 @@ impl Editor {
 
     /// The tree's rows as they stand, each directory not opened folded.
     pub(crate) fn rows(&self) -> Vec<&Node> {
-        self.tree.visible(|dir| !self.unfolded.contains(dir))
+        self.shown_tree().visible(|dir| self.is_folded(dir))
     }
 
     /// How many rows the tree has as it stands.
     fn row_count(&self) -> usize {
-        self.tree.visible_len(|dir| !self.unfolded.contains(dir))
+        self.shown_tree().visible_len(|dir| self.is_folded(dir))
     }
 
     /// Whether the directory at `dir` is open.
     pub(crate) fn is_unfolded(&self, dir: &str) -> bool {
-        self.unfolded.contains(dir)
+        !self.is_folded(dir)
     }
 
     /// The row the tree's cursor is on, and the first row on screen.
@@ -1000,6 +1095,7 @@ impl Editor {
             KeyCode::Enter => self.enter_row(),
             KeyCode::Right => self.unfold_row(),
             KeyCode::Left => self.fold_row(),
+            KeyCode::Char('c') if key.modifiers == KeyModifiers::NONE => self.switch_view(),
             _ => return false,
         }
         true
@@ -1652,12 +1748,11 @@ impl Editor {
     fn enter_row(&mut self) {
         match self.rows().get(self.tree_cursor).copied().cloned() {
             Some(Node::Dir(dir)) => {
-                if !self.unfolded.remove(&dir.path) {
-                    self.unfolded.insert(dir.path);
-                }
+                let folded = self.is_folded(&dir.path);
+                self.set_folded(&dir.path, !folded);
             }
             Some(Node::File { at, .. }) => {
-                if let Some(path) = self.files.get(at).cloned() {
+                if let Some(path) = self.opens_at(at) {
                     self.open(&path);
                 }
             }
@@ -1669,12 +1764,10 @@ impl Editor {
     /// cursor into it, a file opens.
     fn unfold_row(&mut self) {
         match self.rows().get(self.tree_cursor).copied().cloned() {
-            Some(Node::Dir(dir)) if self.unfolded.contains(&dir.path) => {
+            Some(Node::Dir(dir)) if !self.is_folded(&dir.path) => {
                 self.tree_cursor = (self.tree_cursor + 1).min(self.row_count().saturating_sub(1));
             }
-            Some(Node::Dir(dir)) => {
-                self.unfolded.insert(dir.path);
-            }
+            Some(Node::Dir(dir)) => self.set_folded(&dir.path, false),
             Some(Node::File { .. }) => self.enter_row(),
             None => {}
         }
@@ -1689,7 +1782,7 @@ impl Editor {
                 return;
             };
             let (open, depth) = match node {
-                Node::Dir(dir) if self.unfolded.contains(&dir.path) => (Some(dir.path.clone()), 0),
+                Node::Dir(dir) if !self.is_folded(&dir.path) => (Some(dir.path.clone()), 0),
                 Node::Dir(dir) => (None, dir.depth),
                 Node::File { depth, .. } => (None, *depth),
             };
@@ -1701,9 +1794,7 @@ impl Editor {
             (open, parent)
         };
         match (open, parent) {
-            (Some(dir), _) => {
-                self.unfolded.remove(&dir);
-            }
+            (Some(dir), _) => self.set_folded(&dir, true),
             (None, Some(parent)) => self.tree_cursor = parent,
             (None, None) => {}
         }
@@ -1714,10 +1805,8 @@ impl Editor {
     /// is how the tree names a directory, joined or not.
     fn reveal(&mut self, path: &str) {
         for (at, _) in path.match_indices('/') {
-            if let Some(dir) = path.get(..=at)
-                && !self.unfolded.contains(dir)
-            {
-                self.unfolded.insert(dir.to_owned());
+            if let Some(dir) = path.get(..=at) {
+                self.set_folded(dir, false);
             }
         }
         if let Some(row) = self.row_of(path) {
@@ -1729,7 +1818,7 @@ impl Editor {
     fn row_path(&self) -> Option<String> {
         match self.rows().get(self.tree_cursor)? {
             Node::Dir(dir) => Some(dir.path.clone()),
-            Node::File { at, .. } => self.files.get(*at).cloned(),
+            Node::File { at, .. } => self.file_at(*at).map(str::to_owned),
         }
     }
 
@@ -1737,8 +1826,42 @@ impl Editor {
     fn row_of(&self, path: &str) -> Option<usize> {
         self.rows().iter().position(|node| match node {
             Node::Dir(dir) => dir.path == path,
-            Node::File { at, .. } => self.files.get(*at).is_some_and(|file| file == path),
+            Node::File { at, .. } => self.file_at(*at) == Some(path),
         })
+    }
+}
+
+/// Which files the Editor's tree lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TreeView {
+    /// Every file the repository lists.
+    #[default]
+    All,
+    /// Only the files the working tree changed, as the Changes pane lists
+    /// them.
+    Changes,
+}
+
+/// The file a change git names by `path` leaves: the path itself, or for a
+/// rename — `old => new`, or `dir/{old => new}/rest` where the two share a
+/// start or an end — the new path.
+fn renamed_to(path: &str) -> String {
+    let Some((before, after)) = path.split_once(" => ") else {
+        return path.to_owned();
+    };
+    match (before.rfind('{'), after.find('}')) {
+        (Some(open), Some(close)) => {
+            let lead = before.get(..open).unwrap_or_default();
+            let tail = after.get(close + 1..).unwrap_or_default();
+            let new = after.get(..close).unwrap_or_default();
+            // `dir/{ => sub}/x` names `dir/sub/x`, and `dir/{sub => }/x`
+            // names `dir/x`: one slash between the parts, never two.
+            match new.is_empty() {
+                true => format!("{lead}{}", tail.strip_prefix('/').unwrap_or(tail)),
+                false => format!("{lead}{new}{tail}"),
+            }
+        }
+        _ => after.to_owned(),
     }
 }
 
@@ -1896,7 +2019,7 @@ mod tests {
             .iter()
             .map(|node| match node {
                 Node::Dir(dir) => dir.name.clone(),
-                Node::File { at, .. } => editor.files[*at].clone(),
+                Node::File { at, .. } => editor.file_at(*at).unwrap_or_default().to_owned(),
             })
             .collect()
     }
@@ -2961,6 +3084,119 @@ mod tests {
         );
     }
 
+    /// A repository of four files, two of which the working tree changed.
+    fn half_changed() -> Editor {
+        let list = ["src/a.rs", "src/b.rs", "docs/x.md", "README.md"];
+        let mut editor = listed(&list);
+        relist(
+            &mut editor,
+            &list,
+            &[working("src/b.rs"), working("README.md")],
+            2,
+        );
+        editor
+    }
+
+    #[test]
+    fn c_in_the_tree_lists_only_what_the_working_tree_changed_and_again_every_file() {
+        let mut editor = half_changed();
+        assert_eq!(rows(&editor), ["src/", "docs/", "README.md"]);
+        assert_eq!(editor.view(), TreeView::All);
+        assert!(editor.on_key(key(KeyCode::Char('c'))));
+        assert_eq!(editor.view(), TreeView::Changes);
+        assert_eq!(rows(&editor), ["src/", "src/b.rs", "README.md"]);
+        assert!(editor.on_key(key(KeyCode::Char('c'))));
+        assert_eq!(rows(&editor), ["src/", "docs/", "README.md"]);
+    }
+
+    #[test]
+    fn switching_the_trees_view_keeps_the_cursor_on_its_path_where_both_list_it() {
+        let mut editor = half_changed();
+        editor.on_key(key(KeyCode::End));
+        assert_eq!(rows(&editor)[editor.tree_view().0], "README.md");
+        editor.on_key(key(KeyCode::Char('c')));
+        assert_eq!(rows(&editor)[editor.tree_view().0], "README.md");
+        editor.on_key(key(KeyCode::Up));
+        editor.on_key(key(KeyCode::Char('c')));
+        assert_eq!(
+            editor.tree_view().0,
+            0,
+            "src/b.rs is under a folded directory there"
+        );
+    }
+
+    #[test]
+    fn a_directory_of_the_changes_folds_and_opens_apart_from_the_full_trees() {
+        let mut editor = half_changed();
+        editor.on_key(key(KeyCode::Char('c')));
+        editor.on_key(key(KeyCode::Left));
+        assert_eq!(rows(&editor), ["src/", "README.md"]);
+        editor.on_key(key(KeyCode::Char('c')));
+        editor.on_key(key(KeyCode::Right));
+        assert_eq!(
+            rows(&editor),
+            ["src/", "src/a.rs", "src/b.rs", "docs/", "README.md"]
+        );
+        editor.on_key(key(KeyCode::Char('c')));
+        assert_eq!(rows(&editor), ["src/", "README.md"]);
+    }
+
+    #[test]
+    fn enter_on_a_change_opens_its_file_and_a_rename_the_file_it_became() {
+        let list = ["src/new/x.rs", "b.rs"];
+        let mut editor = listed(&list);
+        relist(
+            &mut editor,
+            &list,
+            &[working("src/{old => new}/x.rs"), working("a.rs => b.rs")],
+            2,
+        );
+        editor.on_key(key(KeyCode::Char('c')));
+        assert_eq!(rows(&editor), ["src/{old => new}/x.rs", "a.rs => b.rs"]);
+        editor.on_key(key(KeyCode::Enter));
+        editor.on_key(key(KeyCode::Tab));
+        editor.on_key(key(KeyCode::Down));
+        editor.on_key(key(KeyCode::Enter));
+        assert_eq!(editor.take_asked(), ["src/new/x.rs", "b.rs"]);
+    }
+
+    #[test]
+    fn the_changes_follow_the_working_tree_and_keep_the_cursor_on_its_path() {
+        let list = ["a.rs", "b.rs", "c.rs"];
+        let mut editor = listed(&list);
+        relist(&mut editor, &list, &[working("b.rs"), working("c.rs")], 2);
+        editor.on_key(key(KeyCode::Char('c')));
+        editor.on_key(key(KeyCode::Down));
+        assert_eq!(rows(&editor)[editor.tree_view().0], "c.rs");
+        relist(
+            &mut editor,
+            &list,
+            &[working("a.rs"), working("b.rs"), working("c.rs")],
+            3,
+        );
+        assert_eq!(rows(&editor), ["a.rs", "b.rs", "c.rs"]);
+        assert_eq!(rows(&editor)[editor.tree_view().0], "c.rs");
+        relist(&mut editor, &list, &[], 4);
+        assert!(rows(&editor).is_empty());
+        assert_eq!(editor.tree_view().0, 0);
+    }
+
+    #[test]
+    fn a_rename_opens_the_path_it_became_however_git_wrote_it() {
+        assert_eq!(renamed_to("src/lib.rs"), "src/lib.rs");
+        assert_eq!(renamed_to("a.rs => b.rs"), "b.rs");
+        assert_eq!(renamed_to("src/{old => new}/x.rs"), "src/new/x.rs");
+        assert_eq!(renamed_to("src/{ => sub}/x.rs"), "src/sub/x.rs");
+        assert_eq!(renamed_to("src/{sub => }/x.rs"), "src/x.rs");
+        assert_eq!(renamed_to("{a => b}.rs"), "b.rs");
+        assert_eq!(
+            renamed_to("a => b}"),
+            "b}",
+            "a brace with no pair is a name"
+        );
+        assert_eq!(renamed_to("é{ => }"), "é");
+    }
+
     #[test]
     fn a_folded_directory_knows_a_change_under_it_at_any_depth() {
         let mut editor = listed(&["src/a/b.rs", "docs/x.md"]);
@@ -2975,10 +3211,11 @@ mod tests {
             }],
             2,
         );
-        assert!(editor.changes_under("src/"));
-        assert!(editor.changes_under("src/a/"));
-        assert!(!editor.changes_under("docs/"));
-        assert!(!editor.changes_under("sr/"));
+        let lines = Some(((1, true), (0, true)));
+        assert_eq!(editor.changes_under("src/"), lines);
+        assert_eq!(editor.changes_under("src/a/"), lines);
+        assert_eq!(editor.changes_under("docs/"), None);
+        assert_eq!(editor.changes_under("sr/"), None);
     }
 
     #[test]
@@ -3179,8 +3416,8 @@ mod tests {
         );
         let cursor = editor.tree_view().0;
         assert_eq!(rows(&editor)[cursor], "c.rs");
-        assert!(editor.is_changed("b.rs"));
-        assert!(!editor.is_changed("a.rs"));
+        assert!(editor.working_file("b.rs").is_some());
+        assert!(editor.working_file("a.rs").is_none());
     }
 
     #[test]

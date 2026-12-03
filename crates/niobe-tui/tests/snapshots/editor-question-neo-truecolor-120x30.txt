@@ -8,23 +8,24 @@
   h  Rgb(0, 255, 65) on Rgb(2, 8, 3), bold
   i  Rgb(15, 107, 39) on Rgb(2, 8, 3)
   j  Rgb(46, 139, 68) on Rgb(2, 8, 3)
-  k  Rgb(155, 255, 176) on Rgb(2, 8, 3), bold | reversed
-  l  Rgb(155, 255, 176) on Rgb(2, 8, 3), bold
-  m  Rgb(255, 176, 0) on Rgb(2, 8, 3), bold
-  n  Rgb(0, 255, 65) on Rgb(0, 59, 18), dim
-  o  Rgb(155, 255, 176) on Rgb(0, 26, 8)
-  p  Rgb(0, 255, 65) on Rgb(0, 59, 18)
-  q  Rgb(2, 8, 3) on Rgb(255, 176, 0), bold
+  k  Rgb(255, 255, 255) on Rgb(2, 8, 3), bold | reversed
+  l  Rgb(255, 59, 59) on Rgb(2, 8, 3)
+  m  Rgb(255, 255, 255) on Rgb(2, 8, 3), bold
+  n  Rgb(255, 176, 0) on Rgb(2, 8, 3), bold
+  o  Rgb(0, 255, 65) on Rgb(0, 59, 18), dim
+  p  Rgb(155, 255, 176) on Rgb(0, 26, 8)
+  q  Rgb(0, 255, 65) on Rgb(0, 59, 18)
+  r  Rgb(2, 8, 3) on Rgb(255, 176, 0), bold
 
 abaaaaaabaaaaaaaabaaaaaaaabaaaaaabaaaaabaaaaaaaaaaaaacccccccccccccaaaaaaaaaaaaaaaaaaaaaaaddddddaaaaaaaaaaaaaaaaaaeeeeeaa
-fggggggggggghhhhhhhggggggggggggfihhhhhhhhiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
-fgfjjkkkkkkkkfffffffffffffgggfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fgfjjlllllffffffffffffffffgggfgfifjjjjjjjjjjjjjjjfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fgfjjlllllllfffffffffffffffggfgfifjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjfffif
-fgfjjllllllffffffffffffffffggfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fgfjjllllffffffffffffffffffggfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fgfjjllllllllffffffffffffffggfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fgfjjffffffffffffffffffffffggfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fggggghhhhhhhhhhhhhhhhhhhggggggfihhhhhhhhiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiif
+fgfjjkkkkkkkkffffffffggggflllfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fgfjjmmmmmffffffffffggggfllllfgfifjjjjjjjjjjjjjjjfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fgfjjmmmmmmmfffffffffggggflllfgfifjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjfffif
+fgfjjmmmmmmffffffffffggggflllfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fgfjjmmmmffffffffffffggggflllfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fgfjjmmmmmmmmfffffffffgggflllfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
+fgfjjfffffffffffffffffffggfllfgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
 fgffffffffffffffffffffffffffffgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
 fgffffffffffffffffffffffffffffgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
 fgffffffffffffffffffffffffffffgfifffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
@@ -44,5 +45,5 @@ fggggggggggggggggggggggggggggggfifffffffffffffffffffffffffffffffffffffffffffffff
 fiiiiiiiiiiihhhhhhhhiiiiiiiiiiififffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
 fifjffffffffffffffffffjjjjjjjfififffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
 fifjffffffffffffffffffjjjjjjjfififffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffif
-fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifimmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjif
-dddnnnnodppppppppodqqqqqqqqqqqodccccccccccodnnnnnnnnnodppppppppodnnnnnnnnnnodpppppppodppppppppppodppppppppppppodpppppppp
+fiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifinnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnijjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjif
+dddoooopdqqqqqqqqpdrrrrrrrrrrrpdccccccccccpdooooooooopdqqqqqqqqpdoooooooooopdqqqqqqqpdqqqqqqqqqqpdqqqqqqqqqqqqpdqqqqqqqq

@@ -336,19 +336,24 @@ reviewers that encode both, for an agent working in this tree.
   only when `touches_revision` moves or a file is opened, and only while the Editor is on screen,
   never for each row: a row of the tree says at its right who is at work on it — `✎`
   and the tag of an agent editing it, `»` of one reading or searching it, `×2` where two are, an
-  edit a question waits on being no edit yet — then the session's `+12 −3` from the counts the
-  Changes pane reads, a folded directory `◆` for work or the session's changes under it, and `●`
-  in two cells every row keeps, the tag, the counts, the name, the marks and the glyph given up in
-  that order where the row is short; a path outside the repository is marked nowhere; each line
-  of the file opens with a cell that marks a line the session added `+` and lines it removed above
-  `‾`, or after the last `_`, only where the line holds what the session wrote there by its hash,
-  the head saying `changes not located` where a change did not say which and `some changes not
-  located` where a line the session added no longer holds what it wrote, when no removal is
-  marked either; where the session marked nothing, the cell draws `│` beside a line the commit
-  checked out does not hold and a dim `‾` or `_` where lines it holds were taken out, as `git diff
-  -U0` against `HEAD` reads the file on disk — asked of the files seam once a file is read and
-  again once it is saved, carried through edits as the session's are, and an answer for a file
-  with unsaved edits passed over; `editor/agents.rs` is the Agents pane under the tree, a row for each agent at
+  edit a question waits on being no edit yet, a file's name drawn in the colour of what is done
+  to it and a folded directory the glyph of the most the agents under it do — then the working
+  tree's `+12 −3` against `HEAD`, in the added and removed colours, a folded directory's summed
+  from the working tree's paths sorted with their counts added up along them
+  (`editor/counted.rs`), so a directory of either tree is two searches; the tag, the whole name,
+  the counts and the glyph given up in that order where the row is short; a directory's name is
+  drawn in the theme's `dir` colour; `c` in the tree lists only the files the working tree
+  changed, from the Changes pane's tree of them, each directory open until folded, a rename
+  opening the file it became, and `c` again every file, the cursor kept on its path where both
+  list it; a path outside the repository is marked nowhere; each line of the file opens with a
+  cell that bars a line that is new or changed, its number in the added colour — `▌` where the
+  session added it, only where the line holds what the session wrote there by its hash, and `▎`
+  beside a line the commit checked out does not hold, as `git diff -U0` against `HEAD` reads the
+  file on disk — asked of the files seam once a file is read and again once it is saved, carried
+  through edits as the session's are, and an answer for a file with unsaved edits passed over —
+  and lines only taken out marked nowhere, there being no line of theirs to mark; the head says
+  `changes not located` where a change did not say which and `some changes not located` where a
+  line the session added no longer holds what it wrote; `editor/agents.rs` is the Agents pane under the tree, a row for each agent at
   work — the session's own while a turn runs, a sub-agent while it runs — built from the fold
   with each agent's newest call in flight, opening with `✎`, `»`, `$` or a
   dim `·` between calls, then its tag, the file or command, kept to 4 KiB and cut first, and how
