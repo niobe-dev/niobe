@@ -271,6 +271,10 @@ pub struct Theme {
     /// A tool call's glyph and name: an accent of their own, never the
     /// body text's colour, so a call does not read as a reply.
     pub tool: Color,
+    /// A directory in the Editor's tree, so the folders read apart from the
+    /// files in them: never the body text's colour, nor the colours that say
+    /// an agent is editing or reading a file now.
+    pub dir: Color,
     /// Code in the assistant's replies: a code span, a code block, and in a
     /// highlighted block what is none of the kinds [`Theme::syntax`] colours.
     pub code: Color,
@@ -394,6 +398,7 @@ pub const CLASSIC: Theme = Theme {
     user_bg: Color::DarkGray,
     agent: Color::LightYellow,
     tool: Color::LightCyan,
+    dir: Color::LightMagenta,
     code: Color::White,
     syntax: Syntax {
         keyword: Color::LightCyan,
@@ -517,6 +522,7 @@ const fn through_cga(theme: Theme) -> Theme {
         user_bg: cga(theme.user_bg),
         agent: cga(theme.agent),
         tool: cga(theme.tool),
+        dir: cga(theme.dir),
         code: cga(theme.code),
         syntax: Syntax {
             keyword: cga(s.keyword),
@@ -611,6 +617,7 @@ pub const NEO: Theme = Theme {
     // nearest of the sixteen that is not a green, and the plain one, so the
     // name stays quieter than the agent's bright green.
     tool: Color::Cyan,
+    dir: Color::White,
     // Code stands out from the green prose the way a code span stands out in
     // a rendered page: by being the one thing that is not green.
     code: Color::White,
@@ -712,6 +719,7 @@ pub const CYBER: Theme = Theme {
     user_bg: Color::DarkGray,
     agent: Color::LightGreen,
     tool: Color::Cyan,
+    dir: Color::LightMagenta,
     code: Color::Cyan,
     syntax: Syntax {
         keyword: Color::LightMagenta,
@@ -800,6 +808,7 @@ pub const STELLAR: Theme = Theme {
     user_bg: Color::DarkGray,
     agent: Color::LightBlue,
     tool: Color::LightMagenta,
+    dir: Color::LightYellow,
     code: Color::LightCyan,
     syntax: Syntax {
         keyword: Color::LightBlue,
@@ -888,6 +897,7 @@ pub const NEXUS: Theme = Theme {
     // The frames' steel teal: a call is the machinery, and draws in the
     // colour the machinery around the panes is drawn in.
     tool: Color::Cyan,
+    dir: Color::LightBlue,
     code: Color::LightMagenta,
     syntax: Syntax {
         keyword: Color::LightMagenta,
@@ -970,6 +980,7 @@ pub const HAL: Theme = Theme {
     user_bg: Color::DarkGray,
     agent: Color::LightRed,
     tool: Color::Cyan,
+    dir: Color::LightBlue,
     code: Color::LightBlue,
     syntax: Syntax {
         keyword: Color::LightRed,
@@ -1080,6 +1091,7 @@ pub const NEO_TRUE: Theme = Theme {
     user_bg: wash(0xffffff, 0x020803, BUBBLE),
     agent: hex(0x00ff41),
     tool: hex(0x7cff9e),
+    dir: hex(0xffffff),
     code: hex(0xd4ff00),
     syntax: Syntax {
         keyword: hex(0x00ff41),
@@ -1163,6 +1175,7 @@ pub const CYBER_TRUE: Theme = Theme {
     user_bg: hex(0x34141f),
     agent: hex(0x3ee69a),
     tool: hex(0x5ad2e6),
+    dir: hex(0xff4fc0),
     code: hex(0x5ad2e6),
     syntax: Syntax {
         keyword: hex(0xff4fc0),
@@ -1234,6 +1247,7 @@ pub const STELLAR_TRUE: Theme = Theme {
     user_bg: wash(0xe2c08d, 0x1f1f1f, BUBBLE),
     agent: hex(0x4daafc),
     tool: hex(0xc586c0),
+    dir: hex(0xe2c08d),
     code: hex(0x9cdcfe),
     syntax: Syntax {
         keyword: hex(0x569cd6),
@@ -1307,6 +1321,7 @@ pub const NEXUS_TRUE: Theme = Theme {
     user_bg: wash(SODIUM, 0x0a0d11, BUBBLE),
     agent: hex(0xa8dce8),
     tool: hex(0x8197a5),
+    dir: hex(0x7aa2f7),
     code: hex(0xe8c48a),
     syntax: Syntax {
         keyword: hex(0xff5c8a),
@@ -1377,6 +1392,7 @@ pub const HAL_TRUE: Theme = Theme {
     user_bg: wash(INDICATOR, 0x050506, BUBBLE),
     agent: hex(INDICATOR),
     tool: hex(0x8fa3b8),
+    dir: hex(0x9cc8ff),
     code: hex(0x9cc8ff),
     syntax: Syntax {
         keyword: hex(0xff6a4d),
@@ -1525,6 +1541,7 @@ impl Theme {
             (t.hot, t.pane_bg, "the accent"),
             (t.warn, t.pane_bg, "a usage window running low"),
             (t.add, t.pane_bg, "an added line"),
+            (t.dir, t.pane_bg, "a directory in the Editor's tree"),
             (t.del, t.pane_bg, "a removed line"),
             (t.fg, t.diff_bg, "a diff's unchanged line"),
             (t.dim, t.diff_bg, "a diff's line numbers"),
@@ -1604,6 +1621,7 @@ impl Theme {
             (t.hot, t.pane_bg, "the accent"),
             (t.warn, t.pane_bg, "a usage window running low"),
             (t.add, t.pane_bg, "an added line"),
+            (t.dir, t.pane_bg, "a directory in the Editor's tree"),
             (t.del, t.pane_bg, "a removed line"),
             (t.user, t.pane_bg, "the operator's own message"),
             (t.user, t.user_bg, "the operator's message in its bubble"),
@@ -1779,7 +1797,7 @@ pub fn register_user(themes: Vec<UserTheme>) -> bool {
 
 impl Theme {
     /// The colours a theme file may set, by the key it spells them with.
-    pub const COLOUR_KEYS: [&'static str; 51] = [
+    pub const COLOUR_KEYS: [&'static str; 52] = [
         "pane_bg",
         "frame",
         "frame_focus",
@@ -1809,6 +1827,7 @@ impl Theme {
         "user_bg",
         "agent",
         "tool",
+        "dir",
         "code",
         "command",
         "dialog_bg",
@@ -1876,6 +1895,7 @@ impl Theme {
             "user_bg" => &mut self.user_bg,
             "agent" => &mut self.agent,
             "tool" => &mut self.tool,
+            "dir" => &mut self.dir,
             "code" => &mut self.code,
             "command" => &mut self.command,
             "dialog_bg" => &mut self.dialog_bg,
@@ -2540,6 +2560,9 @@ mod tests {
                     "a command named in a sent prompt and the prompt around it",
                 ),
                 (t.warn, t.del, "a usage window running low and one run out"),
+                (t.dir, t.fg, "a directory of the Editor's tree and a file"),
+                (t.dir, t.hot, "a directory and a file an agent is editing"),
+                (t.dir, t.tool, "a directory and a file an agent is reading"),
             ] {
                 assert_ne!(one, other, "{}: {what} are one colour", t.name);
             }
