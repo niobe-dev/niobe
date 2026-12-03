@@ -7,6 +7,7 @@
 //! reach is written down in [`niobe_tui::shell`]; this is the part that
 //! starts processes, which the shell may not.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -100,6 +101,24 @@ pub struct Commands {
     lag: Duration,
     /// What looks at the groups for having emptied, from the first drain on.
     lookout: Option<Lookout>,
+    /// What [`Shell::sign_in`] runs, where the session's backend has a
+    /// sign-in to run.
+    sign_in: Option<SignIn>,
+}
+
+/// The backend's own sign-in, as [`Shell::sign_in`] runs it: a line for `sh`
+/// that names the backend's CLI, and the variables the session's profile
+/// sets for the backend, laid over niobe's own as the backend's are.
+///
+/// The variables are kept apart from the line so that the transcript, which
+/// shows what was run, holds none of their values: a profile's `env` can
+/// carry a secret.
+#[derive(Debug, Clone)]
+pub struct SignIn {
+    /// What `sh` runs, every word in it quoted.
+    pub line: String,
+    /// Set for it alone, never for the operator's own commands.
+    pub env: BTreeMap<String, String>,
 }
 
 /// The thread that looks at the groups for having emptied, so that the
@@ -198,7 +217,14 @@ impl Commands {
             occupied,
             lag: Duration::ZERO,
             lookout: None,
+            sign_in: None,
         }
+    }
+
+    /// The same commands, able to run the backend's sign-in.
+    pub fn signing_in_with(mut self, sign_in: SignIn) -> Self {
+        self.sign_in = Some(sign_in);
+        self
     }
 
     /// Tells `reaper` of every group a command starts, and of every one seen
@@ -273,8 +299,43 @@ fn let_go_of_the_backend_once_empty(
 
 impl Shell for Commands {
     fn run(&mut self, id: &ToolCallId, command: &str) -> Result<(), ShellError> {
+        self.start(id, command, &BTreeMap::new())
+    }
+
+    fn sign_in(&mut self, id: &ToolCallId) -> Result<(), ShellError> {
+        let Some(SignIn { line, env }) = self.sign_in.clone() else {
+            return Err("this session's backend has no sign-in niobe can run".into());
+        };
+        self.start(id, &line, &env)
+    }
+
+    /// Asks the group the command leads to end, and kills it if it has not
+    /// within [`GRACE`]. Its end, with what it printed up to then, is read by
+    /// the thread already waiting on it.
+    fn stop(&mut self, id: &ToolCallId) {
+        self.stop_group(id);
+    }
+
+    /// The groups that have emptied are let go of by the lookout, which the
+    /// first drain starts, and never here: see [`Lookout`].
+    fn drain(&mut self) -> Vec<Ran> {
         self.look_out();
-        let mut child = spawn(&self.cwd, command)?;
+        self.ended.try_iter().collect()
+    }
+}
+
+impl Commands {
+    /// Starts `command` under `sh` with `env` set, recorded as the call `id`,
+    /// in a group of its own the reaper is told of, and waits for its end on
+    /// a thread of its own.
+    fn start(
+        &mut self,
+        id: &ToolCallId,
+        command: &str,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), ShellError> {
+        self.look_out();
+        let mut child = spawn(&self.cwd, command, env)?;
         let leader = child.id();
         let printed = child.stdout.take();
         if let Ok(mut groups) = self.groups.lock() {
@@ -312,10 +373,8 @@ impl Shell for Commands {
         Ok(())
     }
 
-    /// Asks the group the command leads to end, and kills it if it has not
-    /// within [`GRACE`]. Its end, with what it printed up to then, is read by
-    /// the thread already waiting on it.
-    fn stop(&mut self, id: &ToolCallId) {
+    /// [`Shell::stop`].
+    fn stop_group(&mut self, id: &ToolCallId) {
         let Some(leader) = still_running(&self.groups, id) else {
             return;
         };
@@ -344,13 +403,6 @@ impl Shell for Commands {
                 }
             }
         });
-    }
-
-    /// The groups that have emptied are let go of by the lookout, which the
-    /// first drain starts, and never here: see [`Lookout`].
-    fn drain(&mut self) -> Vec<Ran> {
-        self.look_out();
-        self.ended.try_iter().collect()
     }
 }
 
@@ -439,7 +491,7 @@ fn still_running(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
         .map(|group| group.leader)
 }
 
-/// Starts `command` under `sh`, in `cwd`.
+/// Starts `command` under `sh`, in `cwd`, with `env` set over niobe's own.
 ///
 /// Standard error is sent where standard output goes by the shell itself, so
 /// the two arrive in one stream in the order they were written. There is no
@@ -448,13 +500,14 @@ fn still_running(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
 /// the command runs in a session of its own ([`detached`]), where `/dev/tty`
 /// names no terminal: a program that opens it, as `sudo` or `ssh` asks for a
 /// password, would otherwise write over the frame the shell is drawing.
-fn spawn(cwd: &Path, command: &str) -> Result<Child, ShellError> {
+fn spawn(cwd: &Path, command: &str, env: &BTreeMap<String, String>) -> Result<Child, ShellError> {
     let mut sh = Command::new("sh");
     sh.arg("-c")
         .arg("exec 2>&1\neval \"$1\"")
         .arg("sh")
         .arg(command)
         .current_dir(cwd)
+        .envs(env)
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
         .stdin(Stdio::null())
@@ -770,6 +823,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         None
+    }
+
+    #[test]
+    fn a_sign_in_runs_its_line_with_the_profiles_variables_and_ends_as_a_command_does() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn {
+            line: "echo \"signed in to $NIOBE_TEST_ACCOUNT\"".to_owned(),
+            env: [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
+        });
+
+        commands
+            .sign_in(&ToolCallId::new("s"))
+            .expect("the sign-in starts");
+        let ran = ended(&mut commands, PATIENCE).expect("the sign-in ends");
+
+        assert_eq!(ran.id.as_str(), "s");
+        assert_eq!(ran.output, "signed in to the profile's\n");
+        assert_eq!(ran.exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_profiles_variables_reach_its_sign_in_and_no_command() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn {
+            line: "true".to_owned(),
+            env: [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
+        });
+
+        let ran = ran_in(&mut commands, "echo \"[${NIOBE_TEST_ACCOUNT:-}]\"");
+
+        assert_eq!(ran.output, "[]\n");
+    }
+
+    #[test]
+    fn a_session_with_no_sign_in_to_run_refuses_one_and_says_why() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut commands = Commands::at(dir.path());
+
+        let refused = commands
+            .sign_in(&ToolCallId::new("s"))
+            .expect_err("there is nothing to sign in with");
+
+        assert!(refused.to_string().contains("sign"), "{refused}");
     }
 
     #[test]

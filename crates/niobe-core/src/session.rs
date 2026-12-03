@@ -874,6 +874,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::TurnTotalDiffers { .. }
         | Event::Notice { .. }
         | Event::LimitReached { .. }
+        | Event::SignInNeeded { .. }
         | Event::Looked
         | Event::Goal { .. } => false,
     }
@@ -1545,6 +1546,11 @@ impl SessionState {
                     self.process_ended();
                 }
             }
+
+            // A request the backend could not sign in for failed, as one
+            // that errored did, but nothing else of the session's changes:
+            // the backend is still there, and goes on once signed in again.
+            Event::SignInNeeded { .. } => bump(&mut self.errors),
 
             // A notice changes nothing that is counted: it explains the
             // numbers around it, and the transcript is where it is read.
@@ -4695,6 +4701,28 @@ mod tests {
         });
         assert_eq!(state.errors(), 2);
         assert_eq!(state.fatal_error(), Some("backend exited"));
+    }
+
+    /// A request the backend could not sign in for failed, and the session
+    /// goes on: counted as an error, ending nothing.
+    #[test]
+    fn a_sign_in_the_backend_needs_counts_as_an_error_and_ends_nothing() {
+        let state = SessionState::replay(&[
+            prompt(),
+            Event::SignInNeeded {
+                message: "Failed to authenticate".to_owned(),
+            },
+            Event::TurnEnded,
+        ]);
+        assert_eq!(state.errors(), 1);
+        assert_eq!(state.fatal_error(), None);
+        assert_eq!(state.turns().len(), 1);
+        assert_eq!(
+            crate::attention::Attention::of(&Event::SignInNeeded {
+                message: String::new()
+            }),
+            crate::attention::Attention::NeedsYou
+        );
     }
 
     /// A session taken up again after the error that ended its process —

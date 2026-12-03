@@ -62,6 +62,18 @@
 //! ended last. A config that says `hand_commands = false` hands nothing, and
 //! the bar says so while a command is typed.
 //!
+//! # Signing in
+//!
+//! `/login` runs the backend's own sign-in the same way ([`Shell::sign_in`]):
+//! as a call of the operator's, shown by the name the binary gives it, that
+//! [`STOP_KEY`] stops. What it runs is the binary's — the backend's CLI under
+//! the profile's settings and environment, which decide the account it signs
+//! in to — and the environment never reaches the transcript. It is handed to
+//! no agent: signing in is not the agent's business, and what it prints names
+//! a one-time address to sign in at. Niobe reads and writes no credentials:
+//! the CLI keeps the sign-in where it always does, and the backend running
+//! the session reads it at its next request.
+//!
 //! [`ToolCallStart`]: niobe_core::event::Event::ToolCallStart
 //! [`ToolCallEnd`]: niobe_core::event::Event::ToolCallEnd
 
@@ -175,6 +187,13 @@ pub trait Shell: std::fmt::Debug {
     /// [`Shell::drain`].
     fn run(&mut self, id: &ToolCallId, command: &str) -> Result<(), ShellError>;
 
+    /// Starts the backend's own sign-in, recorded as the call `id`, as
+    /// [`Shell::run`] starts a command: it ends through [`Shell::drain`] and
+    /// [`Shell::stop`] stops it. What it runs, and with what environment, is
+    /// the binary's to say, since only it knows the backend's CLI and the
+    /// profile the session runs under; the shell never sees either.
+    fn sign_in(&mut self, id: &ToolCallId) -> Result<(), ShellError>;
+
     /// Stops the command recorded as the call `id`, with whatever it started.
     /// Returns once it has been told, not once it has ended: its end arrives
     /// through [`Shell::drain`] like any other. A command that has already
@@ -193,6 +212,10 @@ pub struct NoShell;
 
 impl Shell for NoShell {
     fn run(&mut self, _id: &ToolCallId, _command: &str) -> Result<(), ShellError> {
+        Err("this session runs no commands".into())
+    }
+
+    fn sign_in(&mut self, _id: &ToolCallId) -> Result<(), ShellError> {
         Err("this session runs no commands".into())
     }
 

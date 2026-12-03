@@ -28,8 +28,11 @@ pub enum Action {
     Settings,
     /// Shows the standing answers permission prompts are answered with.
     Permissions,
-    /// Signing in or out, which is the backend's own business.
+    /// Signs the backend in again, with its own CLI's sign-in, where the
+    /// session has one to run; says how to otherwise.
     SignIn,
+    /// Says how to sign the backend out, which only its own CLI does.
+    SignOut,
     /// The backend's own health check.
     Doctor,
     /// Ends the session.
@@ -107,7 +110,8 @@ impl Action {
             Action::About => "say what this program is and which release",
             Action::Settings => "the profile and config files in force",
             Action::Permissions => "the standing answers prompts are given",
-            Action::SignIn => "say how the backend signs in or out",
+            Action::SignIn => "sign the backend in again with its own CLI",
+            Action::SignOut => "say how the backend signs out",
             Action::Doctor => "the backend's own health check",
             Action::Quit => "end the session",
             Action::NewSession => "start over with empty context, as /clear",
@@ -217,7 +221,7 @@ pub const MENUS: [Menu; 6] = [
             item("About", 0, "", Action::About),
             item("Settings", 0, "F9", Action::Settings),
             item("Permissions", 0, "", Action::Permissions),
-            item("Login / Logout", 0, "", Action::SignIn),
+            item("Login", 0, "/login", Action::SignIn),
             item("Doctor", 0, "/doctor", Action::Doctor),
             item("Quit", 0, "F10", Action::Quit),
         ],
@@ -337,7 +341,7 @@ pub const TYPED: [Typed; 24] = [
     typed("help", Action::Shortcuts, false),
     typed("hooks", Action::Hooks, true),
     typed("login", Action::SignIn, false),
-    typed("logout", Action::SignIn, false),
+    typed("logout", Action::SignOut, false),
     typed("mcp", Action::Mcp, false),
     typed("memory", Action::Memory, false),
     typed("model", Action::SwitchModel, false),
@@ -631,7 +635,7 @@ mod tests {
             ("/bug", Action::ReportBug),
             ("/release-notes", Action::ReleaseNotes),
             ("/login", Action::SignIn),
-            ("/logout", Action::SignIn),
+            ("/logout", Action::SignOut),
             ("/theme", Action::Theme),
         ] {
             assert_eq!(

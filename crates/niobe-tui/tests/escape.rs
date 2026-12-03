@@ -367,6 +367,11 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             fatal: false,
         }])
     }));
+    all.extend(check("signed out", |p| {
+        with(vec![Event::SignInNeeded {
+            message: format!("sign in {p}"),
+        }])
+    }));
     all.extend(check("repo", |p| {
         let mut app = App::new(Repo {
             listing: None,

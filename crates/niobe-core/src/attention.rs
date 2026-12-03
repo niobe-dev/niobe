@@ -37,6 +37,7 @@ impl Attention {
         match event {
             Event::PermissionRequest { .. }
             | Event::Error { .. }
+            | Event::SignInNeeded { .. }
             | Event::PromptNotSent { .. }
             | Event::PromptWithdrawn
             | Event::ModelRefused { .. } => Self::NeedsYou,

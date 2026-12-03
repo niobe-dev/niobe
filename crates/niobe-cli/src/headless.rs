@@ -281,10 +281,14 @@ fn run_waiting(
                     message,
                     fatal: true,
                 } => Some(Outcome::Failed(message.clone())),
+                // A request the backend could not sign in for is the turn's
+                // failure as a warning is: nobody is at a `-p` run to sign
+                // in, and the backend's words say how.
                 Event::Error {
                     message,
                     fatal: false,
-                } => {
+                }
+                | Event::SignInNeeded { message } => {
                     failure = Some(message.clone());
                     None
                 }
@@ -333,7 +337,7 @@ fn run_waiting(
             // and the end itself, and is not the turn going on.
             if !matches!(
                 event,
-                Event::Error { fatal: false, .. } | Event::TurnFollows
+                Event::Error { fatal: false, .. } | Event::SignInNeeded { .. } | Event::TurnFollows
             ) {
                 failure = None;
             }
@@ -1177,6 +1181,24 @@ mod tests {
         assert_eq!(
             fatal.outcome,
             Outcome::Failed("claude exited with status 1".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_turn_the_backend_could_not_sign_in_for_failed_with_its_words() {
+        let (turn, _, _) = ran(
+            vec![vec![
+                Event::SignInNeeded {
+                    message: "Failed to authenticate: run `claude auth login`".to_owned(),
+                },
+                Event::TurnEnded,
+            ]],
+            &Allowlist::new(),
+            None,
+        );
+        assert_eq!(
+            turn.outcome,
+            Outcome::Failed("Failed to authenticate: run `claude auth login`".to_owned())
         );
     }
 

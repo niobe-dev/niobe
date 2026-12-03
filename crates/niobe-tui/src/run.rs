@@ -997,6 +997,7 @@ fn send_produced(
             | SessionEvent::TurnTotalDiffers { .. }
             | SessionEvent::Notice { .. }
             | SessionEvent::LimitReached { .. }
+            | SessionEvent::SignInNeeded { .. }
             | SessionEvent::Error { .. } => {}
         }
     }
@@ -1037,8 +1038,8 @@ fn send_produced(
     }
 }
 
-/// Hands the commands the operator ran to `shell`, and records a command it
-/// would not start as a call that failed, so that nothing typed after `!` is
+/// Hands the commands the operator ran, and the sign-ins they asked for, to
+/// `shell`, and records one it would not start as a call that failed, so that nothing typed after `!` is
 /// left looking as though it were running; then hands it the commands the
 /// operator stopped.
 ///
@@ -1047,6 +1048,11 @@ fn send_produced(
 fn run_commands(app: &mut App, shell: &mut dyn Shell) {
     for (id, command) in app.take_commands() {
         if let Err(error) = shell.run(&id, &command) {
+            app.not_run(&id, &error.to_string());
+        }
+    }
+    for id in app.take_sign_ins() {
+        if let Err(error) = shell.sign_in(&id) {
             app.not_run(&id, &error.to_string());
         }
     }
@@ -1454,6 +1460,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct Running {
         started: Vec<(ToolCallId, String)>,
+        signing_in: Vec<ToolCallId>,
         ends: Vec<crate::shell::Ran>,
         stopped: Vec<ToolCallId>,
         refuse: bool,
@@ -1465,6 +1472,14 @@ mod tests {
                 return Err("cannot start sh".into());
             }
             self.started.push((id.clone(), command.to_owned()));
+            Ok(())
+        }
+
+        fn sign_in(&mut self, id: &ToolCallId) -> Result<(), crate::shell::ShellError> {
+            if self.refuse {
+                return Err("cannot start sh".into());
+            }
+            self.signing_in.push(id.clone());
             Ok(())
         }
 
@@ -1652,6 +1667,50 @@ mod tests {
                 ToolOutcome::Failed,
                 Some("not run: cannot start sh".to_owned())
             )]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_asked_for_is_handed_to_the_shell_as_its_sign_in_and_no_command() {
+        let mut app = App::new(Repo::default())
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        app.perform(crate::menu::Action::SignIn);
+        let mut shell = Running::default();
+
+        run_commands(&mut app, &mut shell);
+
+        assert!(shell.started.is_empty(), "{:?}", shell.started);
+        assert_eq!(shell.signing_in.len(), 1);
+    }
+
+    #[test]
+    fn a_sign_in_the_shell_would_not_start_is_kept_as_a_call_that_failed() {
+        let mut app = App::new(Repo::default())
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        app.perform(crate::menu::Action::SignIn);
+        let mut kept = Kept::default();
+        let mut shell = Running {
+            refuse: true,
+            ..Running::default()
+        };
+
+        run_commands(&mut app, &mut shell);
+        send_produced(&mut app, &mut kept, &mut Detached, &mut Forgotten);
+
+        assert_eq!(
+            ended_calls(&kept),
+            [(
+                ToolOutcome::Failed,
+                Some("not run: cannot start sh".to_owned())
+            )]
+        );
+        app.perform(crate::menu::Action::SignIn);
+        assert_eq!(
+            app.take_sign_ins().len(),
+            1,
+            "a sign-in that never ran held the next"
         );
     }
 

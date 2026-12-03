@@ -573,11 +573,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let app = say_tap(app, tap.as_deref())
         .with_effort(effort)
         .started_in(mode.mode());
-    let app = if backend.attached() {
-        app.attached()
-    } else {
-        app
-    };
+    let app = attached_to(app, &backend);
     // A command typed after `!` runs whether or not a backend does: it is the
     // operator's, not the agent's.
     let app = app.runs_commands().remembers();
@@ -758,6 +754,20 @@ fn measure_through(files: &sampler::Files) -> Option<backend::Measure> {
     })
 }
 
+/// `app`, told what `backend` lets it do: send prompts where a backend is
+/// listening, and sign the backend in again where it has a sign-in niobe can
+/// run.
+fn attached_to(app: App, backend: &backend::Attachment) -> App {
+    let app = match backend.sign_in_shown() {
+        Some(shown) => app.signs_in_with(shown),
+        None => app,
+    };
+    match backend.attached() {
+        true => app.attached(),
+        false => app,
+    }
+}
+
 /// The operator's `!` commands, run at `root` — where the agent runs, so a
 /// path means the same thing to both — with a reaper told of their groups and
 /// of the backend's.
@@ -765,7 +775,10 @@ fn measure_through(files: &sampler::Files) -> Option<backend::Measure> {
 /// A session whose reaper cannot be started still stops what it started on
 /// every way out it is given; only SIGKILL gives it none.
 fn commands_for(root: &Path, backend: &mut backend::Attachment) -> commands::Commands {
-    let commands = commands::Commands::at(root);
+    let commands = match backend.take_sign_in() {
+        Some(sign_in) => commands::Commands::at(root).signing_in_with(sign_in),
+        None => commands::Commands::at(root),
+    };
     let Ok(reaper) = reaper::Reaper::start() else {
         return commands;
     };
@@ -953,11 +966,7 @@ fn resume(
     let app = say_tap(app, tap.as_deref())
         .with_effort(effort)
         .started_in(mode.mode());
-    let app = if backend.attached() {
-        app.attached()
-    } else {
-        app
-    };
+    let app = attached_to(app, &backend);
     // A command typed after `!` runs whether or not a backend does: it is the
     // operator's, not the agent's.
     let mut app = app.runs_commands().remembers();
@@ -1222,11 +1231,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     // A transcript can stop in the middle of a turn — the CLI was quit or
     // killed under it — and the turn is closed there, as a resumed one is.
     app.leave();
-    let app = if backend.attached() {
-        app.attached()
-    } else {
-        app
-    };
+    let app = attached_to(app, &backend);
     // A command typed after `!` runs whether or not a backend does: it is the
     // operator's, not the agent's.
     let mut app = app.runs_commands().remembers();

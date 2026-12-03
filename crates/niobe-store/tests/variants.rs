@@ -299,6 +299,9 @@ fn one_of_each() -> Vec<Event> {
         Event::LimitReached {
             message: text("You've hit your session limit · resets 11:10pm"),
         },
+        Event::SignInNeeded {
+            message: text("Failed to authenticate: this login reached its time limit"),
+        },
         Event::Looked,
         Event::Goal {
             report: niobe_core::GoalReport::NotMet {
@@ -365,6 +368,7 @@ fn every_variant_is_listed() {
             Event::TurnTotalDiffers { .. } => "turn_total_differs",
             Event::Notice { .. } => "notice",
             Event::LimitReached { .. } => "limit_reached",
+            Event::SignInNeeded { .. } => "sign_in_needed",
             Event::Looked => "looked",
             Event::Goal { .. } => "goal",
             Event::Error { .. } => "error",
@@ -372,7 +376,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 51, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 52, "every variant has one value: {seen:?}");
 }
 
 #[test]

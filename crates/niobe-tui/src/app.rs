@@ -2300,6 +2300,14 @@ pub struct App {
     /// How many commands this shell has started, which keeps each one's call
     /// id apart from the others started in the same second.
     commands_started: u64,
+    /// The backend's own sign-in, as the transcript names it where `/login`
+    /// runs it; `None` where this session has none to run.
+    signs_in: Option<String>,
+    /// Sign-ins asked for that have not been handed out to be run.
+    sign_ins: Vec<ToolCallId>,
+    /// The sign-in running, by the call it is recorded as: one at a time,
+    /// and never handed to the agent, whose business it is not.
+    signing_in: Option<ToolCallId>,
     /// Prompts waiting on the operator, oldest first. The transcript shows
     /// the front one; the rest wait behind it, because a backend can gate two
     /// calls of the same turn and answering them out of order would put the
@@ -2970,6 +2978,9 @@ impl App {
             stops: Vec::new(),
             stopping: BTreeSet::new(),
             commands_started: 0,
+            signs_in: None,
+            sign_ins: Vec::new(),
+            signing_in: None,
             ask_quiet_since: None,
             withdrawn_quiet_since: None,
             notes_opened_at: None,
@@ -3387,6 +3398,7 @@ impl App {
             | Event::Goal { .. }
             | Event::Notice { .. }
             | Event::LimitReached { .. }
+            | Event::SignInNeeded { .. }
             | Event::Error { .. } => None,
         }
     }
@@ -4094,6 +4106,24 @@ impl App {
                 }
                 GoalReport::Set { .. } | GoalReport::NotMet { .. } | GoalReport::Cleared => {}
             },
+
+            // What the backend says of a sign-in it needs is a failure the
+            // operator ends, and says how where the shell can end it here.
+            Event::SignInNeeded { message } => self.push(Entry {
+                queued: false,
+                attention: Attention::NeedsYou,
+                kind: EntryKind::Failure,
+                head: "signed out".to_owned(),
+                meta: String::new(),
+                body: match self.can(crate::menu::Action::SignIn) {
+                    true => format!("{message}\n{SIGN_IN_HERE}"),
+                    false => message.clone(),
+                },
+                streaming: false,
+                at: self.at,
+                calls: Vec::new(),
+                agent: None,
+            }),
 
             Event::Notice { message } | Event::LimitReached { message } => self.push(Entry {
                 queued: false,
@@ -6572,7 +6602,8 @@ impl App {
             Action::Effort => self.listed("effort"),
             Action::Rewind => self.sent.len() > self.sent_since,
             Action::Hooks => self.listed("hooks"),
-            Action::SignIn => false,
+            Action::SignIn => self.signs_in.is_some() && self.runs_commands,
+            Action::SignOut => false,
             Action::Resume => self.remembers,
             Action::Memory => true,
             Action::SwitchModel => {
@@ -6618,7 +6649,8 @@ impl App {
             Action::About => self.sheet = Some(self.about()),
             Action::Settings => self.sheet = Some(self.settings()),
             Action::Permissions => self.sheet = Some(self.permissions()),
-            Action::SignIn => self.hint = Some(self.sign_in_hint()),
+            Action::SignIn => self.sign_in(),
+            Action::SignOut => self.hint = Some(self.sign_out_hint()),
             Action::Doctor => self.send_command("doctor", None),
             Action::Quit => self.ask_to_quit(),
             Action::NewSession => self.send_command("clear", None),
@@ -7077,22 +7109,25 @@ impl App {
             .push(crate::desktop::Handoff::Copy(text.join("\n")));
     }
 
-    /// What the operator is told to do to sign in or out, which only the
-    /// backend's own CLI does.
+    /// What the operator is told to do to sign in where this session has no
+    /// sign-in to run: only the backend's own CLI signs in.
     fn sign_in_hint(&self) -> String {
-        let backend = self
-            .session
-            .meta()
-            .map(|meta| meta.backend.to_string())
-            .or_else(|| {
-                self.profile
-                    .as_ref()
-                    .map(|profile| profile.backend.to_string())
-            })
-            .unwrap_or_else(|| "claude".to_owned());
+        let backend = self.backend_name();
         format!(
             "Signing in is the {backend} CLI's own, and niobe never reads its credentials: \
              quit, run `{backend}` in a terminal and use /login there"
+        )
+    }
+
+    /// What the operator is told to do to sign out, which the shell does not
+    /// do for them: signing out mid-session leaves the backend nothing to
+    /// answer the next prompt with, and the backend's CLI signs out of more
+    /// than the session, its MCP servers among them.
+    fn sign_out_hint(&self) -> String {
+        let backend = self.backend_name();
+        format!(
+            "Signing out is the {backend} CLI's own, and niobe does not do it mid-session: \
+             sign out with `{backend}` in a terminal, and /login signs in again"
         )
     }
 
@@ -8219,6 +8254,15 @@ impl App {
         self
     }
 
+    /// The same shell, able to sign the backend in again: `/login` runs the
+    /// backend's own sign-in through the [`crate::shell::Shell`], recorded
+    /// as an operator's command named `shown`.
+    #[must_use]
+    pub fn signs_in_with(mut self, shown: impl Into<String>) -> Self {
+        self.signs_in = Some(shown.into());
+        self
+    }
+
     /// The same shell, on a terminal that tells Shift+Enter from Enter, so the
     /// bar can name it as the key that opens a line.
     ///
@@ -9046,6 +9090,7 @@ impl App {
             | Event::TurnTotalDiffers { .. }
             | Event::Notice { .. }
             | Event::LimitReached { .. }
+            | Event::SignInNeeded { .. }
             | Event::Looked
             | Event::Goal { .. } => {}
         }
@@ -9651,24 +9696,59 @@ impl App {
             return;
         }
         self.shell_mode = false;
+        let id = self.record_command("shell", &command);
+        self.commands.push((id, command));
+        self.hint = Some(stop_hint());
+    }
+
+    /// Records `command` as an operator's call that has started, under an id
+    /// opening with `kind`, and as running until [`App::ran`] says it ended.
+    fn record_command(&mut self, kind: &str, command: &str) -> ToolCallId {
         self.commands_started = self.commands_started.saturating_add(1);
         let id = ToolCallId::new(format!(
-            "shell-{}-{}",
+            "{kind}-{}-{}",
             self.read_at(),
             self.commands_started
         ));
         self.produce(Event::ToolCallStart {
             id: id.clone(),
             name: crate::shell::OPERATOR_SHELL.to_owned(),
-            input: command.clone(),
+            input: command.to_owned(),
             summary: None,
             agent: None,
             touches: Vec::new(),
         });
-        self.running_commands.push((id.clone(), command.clone()));
-        self.commands.push((id, command));
-        self.hint = Some(stop_hint());
+        self.running_commands.push((id.clone(), command.to_owned()));
         self.scroll_to_tail();
+        id
+    }
+
+    /// Runs the backend's own sign-in, where this session has one to run, as
+    /// a command of the operator's: recorded as a call that has started and
+    /// queued for [`App::take_sign_ins`]. Where it has none, says how to sign
+    /// in; where one is under way, says so rather than open a second.
+    fn sign_in(&mut self) {
+        let Some(shown) = self.signs_in.clone().filter(|_| self.runs_commands) else {
+            self.hint = Some(self.sign_in_hint());
+            return;
+        };
+        if self.signing_in.is_some() {
+            self.hint = Some(format!(
+                "Signing in is under way: finish it in the browser, or {} stops it",
+                crate::shell::STOP_KEY
+            ));
+            return;
+        }
+        let id = self.record_command("sign-in", &shown);
+        self.sign_ins.push(id.clone());
+        self.signing_in = Some(id);
+        self.hint = Some(signing_in_hint());
+    }
+
+    /// The sign-ins the operator asked for since the last call, for the
+    /// event loop to hand to a [`crate::shell::Shell`].
+    pub fn take_sign_ins(&mut self) -> Vec<ToolCallId> {
+        std::mem::take(&mut self.sign_ins)
     }
 
     /// Where the operator asked for an image since the last call, oldest
@@ -9827,7 +9907,10 @@ impl App {
             Some(at) => self.running_commands.remove(at).1,
             None => String::new(),
         };
-        if self.running_commands.is_empty() && self.hint.as_deref() == Some(&stop_hint()) {
+        let signed_in = self.signing_in.take_if(|id| *id == ran.id).is_some();
+        if (self.running_commands.is_empty() && self.hint.as_deref() == Some(&stop_hint()))
+            || (signed_in && self.hint.as_deref() == Some(&signing_in_hint()))
+        {
             self.hint = None;
         }
         let stopped = self.stopping.remove(&ran.id);
@@ -9851,7 +9934,12 @@ impl App {
                 failures: run.failures,
             }
         });
-        if ending == CommandEnding::Ran && !stopped && self.attached && self.hands_commands {
+        if ending == CommandEnding::Ran
+            && !stopped
+            && !signed_in
+            && self.attached
+            && self.hands_commands
+        {
             self.handing.push((command.clone(), ran.clone()));
         }
         self.produce(Event::ToolCallEnd {
@@ -9869,6 +9957,11 @@ impl App {
         });
         if let Some(tested) = tested {
             self.produce(tested);
+        }
+        if signed_in && outcome == ToolOutcome::Ok {
+            self.produce(Event::Notice {
+                message: SIGNED_IN.to_owned(),
+            });
         }
     }
 
@@ -14127,6 +14220,26 @@ fn stop_hint() -> String {
     format!("{} stops it", crate::shell::STOP_KEY)
 }
 
+/// What the bar says while the backend's sign-in runs: it waits on the
+/// browser it opened, where the operator finishes it.
+fn signing_in_hint() -> String {
+    format!(
+        "Signing in: finish in the browser the CLI opened · {} stops it",
+        crate::shell::STOP_KEY
+    )
+}
+
+/// What the transcript says once the backend's sign-in has succeeded: the
+/// backend reads the new sign-in at its next request, so the prompt that
+/// failed is sent again rather than the session started over.
+const SIGNED_IN: &str = "Signed in again. Send your prompt again to carry on.";
+
+/// What a sign-in failure adds where `/login` can run the backend's sign-in
+/// here, which the backend's own words, written for its own terminal, do not
+/// say.
+const SIGN_IN_HERE: &str = "Type /login to sign in again from here; the session carries on once \
+    you have.";
+
 /// Where in the session something happened, as the transcript names it:
 /// the turn by the number its rule carries, and the time of day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15924,7 +16037,7 @@ mod tests {
             "/permissions Permissions",
             "/export Export transcript",
             "/bug Report a bug",
-            "/login Login / Logout",
+            "/login Login",
         ] {
             assert!(rows.contains(named), "{named} missing from:\n{rows}");
         }
@@ -16114,6 +16227,163 @@ mod tests {
         assert_eq!(only.attention, Attention::Routine);
         assert_eq!(only.body, "You've hit your session limit · resets 11:10pm");
         assert_eq!(app.session().errors(), 0);
+    }
+
+    const SIGNED_OUT: &str = "Failed to authenticate: this login reached its time limit and \
+        cannot be renewed. Run `claude auth login` to sign in again";
+
+    #[test]
+    fn a_sign_in_the_backend_needs_reads_as_signed_out_and_says_login_signs_in_here() {
+        let mut app = app()
+            .attached()
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        app.apply(&Event::SignInNeeded {
+            message: SIGNED_OUT.to_owned(),
+        });
+
+        let [only] = app.entries() else {
+            panic!("the sign-in is one entry: {:?}", app.entries());
+        };
+        assert_eq!(only.kind, EntryKind::Failure);
+        assert_eq!(only.head, "signed out");
+        assert_eq!(only.attention, Attention::NeedsYou);
+        assert!(only.body.starts_with(SIGNED_OUT), "{}", only.body);
+        assert!(only.body.contains("/login"), "{}", only.body);
+        assert_eq!(app.session().errors(), 1);
+    }
+
+    #[test]
+    fn a_sign_in_needed_where_the_shell_cannot_sign_in_offers_no_login_it_cannot_run() {
+        let mut app = app();
+        app.apply(&Event::SignInNeeded {
+            message: SIGNED_OUT.to_owned(),
+        });
+
+        let [only] = app.entries() else {
+            panic!("the sign-in is one entry: {:?}", app.entries());
+        };
+        assert_eq!(only.head, "signed out");
+        assert_eq!(only.body, SIGNED_OUT);
+    }
+
+    #[test]
+    fn login_runs_the_backends_sign_in_as_the_operators_command_and_never_hands_it_on() {
+        let mut app = app()
+            .attached()
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        assert!(app.can(crate::menu::Action::SignIn));
+
+        typed(&mut app, "/login");
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(app.take_commands().is_empty(), "the sign-in is no `!` line");
+        let [id] = app
+            .take_sign_ins()
+            .try_into()
+            .expect("one sign-in asked for");
+        let started = app.take_produced();
+        assert!(
+            matches!(started.as_slice(), [Event::ToolCallStart { name, input, id: started, .. }]
+                if name == crate::shell::OPERATOR_SHELL && input == "claude auth login" && *started == id),
+            "{started:?}"
+        );
+
+        app.ran(crate::shell::Ran {
+            id: id.clone(),
+            output: "Login successful.\n".to_owned(),
+            bytes: 18,
+            whole: true,
+            exit_code: Some(0),
+            error: None,
+        });
+
+        let ended = app.take_produced();
+        assert!(
+            matches!(ended.as_slice(), [
+                Event::ToolCallEnd { outcome: ToolOutcome::Ok, .. },
+                Event::Notice { message },
+            ] if message.contains("Signed in")),
+            "{ended:?}"
+        );
+        assert_eq!(
+            app.take_handed(),
+            None,
+            "the sign-in was handed to the agent"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_already_under_way_is_not_started_twice() {
+        let mut app = app()
+            .attached()
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        app.perform(crate::menu::Action::SignIn);
+        app.perform(crate::menu::Action::SignIn);
+
+        assert_eq!(app.take_sign_ins().len(), 1);
+        assert!(
+            app.hint().is_some_and(|hint| hint.contains("Ctrl+G")),
+            "{:?}",
+            app.hint()
+        );
+    }
+
+    #[test]
+    fn a_sign_in_that_failed_says_no_one_is_signed_in() {
+        let mut app = app()
+            .attached()
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        app.perform(crate::menu::Action::SignIn);
+        let [id] = app
+            .take_sign_ins()
+            .try_into()
+            .expect("one sign-in asked for");
+        app.take_produced();
+
+        app.ran(crate::shell::Ran {
+            id,
+            output: "Login failed\n".to_owned(),
+            bytes: 13,
+            whole: true,
+            exit_code: Some(1),
+            error: None,
+        });
+
+        let ended = app.take_produced();
+        assert!(
+            matches!(
+                ended.as_slice(),
+                [Event::ToolCallEnd {
+                    outcome: ToolOutcome::Failed,
+                    ..
+                }]
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(app.take_handed(), None);
+    }
+
+    #[test]
+    fn logout_is_named_as_the_clis_own_and_runs_nothing() {
+        let mut app = app()
+            .attached()
+            .runs_commands()
+            .signs_in_with("claude auth login");
+        typed(&mut app, "/logout");
+        app.on_key(key(KeyCode::Enter));
+
+        assert!(app.take_sign_ins().is_empty(), "/logout signed in");
+        assert!(app.take_commands().is_empty());
+        assert!(
+            app.hint()
+                .is_some_and(|hint| hint.contains("`claude`") && hint.contains("/login")),
+            "{:?}",
+            app.hint()
+        );
     }
 
     #[test]

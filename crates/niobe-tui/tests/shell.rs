@@ -6725,6 +6725,32 @@ fn a_prompt_cut_back_under_the_cap_is_drawn_from_its_first_row() {
     );
 }
 
+/// A login the backend cannot renew reads as the operator being signed
+/// out, in the backend's words, with what signs them in again from here —
+/// not as an error the operator is left to work out.
+#[test]
+fn a_sign_in_the_backend_needs_is_drawn_signed_out_with_login_offered() {
+    let mut app = App::new(niobe_tui::app::Repo::default())
+        .attached()
+        .runs_commands()
+        .signs_in_with("claude auth login");
+    app.apply(&niobe_core::event::Event::SignInNeeded {
+        message: "Failed to authenticate: this login reached its time limit and cannot be \
+                  renewed. Run `claude auth login` to sign in again"
+            .to_owned(),
+    });
+
+    let frame = screen(&mut app, 120, 24);
+
+    assert!(frame.contains("! signed out"), "{frame}");
+    assert!(frame.contains("Failed to authenticate"), "{frame}");
+    assert!(
+        frame.contains("Type /login to sign in again from here"),
+        "{frame}"
+    );
+    assert!(!frame.contains("! error"), "{frame}");
+}
+
 #[test]
 fn a_reply_too_long_for_the_bar_wraps_in_it_rather_than_being_cut() {
     let mut app = running_session();

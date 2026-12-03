@@ -1508,7 +1508,7 @@ fn split_words(command: &str) -> Vec<String> {
 }
 
 /// `word` quoted for a shell, as one word whatever it holds.
-fn quoted(word: &str) -> String {
+pub(crate) fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 

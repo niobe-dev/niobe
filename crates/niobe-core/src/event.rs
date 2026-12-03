@@ -1498,6 +1498,17 @@ pub enum Event {
         message: String,
     },
 
+    /// The backend could not authenticate the session's request — the
+    /// account it runs under is signed out, or its sign-in expired or was
+    /// refused — in the backend's words. Apart from [`Event::Error`] because
+    /// what ends it is the operator's to do, and something the shell can do
+    /// for them: sign in again with the backend's own CLI, after which the
+    /// session goes on. Niobe never reads or writes the sign-in itself.
+    SignInNeeded {
+        /// The line, as it will be shown.
+        message: String,
+    },
+
     /// The operator pressed a key after something had happened, as earlier
     /// releases recorded for a sheet of what happened since. Nothing produces
     /// it now and nothing reads it; it stays so that a store holding it still
@@ -1582,6 +1593,7 @@ impl Event {
             | Event::LimitReached { .. }
             | Event::Looked
             | Event::Goal { .. }
+            | Event::SignInNeeded { .. }
             | Event::Error { .. } => false,
         }
     }
@@ -1649,6 +1661,7 @@ impl Event {
             | Event::LimitReached { .. }
             | Event::Looked
             | Event::Goal { .. }
+            | Event::SignInNeeded { .. }
             | Event::Error { .. } => false,
         }
     }

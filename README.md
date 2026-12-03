@@ -50,7 +50,9 @@ It is not Claude Code's own screen either. The CLI it drives says `/vim`, `/term
 available there, and Niobe does not draw them in their place. `/fast` is refused by the CLI to a
 session it is driven in. Claude Code's names for what Niobe has its own of open Niobe's views
 instead: `/status` the settings, `/permissions` the standing answers, `/export` the transcript
-export, `/bug` the bug report, `/login` and `/logout` the sign-in, and the rest F1 lists. A
+export, `/bug` the bug report, and the rest F1 lists. `/login` runs the CLI's own sign-in in the
+session, under the profile's settings and environment, so a login that expired mid-session is
+renewed without leaving it; the transcript says so where a request fails for want of one. A
 command the CLI does not list, such as `/todos`, is held on the first Enter, since the CLI would
 hand it to the model as text and spend a turn.
 

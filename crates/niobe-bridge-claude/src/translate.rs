@@ -533,8 +533,8 @@ pub struct Translator {
     /// The CLI's own words for a request of the session's that failed —
     /// retries run out, the API refusing it — held for the turn's closing
     /// `result`, which repeats them as the turn's failure, so that the
-    /// failure is said once, as an error, where the turn ends on it.
-    failure: Option<String>,
+    /// failure is said once, where the turn ends on it.
+    failure: Option<Failure>,
     /// The sub-agent calls whose agent ran into the usage limit: they ended
     /// because the plan stopped them, not because they failed.
     limited_agents: BTreeMap<String, ()>,
@@ -2452,8 +2452,12 @@ impl Translator {
             && envelope.message.model.as_deref() == Some(CLI_WRITTEN)
             && let Some(words) = said(envelope.message.content.take().map(render_content))
         {
-            if let Some(earlier) = self.failure.replace(words) {
-                out.push(warn(earlier));
+            let failure = Failure {
+                words,
+                sign_in: envelope.error.as_deref() == Some(SIGN_IN_FAILED),
+            };
+            if let Some(earlier) = self.failure.replace(failure) {
+                out.push(earlier.said());
             }
             return;
         }
@@ -2612,7 +2616,7 @@ impl Translator {
     /// an error, where no `result` is to come and say them: a transcript,
     /// which keeps no `result`, or output that ended before one.
     pub(crate) fn take_failure(&mut self) -> Option<Event> {
-        self.failure.take().map(warn)
+        self.failure.take().map(Failure::said)
     }
 
     /// Says once a turn that the plan's usage limit stopped it, in the CLI's
@@ -3549,7 +3553,7 @@ impl Translator {
 
         let failure = self.failure.take();
         if interrupted {
-            out.extend(failure.map(warn));
+            out.extend(failure.map(Failure::said));
             // The CLI reports an interrupt as an error with a diagnostic for
             // its own developers; to the operator it is the stop they asked
             // for, and the session goes on.
@@ -3557,7 +3561,7 @@ impl Translator {
                 message: STOPPED_TURN.to_owned(),
             });
         } else if let Some(words) = limit_words {
-            out.extend(failure.map(warn));
+            out.extend(failure.map(Failure::said));
             // The turn ended on the plan's usage limit. The session has said
             // so already when the CLI sent the message; a result that repeats
             // it as a failure would show the same event as an error.
@@ -3572,28 +3576,32 @@ impl Translator {
             said.extend(outcome.errors);
             // The subprocess is still there with its stdin open, so the
             // session goes on; it is this turn that failed.
-            out.push(warn(match failure {
+            out.push(match failure {
                 // The CLI's words for the failed request, which it shows its
                 // own operator and the transcript keeps, are the failure; the
                 // `result` only repeats them.
-                Some(words) => {
+                Some(Failure { words, sign_in }) => {
                     said.retain(|repeated| *repeated != words);
-                    std::iter::once(words)
-                        .chain(said)
-                        .collect::<Vec<_>>()
-                        .join(" · ")
+                    Failure {
+                        words: std::iter::once(words)
+                            .chain(said)
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        sign_in,
+                    }
+                    .said()
                 }
-                None => format!(
+                None => warn(format!(
                     "the turn ended as `{}`: {}",
                     outcome.subtype.as_deref().unwrap_or("(no subtype)"),
                     match said.is_empty() {
                         true => "the CLI gave no reason".to_owned(),
                         false => said.join(" · "),
                     }
-                ),
-            }));
+                )),
+            });
         } else {
-            out.extend(failure.map(warn));
+            out.extend(failure.map(Failure::said));
         }
 
         if owes_a_turn {
@@ -4449,13 +4457,39 @@ const UNSEEN: &str = "Niobe refused this call without asking the operator: its a
 pub(crate) const HALF_A_CHARACTER: &str = "the CLI sent a line holding half of a character, cut where \
     the CLI cut a string; the half is shown as \u{fffd}.";
 
+/// What the CLI marks a request it could not authenticate with, on the
+/// message it writes for it: an expired or refused sign-in, or none at all.
+const SIGN_IN_FAILED: &str = "authentication_failed";
+
+/// The CLI's words for a request of the session's that failed, held until
+/// the turn's `result` says whether it adds to them.
+#[derive(Debug)]
+struct Failure {
+    words: String,
+    /// Whether the CLI marked it [`SIGN_IN_FAILED`]: signing in again ends
+    /// it, which the operator is told rather than shown a bare error.
+    sign_in: bool,
+}
+
+impl Failure {
+    /// The event that says it.
+    fn said(self) -> Event {
+        match self.sign_in {
+            true => Event::SignInNeeded {
+                message: self.words,
+            },
+            false => warn(self.words),
+        }
+    }
+}
+
 /// A non-fatal entry: something the session should show and go on from.
 /// Whether `event` is the shell's own line rather than the session's: a
 /// notice or a warning, which a reply still streaming holds back.
 fn is_aside(event: &Event) -> bool {
     matches!(
         event,
-        Event::Notice { .. } | Event::Error { fatal: false, .. }
+        Event::Notice { .. } | Event::Error { fatal: false, .. } | Event::SignInNeeded { .. }
     )
 }
 
@@ -10034,6 +10068,58 @@ mod tests {
             ["API Error: 529 Overloaded. · gave up"],
             "{events:?}"
         );
+    }
+
+    /// The CLI's message for a request it could not sign in for, as Claude
+    /// Code 2.1.333 writes it for a claude.ai login past its time limit:
+    /// `authentication_failed` is what it marks every sign-in failure with.
+    const SIGNED_OUT: &str = r#"{"type":"assistant","parent_tool_use_id":null,"error":"authentication_failed","message":{"model":"<synthetic>","id":"m-auth","role":"assistant","content":[{"type":"text","text":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again"}],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+
+    #[test]
+    fn a_request_the_cli_could_not_sign_in_for_says_a_sign_in_is_needed_and_no_error() {
+        let mut translator = translator();
+
+        let mut events = translator.line(SIGNED_OUT);
+        events.extend(translator.line(
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again"}"#,
+        ));
+
+        let needed: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::SignInNeeded { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            needed,
+            [
+                "Failed to authenticate: this login reached its time limit and cannot be renewed. \
+              Run `claude auth login` to sign in again"
+            ],
+            "{events:?}"
+        );
+        assert!(warnings(&events).is_empty(), "{events:?}");
+        assert!(
+            matches!(events.last(), Some(Event::TurnEnded)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_failure_whose_result_never_comes_still_says_a_sign_in_is_needed() {
+        let mut translator = translator();
+
+        let mut events = translator.line(SIGNED_OUT);
+        events.extend(translator.finish());
+
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::SignInNeeded { .. })),
+            "{events:?}"
+        );
+        assert!(warnings(&events).is_empty(), "{events:?}");
     }
 
     /// The CLI carries what the model says of its work as a thinking block

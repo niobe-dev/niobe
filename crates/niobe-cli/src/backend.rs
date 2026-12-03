@@ -7,6 +7,7 @@
 //! that implements [`Bridge`] and never learns which one, which is what keeps
 //! a second backend a file here rather than a change everywhere.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -19,6 +20,8 @@ use niobe_config::Selected;
 use niobe_core::event::{Backend, Event, Mode, PermissionDecision, ToolCallId};
 use niobe_core::image::Image;
 use niobe_tui::bridge::{Bridge, BridgeError, Detached, Sent};
+
+use crate::commands::SignIn;
 
 /// What a session is attached with, beyond the profile that names the backend.
 ///
@@ -242,6 +245,9 @@ pub struct Attachment {
     attached: bool,
     process_groups: Option<Receiver<u32>>,
     leaders: Option<Receiver<u32>>,
+    /// The backend's own sign-in, as the transcript names it and as it is
+    /// run, where the backend has one niobe can run.
+    sign_in: Option<(String, SignIn)>,
 }
 
 /// Where each backend process a session starts is named as it starts: to
@@ -287,6 +293,18 @@ impl Attachment {
     pub fn bridge(&mut self) -> &mut dyn Bridge {
         self.bridge.as_mut()
     }
+
+    /// What the transcript calls the backend's sign-in, where it has one
+    /// niobe can run.
+    pub fn sign_in_shown(&self) -> Option<&str> {
+        self.sign_in.as_ref().map(|(shown, _)| shown.as_str())
+    }
+
+    /// The backend's sign-in, for what runs the operator's commands. Taken
+    /// once.
+    pub fn take_sign_in(&mut self) -> Option<SignIn> {
+        self.sign_in.take().map(|(_, sign_in)| sign_in)
+    }
 }
 
 /// Opens the backend `profile` runs, in the repository at `root`.
@@ -319,6 +337,7 @@ pub fn attach(
         Backend::Claude => {
             let cli_config = cli_config(Some(selected), config_dir.clone(), home.clone());
             let options = resumed_options(root, selected, with, config_dir, home)?;
+            let sign_in = claude_sign_in(&options, selected.profile.env());
             let session = Session::spawn(&options).map_err(describe)?;
             let (groups, process_groups) = channel();
             let (sampled, leaders) = channel();
@@ -336,6 +355,7 @@ pub fn attach(
                 attached: true,
                 process_groups: Some(process_groups),
                 leaders: Some(leaders),
+                sign_in: Some(sign_in),
             })
         }
         // Not implemented yet: neither the `codex` bridge nor the native agent
@@ -788,6 +808,37 @@ fn claude_options(
     Ok(options)
 }
 
+/// The `claude` CLI's own sign-in for a session started with `options`:
+/// what the transcript calls it, and `auth login` run with the settings file
+/// the session is started with and `env`, the profile's variables. Those
+/// decide which account the CLI signs in to and where it keeps the sign-in:
+/// the CLI with neither can sign in to another account than the session's —
+/// one a cloud provider in the user's own settings bills, say. The profile's
+/// other arguments are the session's and are left out.
+///
+/// The settings are read by `auth login` as they are by a session when given
+/// before the subcommand, as Claude Code 2.1.333 was seen to.
+fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
+    let program = options.binary.display().to_string();
+    let mut line = crate::config::quoted(&program);
+    if let Some(settings) = &options.settings {
+        line.push_str(" --settings ");
+        line.push_str(&crate::config::quoted(settings));
+    }
+    line.push_str(" auth login");
+    let name = options
+        .binary
+        .file_name()
+        .map_or(program.clone(), |name| name.to_string_lossy().into_owned());
+    (
+        format!("{name} auth login"),
+        SignIn {
+            line,
+            env: env.clone(),
+        },
+    )
+}
+
 /// What a CLI started again is started with: `next`, as the session that
 /// stopped hands it on, from what the CLI's transcript in `transcripts` last
 /// recorded the conversation spending, for the reason [`resumed_options`]
@@ -813,6 +864,7 @@ pub fn detached() -> Attachment {
         attached: false,
         process_groups: None,
         leaders: None,
+        sign_in: None,
     }
 }
 
@@ -1477,6 +1529,60 @@ mod tests {
         assert_eq!(options.args, ["--add-dir", "/other"]);
         assert_eq!(options.resume.as_deref(), Some("s-1"));
         assert_eq!(options.billing, None, "the profile left billing to the CLI");
+    }
+
+    #[test]
+    fn a_profiles_sign_in_runs_the_clis_own_with_its_settings_and_variables_and_not_its_flags() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let settings = dir.path().join("it's settings.json");
+        std::fs::write(&settings, "{}").expect("the directory is writable");
+        let config = config(&format!(
+            "[profiles.max]\nbackend = \"claude\"\nsettings = {:?}\nenv = {{ CLAUDE_CONFIG_DIR = \"/accounts/max\" }}\nargs = [\"--add-dir\", \"/other\"]\n",
+            settings.display().to_string()
+        ));
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+            .expect("the settings file is there");
+
+        let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
+
+        assert_eq!(shown, "claude auth login");
+        assert_eq!(
+            sign_in.line,
+            format!(
+                "'claude' --settings '{}' auth login",
+                settings.display().to_string().replace('\'', r"'\''")
+            )
+        );
+        assert_eq!(sign_in.env["CLAUDE_CONFIG_DIR"], "/accounts/max");
+        assert!(
+            !sign_in.line.contains("/accounts/max"),
+            "a variable's value is in the line"
+        );
+        assert!(
+            !sign_in.line.contains("--add-dir"),
+            "the session's own flags reached the sign-in"
+        );
+    }
+
+    #[test]
+    fn a_profile_with_no_settings_file_signs_in_with_the_cli_alone() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+            .expect("the profile names no settings file to be missing");
+
+        let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
+
+        assert_eq!(shown, "claude auth login");
+        assert_eq!(sign_in.line, "'claude' auth login");
+        assert!(sign_in.env.is_empty());
     }
 
     #[test]
