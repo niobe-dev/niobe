@@ -5871,9 +5871,10 @@ fn usage_figure_columns(app: &App) -> usize {
         },
         None => context_rows(app) * text::width(NO_FIGURE),
     };
+    // The disk row is left out: it gives up its own gap before the column
+    // every other row's label is set in narrows for it (`disk_row`).
     let machine = app.resources().map_or(0, |reading| {
-        let memory = share + text::width(&memory_figure(reading.memory.as_ref()));
-        memory.max(text::width(&disk_figure(reading.disk.as_ref())))
+        share + text::width(&memory_figure(reading.memory.as_ref()))
     });
     windows.max(spend).max(context).max(machine)
 }
@@ -6687,14 +6688,50 @@ fn machine_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
             ]
             .concat(),
         ),
-        Line::from(vec![
-            label(disk),
-            Span::styled(
-                disk_figure(reading.disk.as_ref()),
-                Style::new().fg(theme.fg),
-            ),
-        ]),
+        disk_row(
+            disk,
+            disk_figure(reading.disk.as_ref()),
+            labels,
+            width,
+            theme,
+        ),
     ]
+}
+
+/// Where the disk figure says what it measured, which is the first of it
+/// given up on a narrow pane: the label already says disk, and `/session` is
+/// what tells it apart from the rows beside it.
+const IN_THE_REPO: &str = " in the repo";
+
+/// The disk row: its label in the column the other rows' labels are set in
+/// where the figure leaves room for it, and nearer the figure where it does
+/// not, so a long figure narrows its own row's gap rather than cutting the
+/// other rows' labels; where even the label alone leaves too little, the
+/// figure without [`IN_THE_REPO`], and cut past that.
+fn disk_row(
+    label: &str,
+    figure: String,
+    labels: usize,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let least = text::width(label) + 1;
+    let figure = match least + text::width(&figure) > width {
+        true => figure
+            .strip_suffix(IN_THE_REPO)
+            .map_or(figure.clone(), str::to_owned),
+        false => figure,
+    };
+    let column = labels
+        .min(width.saturating_sub(text::width(&figure)))
+        .max(least);
+    Line::from(vec![
+        Span::styled(usage_label(label, column), Style::new().fg(theme.dim)),
+        Span::styled(
+            text::truncate(&figure, width.saturating_sub(column)),
+            Style::new().fg(theme.fg),
+        ),
+    ])
 }
 
 /// A machine row after its label: the share, its meter as long as the row
@@ -6744,12 +6781,16 @@ fn memory_figure(memory: Option<&Memory>) -> String {
     })
 }
 
-/// How much the repository grew, saying it is the repository so the figure
-/// is not read as all the agent wrote; a dash where it could not be
-/// measured.
+/// How much the repository grew since the session began, saying it is over
+/// the session — the CPU share and the memory beside it are what is held now
+/// — and the repository, so the figure is not read as all the agent wrote; a
+/// dash where it could not be measured.
 fn disk_figure(disk: Option<&Disk>) -> String {
     match disk {
-        Some(disk) => format!("{} in the repo", niobe_core::resources::grown(disk.grown)),
+        Some(disk) => format!(
+            "{}/session{IN_THE_REPO}",
+            niobe_core::resources::grown(disk.grown)
+        ),
         None => NO_FIGURE.to_owned(),
     }
 }

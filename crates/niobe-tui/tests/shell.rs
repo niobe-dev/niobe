@@ -4370,8 +4370,16 @@ fn the_usage_pane_says_what_the_agents_work_took_from_the_machine() {
         "{frame}"
     );
     assert!(!frame.contains("peak"), "{frame}");
-    assert!(frame.contains("disk      +2.1 GB in the repo"), "{frame}");
+    assert!(
+        frame.contains("disk     +2.1 GB/session in the repo"),
+        "{frame}"
+    );
     assert_snapshot("machine-120x30", &frame);
+    // The narrowest stack gives up where the figure was measured before any
+    // of the figure itself.
+    let narrow = screen(&mut app, 102, 30);
+    assert!(narrow.contains("disk      +2.1 GB/session "), "{narrow}");
+    assert!(!narrow.contains("in the r"), "{narrow}");
 }
 
 /// A part of the reading nothing could take is an em dash, never a zero: a

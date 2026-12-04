@@ -7,7 +7,7 @@
  ┃                                                                           █ │ ──────────────────────────────────── │
  ┃ ✗ Notion·update… {}                                                failed █ │ cpu        35% ▓▓▓▓░░░░░░░░          │
  ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ memory     25% ▓▓▓░░░░░░░░░ 4.0 GB   │
- ┃                                                                           █ │ disk      +2.1 GB in the repo        │
+ ┃                                                                           █ │ disk     +2.1 GB/session in the repo │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ └──────────────────────────────────────┘
  ┃                                                                           █ ┌────────────── Changes ───────────────┐
  ┃   Edited 1 file +6 −2                                                     █ │ ⎇ main ↑3                            █
