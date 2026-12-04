@@ -39,6 +39,12 @@
 //!   `result` and running totals leave that count out too. So the note, the
 //!   mark, or a turn that ends `aborted` with the reply in flight each say the
 //!   reply is not counted, and is not called cut off.
+//! * **A stop is not a failed request.** The operator's interrupt aborts the
+//!   request in flight, and Claude Code 2.1.333 still writes the failure
+//!   message it writes for any request cut short, taking the abort for a
+//!   sleep: "Your computer went to sleep mid-response". A failure the
+//!   session wrote nothing after is forgotten when the interrupt note or a
+//!   turn that ends `aborted` arrives; one the turn went on past is said.
 //! * **`result` totals are cumulative for the session, not for the turn.**
 //!   `modelUsage` and `total_cost_usd` grow across turns, so they are read as
 //!   running totals and reported as the difference from the last turn's.
@@ -2455,6 +2461,7 @@ impl Translator {
             let failure = Failure {
                 words,
                 sign_in: envelope.error.as_deref() == Some(SIGN_IN_FAILED),
+                turn_went_on: false,
             };
             if let Some(earlier) = self.failure.replace(failure) {
                 out.push(earlier.said());
@@ -2466,6 +2473,9 @@ impl Translator {
         let agent = envelope.parent_tool_use_id.map(AgentId::new);
         if agent.is_none() {
             self.turn_under_way = true;
+            if let Some(failure) = &mut self.failure {
+                failure.turn_went_on = true;
+            }
         }
         let written_by_cli = envelope.message.model.as_deref() == Some(CLI_WRITTEN);
         let blocks = match envelope.message.content {
@@ -2634,6 +2644,9 @@ impl Translator {
     fn user(&mut self, envelope: wire::Envelope, out: &mut Vec<Event>) {
         if envelope.says_interrupted() {
             self.stopped(&envelope.parent_tool_use_id);
+            if envelope.parent_tool_use_id.is_none() {
+                self.forget_the_cut_request();
+            }
         }
         let main = envelope.parent_tool_use_id.is_none();
         let background = envelope.launched_in_background();
@@ -3190,6 +3203,19 @@ impl Translator {
         message.aborted |= envelope.aborted;
     }
 
+    /// Forgets the failure held for the session's last request where the
+    /// operator's stop ended the turn on it. The CLI aborts the request in
+    /// flight and writes a failure for it as for any request cut short —
+    /// Claude Code 2.1.333 words one cut during a call "Your computer went to
+    /// sleep mid-response", taking the abort for a sleep — which is the stop
+    /// the operator asked for and not a failure. One the turn went on past
+    /// failed before the stop, and is still said, and so is a sign-in that
+    /// failed, which the CLI never marks a request it aborted with.
+    fn forget_the_cut_request(&mut self) {
+        self.failure
+            .take_if(|failure| !failure.turn_went_on && !failure.sign_in);
+    }
+
     /// Marks the message in flight on `stream`, if one is, as one the
     /// operator's interrupt stopped: the CLI counts nothing for it, whether
     /// or not its `message_delta` still arrives.
@@ -3551,6 +3577,9 @@ impl Translator {
         }
         self.ended_agents.clear();
 
+        if interrupted {
+            self.forget_the_cut_request();
+        }
         let failure = self.failure.take();
         if interrupted {
             out.extend(failure.map(Failure::said));
@@ -3580,16 +3609,13 @@ impl Translator {
                 // The CLI's words for the failed request, which it shows its
                 // own operator and the transcript keeps, are the failure; the
                 // `result` only repeats them.
-                Some(Failure { words, sign_in }) => {
-                    said.retain(|repeated| *repeated != words);
-                    Failure {
-                        words: std::iter::once(words)
-                            .chain(said)
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                        sign_in,
-                    }
-                    .said()
+                Some(mut failure) => {
+                    said.retain(|repeated| *repeated != failure.words);
+                    failure.words = std::iter::once(failure.words)
+                        .chain(said)
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    failure.said()
                 }
                 None => warn(format!(
                     "the turn ended as `{}`: {}",
@@ -4469,6 +4495,10 @@ struct Failure {
     /// Whether the CLI marked it [`SIGN_IN_FAILED`]: signing in again ends
     /// it, which the operator is told rather than shown a bare error.
     sign_in: bool,
+    /// Whether the session wrote a message after it, so the turn went on
+    /// past the failed request. One it did not go on past may be the request
+    /// the operator's stop cut, which the CLI writes a failure for too.
+    turn_went_on: bool,
 }
 
 impl Failure {
@@ -10066,6 +10096,82 @@ mod tests {
         assert_eq!(
             warnings(&events),
             ["API Error: 529 Overloaded. · gave up"],
+            "{events:?}"
+        );
+    }
+
+    /// The CLI's message for the request its own abort cut where the
+    /// operator stopped the turn, as Claude Code 2.1.333 words it: the abort
+    /// reads to it as a sleep, so the words say the computer slept, and the
+    /// typed kind of failure is left off because the request was aborted.
+    const CUT_BY_THE_STOP: &str = r#"{"type":"assistant","parent_tool_use_id":null,"error":"server_error","message":{"model":"<synthetic>","id":"m-cut","role":"assistant","content":[{"type":"text","text":"API Error: Your computer went to sleep mid-response. The response above may be incomplete."}],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+
+    const INTERRUPTED_FOR_TOOL_USE: &str = r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+
+    const STOPPED_TOOLS: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","usage":{"input_tokens":0,"output_tokens":0}}"#;
+
+    #[test]
+    fn the_request_a_stop_cut_is_not_said_as_a_failure() {
+        let mut translator = translator();
+
+        let mut events = translator.line(CUT_BY_THE_STOP);
+        events.extend(translator.line(INTERRUPTED_FOR_TOOL_USE));
+        events.extend(translator.line(STOPPED_TOOLS));
+
+        assert!(warnings(&events).is_empty(), "{events:?}");
+        assert_eq!(notices(&events), [STOPPED_TURN], "{events:?}");
+    }
+
+    #[test]
+    fn the_request_a_stop_cut_is_not_said_where_the_result_alone_says_it_was_stopped() {
+        let mut translator = translator();
+
+        let mut events = translator.line(CUT_BY_THE_STOP);
+        events.extend(translator.line(STOPPED_TOOLS));
+
+        assert!(warnings(&events).is_empty(), "{events:?}");
+        assert_eq!(notices(&events), [STOPPED_TURN], "{events:?}");
+    }
+
+    #[test]
+    fn the_request_a_stop_cut_is_not_said_where_no_result_follows() {
+        let mut translator = translator();
+
+        let mut events = translator.line(CUT_BY_THE_STOP);
+        events.extend(translator.line(INTERRUPTED_FOR_TOOL_USE));
+        events.extend(translator.finish());
+
+        assert!(warnings(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_sign_in_failure_is_still_said_when_a_stop_ends_the_turn_on_it() {
+        let mut translator = translator();
+
+        let mut events = translator.line(SIGNED_OUT);
+        events.extend(translator.line(STOPPED_TOOLS));
+
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::SignInNeeded { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_the_turn_went_on_from_is_still_said_when_a_stop_ends_it_later() {
+        let mut translator = translator();
+
+        let mut events = translator.line(&failed_request(None));
+        events.extend(translator.line(
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-opus-5-5","id":"m-on","role":"assistant","content":[{"type":"text","text":"Trying again."}],"usage":{"input_tokens":1,"output_tokens":3}}}"#,
+        ));
+        events.extend(translator.line(STOPPED_TOOLS));
+
+        assert_eq!(
+            warnings(&events),
+            ["API Error: 529 Overloaded."],
             "{events:?}"
         );
     }
