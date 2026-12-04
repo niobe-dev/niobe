@@ -511,11 +511,11 @@ fn written(content: &str, existed: Option<bool>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::CLASSIC;
+    use crate::theme::classic;
 
     fn drawn(proposal: Proposal, input: &str, width: usize, open: bool) -> Vec<String> {
         Proposed::new(proposal)
-            .lines(input, width, open, &CLASSIC)
+            .lines(input, width, open, &classic())
             .expect("the proposal has a view")
             .iter()
             .map(|line| {
@@ -792,7 +792,7 @@ mod tests {
     fn a_long_command_is_drawn_in_its_first_rows_and_counts_the_rest() {
         let (proposal, input) = long_command(BRIEF_ROWS + 10);
         let call = Proposed::new(proposal)
-            .call(&input, (80, false), false, &CLASSIC)
+            .call(&input, (80, false), false, &classic())
             .expect("a command has a view");
         let rows: Vec<String> = call.rows.iter().map(said).collect();
         assert_eq!(
@@ -814,7 +814,7 @@ mod tests {
     fn a_command_one_row_over_the_brief_is_drawn_whole() {
         let (proposal, input) = long_command(BRIEF_ROWS + 1);
         let call = Proposed::new(proposal)
-            .call(&input, (80, false), false, &CLASSIC)
+            .call(&input, (80, false), false, &classic())
             .expect("a command has a view");
         assert_eq!(call.rows.len(), BRIEF_ROWS + 1);
         assert!(call.markers.is_empty());
@@ -824,7 +824,7 @@ mod tests {
     fn under_ctrl_t_a_command_too_long_to_lay_out_whole_is_drawn_to_the_rows_a_change_is() {
         let (proposal, input) = long_command(hunks::OPEN_ROWS + 500);
         let call = Proposed::new(proposal)
-            .call(&input, (80, true), false, &CLASSIC)
+            .call(&input, (80, true), false, &classic())
             .expect("a command has a view");
         assert_eq!(call.rows.len(), hunks::OPEN_ROWS + 1);
         let last = said(&call.rows[hunks::OPEN_ROWS]);
@@ -838,7 +838,7 @@ mod tests {
         let before: String = (0..3_000).map(|i| format!("before {i}\n")).collect();
         let after: String = (0..3_000).map(|i| format!("after {i}\n")).collect();
         let proposed = Proposed::new(replace(&before, &after, false));
-        assert!(proposed.lines("{}", 80, false, &CLASSIC).is_none());
+        assert!(proposed.lines("{}", 80, false, &classic()).is_none());
     }
 
     #[test]

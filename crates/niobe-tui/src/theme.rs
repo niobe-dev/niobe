@@ -4,9 +4,13 @@
 //! The palette the shell draws in.
 //!
 //! Every colour the drawing code uses is a field of the one [`Theme`] struct,
-//! so that adding a theme is a table entry rather than a sweep through the
-//! drawing code. [`THEMES`] is that table, and the order in it is the order
-//! the View menu's theme list offers them in.
+//! so that adding a theme is a file rather than a sweep through the drawing
+//! code. Every theme is written as a theme file ([`file`]): the shell's own
+//! are the files in this crate's `themes/` directory, bundled into the binary
+//! and read the first time one is asked for, and a user's are read from
+//! their config directory by the binary and handed in as text. [`builtins`]
+//! lists the shell's own in the order the View menu's theme list offers
+//! them; the reasons behind each colour are written in its file.
 //!
 //! Every theme has a table in the sixteen ANSI names, and it is what the shell
 //! draws in unless the terminal says it can do better. Naming the sixteen
@@ -24,7 +28,7 @@
 //! sixteen-colour reduction is a different palette rather than the same one
 //! approximated.
 //! `classic` carries the CGA palette's, which the sixteen names were made
-//! from, so its two tables are one palette: the sixteen read through [`cga`].
+//! from, so its two tables are one palette: the sixteen in [`cga`]'s values.
 //!
 //! A theme also sets the line its panes are drawn in, because a design's
 //! frame is part of its look and the focused pane's line is the one mark of
@@ -32,8 +36,12 @@
 
 use std::sync::OnceLock;
 
+pub mod file;
+
 use ratatui::style::Color;
 use ratatui::widgets::BorderType;
+
+pub use crate::scene::Flipbook;
 
 /// A colour of a theme, as a theme file's reader hands it on.
 pub type Colour = Color;
@@ -88,12 +96,14 @@ impl Depth {
     }
 }
 
-/// What the session pane shows while nothing has happened in it: an
-/// animation of the theme's own, drawn in its colours.
+/// What the session pane shows while nothing has happened in it, drawn in
+/// the theme's colours.
 ///
-/// A theme a user writes over a built-in one keeps the base's scene, since
-/// the scene is drawn from the theme's colours rather than a palette of its
-/// own.
+/// A theme file names one of the animations the shell draws, by a word
+/// ([`Scene::NAMED`]), or nothing, or holds frames of text of its own; one
+/// that says none keeps its base's. Every scene is drawn from the theme's
+/// colours rather than a palette of its own, so any theme may show any of
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scene {
     /// Glyphs falling down the pane in the accent, as on the terminal of a
@@ -121,6 +131,34 @@ pub enum Scene {
     /// it in daylight, its clouds drifting as it turns, over grey ground
     /// pitted with craters, under still stars.
     Earthrise,
+    /// Nothing: the pane's own colour, under the greeting.
+    None,
+    /// Frames of text a theme file holds, shown in turn and centred: a
+    /// picture where there is one frame. Data, never code, so a theme file
+    /// can carry a scene of its own without anything in it being run.
+    Flipbook(&'static Flipbook),
+}
+
+impl Scene {
+    /// The scenes a theme file names by a word, by that word.
+    pub const NAMED: [(&'static str, Scene); 7] = [
+        ("rain", Scene::Rain),
+        ("skyline", Scene::Skyline),
+        ("rubik", Scene::Rubik),
+        ("blackhole", Scene::BlackHole),
+        ("sprawl", Scene::Sprawl),
+        ("earthrise", Scene::Earthrise),
+        ("none", Scene::None),
+    ];
+
+    /// The word a theme file names this scene by; `None` for a flipbook,
+    /// which a file spells as a table of its frames.
+    pub fn word(self) -> Option<&'static str> {
+        Self::NAMED
+            .iter()
+            .find(|(_, scene)| *scene == self)
+            .map(|(word, _)| *word)
+    }
 }
 
 /// What a pane's scrollbar runs along, down the pane's right border.
@@ -323,114 +361,6 @@ pub struct Theme {
     pub scroll_thumb: Color,
 }
 
-/// The DOS-blue theme: Turbo Pascal's IDE.
-///
-/// The IBM CGA palette, which is exactly what the sixteen ANSI colours
-/// encode: this table names them, so a terminal of sixteen draws it in the
-/// user's own scheme, and [`CLASSIC_TRUE`] is the same table in CGA's own
-/// values, for a terminal that can draw them. The darker navy a diff
-/// background would want is outside those sixteen, so it uses
-/// [`Color::Black`].
-///
-/// Each role takes the colour Turbo Pascal gives the same role: yellow text
-/// on the blue editor, its words in white where they stand out of it, the
-/// windows framed in light grey and the active one in a white double line
-/// with a white title, black on light grey with red hot letters for the menu
-/// bar and an open menu, one flat light grey status line with black labels
-/// and the keys in red, a green bar for the item under a cursor, black on
-/// grey dialogs in a white double frame under a white title, a black shadow
-/// under a dialog that leaves what it falls on dark grey, and a scroll bar
-/// that is a cyan shaded band down a window's edge with an arrow at either
-/// end and a cyan thumb.
-///
-/// Two of Turbo Pascal's choices are not taken. The operator's messages sit
-/// in dark grey bubbles, which Turbo Pascal has no counterpart for, so the
-/// black shadow they cast still shows. And it has no colour for a window
-/// running low; that takes the dark yellow CGA draws brown, short of the
-/// bright red of what has run out.
-pub const CLASSIC: Theme = Theme {
-    name: "CLASSIC",
-    scene: Scene::Rubik,
-    border: BorderType::Plain,
-    border_focus: BorderType::Double,
-
-    pane_bg: Color::Blue,
-    frame: Color::Gray,
-    frame_focus: Color::White,
-    title: Color::White,
-    fg: Color::LightYellow,
-    dim: Color::Gray,
-    hot: Color::White,
-    // CGA's dark yellow, which it draws brown: the amber of the sixteen.
-    warn: Color::Yellow,
-
-    menu_bg: Color::Gray,
-    menu_fg: Color::Black,
-    // Turbo Pascal's red hot letters: the accent's white would vanish on
-    // the grey.
-    menu_hot: Color::Red,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::Black,
-    pulldown_frame: Color::Black,
-    pulldown_dim: Color::DarkGray,
-    menu_cursor_bg: Color::Green,
-    menu_cursor_fg: Color::Black,
-    // One flat grey, as Turbo Pascal's status line is: the keys' red is what
-    // tells where one label ends and the next key begins.
-    keybar_bg: Color::Gray,
-    keybar_fg: Color::Red,
-    fkey_bg: Color::Gray,
-    fkey_fg: Color::Black,
-
-    add: Color::LightGreen,
-    del: Color::LightRed,
-    // The navy a diff would sit on is not one of the sixteen, so the block
-    // drops to black, which is what sets it off from the blue panes.
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    // The operator's words in the white the editor keeps for what stands
-    // out, apart from the agent's yellow.
-    user: Color::White,
-    // A dark grey bubble, the face of a window Turbo Pascal has set aside:
-    // black would be the very colour of the shadow it casts on the blue.
-    user_bg: Color::DarkGray,
-    agent: Color::LightYellow,
-    tool: Color::LightCyan,
-    dir: Color::LightMagenta,
-    code: Color::White,
-    syntax: Syntax {
-        keyword: Color::LightCyan,
-        type_name: Color::LightGreen,
-        function: Color::LightYellow,
-        property: Color::Cyan,
-        string: Color::LightMagenta,
-        number: Color::LightRed,
-        constant: Color::LightRed,
-        comment: Color::Gray,
-        attribute: Color::Yellow,
-    },
-    command: Color::LightMagenta,
-
-    dialog_bg: Color::Gray,
-    dialog_fg: Color::Black,
-    // Turbo Pascal greys out what a dialog cannot do in dark grey on its grey
-    // face; the panes' grey would be the face itself.
-    dialog_dim: Color::DarkGray,
-    dialog_frame: Color::White,
-    dialog_title: Color::White,
-    cursor_bg: Color::Green,
-    cursor_fg: Color::Black,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-
-    // Turbo Pascal's scroll bar: a cyan band down the window's right edge,
-    // its thumb and arrows cyan cells marked in the blue.
-    scroll_track: Track::Shaded(Color::Cyan),
-    scroll_thumb: Color::Cyan,
-};
-
 /// The sixteen names, in the order of the ANSI colour numbers.
 const SIXTEEN: [Color; 16] = [
     Color::Black,
@@ -482,961 +412,24 @@ fn in_cga(colour: Color) -> bool {
     SIXTEEN.iter().any(|name| cga(*name) == colour)
 }
 
-/// `theme` with every colour it names in CGA's value for it. Every field is
-/// written out, so a colour added to [`Theme`] does not compile until it is
-/// read through here too.
-const fn through_cga(theme: Theme) -> Theme {
-    let s = theme.syntax;
-    Theme {
-        name: theme.name,
-        scene: theme.scene,
-        border: theme.border,
-        border_focus: theme.border_focus,
-        pane_bg: cga(theme.pane_bg),
-        frame: cga(theme.frame),
-        frame_focus: cga(theme.frame_focus),
-        title: cga(theme.title),
-        fg: cga(theme.fg),
-        dim: cga(theme.dim),
-        hot: cga(theme.hot),
-        warn: cga(theme.warn),
-        menu_bg: cga(theme.menu_bg),
-        menu_fg: cga(theme.menu_fg),
-        menu_hot: cga(theme.menu_hot),
-        menu_border: theme.menu_border,
-        pulldown_fg: cga(theme.pulldown_fg),
-        pulldown_frame: cga(theme.pulldown_frame),
-        pulldown_dim: cga(theme.pulldown_dim),
-        menu_cursor_bg: cga(theme.menu_cursor_bg),
-        menu_cursor_fg: cga(theme.menu_cursor_fg),
-        keybar_bg: cga(theme.keybar_bg),
-        keybar_fg: cga(theme.keybar_fg),
-        fkey_bg: cga(theme.fkey_bg),
-        fkey_fg: cga(theme.fkey_fg),
-        add: cga(theme.add),
-        del: cga(theme.del),
-        diff_bg: cga(theme.diff_bg),
-        add_bg: cga(theme.add_bg),
-        del_bg: cga(theme.del_bg),
-        user: cga(theme.user),
-        user_bg: cga(theme.user_bg),
-        agent: cga(theme.agent),
-        tool: cga(theme.tool),
-        dir: cga(theme.dir),
-        code: cga(theme.code),
-        syntax: Syntax {
-            keyword: cga(s.keyword),
-            type_name: cga(s.type_name),
-            function: cga(s.function),
-            property: cga(s.property),
-            string: cga(s.string),
-            number: cga(s.number),
-            constant: cga(s.constant),
-            comment: cga(s.comment),
-            attribute: cga(s.attribute),
-        },
-        command: cga(theme.command),
-        dialog_bg: cga(theme.dialog_bg),
-        dialog_fg: cga(theme.dialog_fg),
-        dialog_dim: cga(theme.dialog_dim),
-        dialog_frame: cga(theme.dialog_frame),
-        dialog_title: cga(theme.dialog_title),
-        cursor_bg: cga(theme.cursor_bg),
-        cursor_fg: cga(theme.cursor_fg),
-        shadow: cga(theme.shadow),
-        shadow_fg: cga(theme.shadow_fg),
-        scroll_track: match theme.scroll_track {
-            Track::Border => Track::Border,
-            Track::Shaded(colour) => Track::Shaded(cga(colour)),
-        },
-        scroll_thumb: cga(theme.scroll_thumb),
-    }
-}
-
-/// [`CLASSIC`] in the CGA palette's own values, for a terminal that can draw
-/// them: the deep blue Turbo Pascal's editor was drawn in, which most schemes
-/// now give their blue a lighter shade than.
-pub const CLASSIC_TRUE: Theme = through_cga(CLASSIC);
-
-/// Green on black: the terminal every film puts in front of a hacker.
-///
-/// This is the sixteen-colour table; [`NEO_TRUE`] is the design's own. Its
-/// panes are framed as `classic`'s are.
-///
-/// Three of the design's greens do not survive the reduction to sixteen
-/// colours — a pale mint body text, a saturated green for the chrome and a
-/// deep green for what is secondary. Two of the sixteen are left to carry
-/// them, so the body text keeps the bright one and the frame moves down to
-/// the plain one: a Matrix terminal is bright text on black, and chrome that
-/// recedes behind it is the right way round. `title` and `hot` stay bright
-/// with it, which is what separates a pane's title from its border.
-///
-/// The F-key labels are the place the design's near-blacks collapse:
-/// black on green rather than green on near-black, because a label the same
-/// colour as the bar behind it is not a label.
-pub const NEO: Theme = Theme {
-    name: "NEO",
-    scene: Scene::Rain,
-    border: BorderType::Plain,
-    border_focus: BorderType::Double,
-
-    pane_bg: Color::Black,
-    frame: Color::Green,
-    frame_focus: Color::LightGreen,
-    title: Color::LightGreen,
-    fg: Color::LightGreen,
-    dim: Color::Green,
-    hot: Color::LightGreen,
-    warn: Color::LightYellow,
-
-    menu_bg: Color::Black,
-    menu_fg: Color::Green,
-    menu_hot: Color::LightGreen,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::Green,
-    pulldown_frame: Color::Green,
-    pulldown_dim: Color::Green,
-    menu_cursor_bg: Color::LightGreen,
-    menu_cursor_fg: Color::Black,
-    keybar_bg: Color::Black,
-    keybar_fg: Color::LightGreen,
-    fkey_bg: Color::Green,
-    fkey_fg: Color::Black,
-
-    add: Color::LightGreen,
-    del: Color::LightRed,
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    user: Color::White,
-    user_bg: Color::DarkGray,
-    agent: Color::LightGreen,
-    // Not the plain green: that is what is secondary, which is what a call's
-    // own words are drawn in, and its name has to stand off them. Cyan is the
-    // nearest of the sixteen that is not a green, and the plain one, so the
-    // name stays quieter than the agent's bright green.
-    tool: Color::Cyan,
-    dir: Color::White,
-    // Code stands out from the green prose the way a code span stands out in
-    // a rendered page: by being the one thing that is not green.
-    code: Color::White,
-    syntax: Syntax {
-        keyword: Color::LightGreen,
-        type_name: Color::LightCyan,
-        function: Color::White,
-        property: Color::Cyan,
-        string: Color::LightYellow,
-        number: Color::Yellow,
-        constant: Color::Yellow,
-        comment: Color::Green,
-        attribute: Color::LightCyan,
-    },
-    // Not the operator's white: a command is drawn inside a sent prompt, so
-    // it has to stand off the prompt as well as off the green prose. The
-    // bright cyan is the call name's hue made louder, which is what it is: a
-    // name the backend runs.
-    command: Color::LightCyan,
-
-    // Inverted, so the dialog stands off the black panes: black on green.
-    // Nothing is darker than the panes' black, so the shadow only dims what
-    // it falls on, as Far's black schemes do: a grey patch beside the dialog
-    // would be lighter than the desk, which reads as a glow, not a shadow.
-    dialog_bg: Color::Green,
-    dialog_fg: Color::Black,
-    // The panes' secondary green is the dialog's face, so what is
-    // secondary in it recedes to the grey rather than vanish.
-    dialog_dim: Color::DarkGray,
-    dialog_frame: Color::Black,
-    dialog_title: Color::Black,
-    cursor_bg: Color::LightGreen,
-    cursor_fg: Color::Black,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-    scroll_track: Track::Border,
-    scroll_thumb: Color::LightGreen,
-};
-
-/// Jade, rose and bronze gold on near-black: the default.
-///
-/// This is the sixteen-colour table; [`CYBER_TRUE`] is the design's own.
-///
-/// The design is a quiet desk with four accents, each with one job: a jade
-/// for what is live — the pane with the keyboard, the keys, the cursor, the
-/// agent and what it added — a rose for where the operator is, kept to the
-/// titles and small marks, a gold for the operator's own words and for what
-/// runs low, and a cyan for what the machine runs: tools, commands and code.
-/// Errors take a red apart from the rose. The sixteen keep that: the frames
-/// recede to the dark grey and the pane with the keyboard lights up in the
-/// bright green; the tools, commands and code take the plain cyan, since no
-/// blue is left in the design; the dialogs and the F-key labels take the dark
-/// grey rather than a block of magenta, which was the most of one colour on
-/// screen. Pane background and desk are one near-black apart in the design
-/// and are both black here.
-///
-/// Every pane is drawn in the design's single line, and the focused one in a
-/// heavy single line, which is the nearest a cell comes to the design's glow.
-pub const CYBER: Theme = Theme {
-    name: "CYBER",
-    scene: Scene::Skyline,
-    border: BorderType::Plain,
-    border_focus: BorderType::Thick,
-
-    pane_bg: Color::Black,
-    frame: Color::DarkGray,
-    frame_focus: Color::LightGreen,
-    title: Color::LightMagenta,
-    fg: Color::White,
-    // The light grey, as every theme with grey frames takes: the dark one is
-    // the bubble a queued prompt is drawn dim on.
-    dim: Color::Gray,
-    hot: Color::LightGreen,
-    warn: Color::LightYellow,
-
-    menu_bg: Color::Black,
-    menu_fg: Color::White,
-    menu_hot: Color::LightGreen,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::White,
-    pulldown_frame: Color::White,
-    pulldown_dim: Color::DarkGray,
-    menu_cursor_bg: Color::LightGreen,
-    menu_cursor_fg: Color::Black,
-    keybar_bg: Color::Black,
-    keybar_fg: Color::LightGreen,
-    fkey_bg: Color::DarkGray,
-    fkey_fg: Color::White,
-
-    add: Color::LightGreen,
-    del: Color::LightRed,
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    // The gold the design gives the operator's words is the bright yellow
-    // here, on the dark grey every sixteen-colour bubble is drawn on.
-    user: Color::LightYellow,
-    user_bg: Color::DarkGray,
-    agent: Color::LightGreen,
-    tool: Color::Cyan,
-    dir: Color::LightMagenta,
-    code: Color::Cyan,
-    syntax: Syntax {
-        keyword: Color::LightMagenta,
-        type_name: Color::Cyan,
-        function: Color::LightGreen,
-        property: Color::White,
-        string: Color::LightYellow,
-        // The rose of the keywords' darker half, not the red: a number is
-        // not an error.
-        number: Color::Magenta,
-        constant: Color::Magenta,
-        comment: Color::DarkGray,
-        attribute: Color::DarkGray,
-    },
-    command: Color::Cyan,
-
-    // A dialog is a grey face framed in yellow, which is where the design
-    // frames it in gold; what is secondary on it is black, which reads on
-    // the grey where the panes' own dark grey would not.
-    dialog_bg: Color::DarkGray,
-    dialog_fg: Color::White,
-    dialog_dim: Color::Black,
-    dialog_frame: Color::Yellow,
-    dialog_title: Color::LightMagenta,
-    cursor_bg: Color::LightGreen,
-    cursor_fg: Color::Black,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-    scroll_track: Track::Border,
-    scroll_thumb: Color::Gray,
-};
-
-/// A modern editor's dark palette — VS Code's Dark Modern — with the warm
-/// light of a black hole's disk in it: near-black chrome, a blue accent for
-/// focus and what the operator can press, and gold where the editor marks
-/// what changed, which here titles the panes and carries the operator's own
-/// words.
-///
-/// The design's near-blacks collapse to the one black, and its greys to the
-/// two the sixteen have — frame, menu bar and dialog share the dark one,
-/// secondary text takes the light one — which is enough, because no two of
-/// those are ever drawn on each other. The menu bar is the one place the
-/// greys part: the design draws it a shade darker than the panes, and on
-/// sixteen colours that is the panes' own black, so the bar takes the dark
-/// grey instead and still reads as a bar. The gold has no counterpart in the
-/// sixteen but the yellows, so the titles take the bright one.
-///
-/// This is the sixteen-colour table; [`STELLAR_TRUE`] is the design's own.
-/// Its panes are framed as `cyber`'s are.
-pub const STELLAR: Theme = Theme {
-    name: "STELLAR",
-    scene: Scene::BlackHole,
-    border: BorderType::Plain,
-    border_focus: BorderType::Thick,
-
-    pane_bg: Color::Black,
-    frame: Color::DarkGray,
-    frame_focus: Color::LightBlue,
-    title: Color::LightYellow,
-    fg: Color::White,
-    dim: Color::Gray,
-    hot: Color::LightBlue,
-    warn: Color::Yellow,
-
-    menu_bg: Color::DarkGray,
-    menu_fg: Color::White,
-    menu_hot: Color::LightBlue,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::White,
-    pulldown_frame: Color::White,
-    pulldown_dim: Color::Gray,
-    menu_cursor_bg: Color::Blue,
-    menu_cursor_fg: Color::White,
-    keybar_bg: Color::DarkGray,
-    keybar_fg: Color::LightBlue,
-    fkey_bg: Color::Black,
-    fkey_fg: Color::White,
-
-    add: Color::LightGreen,
-    del: Color::LightRed,
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    user: Color::LightYellow,
-    user_bg: Color::DarkGray,
-    agent: Color::LightBlue,
-    tool: Color::LightMagenta,
-    dir: Color::LightYellow,
-    code: Color::LightCyan,
-    syntax: Syntax {
-        keyword: Color::LightBlue,
-        type_name: Color::Cyan,
-        function: Color::LightYellow,
-        property: Color::LightCyan,
-        string: Color::Yellow,
-        number: Color::LightGreen,
-        constant: Color::LightBlue,
-        comment: Color::Green,
-        attribute: Color::LightMagenta,
-    },
-    command: Color::LightMagenta,
-
-    dialog_bg: Color::DarkGray,
-    dialog_fg: Color::White,
-    dialog_dim: Color::Gray,
-    dialog_frame: Color::LightBlue,
-    dialog_title: Color::LightBlue,
-    cursor_bg: Color::Blue,
-    cursor_fg: Color::White,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-    scroll_track: Track::Border,
-    scroll_thumb: Color::LightBlue,
-};
-
-/// Tech-noir: a smoky night lit by three kinds of light — sodium amber,
-/// searchlight blue-white and neon — as the noir science fiction of the
-/// early eighties was shot, colour kept to the light sources and the rest
-/// left near black.
-///
-/// The light falls as that photography lit a room: warm in front, cold
-/// behind. What the operator acts on — the accent, the focused pane, the
-/// keys, the cursor and their own words — is the amber of a lamp, and the
-/// chrome around it — the frames and the titles — is the cold teal of light
-/// through smoke. The agent speaks in the searchlight's cyan, commands and
-/// keywords are the pink of neon tubes, and what failed is the red of fire.
-///
-/// In the sixteen names the amber is the plain yellow, which most schemes
-/// draw darker and warmer than the bright one, so it stays apart from the
-/// bright yellow of the operator's words and of a window running low. Steel
-/// teal is the plain cyan, the searchlight the bright one. Every pane is
-/// drawn in a single line and the focused one in a double line, as the art
-/// deco the genre built its interiors from doubled its edges.
-///
-/// This is the sixteen-colour table; [`NEXUS_TRUE`] is the design's own.
-pub const NEXUS: Theme = Theme {
-    name: "NEXUS",
-    scene: Scene::Sprawl,
-    border: BorderType::Plain,
-    border_focus: BorderType::Double,
-
-    pane_bg: Color::Black,
-    frame: Color::Cyan,
-    frame_focus: Color::Yellow,
-    title: Color::LightCyan,
-    fg: Color::White,
-    dim: Color::Gray,
-    hot: Color::Yellow,
-    warn: Color::LightYellow,
-
-    menu_bg: Color::Black,
-    menu_fg: Color::White,
-    menu_hot: Color::Yellow,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::White,
-    pulldown_frame: Color::Cyan,
-    pulldown_dim: Color::DarkGray,
-    menu_cursor_bg: Color::Yellow,
-    menu_cursor_fg: Color::Black,
-    keybar_bg: Color::Black,
-    keybar_fg: Color::Yellow,
-    fkey_bg: Color::Cyan,
-    fkey_fg: Color::Black,
-
-    add: Color::LightGreen,
-    del: Color::LightRed,
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    user: Color::LightYellow,
-    user_bg: Color::DarkGray,
-    agent: Color::LightCyan,
-    // The frames' steel teal: a call is the machinery, and draws in the
-    // colour the machinery around the panes is drawn in.
-    tool: Color::Cyan,
-    dir: Color::LightBlue,
-    code: Color::LightMagenta,
-    syntax: Syntax {
-        keyword: Color::LightMagenta,
-        type_name: Color::LightCyan,
-        function: Color::Yellow,
-        property: Color::Cyan,
-        string: Color::LightYellow,
-        number: Color::LightRed,
-        constant: Color::LightRed,
-        // Not the dark grey: a scheme such as Solarized draws it as its own
-        // background, and a comment would vanish.
-        comment: Color::Gray,
-        attribute: Color::Magenta,
-    },
-    command: Color::LightMagenta,
-
-    dialog_bg: Color::DarkGray,
-    dialog_fg: Color::White,
-    dialog_dim: Color::Gray,
-    dialog_frame: Color::LightCyan,
-    dialog_title: Color::LightCyan,
-    cursor_bg: Color::Yellow,
-    cursor_fg: Color::Black,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-    scroll_track: Track::Border,
-    scroll_thumb: Color::Yellow,
-};
-
-/// The austere white and black of the late-sixties space age, with one red:
-/// clean rounded panels, black space behind them, and the red of a lit
-/// indicator on everything the operator acts on — the accent, the focused
-/// pane, the keys, the cursors — and on the agent's own mark, the one voice
-/// the machine speaks in. Code is the blue-white of a cockpit display, a
-/// window running low the amber of a spacesuit's trim.
-///
-/// The panes are framed in a single line and the focused one in a heavy
-/// line, the one mark of focus besides its red. In the sixteen names the
-/// red is the bright one and an error the plain, so the two stay apart; the
-/// frames are the dark grey, which on a scheme that draws it as its own
-/// background leaves the focused pane, in red, as the one frame drawn.
-///
-/// This is the sixteen-colour table; [`HAL_TRUE`] is the design's own.
-pub const HAL: Theme = Theme {
-    name: "HAL",
-    scene: Scene::Earthrise,
-    border: BorderType::Plain,
-    border_focus: BorderType::Thick,
-
-    pane_bg: Color::Black,
-    frame: Color::DarkGray,
-    frame_focus: Color::LightRed,
-    title: Color::White,
-    fg: Color::White,
-    dim: Color::Gray,
-    hot: Color::LightRed,
-    warn: Color::Yellow,
-
-    menu_bg: Color::Black,
-    menu_fg: Color::White,
-    menu_hot: Color::LightRed,
-    menu_border: BorderType::Plain,
-    pulldown_fg: Color::White,
-    pulldown_frame: Color::Gray,
-    pulldown_dim: Color::DarkGray,
-    menu_cursor_bg: Color::LightRed,
-    menu_cursor_fg: Color::Black,
-    keybar_bg: Color::Black,
-    keybar_fg: Color::LightRed,
-    fkey_bg: Color::DarkGray,
-    fkey_fg: Color::White,
-
-    add: Color::LightGreen,
-    del: Color::Red,
-    diff_bg: Color::Black,
-    add_bg: Color::Black,
-    del_bg: Color::Black,
-
-    user: Color::LightYellow,
-    user_bg: Color::DarkGray,
-    agent: Color::LightRed,
-    tool: Color::Cyan,
-    dir: Color::LightBlue,
-    code: Color::LightBlue,
-    syntax: Syntax {
-        keyword: Color::LightRed,
-        type_name: Color::LightBlue,
-        function: Color::White,
-        property: Color::Cyan,
-        string: Color::Yellow,
-        number: Color::LightMagenta,
-        constant: Color::LightMagenta,
-        // Not the dark grey: a scheme such as Solarized draws it as its own
-        // background, and a comment would vanish.
-        comment: Color::Gray,
-        attribute: Color::LightCyan,
-    },
-    command: Color::LightCyan,
-
-    dialog_bg: Color::DarkGray,
-    dialog_fg: Color::White,
-    dialog_dim: Color::Gray,
-    dialog_frame: Color::White,
-    dialog_title: Color::White,
-    cursor_bg: Color::LightRed,
-    cursor_fg: Color::Black,
-    shadow: Color::Black,
-    shadow_fg: Color::DarkGray,
-    scroll_track: Track::Border,
-    scroll_thumb: Color::LightRed,
-};
-
 /// A colour written as the design writes it, `0xRRGGBB`.
 const fn hex(rgb: u32) -> Color {
     let [_, r, g, b] = rgb.to_be_bytes();
     Color::Rgb(r, g, b)
 }
 
-/// `ink` laid over `paper` at `percent` opacity, as one opaque colour: the
-/// wash a design puts behind a changed line, which a terminal cell has no
-/// alpha to draw.
-const fn wash(ink: u32, paper: u32, percent: u32) -> Color {
-    let [_, ir, ig, ib] = ink.to_be_bytes();
-    let [_, pr, pg, pb] = paper.to_be_bytes();
-    Color::Rgb(
-        mix(ir, pr, percent),
-        mix(ig, pg, percent),
-        mix(ib, pb, percent),
-    )
-}
-
-/// One channel of [`wash`], rounded to the nearest.
-const fn mix(ink: u8, paper: u8, percent: u32) -> u8 {
-    let mixed = (ink as u32 * percent + paper as u32 * (100 - percent) + 50) / 100;
-    // Both inputs are at most 255 and the weights sum to 100, so the mix is too.
-    if mixed > 255 { 255 } else { mixed as u8 }
-}
-
-/// How much of the added or removed colour a changed line's wash carries:
-/// enough to tell the line from its neighbours, little enough that the text
-/// on it stays the loudest thing in the row.
-const WASH: u32 = 14;
-
-/// How much of the operator's colour the bubble behind their messages
-/// carries over the panes: enough to read as a bubble of their colour, little
-/// enough that their words in that colour stay the loudest thing on it.
-const BUBBLE: u32 = 16;
-
-/// How much of the body text a cell under a dialog's shadow keeps, over the
-/// shadow's black: about the grey Far redraws a shadowed cell in, tinted by
-/// the theme's own text so the shade belongs to the design.
-const SHADED: u32 = 40;
-
-/// [`NEO`] as designed, for a terminal that can draw it.
-///
-/// The fields the design does not name take the nearest thing it does: code
-/// in the yellow-green of its highlights, a dialog in its bar colour framed
-/// in its bright green.
-pub const NEO_TRUE: Theme = Theme {
-    pane_bg: hex(0x020803),
-    frame: hex(0x0f6b27),
-    frame_focus: hex(0x00ff41),
-    title: hex(0x00ff41),
-    fg: hex(0x9bffb0),
-    dim: hex(0x2e8b44),
-    hot: hex(0x00ff41),
-    // The amber of the other phosphor terminal: the one warm colour on a
-    // green screen, short of the red that means it has run out.
-    warn: hex(0xffb000),
-
-    menu_bg: hex(0x001a08),
-    menu_fg: hex(0x00ff41),
-    menu_hot: hex(0x00ff41),
-    pulldown_fg: hex(0x00ff41),
-    pulldown_frame: hex(0x00ff41),
-    pulldown_dim: hex(0x2e8b44),
-    menu_cursor_bg: hex(0x00ff41),
-    menu_cursor_fg: hex(0x000000),
-    keybar_bg: hex(0x001a08),
-    keybar_fg: hex(0x00ff41),
-    fkey_bg: hex(0x003b12),
-    fkey_fg: hex(0x00ff41),
-
-    add: hex(0x00ff41),
-    del: hex(0xff3b3b),
-    diff_bg: hex(0x010f05),
-    add_bg: wash(0x00ff41, 0x010f05, WASH),
-    del_bg: wash(0xff3b3b, 0x010f05, WASH),
-
-    user: hex(0xffffff),
-    user_bg: wash(0xffffff, 0x020803, BUBBLE),
-    agent: hex(0x00ff41),
-    tool: hex(0x7cff9e),
-    dir: hex(0xffffff),
-    code: hex(0xd4ff00),
-    syntax: Syntax {
-        keyword: hex(0x00ff41),
-        type_name: hex(0x5ce1ff),
-        function: hex(0xffffff),
-        property: hex(0x9bffb0),
-        string: hex(0xffb000),
-        number: hex(0x7cff9e),
-        constant: hex(0x7cff9e),
-        comment: hex(0x2e8b44),
-        attribute: hex(0x5ce1ff),
-    },
-    command: hex(0x5ce1ff),
-
-    dialog_bg: hex(0x0a2211),
-    dialog_fg: hex(0x9bffb0),
-    dialog_dim: hex(0x2e8b44),
-    dialog_frame: hex(0x00ff41),
-    dialog_title: hex(0x00ff41),
-    cursor_bg: hex(0x00ff41),
-    cursor_fg: hex(0x000000),
-    shadow: hex(0x000000),
-    shadow_fg: wash(0x9bffb0, 0x000000, SHADED),
-    scroll_thumb: hex(0x00ff41),
-
-    ..NEO
-};
-
-/// [`CYBER`] as designed, for a terminal that can draw it.
-///
-/// The neutrals are one graphite family with a breath of blue — desk, menus,
-/// dialog, frames, the grey of what is secondary — under a warm off-white,
-/// rather than a green desk, violet menus and a blue-white body, which read
-/// as three rooms. The accents are taken toward a night city and a figure in
-/// oxblood leather with bronze-framed jade lenses: the lens jade for what is
-/// live, the bronze for the operator's words and for dialog frames, a neon
-/// rose for the titles and small marks only, a cyan for what the machine
-/// runs, and the leather for the bubble behind what the operator sent. Each
-/// is a little less acid than a neon, so long reading on it does not tire;
-/// every one reads on the desk at 6.5 to 1 or better, and the body at 15.7.
-///
-/// Rose and jade are near opposites, and two thin lines of them side by side
-/// shimmer, which is why the frames are graphite: the one place they meet is
-/// the focused pane's title, drawn inverted on its jade border.
-pub const CYBER_TRUE: Theme = Theme {
-    pane_bg: hex(0x0c0c10),
-    frame: hex(0x3b3e4c),
-    frame_focus: hex(0x3ee69a),
-    title: hex(0xff4fc0),
-    fg: hex(0xe9e6e1),
-    dim: hex(0x8b8f9e),
-    hot: hex(0x3ee69a),
-    warn: hex(0xe8b45a),
-
-    menu_bg: hex(0x121319),
-    menu_fg: hex(0xe9e6e1),
-    menu_hot: hex(0x3ee69a),
-    pulldown_fg: hex(0xe9e6e1),
-    pulldown_frame: hex(0x4a4e5e),
-    pulldown_dim: hex(0x8b8f9e),
-    menu_cursor_bg: hex(0x3ee69a),
-    menu_cursor_fg: hex(0x0c0c10),
-    keybar_bg: hex(0x121319),
-    keybar_fg: hex(0x3ee69a),
-    // A graphite a step above the bar, not a colour: a band of the rose or
-    // the leather across the foot of the screen was the most of one hue in
-    // the frame, and the keys are chrome.
-    fkey_bg: hex(0x1f212b),
-    fkey_fg: hex(0xe9e6e1),
-
-    add: hex(0x3ee69a),
-    del: hex(0xff5f57),
-    diff_bg: hex(0x09090c),
-    add_bg: wash(0x3ee69a, 0x09090c, WASH),
-    del_bg: wash(0xff5f57, 0x09090c, WASH),
-
-    // The bronze on the leather: 8.4 to 1, and the one surface in the frame
-    // that is not graphite, so the operator's side of the conversation is
-    // found at a glance.
-    user: hex(0xe8b45a),
-    user_bg: hex(0x34141f),
-    agent: hex(0x3ee69a),
-    tool: hex(0x5ad2e6),
-    dir: hex(0xff4fc0),
-    code: hex(0x5ad2e6),
-    syntax: Syntax {
-        keyword: hex(0xff4fc0),
-        type_name: hex(0x5ad2e6),
-        function: hex(0x3ee69a),
-        property: hex(0xb4b8c6),
-        string: hex(0xe8b45a),
-        number: hex(0xff4fc0),
-        constant: hex(0xff4fc0),
-        comment: hex(0x8b8f9e),
-        attribute: hex(0xa9adbb),
-    },
-    command: hex(0x5ad2e6),
-
-    dialog_bg: hex(0x1a1b23),
-    dialog_fg: hex(0xe9e6e1),
-    dialog_dim: hex(0x9a9eac),
-    dialog_frame: hex(0xe8b45a),
-    dialog_title: hex(0xff4fc0),
-    cursor_bg: hex(0x3ee69a),
-    cursor_fg: hex(0x0c0c10),
-    shadow: hex(0x000000),
-    shadow_fg: wash(0xe9e6e1, 0x000000, SHADED),
-    scroll_thumb: hex(0x8b8f9e),
-
-    ..CYBER
-};
-
-/// [`STELLAR`] as designed, for a terminal that can draw it: VS Code's Dark
-/// Modern, role for role where the editor has the role — its `#1f1f1f`
-/// editor for the panes, its `#181818` title and status bars for the menu
-/// row and the F-key bar, its `#2b2b2b` borders, its `#0078d4` focus border
-/// and buttons, its `#cccccc` text and `#9d9d9d` descriptions, its link blue
-/// for the accent, its error red, warning yellow and added green, its
-/// `#313131` inputs for the F-key labels, its `#222222` quick pick for a
-/// dialog, and its Dark+ token colours for code. The editor's tan for a
-/// modified file, `#e2c08d`, is the theme's gold: the pane titles, the
-/// operator's words and the light of the black hole's disk.
-pub const STELLAR_TRUE: Theme = Theme {
-    pane_bg: hex(0x1f1f1f),
-    frame: hex(0x2b2b2b),
-    frame_focus: hex(0x0078d4),
-    title: hex(0xe2c08d),
-    fg: hex(0xcccccc),
-    dim: hex(0x9d9d9d),
-    hot: hex(0x4daafc),
-    warn: hex(0xcca700),
-
-    menu_bg: hex(0x181818),
-    menu_fg: hex(0xcccccc),
-    menu_hot: hex(0x4daafc),
-    pulldown_fg: hex(0xcccccc),
-    pulldown_frame: hex(0x454545),
-    pulldown_dim: hex(0x6e7681),
-    menu_cursor_bg: hex(0x0078d4),
-    menu_cursor_fg: hex(0xffffff),
-    keybar_bg: hex(0x181818),
-    keybar_fg: hex(0x4daafc),
-    fkey_bg: hex(0x313131),
-    fkey_fg: hex(0xcccccc),
-
-    add: hex(0x2ea043),
-    del: hex(0xf85149),
-    diff_bg: hex(0x181818),
-    add_bg: wash(0x2ea043, 0x181818, WASH),
-    del_bg: wash(0xf85149, 0x181818, WASH),
-
-    user: hex(0xe2c08d),
-    user_bg: wash(0xe2c08d, 0x1f1f1f, BUBBLE),
-    agent: hex(0x4daafc),
-    tool: hex(0xc586c0),
-    dir: hex(0xe2c08d),
-    code: hex(0x9cdcfe),
-    syntax: Syntax {
-        keyword: hex(0x569cd6),
-        type_name: hex(0x4ec9b0),
-        function: hex(0xdcdcaa),
-        property: hex(0x9cdcfe),
-        string: hex(0xce9178),
-        number: hex(0xb5cea8),
-        constant: hex(0x569cd6),
-        comment: hex(0x6a9955),
-        attribute: hex(0xc586c0),
-    },
-    command: hex(0xc586c0),
-
-    dialog_bg: hex(0x222222),
-    dialog_fg: hex(0xcccccc),
-    dialog_dim: hex(0x9d9d9d),
-    dialog_frame: hex(0x0078d4),
-    dialog_title: hex(0x0078d4),
-    cursor_bg: hex(0x04395e),
-    cursor_fg: hex(0xffffff),
-    shadow: hex(0x000000),
-    shadow_fg: wash(0xcccccc, 0x000000, SHADED),
-    scroll_thumb: hex(0x4daafc),
-
-    ..STELLAR
-};
-
-/// The amber of a sodium lamp: [`NEXUS_TRUE`]'s accent, the light of the
-/// city in its scene and the wash behind the operator's words.
-const SODIUM: u32 = 0xff9a3c;
-
-/// [`NEXUS`] as designed, for a terminal that can draw it: a smoke black
-/// with a little blue in it, never black itself; frames in the steel teal of
-/// cold light on wet concrete; body text the warm off-white of paper under a
-/// lamp; and the colours of light — sodium amber, lamp glow, searchlight,
-/// neon cyan and pink, the red of fire, the brass of a room at sunset — kept
-/// to what the operator has to find.
-pub const NEXUS_TRUE: Theme = Theme {
-    pane_bg: hex(0x0a0d11),
-    frame: hex(0x23414b),
-    frame_focus: hex(SODIUM),
-    title: hex(0x3fd2d8),
-    fg: hex(0xddd6c8),
-    dim: hex(0x71858e),
-    hot: hex(SODIUM),
-    warn: hex(0xffd84a),
-
-    menu_bg: hex(0x06080b),
-    menu_fg: hex(0xddd6c8),
-    menu_hot: hex(SODIUM),
-    pulldown_fg: hex(0xddd6c8),
-    pulldown_frame: hex(0x3d6673),
-    pulldown_dim: hex(0x55666e),
-    menu_cursor_bg: hex(SODIUM),
-    menu_cursor_fg: hex(0x0a0d11),
-    keybar_bg: hex(0x06080b),
-    keybar_fg: hex(SODIUM),
-    fkey_bg: hex(0x17262d),
-    fkey_fg: hex(0xddd6c8),
-
-    add: hex(0x5fd68f),
-    del: hex(0xff4b4b),
-    diff_bg: hex(0x070a0d),
-    add_bg: wash(0x5fd68f, 0x070a0d, WASH),
-    del_bg: wash(0xff4b4b, 0x070a0d, WASH),
-
-    // The glow a lamp throws up on a face, on a bubble washed in the lamp's
-    // own amber.
-    user: hex(0xffc58a),
-    user_bg: wash(SODIUM, 0x0a0d11, BUBBLE),
-    agent: hex(0xa8dce8),
-    tool: hex(0x8197a5),
-    dir: hex(0x7aa2f7),
-    code: hex(0xe8c48a),
-    syntax: Syntax {
-        keyword: hex(0xff5c8a),
-        type_name: hex(0x3fd2d8),
-        function: hex(0xffb15c),
-        property: hex(0xa8c4d2),
-        string: hex(0xe8c48a),
-        number: hex(0xff8a65),
-        constant: hex(0xff8a65),
-        comment: hex(0x63777f),
-        attribute: hex(0xc49bff),
-    },
-    command: hex(0xff5c8a),
-
-    dialog_bg: hex(0x121c22),
-    dialog_fg: hex(0xddd6c8),
-    dialog_dim: hex(0x7f949d),
-    dialog_frame: hex(0x3fd2d8),
-    dialog_title: hex(0x3fd2d8),
-    cursor_bg: hex(SODIUM),
-    cursor_fg: hex(0x0a0d11),
-    shadow: hex(0x000000),
-    shadow_fg: wash(0xddd6c8, 0x000000, SHADED),
-    scroll_thumb: hex(SODIUM),
-
-    ..NEXUS
-};
-/// The red of a lit indicator: [`HAL_TRUE`]'s accent and the wash behind the
-/// operator's words.
-const INDICATOR: u32 = 0xff3d1f;
-
-/// [`HAL`] as designed, for a terminal that can draw it: the black of space
-/// for the panes, cool grey panels, white titles over a cool off-white body,
-/// the indicator's red, a display's blue for code and a spacesuit's amber for
-/// a window running low.
-pub const HAL_TRUE: Theme = Theme {
-    pane_bg: hex(0x050506),
-    frame: hex(0x34383e),
-    frame_focus: hex(INDICATOR),
-    title: hex(0xf2f4f7),
-    fg: hex(0xd8dde3),
-    dim: hex(0x7c848e),
-    hot: hex(INDICATOR),
-    warn: hex(0xffb000),
-
-    menu_bg: hex(0x000000),
-    menu_fg: hex(0xd8dde3),
-    menu_hot: hex(INDICATOR),
-    pulldown_fg: hex(0xd8dde3),
-    pulldown_frame: hex(0x5a6068),
-    pulldown_dim: hex(0x5a6068),
-    menu_cursor_bg: hex(INDICATOR),
-    menu_cursor_fg: hex(0x000000),
-    keybar_bg: hex(0x000000),
-    keybar_fg: hex(INDICATOR),
-    fkey_bg: hex(0x1c1f23),
-    fkey_fg: hex(0xd8dde3),
-
-    add: hex(0x5fcf86),
-    del: hex(0xff5c7a),
-    diff_bg: hex(0x0a0b0c),
-    add_bg: wash(0x5fcf86, 0x0a0b0c, WASH),
-    del_bg: wash(0xff5c7a, 0x0a0b0c, WASH),
-
-    // White on a bubble washed in the indicator's red: the operator's words
-    // are the brightest thing in the transcript.
-    user: hex(0xffffff),
-    user_bg: wash(INDICATOR, 0x050506, BUBBLE),
-    agent: hex(INDICATOR),
-    tool: hex(0x8fa3b8),
-    dir: hex(0x9cc8ff),
-    code: hex(0x9cc8ff),
-    syntax: Syntax {
-        keyword: hex(0xff6a4d),
-        type_name: hex(0x7fb4ff),
-        function: hex(0xf2f4f7),
-        property: hex(0xa9b8c8),
-        string: hex(0xffcf6b),
-        number: hex(0xc9a2ff),
-        constant: hex(0xc9a2ff),
-        comment: hex(0x6e7680),
-        attribute: hex(0x5fd0c8),
-    },
-    command: hex(0x7fd4ff),
-
-    dialog_bg: hex(0x15171a),
-    dialog_fg: hex(0xd8dde3),
-    dialog_dim: hex(0x8a929b),
-    dialog_frame: hex(0xf2f4f7),
-    dialog_title: hex(0xf2f4f7),
-    cursor_bg: hex(INDICATOR),
-    cursor_fg: hex(0x000000),
-    shadow: hex(0x000000),
-    shadow_fg: wash(0xd8dde3, 0x000000, SHADED),
-    scroll_thumb: hex(INDICATOR),
-
-    ..HAL
-};
-
 /// The names a built-in theme went by before, and the name it goes by now:
 /// `stellar` was `modern` until it took VS Code's newer palette and a black
 /// hole for its scene.
 const FORMER_NAMES: [(&str, &str); 1] = [("modern", "stellar")];
 
-/// Every theme there is, as its sixteen-colour table, in the order the theme
-/// list offers them. The first is the default.
-pub const THEMES: [Theme; 6] = [CYBER, CLASSIC, NEO, STELLAR, NEXUS, HAL];
-
 impl Theme {
-    /// The theme `name` selects — `cyber`, `classic`, `neo`, `stellar`,
-    /// `nexus`, `hal` — as
-    /// its sixteen-colour table, or `None` where no theme is called that.
+    /// The theme `name` selects — a built-in one, `cyber`, `classic`, `neo`,
+    /// `stellar`, `nexus`, `hal`, or one of the user's — as its
+    /// sixteen-colour table, or `None` where no theme is called that.
     ///
     /// Case is ignored: the name is written in a config file and on a command
-    /// line, and the menu bar shows it in capitals.
+    /// line, and the menu bar shows a built-in one in capitals.
     pub fn by_name(name: &str) -> Option<Self> {
         Self::builtin(name).or_else(|| {
             user_themes()
@@ -1455,8 +448,9 @@ impl Theme {
             .iter()
             .find(|(former, _)| former.eq_ignore_ascii_case(name))
             .map_or(name, |(_, now)| now);
-        THEMES
-            .into_iter()
+        builtin_palettes()
+            .iter()
+            .map(|palettes| palettes.sixteen)
             .find(|theme| theme.name.eq_ignore_ascii_case(name))
     }
 
@@ -1464,9 +458,10 @@ impl Theme {
     /// user's, each as its sixteen-colour table: the order the theme list and
     /// the cycle go in.
     pub fn all() -> Vec<Self> {
-        THEMES
-            .into_iter()
-            .chain(user_themes().iter().map(|user| user.sixteen))
+        builtin_palettes()
+            .iter()
+            .chain(user_themes())
+            .map(|palettes| palettes.sixteen)
             .collect()
     }
 
@@ -1474,21 +469,14 @@ impl Theme {
     /// that can draw them and the theme has them, its sixteen-colour table
     /// otherwise.
     pub fn at(self, depth: Depth) -> Self {
-        let sixteen = Self::by_name(self.name).unwrap_or(self);
-        match depth {
-            Depth::Sixteen => sixteen,
-            Depth::TrueColour => [
-                CLASSIC_TRUE,
-                NEO_TRUE,
-                CYBER_TRUE,
-                STELLAR_TRUE,
-                NEXUS_TRUE,
-                HAL_TRUE,
-            ]
-            .into_iter()
-            .chain(user_themes().iter().map(|user| user.deep))
-            .find(|deep| deep.name == sixteen.name)
-            .unwrap_or(sixteen),
+        let found = builtin_palettes()
+            .iter()
+            .chain(user_themes())
+            .find(|palettes| palettes.sixteen.name.eq_ignore_ascii_case(self.name));
+        match (found, depth) {
+            (Some(palettes), Depth::Sixteen) => palettes.sixteen,
+            (Some(palettes), Depth::TrueColour) => palettes.deep,
+            (None, Depth::Sixteen | Depth::TrueColour) => self,
         }
     }
 
@@ -1504,8 +492,54 @@ impl Theme {
         // built one by hand; cycling from it starts the cycle rather than
         // failing, because there is nothing for the operator to do about it.
         let next = at.map_or(0, |at| (at + 1) % all.len());
-        all.get(next).copied().unwrap_or(CYBER)
+        all.get(next).copied().unwrap_or_default()
     }
+}
+
+/// The shell's own themes, each as its sixteen-colour table, in the order
+/// the theme list offers them: the first is the default.
+pub fn builtins() -> Vec<Theme> {
+    builtin_palettes()
+        .iter()
+        .map(|palettes| palettes.sixteen)
+        .collect()
+}
+
+/// The built-in theme `name` names, as its sixteen-colour table; the
+/// terminal's own colours were its file not readable, which the tests rule
+/// out.
+fn bundled(name: &str) -> Theme {
+    Theme::builtin(name).unwrap_or(BLANK)
+}
+
+/// `cyber`, the default: jade, rose and bronze gold on near-black.
+pub fn cyber() -> Theme {
+    bundled("cyber")
+}
+
+/// `classic`: the DOS-blue of Turbo Pascal's IDE, in CGA's palette.
+pub fn classic() -> Theme {
+    bundled("classic")
+}
+
+/// `neo`: green on black, a hacker's terminal.
+pub fn neo() -> Theme {
+    bundled("neo")
+}
+
+/// `stellar`: VS Code's Dark Modern with a black hole's gold.
+pub fn stellar() -> Theme {
+    bundled("stellar")
+}
+
+/// `nexus`: tech-noir, sodium amber and steel teal on smoke black.
+pub fn nexus() -> Theme {
+    bundled("nexus")
+}
+
+/// `hal`: the space age's white and black with an indicator's red.
+pub fn hal() -> Theme {
+    bundled("hal")
 }
 
 /// The theme names as a config file and `--theme` spell them, in a sentence
@@ -1766,24 +800,104 @@ fn contrast(a: Color, b: Color) -> Option<f64> {
     Some((light + 0.05) / (dark + 0.05))
 }
 
-/// A theme a user wrote, at both depths.
+/// A theme at both depths, as a theme file spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UserTheme {
-    /// What a terminal that draws the sixteen names gets: the base's table
-    /// with the colours the file spelled as names.
+pub struct Palettes {
+    /// What a terminal that draws the sixteen names gets.
     pub sixteen: Theme,
-    /// What a terminal that draws 24-bit colour gets: the base's, with every
-    /// colour the file set.
+    /// What a terminal that draws 24-bit colour gets.
     pub deep: Theme,
 }
 
-static USER: OnceLock<Vec<UserTheme>> = OnceLock::new();
+static USER: OnceLock<Vec<Palettes>> = OnceLock::new();
 
 /// The themes the user wrote, as [`register_user`] was given them: none until
 /// it is called, and the same for the rest of the process.
-pub fn user_themes() -> &'static [UserTheme] {
+pub fn user_themes() -> &'static [Palettes] {
     USER.get().map_or(&[], Vec::as_slice)
 }
+
+static BUILTIN: OnceLock<Vec<Palettes>> = OnceLock::new();
+
+/// The shell's own themes, read from the files bundled into the binary the
+/// first time one is asked for, in the order the theme list offers them.
+///
+/// A bundled file that cannot be read is left out rather than stopping the
+/// shell; the tests read every one, so none ever is.
+pub(crate) fn builtin_palettes() -> &'static [Palettes] {
+    BUILTIN.get_or_init(|| {
+        file::BUNDLED
+            .iter()
+            .filter_map(|text| file::read_bundled(text).ok())
+            .collect()
+    })
+}
+
+/// What a bundled theme's tables start from before its file sets every
+/// colour and line in them, what the shell would draw in were none of the
+/// bundled files readable — the terminal's own colours throughout — and what
+/// text is laid out in where only the text is read.
+pub(crate) const BLANK: Theme = Theme {
+    name: "PLAIN",
+    scene: Scene::None,
+    border: BorderType::Plain,
+    border_focus: BorderType::Thick,
+    pane_bg: Color::Reset,
+    frame: Color::Reset,
+    frame_focus: Color::Reset,
+    title: Color::Reset,
+    fg: Color::Reset,
+    dim: Color::Reset,
+    hot: Color::Reset,
+    warn: Color::Reset,
+    menu_bg: Color::Reset,
+    menu_fg: Color::Reset,
+    menu_hot: Color::Reset,
+    menu_border: BorderType::Plain,
+    pulldown_fg: Color::Reset,
+    pulldown_frame: Color::Reset,
+    pulldown_dim: Color::Reset,
+    menu_cursor_bg: Color::Reset,
+    menu_cursor_fg: Color::Reset,
+    keybar_bg: Color::Reset,
+    keybar_fg: Color::Reset,
+    fkey_bg: Color::Reset,
+    fkey_fg: Color::Reset,
+    add: Color::Reset,
+    del: Color::Reset,
+    diff_bg: Color::Reset,
+    add_bg: Color::Reset,
+    del_bg: Color::Reset,
+    user: Color::Reset,
+    user_bg: Color::Reset,
+    agent: Color::Reset,
+    tool: Color::Reset,
+    dir: Color::Reset,
+    code: Color::Reset,
+    syntax: Syntax {
+        keyword: Color::Reset,
+        type_name: Color::Reset,
+        function: Color::Reset,
+        property: Color::Reset,
+        string: Color::Reset,
+        number: Color::Reset,
+        constant: Color::Reset,
+        comment: Color::Reset,
+        attribute: Color::Reset,
+    },
+    command: Color::Reset,
+    dialog_bg: Color::Reset,
+    dialog_fg: Color::Reset,
+    dialog_dim: Color::Reset,
+    dialog_frame: Color::Reset,
+    dialog_title: Color::Reset,
+    cursor_bg: Color::Reset,
+    cursor_fg: Color::Reset,
+    shadow: Color::Reset,
+    shadow_fg: Color::Reset,
+    scroll_track: Track::Border,
+    scroll_thumb: Color::Reset,
+};
 
 /// Makes `themes` offered alongside the built-in ones, by name, in the theme
 /// list, the cycle, `--theme` and the config key. Done once, before anything
@@ -1791,7 +905,7 @@ pub fn user_themes() -> &'static [UserTheme] {
 ///
 /// A name is the caller's to keep apart from the built-in ones: a theme named
 /// like one of them would be found second and never chosen.
-pub fn register_user(themes: Vec<UserTheme>) -> bool {
+pub fn register_user(themes: Vec<Palettes>) -> bool {
     USER.set(themes).is_ok()
 }
 
@@ -1860,11 +974,54 @@ impl Theme {
     /// in place of the border's line.
     #[must_use]
     pub fn with_colour(mut self, key: &str, colour: Color) -> Option<Self> {
+        if key == "scroll_track" {
+            self.scroll_track = Track::Shaded(colour);
+            return Some(self);
+        }
+        *self.slot(key)? = colour;
+        Some(self)
+    }
+
+    /// The colour this theme spells by `key`, or `None` where no colour is
+    /// called that. `scroll_track` is the shaded band's colour, and `None`
+    /// where the track is the border's own line.
+    pub fn colour(mut self, key: &str) -> Option<Color> {
+        match (key, self.scroll_track) {
+            ("scroll_track", Track::Shaded(colour)) => Some(colour),
+            ("scroll_track", Track::Border) => None,
+            _ => self.slot(key).map(|slot| *slot),
+        }
+    }
+
+    /// This theme with its scrollbar running along `track`.
+    #[must_use]
+    pub fn with_scroll_track(mut self, track: Track) -> Self {
+        self.scroll_track = track;
+        self
+    }
+
+    /// The line this theme spells by `key`, or `None` where no line is
+    /// called that.
+    pub fn line(&self, key: &str) -> Option<BorderType> {
+        match key {
+            "border" => Some(self.border),
+            "border_focus" => Some(self.border_focus),
+            "menu_border" => Some(self.menu_border),
+            _ => None,
+        }
+    }
+
+    /// This theme showing `scene` before anything has happened in a session.
+    #[must_use]
+    pub fn with_scene(mut self, scene: Scene) -> Self {
+        self.scene = scene;
+        self
+    }
+
+    /// Where the colour `key` names is kept, for every key but
+    /// `scroll_track`, which is a [`Track`] rather than a colour.
+    fn slot(&mut self, key: &str) -> Option<&mut Color> {
         let slot = match key {
-            "scroll_track" => {
-                self.scroll_track = Track::Shaded(colour);
-                return Some(self);
-            }
             "scroll_thumb" => &mut self.scroll_thumb,
             "pane_bg" => &mut self.pane_bg,
             "frame" => &mut self.frame,
@@ -1918,8 +1075,7 @@ impl Theme {
             "syntax_attribute" => &mut self.syntax.attribute,
             _ => return None,
         };
-        *slot = colour;
-        Some(self)
+        Some(slot)
     }
 
     /// This theme with the line `key` set to `line`, or `None` where no line
@@ -2009,8 +1165,11 @@ pub fn parse_border(text: &str) -> Option<BorderType> {
 }
 
 impl Default for Theme {
+    /// The first built-in theme, `cyber`.
     fn default() -> Self {
-        CYBER
+        builtin_palettes()
+            .first()
+            .map_or(BLANK, |palettes| palettes.sixteen)
     }
 }
 
@@ -2065,11 +1224,32 @@ mod tests {
         ]
     }
 
+    /// The bundled files were written out from the tables the shell drew
+    /// in before they were files; each reads back as exactly those tables.
+    #[test]
+    fn every_bundled_file_reads_as_the_tables_it_was_written_from() {
+        let pairs: Vec<(Theme, Theme)> = vec![
+            (cyber(), cyber().deep()),
+            (classic(), classic().deep()),
+            (neo(), neo().deep()),
+            (stellar(), stellar().deep()),
+            (nexus(), nexus().deep()),
+            (hal(), hal().deep()),
+        ];
+        assert_eq!(file::BUNDLED.len(), pairs.len());
+        for (text, (sixteen, deep)) in file::BUNDLED.iter().zip(pairs) {
+            let read = file::read_bundled(text)
+                .unwrap_or_else(|refusal| panic!("{}: {refusal}", sixteen.name));
+            assert_eq!(read.sixteen, sixteen, "{}", sixteen.name);
+            assert_eq!(read.deep, deep, "{}", sixteen.name);
+        }
+    }
+
     #[test]
     fn the_default_theme_is_cyber() {
-        assert_eq!(Theme::default(), CYBER);
-        assert_eq!(CYBER.name, "CYBER");
-        assert_eq!(THEMES.first(), Some(&CYBER));
+        assert_eq!(Theme::default(), cyber());
+        assert_eq!(cyber().name, "CYBER");
+        assert_eq!(builtins().first(), Some(&cyber()));
     }
 
     #[test]
@@ -2077,7 +1257,7 @@ mod tests {
         // These are what a terminal that cannot draw 24-bit colour gets. A
         // truecolor value here would be drawn as an approximation, or not at
         // all, and would override a user's own scheme.
-        for theme in THEMES {
+        for theme in builtins() {
             for colour in colours(&theme) {
                 assert!(
                     !matches!(colour, Color::Rgb(..) | Color::Indexed(_)),
@@ -2143,7 +1323,7 @@ mod tests {
     /// what it said.
     #[test]
     fn every_truecolor_palette_draws_a_tool_darker_than_a_reply() {
-        for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
+        for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 contrast(t.tool, t.pane_bg) < contrast(t.fg, t.pane_bg),
@@ -2166,7 +1346,7 @@ mod tests {
     /// Every theme in both depths it can be drawn in, which is what every
     /// check of a palette has to cover.
     fn every_palette() -> Vec<Theme> {
-        THEMES
+        builtins()
             .into_iter()
             .flat_map(|t| [t.at(Depth::Sixteen), t.at(Depth::TrueColour)])
             .collect()
@@ -2178,9 +1358,9 @@ mod tests {
     /// the sixteen names, and the scheme decides.
     #[test]
     fn classic_on_a_deep_terminal_is_drawn_in_the_cga_palettes_own_values() {
-        let deep = CLASSIC.at(Depth::TrueColour);
+        let deep = classic().at(Depth::TrueColour);
         assert_eq!(deep.name, "CLASSIC");
-        assert_eq!(deep.scene, CLASSIC.scene);
+        assert_eq!(deep.scene, classic().scene);
         for (drawn, cga, what) in [
             (deep.pane_bg, 0x0000aa, "the editor's blue"),
             (deep.fg, 0xffff55, "the editor's yellow"),
@@ -2197,9 +1377,9 @@ mod tests {
         ] {
             assert_eq!(drawn, hex(cga), "{what}");
         }
-        assert_eq!(deep.border_focus, CLASSIC.border_focus);
-        assert_eq!(deep.at(Depth::Sixteen), CLASSIC);
-        assert_eq!(CLASSIC.at(Depth::Sixteen), CLASSIC);
+        assert_eq!(deep.border_focus, classic().border_focus);
+        assert_eq!(deep.at(Depth::Sixteen), classic());
+        assert_eq!(classic().at(Depth::Sixteen), classic());
     }
 
     /// The adapter's sixteen as IBM's technical reference lists them: each
@@ -2224,9 +1404,9 @@ mod tests {
     /// thumb and arrows are cyan cells, in CGA's cyan on a deep terminal.
     #[test]
     fn classic_scrolls_on_turbo_pascals_cyan_band() {
-        assert_eq!(CLASSIC.scroll_track, Track::Shaded(Color::Cyan));
-        assert_eq!(CLASSIC.scroll_thumb, Color::Cyan);
-        let deep = CLASSIC.at(Depth::TrueColour);
+        assert_eq!(classic().scroll_track, Track::Shaded(Color::Cyan));
+        assert_eq!(classic().scroll_thumb, Color::Cyan);
+        let deep = classic().at(Depth::TrueColour);
         assert_eq!(deep.scroll_track, Track::Shaded(hex(0x00aaaa)));
         assert_eq!(deep.scroll_thumb, hex(0x00aaaa));
     }
@@ -2239,7 +1419,7 @@ mod tests {
     fn every_other_theme_scrolls_on_its_border_with_its_accent_for_a_thumb() {
         for t in every_palette()
             .into_iter()
-            .filter(|t| t.name != CLASSIC.name)
+            .filter(|t| t.name != classic().name)
         {
             assert_eq!(t.scroll_track, Track::Border, "{}", t.name);
             let thumb = match t.name {
@@ -2254,7 +1434,7 @@ mod tests {
     /// shades the track in a colour of its own instead of the border's line.
     #[test]
     fn a_theme_file_shades_the_track_and_colours_the_thumb() {
-        let shaded = CYBER
+        let shaded = cyber()
             .with_colour("scroll_track", Color::Cyan)
             .and_then(|t| t.with_colour("scroll_thumb", Color::Yellow))
             .expect("both are colours a theme file may set");
@@ -2266,8 +1446,8 @@ mod tests {
             .with_colour("scroll_track", shaded.pane_bg)
             .expect("a colour");
         assert!(lost.invisible().contains(&"a scrollbar's track"));
-        let thumbless = CYBER
-            .with_colour("scroll_thumb", CYBER.pane_bg)
+        let thumbless = cyber()
+            .with_colour("scroll_thumb", cyber().pane_bg)
             .expect("a colour");
         assert!(thumbless.invisible().contains(&"a scrollbar's thumb"));
     }
@@ -2276,7 +1456,7 @@ mod tests {
     /// table is the sixteen-colour one read through it, field for field.
     #[test]
     fn every_colour_of_classics_deep_table_is_its_named_colour_in_cga() {
-        let deep = CLASSIC.at(Depth::TrueColour);
+        let deep = classic().at(Depth::TrueColour);
         let every = |t: &Theme| {
             let s = t.syntax;
             let mut all = colours(t).to_vec();
@@ -2284,7 +1464,7 @@ mod tests {
             all.extend([s.string, s.number, s.constant, s.comment, s.attribute]);
             all
         };
-        for (named, drawn) in every(&CLASSIC).into_iter().zip(every(&deep)) {
+        for (named, drawn) in every(&classic()).into_iter().zip(every(&deep)) {
             assert!(!matches!(named, Color::Rgb(..)), "{named:?}");
             assert_eq!(drawn, cga(named), "{named:?}");
         }
@@ -2301,7 +1481,7 @@ mod tests {
             fkey_bg: Color::Gray,
             keybar_fg: Color::Red,
             fkey_fg: Color::Black,
-            ..CYBER
+            ..cyber()
         };
         assert!(
             !flat.invisible().contains(&"an F-key label block"),
@@ -2324,7 +1504,7 @@ mod tests {
     /// that is not one of them is, whatever it is drawn on.
     #[test]
     fn a_pairing_of_two_cga_colours_is_not_measured_and_any_other_is() {
-        let deep = CLASSIC.at(Depth::TrueColour);
+        let deep = classic().at(Depth::TrueColour);
         assert!(deep.illegible().is_empty(), "{:?}", deep.illegible());
         let near = deep
             .with_colour("hot", hex(0xb0b0b0))
@@ -2343,7 +1523,7 @@ mod tests {
     /// Pascal draws that part of its screen in.
     #[test]
     fn classic_draws_each_part_of_the_screen_in_turbo_pascals_colours() {
-        let t = CLASSIC;
+        let t = classic();
         for (ours, turbo, what) in [
             (
                 (t.fg, t.pane_bg),
@@ -2449,20 +1629,20 @@ mod tests {
 
     #[test]
     fn the_designed_themes_draw_their_own_colours_where_the_terminal_can() {
-        let cyber = CYBER.at(Depth::TrueColour);
-        assert_eq!(cyber.name, "CYBER");
-        assert_eq!(cyber.hot, Color::Rgb(0x3e, 0xe6, 0x9a));
-        assert_eq!(cyber.frame_focus, cyber.hot);
-        assert_eq!(cyber.title, Color::Rgb(0xff, 0x4f, 0xc0));
-        assert_eq!(cyber.user, Color::Rgb(0xe8, 0xb4, 0x5a));
-        assert_eq!(cyber.fg, Color::Rgb(0xe9, 0xe6, 0xe1));
-        assert_eq!(NEO.at(Depth::TrueColour).fg, Color::Rgb(0x9b, 0xff, 0xb0));
+        let deep = cyber().at(Depth::TrueColour);
+        assert_eq!(deep.name, "CYBER");
+        assert_eq!(deep.hot, Color::Rgb(0x3e, 0xe6, 0x9a));
+        assert_eq!(deep.frame_focus, deep.hot);
+        assert_eq!(deep.title, Color::Rgb(0xff, 0x4f, 0xc0));
+        assert_eq!(deep.user, Color::Rgb(0xe8, 0xb4, 0x5a));
+        assert_eq!(deep.fg, Color::Rgb(0xe9, 0xe6, 0xe1));
+        assert_eq!(neo().at(Depth::TrueColour).fg, Color::Rgb(0x9b, 0xff, 0xb0));
         assert_eq!(
-            STELLAR.at(Depth::TrueColour).frame_focus,
+            stellar().at(Depth::TrueColour).frame_focus,
             Color::Rgb(0x00, 0x78, 0xd4)
         );
         // And the way back is the sixteen-colour table itself.
-        assert_eq!(cyber.at(Depth::Sixteen), CYBER);
+        assert_eq!(deep.at(Depth::Sixteen), cyber());
     }
 
     /// `nexus` lights a room as noir photography did, warm in front and
@@ -2471,11 +1651,16 @@ mod tests {
     /// depths.
     #[test]
     fn nexus_lights_what_the_operator_acts_on_amber_and_its_chrome_teal() {
-        let deep = NEXUS.at(Depth::TrueColour);
+        let deep = nexus().at(Depth::TrueColour);
         assert_eq!(deep.name, "NEXUS");
         for (t, amber, teal, neon) in [
-            (deep, hex(SODIUM), hex(0x3fd2d8), hex(0xff5c8a)),
-            (NEXUS, Color::Yellow, Color::LightCyan, Color::LightMagenta),
+            (deep, hex(0xff9a3c), hex(0x3fd2d8), hex(0xff5c8a)),
+            (
+                nexus(),
+                Color::Yellow,
+                Color::LightCyan,
+                Color::LightMagenta,
+            ),
         ] {
             for (drawn, what) in [
                 (t.hot, "the accent"),
@@ -2490,13 +1675,13 @@ mod tests {
             assert_eq!(t.title, teal, "{}: the titles", t.name);
             assert_eq!(t.command, neon, "{}: a command", t.name);
         }
-        assert_eq!(deep.at(Depth::Sixteen), NEXUS);
+        assert_eq!(deep.at(Depth::Sixteen), nexus());
         assert_eq!(deep.scene, Scene::Sprawl);
     }
 
     #[test]
     fn a_designed_theme_on_a_deep_terminal_is_drawn_in_nothing_but_its_design() {
-        for theme in THEMES {
+        for theme in builtins() {
             let deep = theme.at(Depth::TrueColour);
             for colour in colours(&deep) {
                 assert!(
@@ -2516,7 +1701,7 @@ mod tests {
     /// palette choosing near-neighbours, not a certification.
     #[test]
     fn every_truecolor_palette_draws_its_text_legibly() {
-        for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
+        for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 t.illegible().is_empty(),
@@ -2581,13 +1766,13 @@ mod tests {
 
     #[test]
     fn the_border_is_the_designs_turbo_vision_doubles_and_editor_single_lines() {
-        for t in [CLASSIC, NEO, NEXUS] {
+        for t in [classic(), neo(), nexus()] {
             assert_eq!(
                 (t.border, t.border_focus),
                 (BorderType::Plain, BorderType::Double)
             );
         }
-        for t in [CYBER, STELLAR, HAL] {
+        for t in [cyber(), stellar(), hal()] {
             assert_eq!(
                 (t.border, t.border_focus),
                 (BorderType::Plain, BorderType::Thick)
@@ -2600,10 +1785,10 @@ mod tests {
     /// error in another red, so a failure never reads as the accent.
     #[test]
     fn hal_marks_what_the_operator_acts_on_and_the_agent_in_one_red() {
-        let deep = HAL.at(Depth::TrueColour);
+        let deep = hal().at(Depth::TrueColour);
         assert_eq!(deep.name, "HAL");
         assert_eq!(deep.scene, Scene::Earthrise);
-        for (t, red) in [(deep, hex(INDICATOR)), (HAL, Color::LightRed)] {
+        for (t, red) in [(deep, hex(0xff3d1f)), (hal(), Color::LightRed)] {
             for (drawn, what) in [
                 (t.hot, "the accent"),
                 (t.frame_focus, "the focused pane"),
@@ -2616,15 +1801,15 @@ mod tests {
             }
             assert_ne!(t.del, red, "{}: an error reads as the accent", t.name);
         }
-        assert_eq!(deep.at(Depth::Sixteen), HAL);
+        assert_eq!(deep.at(Depth::Sixteen), hal());
     }
 
     #[test]
     fn cycling_from_a_truecolor_palette_moves_to_the_next_theme() {
-        assert_eq!(CYBER.at(Depth::TrueColour).next(), CLASSIC);
-        assert_eq!(STELLAR.at(Depth::TrueColour).next(), NEXUS);
-        assert_eq!(NEXUS.at(Depth::TrueColour).next(), HAL);
-        assert_eq!(HAL.at(Depth::TrueColour).next(), CYBER);
+        assert_eq!(cyber().at(Depth::TrueColour).next(), classic());
+        assert_eq!(stellar().at(Depth::TrueColour).next(), nexus());
+        assert_eq!(nexus().at(Depth::TrueColour).next(), hal());
+        assert_eq!(hal().at(Depth::TrueColour).next(), cyber());
     }
 
     #[test]
@@ -2639,16 +1824,16 @@ mod tests {
 
     #[test]
     fn a_theme_is_selected_by_its_name_however_it_is_capitalised() {
-        assert_eq!(Theme::by_name("classic"), Some(CLASSIC));
-        assert_eq!(Theme::by_name("cyber"), Some(CYBER));
-        assert_eq!(Theme::by_name("stellar"), Some(STELLAR));
-        assert_eq!(Theme::by_name("neo"), Some(NEO));
-        assert_eq!(Theme::by_name("nexus"), Some(NEXUS));
-        assert_eq!(Theme::by_name("Nexus"), Some(NEXUS));
-        assert_eq!(Theme::by_name("hal"), Some(HAL));
-        assert_eq!(Theme::by_name("HAL"), Some(HAL));
-        assert_eq!(Theme::by_name("NEO"), Some(NEO));
-        assert_eq!(Theme::by_name("Neo"), Some(NEO));
+        assert_eq!(Theme::by_name("classic"), Some(classic()));
+        assert_eq!(Theme::by_name("cyber"), Some(cyber()));
+        assert_eq!(Theme::by_name("stellar"), Some(stellar()));
+        assert_eq!(Theme::by_name("neo"), Some(neo()));
+        assert_eq!(Theme::by_name("nexus"), Some(nexus()));
+        assert_eq!(Theme::by_name("Nexus"), Some(nexus()));
+        assert_eq!(Theme::by_name("hal"), Some(hal()));
+        assert_eq!(Theme::by_name("HAL"), Some(hal()));
+        assert_eq!(Theme::by_name("NEO"), Some(neo()));
+        assert_eq!(Theme::by_name("Neo"), Some(neo()));
         assert_eq!(Theme::by_name("matrix"), None);
         assert_eq!(Theme::by_name(""), None);
     }
@@ -2659,9 +1844,9 @@ mod tests {
     /// name it has now.
     #[test]
     fn a_theme_is_still_found_by_the_name_it_went_by_before() {
-        assert_eq!(Theme::by_name("modern"), Some(STELLAR));
-        assert_eq!(Theme::by_name("MODERN"), Some(STELLAR));
-        assert_eq!(Theme::builtin("Modern"), Some(STELLAR));
+        assert_eq!(Theme::by_name("modern"), Some(stellar()));
+        assert_eq!(Theme::by_name("MODERN"), Some(stellar()));
+        assert_eq!(Theme::builtin("Modern"), Some(stellar()));
         assert!(Theme::all().iter().all(|theme| theme.name != "MODERN"));
         assert!(!listed().contains("modern"));
     }
@@ -2671,7 +1856,7 @@ mod tests {
     /// that part of its window.
     #[test]
     fn stellar_draws_each_part_of_the_screen_in_vs_codes_dark_modern_colours() {
-        let t = STELLAR.at(Depth::TrueColour);
+        let t = stellar().at(Depth::TrueColour);
         let rgb = |value: u32| {
             let [_, r, g, b] = value.to_be_bytes();
             Color::Rgb(r, g, b)
@@ -2705,12 +1890,12 @@ mod tests {
     fn cycling_reaches_every_theme_and_comes_back_to_where_it_started() {
         let mut theme = Theme::default();
         let mut seen = vec![theme];
-        for _ in 1..THEMES.len() {
+        for _ in 1..builtins().len() {
             theme = theme.next();
             assert!(!seen.contains(&theme), "{} came round twice", theme.name);
             seen.push(theme);
         }
-        assert_eq!(seen.len(), THEMES.len());
+        assert_eq!(seen.len(), builtins().len());
         assert_eq!(theme.next(), Theme::default());
     }
 

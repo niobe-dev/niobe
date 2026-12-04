@@ -811,7 +811,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use crate::theme::{Depth, STELLAR};
+    use crate::theme::{Depth, stellar};
 
     const WIDTH: u16 = 90;
     const HEIGHT: u16 = 30;
@@ -1071,7 +1071,7 @@ mod tests {
     #[test]
     fn the_disk_is_drawn_in_pixels_of_colour_and_a_star_as_a_point_on_the_sky() {
         let seen = chart(WIDTH, HEIGHT, 1.0);
-        for theme in [STELLAR, STELLAR.at(Depth::TrueColour)] {
+        for theme in [stellar(), stellar().at(Depth::TrueColour)] {
             let drawn = hole(&theme, 4_000, 7);
             let sky = Ink::of(&theme).sky();
             let mut stars = 0;
@@ -1120,7 +1120,7 @@ mod tests {
     /// shadow has.
     #[test]
     fn the_disk_flows_round_a_shadow_that_stands_still() {
-        let theme = STELLAR.at(Depth::TrueColour);
+        let theme = stellar().at(Depth::TrueColour);
         let (now, later) = (hole(&theme, 10_000, 7), hole(&theme, 11_000, 7));
         let changed = now
             .content()
@@ -1141,7 +1141,7 @@ mod tests {
     /// rewrites a share of the pane rather than all of it.
     #[test]
     fn a_frame_rewrites_only_some_of_the_pane() {
-        for theme in [STELLAR, STELLAR.at(Depth::TrueColour)] {
+        for theme in [stellar(), stellar().at(Depth::TrueColour)] {
             for millis in [0, 30_000, 3_600_000] {
                 let now = hole(&theme, millis, 7);
                 let next = hole(&theme, millis + 100, 7);
@@ -1165,13 +1165,13 @@ mod tests {
     /// where the terminal draws values, in values mixed from the theme's.
     #[test]
     fn the_hole_is_drawn_in_the_themes_own_colours() {
-        let sixteen = hole(&STELLAR, 2_000, 7);
+        let sixteen = hole(&stellar(), 2_000, 7);
         let colours: Vec<Color> = sixteen
             .content()
             .iter()
             .flat_map(|cell| [cell.fg, cell.bg])
             .collect();
-        for colour in [STELLAR.title, STELLAR.pane_bg, Color::White] {
+        for colour in [stellar().title, stellar().pane_bg, Color::White] {
             assert!(colours.contains(&colour), "{colour:?}");
         }
         assert!(
@@ -1179,7 +1179,7 @@ mod tests {
                 .iter()
                 .any(|colour| matches!(colour, Color::Rgb(..)))
         );
-        let deep = hole(&STELLAR.at(Depth::TrueColour), 2_000, 7);
+        let deep = hole(&stellar().at(Depth::TrueColour), 2_000, 7);
         assert!(
             deep.content()
                 .iter()

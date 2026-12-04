@@ -9228,7 +9228,7 @@ mod tests {
     /// still drawn as code: dimmed with the words, it read as the words.
     #[test]
     fn the_code_in_what_an_answer_means_keeps_the_code_colour() {
-        let theme = crate::theme::CLASSIC;
+        let theme = crate::theme::classic();
         let rows = choice_rows(
             1,
             ("Optional borrows", "Like `let y = l[0]` spelled out."),
@@ -9309,7 +9309,7 @@ mod tests {
             removed: 3,
         };
         for width in [20, 24, 36] {
-            let row = directory_row(&dir, true, columns, width, &crate::theme::NEO);
+            let row = directory_row(&dir, true, columns, width, &crate::theme::neo());
             let drawn: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
             assert!(
                 drawn.trim_start().starts_with("▸ "),
@@ -9357,7 +9357,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let said = format!("3. niobe saves Bash(cat <<'EOF'\n{command}\nEOF)");
-        let rows: Vec<String> = consequence_rows(&said, 60, &crate::theme::CLASSIC)
+        let rows: Vec<String> = consequence_rows(&said, 60, &crate::theme::classic())
             .iter()
             .map(|row| row.spans.iter().map(|span| span.content.as_ref()).collect())
             .collect();
@@ -9368,7 +9368,7 @@ mod tests {
             "▴ the first 2000 rows are shown · the rest is not drawn"
         );
 
-        let short = consequence_rows("3. niobe saves Bash(ls)", 60, &crate::theme::CLASSIC);
+        let short = consequence_rows("3. niobe saves Bash(ls)", 60, &crate::theme::classic());
         assert_eq!(short.len(), 1);
     }
 
@@ -9380,7 +9380,7 @@ mod tests {
             ("Always allow this target", &hint),
             false,
             60,
-            &crate::theme::CLASSIC,
+            &crate::theme::classic(),
         );
         assert!(!whole);
         let drawn: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
@@ -10293,7 +10293,7 @@ mod tests {
     /// read as words, in every theme.
     #[test]
     fn a_shadow_keeps_every_character_under_it() {
-        for theme in crate::theme::THEMES {
+        for theme in crate::theme::builtins() {
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6))
                 .expect("a test terminal");
             let under = "a b  cd e f g h i j ";
@@ -10665,7 +10665,7 @@ mod tests {
     /// the five-hour one, so neither may be marked at the other's expense.
     #[test]
     fn a_window_reads_plain_then_running_low_then_run_out() {
-        for theme in crate::theme::THEMES {
+        for theme in crate::theme::builtins() {
             let plain = Style::new().fg(theme.fg);
             let low = Style::new().fg(theme.warn);
             let out = Style::new().fg(theme.del);
@@ -10811,7 +10811,7 @@ mod tests {
         for event in events {
             app.apply(event);
         }
-        let lines = money_lines(&app, width, &crate::theme::CLASSIC);
+        let lines = money_lines(&app, width, &crate::theme::classic());
         line_text(lines.last().expect("a budget draws its row"))
     }
 
@@ -10860,14 +10860,20 @@ mod tests {
                 .entries()
                 .iter()
                 .flat_map(|entry| {
-                    entry_lines(entry, width, Detail::default(), &crate::theme::CLASSIC, &[])
+                    entry_lines(
+                        entry,
+                        width,
+                        Detail::default(),
+                        &crate::theme::classic(),
+                        &[],
+                    )
                 })
                 .collect();
             (width, lines)
         });
         let usage = (30..=60)
             .step_by(3)
-            .map(|width| (width, usage_lines(&app, width, &crate::theme::CLASSIC)));
+            .map(|width| (width, usage_lines(&app, width, &crate::theme::classic())));
         for (width, lines) in transcript.chain(usage) {
             for line in &lines {
                 assert!(
@@ -10958,7 +10964,7 @@ mod tests {
                     }
                     assert_eq!(
                         usize::from(usage_height(&app)),
-                        framed(usage_lines(&app, 40, &crate::theme::CLASSIC).len()),
+                        framed(usage_lines(&app, 40, &crate::theme::classic()).len()),
                         "{billing:?} {events:?} {budget:?} {measured:?}"
                     );
                 }
@@ -10973,7 +10979,7 @@ mod tests {
         for app in [fresh(None), fresh(Some(carried))] {
             assert_eq!(
                 usize::from(usage_height(&app)),
-                framed(usage_lines(&app, 40, &crate::theme::CLASSIC).len()),
+                framed(usage_lines(&app, 40, &crate::theme::classic()).len()),
                 "{:?}",
                 app.plan_windows()
             );
@@ -13247,7 +13253,7 @@ mod tests {
             usage.settles_model = settles;
         }
         app.apply(&turn);
-        money_lines(&app, 40, &crate::theme::CLASSIC)
+        money_lines(&app, 40, &crate::theme::classic())
             .iter()
             .map(line_text)
             .collect()
@@ -13275,7 +13281,7 @@ mod tests {
             app.apply(&Event::Billing { billing });
         }
 
-        let said: Vec<String> = money_lines(&app, 40, &crate::theme::CLASSIC)
+        let said: Vec<String> = money_lines(&app, 40, &crate::theme::classic())
             .iter()
             .map(line_text)
             .collect();
@@ -13353,13 +13359,13 @@ mod tests {
     #[test]
     fn a_pane_too_narrow_for_the_rate_keeps_the_cost_and_drops_the_rate() {
         let app = metered_for(1_800, 0.5);
-        let wide: Vec<String> = money_lines(&app, 40, &crate::theme::CLASSIC)
+        let wide: Vec<String> = money_lines(&app, 40, &crate::theme::classic())
             .iter()
             .map(line_text)
             .collect();
         assert_eq!(wide[0], "session $0.50 · $1.00/h worked");
 
-        let narrow: Vec<String> = money_lines(&app, 29, &crate::theme::CLASSIC)
+        let narrow: Vec<String> = money_lines(&app, 29, &crate::theme::classic())
             .iter()
             .map(line_text)
             .collect();
@@ -13388,7 +13394,7 @@ mod tests {
 
         // $0.002 over half an hour is $0.004 an hour: both under a cent.
         let app = metered_for(1_800, 0.002);
-        let said: Vec<String> = money_lines(&app, 40, &crate::theme::CLASSIC)
+        let said: Vec<String> = money_lines(&app, 40, &crate::theme::classic())
             .iter()
             .map(line_text)
             .collect();
@@ -13593,7 +13599,7 @@ mod tests {
     /// the last branch.
     #[test]
     fn what_is_at_work_hangs_from_branches_under_its_head() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let live = live_of("head", &["$ make", "[•_•] test", "& dev"]);
         let rows: Vec<String> = fit_live(live, 10, &theme).iter().map(line_text).collect();
         assert_eq!(rows, ["head", "  ├ $ make", "  ├ [•_•] test", "  └ & dev"]);
@@ -13603,7 +13609,7 @@ mod tests {
     /// head.
     #[test]
     fn what_is_at_work_is_cut_between_things_and_counts_the_rest() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let live = || live_of("head", &["$ make", "[•_•] test", "& dev"]);
         let rows: Vec<String> = fit_live(live(), 3, &theme).iter().map(line_text).collect();
         assert_eq!(rows, ["head", "  ├ $ make", "  └ +2 more at work"]);
@@ -13631,7 +13637,7 @@ mod tests {
     /// that gives them different colours.
     #[test]
     fn a_shell_and_a_sub_agent_are_drawn_in_their_own_colours() {
-        let theme = crate::theme::NEO;
+        let theme = crate::theme::neo();
         let ran = Some(std::time::Duration::from_secs(5));
         let shell_row = live_shell_row(&shell("make", None), ran, 60, &theme);
         let colour = |line: &Line<'_>, text: &str| {
@@ -13706,7 +13712,7 @@ mod tests {
     /// the model and its status, filling the row exactly.
     #[test]
     fn an_agents_row_says_what_it_is_doing_beside_its_task() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let row = line_text(&agent_row(
             agent_line("test", "Cover the cache", Some("running echo · grep")),
             columns_for(None, "running echo · grep").fitted(100),
@@ -13724,7 +13730,7 @@ mod tests {
     /// and the task is kept: it is what tells one agent from another.
     #[test]
     fn a_narrow_agents_row_gives_up_its_model_then_what_it_is_doing() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let doing = "running echo · grep";
         let row = |width| {
             line_text(&agent_row(
@@ -13771,7 +13777,7 @@ mod tests {
     /// so the models and times of the agents around it stay in line.
     #[test]
     fn an_agent_that_said_nothing_keeps_the_doing_column_blank() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let columns = columns_for(None, "reading cache.rs").fitted(90);
         let said = line_text(&agent_row(
             agent_line("test", "Cover", Some("reading cache.rs")),
@@ -13795,7 +13801,7 @@ mod tests {
     /// first, then the bar, and the clock never.
     #[test]
     fn a_running_commands_row_gives_up_its_bar_before_its_clock() {
-        let theme = crate::theme::STELLAR;
+        let theme = crate::theme::stellar();
         let ran = Some(std::time::Duration::from_secs(60));
         let tests = shell("cargo test --workspace", Some(150));
         let row = |width| line_text(&live_shell_row(&tests, ran, width, &theme));

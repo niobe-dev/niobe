@@ -41,7 +41,7 @@ use niobe_core::event::{
 use niobe_core::resources::{Cpu, Disk, Memory, Reading};
 use niobe_core::{Action, FailedTests, Proposal, TestCounts, TestRunRecord};
 use niobe_tui::app::{App, Pane, Repo, Section, SelectedProfile};
-use niobe_tui::theme::{CLASSIC, CYBER, Depth, HAL, NEO, NEXUS, STELLAR, THEMES, Theme};
+use niobe_tui::theme::{Depth, Theme, builtins, classic, cyber, hal, neo, nexus, stellar};
 use ratatui::style::{Color, Style};
 
 /// What the bridge reads a shell call's arguments as: the command, and no
@@ -268,7 +268,7 @@ fn assert_snapshot(name: &str, screen: &str) {
 
 #[test]
 fn every_theme_paints_the_shell_at_both_sizes() {
-    for theme in THEMES {
+    for theme in builtins() {
         let name = theme.name.to_lowercase();
         for (width, height) in [(80, 24), (200, 60)] {
             assert_snapshot(
@@ -286,7 +286,7 @@ fn every_theme_paints_the_shell_at_both_sizes() {
 /// `UPDATE_SNAPSHOTS=1`.
 #[test]
 fn every_theme_has_the_picture_the_readme_shows() {
-    for theme in THEMES {
+    for theme in builtins() {
         let name = theme.name.to_lowercase();
         let picture = svg(
             &mut running_session()
@@ -323,7 +323,7 @@ fn every_theme_has_the_picture_the_readme_shows() {
 /// three are told apart at a glance.
 #[test]
 fn every_theme_draws_the_calls_dimmer_than_the_reply_and_the_prompt_apart() {
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let palette = theme.at(depth);
             let mut app = running_session().with_depth(depth).with_theme(theme);
@@ -418,7 +418,7 @@ fn a_prompt_is_drawn_as_a_message_bubble_on_the_right() {
     assert!(ends_at_the_edge(bottom, "▀ "), "{frame}");
     assert_snapshot("prompt-bubble-120x30", &frame);
 
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let palette = theme.at(depth);
             let name = palette.name;
@@ -490,7 +490,7 @@ fn a_prompt_sent_while_the_agent_works_is_drawn_queued_until_taken_in() {
     assert!(!frame.contains("> you"), "{frame}");
     assert_snapshot("queued-prompt-120x30", &frame);
 
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let palette = theme.at(depth);
             let name = palette.name;
@@ -523,7 +523,7 @@ fn a_prompt_sent_while_the_agent_works_is_drawn_queued_until_taken_in() {
 /// design names, cell by cell.
 #[test]
 fn the_designed_themes_paint_their_own_colours_on_a_deep_terminal() {
-    for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
+    for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
         let name = theme.name.to_lowercase();
         assert_snapshot(
             &format!("{name}-truecolor-120x30"),
@@ -552,7 +552,7 @@ fn colours_drawn(app: &mut App) -> Vec<Color> {
 /// frame of it is drawn in nothing else.
 #[test]
 fn a_terminal_without_truecolor_is_drawn_in_the_sixteen_names_only() {
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = session_waiting_on_a_prompt()
             .with_depth(Depth::Sixteen)
             .with_theme(theme);
@@ -570,7 +570,7 @@ fn a_terminal_without_truecolor_is_drawn_in_the_sixteen_names_only() {
 /// which a user's own scheme would repaint under the design.
 #[test]
 fn a_designed_theme_on_a_deep_terminal_draws_every_cell_in_its_design() {
-    for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
+    for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
         let mut app = session_waiting_on_a_prompt()
             .with_depth(Depth::TrueColour)
             .with_theme(theme);
@@ -1380,7 +1380,7 @@ fn a_reply_in_markdown_is_drawn_styled_in_both_themes() {
     assert_snapshot(
         "markdown-neo-120x40",
         &paint(
-            &mut session_with_a_markdown_reply().with_theme(NEO),
+            &mut session_with_a_markdown_reply().with_theme(neo()),
             120,
             40,
         ),
@@ -1471,7 +1471,7 @@ fn a_theme_moves_no_character_on_screen_but_the_focus_line_and_the_scrollbar() {
     };
     for (width, height) in [(80, 24), (200, 60)] {
         let default = screen(&mut running_session(), width, height);
-        for theme in THEMES {
+        for theme in builtins() {
             let frame = screen(&mut running_session().with_theme(theme), width, height);
             let (frame, default) = without_a_shaded_band(&frame, &default);
             assert_eq!(
@@ -1530,7 +1530,7 @@ fn an_empty_session_renders_at_both_sizes() {
 /// thing the session holds takes the greeting away.
 #[test]
 fn a_new_session_greets_the_operator_over_the_scene_in_every_theme() {
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let mut app = empty_session()
                 .attached()
@@ -1570,7 +1570,7 @@ fn the_cube_hangs_clear_of_the_notice_that_no_backend_is_attached() {
     for (width, height) in [(80, 24), (100, 30), (120, 30)] {
         let mut app = empty_session()
             .with_depth(Depth::TrueColour)
-            .with_theme(CLASSIC);
+            .with_theme(classic());
         let frame = screen(&mut app, width, height);
         assert!(frame.contains(NOTICE), "{width}x{height}\n{frame}");
         // On a deep terminal the shell draws `classic` in CGA's own values
@@ -1680,7 +1680,7 @@ fn a_recorded_prompt_puts_the_question_in_the_transcript_at_both_sizes() {
 /// transcript's own characters, with no shading glyph laid over a blank.
 #[test]
 fn the_question_casts_a_shadow_on_the_transcript() {
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = session_waiting_on_a_prompt()
             .with_depth(Depth::Sixteen)
             .with_theme(theme);
@@ -2811,10 +2811,10 @@ fn a_bash_question_shows_the_command_once_and_its_description() {
 
 #[test]
 fn the_selected_answer_is_a_solid_bar_as_well_as_a_mark() {
-    let mut app = session_waiting_on_a_prompt().with_theme(CLASSIC);
+    let mut app = session_waiting_on_a_prompt().with_theme(classic());
     let bar = (
-        Some(CLASSIC.pane_bg),
-        Some(CLASSIC.title),
+        Some(classic().pane_bg),
+        Some(classic().title),
         ratatui::style::Modifier::BOLD,
     );
     let face = |style: Option<Style>| style.map(|s| (s.fg, s.bg, s.add_modifier));
@@ -5088,7 +5088,7 @@ fn gutter(frame: &str) -> String {
 fn the_desktop_stays_empty_while_a_turn_runs() {
     use std::time::Duration;
 
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = at_work(running_session().with_theme(theme), Duration::from_secs(5));
         let frame = screen(&mut app, 120, 30);
         let desk = gutter(&frame);
@@ -5211,7 +5211,7 @@ fn a_test_run_is_drawn_under_its_call_with_a_bar_of_its_counts() {
     assert!(!frame.contains("▾ Tests"), "{frame}");
     assert_eq!(
         style_at(&mut app, 200, 60, "━━━  612 passed").and_then(|style| style.fg),
-        Some(CLASSIC.add),
+        Some(classic().add),
         "the passes are the bar's colour of an addition"
     );
 }
@@ -6209,7 +6209,7 @@ fn ctrl_f(app: &mut App) {
 
 #[test]
 fn the_ask_bar_wears_its_badge_in_every_theme() {
-    for theme in niobe_tui::theme::THEMES {
+    for theme in niobe_tui::theme::builtins() {
         let mut app = running_session().with_theme(theme);
         let badge = style_at(&mut app, 120, 30, " ask ").expect("the bar is drawn");
         assert_eq!(
@@ -6867,12 +6867,12 @@ fn the_pane_with_the_keyboard_is_the_one_drawn_in_the_focus_line() {
 /// panes without the keyboard in the plain frame colour.
 #[test]
 fn the_focused_border_is_in_the_colour_the_theme_keeps_for_it() {
-    let mut app = running_session().with_theme(CLASSIC);
+    let mut app = running_session().with_theme(classic());
     let session = style_at(&mut app, 120, 30, "╔").expect("the session pane is focused");
     let usage = style_at(&mut app, 120, 30, "┌").expect("the other panes are single");
 
-    assert_eq!(session.fg, Some(CLASSIC.frame_focus));
-    assert_eq!(usage.fg, Some(CLASSIC.frame));
+    assert_eq!(session.fg, Some(classic().frame_focus));
+    assert_eq!(usage.fg, Some(classic().frame));
 }
 
 /// The arrows walk the focused pane's section headers and Enter folds the one
@@ -8762,7 +8762,7 @@ fn title_at(row: &[char], name: &str) -> usize {
 
 #[test]
 fn every_menu_title_keeps_its_hot_letter_and_the_open_one_is_inverted_in_every_theme() {
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = running_session().with_theme(theme);
         let (row, cells) = menu_row(&mut app);
         assert!(
@@ -8799,7 +8799,7 @@ fn every_menu_title_keeps_its_hot_letter_and_the_open_one_is_inverted_in_every_t
 /// its weight and underline.
 #[test]
 fn an_open_menus_hot_letter_is_never_drawn_on_its_own_colour() {
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let mut app = running_session().with_depth(depth).with_theme(theme);
             app.on_key(alt('v'));
@@ -8832,7 +8832,7 @@ fn an_open_menus_hot_letter_is_never_drawn_on_its_own_colour() {
 fn classic_scrolls_a_pane_on_turbo_pascals_shaded_band_and_the_others_on_the_border() {
     let mut classic = running_session()
         .with_depth(Depth::Sixteen)
-        .with_theme(CLASSIC);
+        .with_theme(classic());
     let frame = screen(&mut classic, 120, 30);
     let rows: Vec<Vec<char>> = frame.lines().map(|row| row.chars().collect()).collect();
     let (top, column) = rows
@@ -8857,7 +8857,7 @@ fn classic_scrolls_a_pane_on_turbo_pascals_shaded_band_and_the_others_on_the_bor
         assert_eq!((drawn.fg, drawn.bg), (style.fg, style.bg), "{glyph}");
     }
 
-    for theme in [CYBER, NEO, STELLAR, NEXUS, HAL] {
+    for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
         let frame = screen(&mut running_session().with_theme(theme), 120, 30);
         assert!(frame.contains('█'), "{}: no thumb\n{frame}", theme.name);
         assert!(!frame.contains(['▒', '▲', '▼']), "{}\n{frame}", theme.name);
@@ -8868,7 +8868,7 @@ fn classic_scrolls_a_pane_on_turbo_pascals_shaded_band_and_the_others_on_the_bor
 fn an_open_menu_in_classic_is_painted_in_turbo_pascals_colours() {
     let mut app = running_session()
         .with_depth(Depth::Sixteen)
-        .with_theme(CLASSIC);
+        .with_theme(classic());
     app.on_key(alt('v'));
     assert_snapshot("menu-view-classic-120x30", &paint(&mut app, 120, 30));
 }
@@ -8989,7 +8989,7 @@ fn a_dialogs_secondary_text_is_drawn_in_a_colour_its_face_is_not() {
     use niobe_core::event::{McpServer, McpStatus};
     use ratatui::crossterm::event::KeyCode;
 
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let mut app = running_session().with_depth(depth).with_theme(theme);
             app.apply(&Event::McpServers {
@@ -9347,7 +9347,7 @@ fn a_backends_title_is_not_drawn_as_the_prompt_the_operator_typed() {
 /// The project overview, while the binary writes it and once it has.
 #[test]
 fn the_project_overview_reads_whole_once_the_binary_has_written_it() {
-    let mut app = running_session().with_theme(NEO);
+    let mut app = running_session().with_theme(neo());
     app.perform(niobe_tui::menu::Action::Overview);
     assert!(app.take_overview_request(), "opening it asks for the page");
     let reading = screen(&mut app, 80, 24);
@@ -9377,7 +9377,7 @@ const OVERVIEW: &str = "# What has been built in catalog\n\n2 sessions recorded,
 fn a_transcript_narrowed_to_one_agent_draws_its_entries_and_says_whose() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = session_with_two_agents_at_work().with_theme(NEO);
+    let mut app = session_with_two_agents_at_work().with_theme(neo());
     app.perform(niobe_tui::menu::Action::OneAgent);
     assert_snapshot("agents-neo-80x24", &screen(&mut app, 80, 24));
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -10565,7 +10565,7 @@ fn the_sessions_key_wanting_the_operator_reads_apart_from_the_view_on_screen() {
 
     let mut app = session_waiting_on_a_prompt()
         .with_depth(Depth::TrueColour)
-        .with_theme(NEO);
+        .with_theme(neo());
     app.on_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
     let session = bar_style(&mut app, "Session");
     let editor = bar_style(&mut app, "Editor");

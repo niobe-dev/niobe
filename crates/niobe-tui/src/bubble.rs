@@ -186,7 +186,7 @@ fn cells(line: &Line<'_>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{CLASSIC, CYBER};
+    use crate::theme::{classic, cyber};
 
     fn plain(lines: &[Line<'_>]) -> Vec<String> {
         lines
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_short_message_hugs_its_words_against_its_shadow_at_the_right_edge() {
-        let drawn = plain(&lines("", vec![Line::from("hi there")], "", 40, &CYBER));
+        let drawn = plain(&lines("", vec![Line::from("hi there")], "", 40, &cyber()));
         assert_eq!(
             drawn,
             [
@@ -219,7 +219,7 @@ mod tests {
     /// bottom but for its first column, and nowhere beside its top.
     #[test]
     fn the_bubble_casts_a_shadow_a_column_right_and_half_a_row_down() {
-        let theme = CLASSIC;
+        let theme = classic();
         let drawn = lines("", vec![Line::from("go")], "", 20, &theme);
         let cells = |line: &Line<'_>| -> Vec<(char, Style)> {
             line.spans
@@ -264,7 +264,7 @@ mod tests {
             vec![Line::from("macOS")],
             "",
             40,
-            &CYBER,
+            &cyber(),
         ));
         assert_eq!(drawn[1].trim(), "▎ Which platforms?");
         assert_eq!(drawn[2].trim(), "macOS");
@@ -275,13 +275,13 @@ mod tests {
 
     #[test]
     fn what_became_of_a_message_is_said_under_its_bubble_at_the_right() {
-        let drawn = plain(&lines("", vec![Line::from("go")], "queued", 20, &CYBER));
+        let drawn = plain(&lines("", vec![Line::from("go")], "queued", 20, &cyber()));
         assert_eq!(drawn[3], format!("{}queued", " ".repeat(14)));
     }
 
     #[test]
     fn a_copy_reads_the_ends_as_drawing_and_each_row_as_what_it_holds() {
-        let drawn = lines("Which?", vec![Line::from("go")], "queued", 30, &CYBER);
+        let drawn = lines("Which?", vec![Line::from("go")], "queued", 30, &cyber());
         let read: Vec<(bool, String)> = drawn
             .iter()
             .map(|line| {
@@ -309,16 +309,16 @@ mod tests {
 
     #[test]
     fn the_words_are_laid_on_the_bubble_and_its_ends_are_drawn_in_its_colour() {
-        let drawn = lines("", vec![Line::from("go")], "", 20, &CYBER);
+        let drawn = lines("", vec![Line::from("go")], "", 20, &cyber());
         let ends = [&drawn[0], &drawn[2]];
         for end in ends {
-            assert_eq!(end.spans[1].style.fg, Some(CYBER.user_bg));
+            assert_eq!(end.spans[1].style.fg, Some(cyber().user_bg));
         }
         let row = &drawn[1].spans;
         assert!(
             row[1..row.len() - 1]
                 .iter()
-                .all(|span| span.style.bg == Some(CYBER.user_bg))
+                .all(|span| span.style.bg == Some(cyber().user_bg))
         );
     }
 }

@@ -1,28 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The themes the user wrote, in `themes/*.toml` beside their config.
+//! The themes the user wrote, in `themes/*.toml` beside their config, and
+//! `niobe themes`, which lists every theme, prints one's file to start from
+//! and checks a file before the shell is opened on it.
 //!
-//! One file is one theme:
-//!
-//! ```toml
-//! base = "cyber"        # a built-in theme; `cyber` where left out
-//! name = "midnight"     # what the menu calls it; the file's name where left out
-//!
-//! [colors]
-//! hot = "#ff8800"       # 24-bit, drawn on a terminal that can
-//! fg = "white"          # one of the sixteen names, drawn everywhere
-//!
-//! [borders]
-//! border = "rounded"
-//! ```
-//!
-//! Every colour the file leaves out is the base's. A colour spelled in hex
-//! is drawn only by a terminal that draws 24-bit colour; where the terminal
-//! has the sixteen, the theme is the base's sixteen-colour table with the
-//! colours spelled as names laid over it. A file that is not a theme, or one
-//! whose colours put a pairing on top of itself, is refused at its key and
-//! line, and the shell does not open on it.
+//! A file is read here, bounded and only where it is a regular file, and
+//! handed to the TUI's [`theme::file`] as text, which owns what a theme file
+//! means: the shell's own themes are files of the same kind, bundled into
+//! the binary. What was wrong with a file is kept, and the shell does not
+//! open while a file is refused.
 //!
 //! A theme file is the user's own, not something a repository carries: only
 //! the user's config directory is looked in, so a clone cannot change how the
@@ -32,51 +19,60 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use niobe_tui::Theme;
-use niobe_tui::theme::{self, UserTheme};
-use toml::de::{DeTable, DeValue};
+use niobe_tui::theme::{self, Palettes, Scene};
 
-/// The problems found reading the themes, which the shell is refused on.
-static PROBLEMS: OnceLock<Vec<String>> = OnceLock::new();
+/// What was read from the user's theme directory.
+struct Read {
+    /// The directory looked in, where there is one to name.
+    directory: Option<PathBuf>,
+    /// Each theme taken, by its name, and the file it was read from.
+    files: Vec<(&'static str, PathBuf)>,
+    /// What was wrong with each file that was not taken.
+    problems: Vec<String>,
+}
+
+static READ: OnceLock<Read> = OnceLock::new();
 
 /// Reads the user's themes and makes them offered. Done before the arguments
 /// are read, so that `--theme` can name one. What was wrong with a file is
 /// kept for [`problem`] to say where a session is about to open.
 pub fn register(directory: Option<PathBuf>) {
-    let (themes, problems) = match directory {
-        Some(directory) => read(&directory),
-        None => (Vec::new(), Vec::new()),
+    let (themes, files, problems) = match &directory {
+        Some(directory) => read(directory),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     let _ = theme::register_user(themes);
-    let _ = PROBLEMS.set(problems);
+    let _ = READ.set(Read {
+        directory,
+        files,
+        problems,
+    });
 }
 
 /// The first thing wrong with a theme file, where something is.
 pub fn problem() -> Option<&'static str> {
-    PROBLEMS
-        .get()
-        .and_then(|problems| problems.first())
+    READ.get()
+        .and_then(|read| read.problems.first())
         .map(String::as_str)
 }
 
-/// Every theme in `directory`, in name order, and what was wrong with the
-/// files that are not.
-fn read(directory: &Path) -> (Vec<UserTheme>, Vec<String>) {
+/// Every theme in `directory`, in name order, each with the file it came
+/// from, and what was wrong with the files that are not themes.
+fn read(directory: &Path) -> (Vec<Palettes>, Vec<(&'static str, PathBuf)>, Vec<String>) {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
         .collect();
-    files.sort();
-    let mut themes: Vec<UserTheme> = Vec::new();
+    paths.sort();
+    let mut themes: Vec<Palettes> = Vec::new();
+    let mut files = Vec::new();
     let mut problems = Vec::new();
-    for path in files {
-        let said = niobe_config::read::text(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))
-            .and_then(|text| theme_of(&text, &path));
-        match said {
+    for path in paths {
+        match theme_at(&path) {
             Ok(user) => {
                 let name = user.sixteen.name;
                 if themes
@@ -89,223 +85,132 @@ fn read(directory: &Path) -> (Vec<UserTheme>, Vec<String>) {
                     ));
                 } else {
                     themes.push(user);
+                    files.push((name, path));
                 }
             }
             Err(problem) => problems.push(problem),
         }
     }
-    (themes, problems)
+    (themes, files, problems)
 }
 
-/// The theme `text`, the file at `path`, spells.
-fn theme_of(text: &str, path: &Path) -> Result<UserTheme, String> {
-    let line = |at: usize| {
-        text.get(..at)
-            .map_or(1, |head| head.matches('\n').count() + 1)
-    };
-    let said = |at: usize, key: &str, message: &str| {
-        format!("{}:{}: {key}: {message}", path.display(), line(at))
-    };
-    let root = DeTable::parse(text).map_err(|error| {
-        let at = error.span().map_or(0, |span| span.start);
-        format!("{}:{}: {}", path.display(), line(at), error.message())
-    })?;
-    let mut base = Theme::default();
-    let mut name: Option<String> = None;
-    let mut colours: Vec<(String, (theme::Colour, bool), usize)> = Vec::new();
-    let mut borders: Vec<(String, theme::Line, usize)> = Vec::new();
-    for (key, value) in root.get_ref() {
-        let at = key.span().start;
-        match key.get_ref().as_ref() {
-            "base" => {
-                let wanted = string(value, at, "base", &said)?;
-                base = builtin(wanted).ok_or_else(|| {
-                    said(
-                        value.span().start,
-                        "base",
-                        &format!(
-                            "`{wanted}` is not a built-in theme; expected {}",
-                            builtin_names()
-                        ),
-                    )
-                })?;
-            }
-            "name" => {
-                let wanted = string(value, at, "name", &said)?;
-                if wanted.is_empty() || wanted.chars().any(char::is_control) {
-                    return Err(said(
-                        value.span().start,
-                        "name",
-                        "a name has to be one line of text",
-                    ));
-                }
-                name = Some(wanted.to_owned());
-            }
-            "colors" | "colours" => {
-                let DeValue::Table(table) = value.get_ref() else {
-                    return Err(said(at, "colors", "expected a table of colours"));
-                };
-                for (key, value) in table {
-                    let at = key.span().start;
-                    let shown = format!("colors.{}", key.get_ref());
-                    if !Theme::COLOUR_KEYS.contains(&key.get_ref().as_ref()) {
-                        return Err(said(
-                            at,
-                            &shown,
-                            &format!(
-                                "unknown colour; expected one of {}",
-                                Theme::COLOUR_KEYS.join(", ")
-                            ),
-                        ));
-                    }
-                    let spelled = string(value, at, &shown, &said)?;
-                    let parsed = theme::parse_colour(spelled).ok_or_else(|| {
-                        said(
-                            value.span().start,
-                            &shown,
-                            &format!(
-                                "`{spelled}` is not a colour; expected #rrggbb or one of black, \
-                                 red, green, yellow, blue, magenta, cyan, white, gray, dark-gray, \
-                                 light-red, light-green, light-yellow, light-blue, light-magenta, \
-                                 light-cyan"
-                            ),
-                        )
-                    })?;
-                    colours.push((key.get_ref().to_string(), parsed, value.span().start));
-                }
-            }
-            "borders" => {
-                let DeValue::Table(table) = value.get_ref() else {
-                    return Err(said(at, "borders", "expected a table of lines"));
-                };
-                for (key, value) in table {
-                    let at = key.span().start;
-                    let shown = format!("borders.{}", key.get_ref());
-                    if !Theme::BORDER_KEYS.contains(&key.get_ref().as_ref()) {
-                        return Err(said(
-                            at,
-                            &shown,
-                            &format!(
-                                "unknown line; expected one of {}",
-                                Theme::BORDER_KEYS.join(", ")
-                            ),
-                        ));
-                    }
-                    let spelled = string(value, at, &shown, &said)?;
-                    let line = theme::parse_border(spelled).ok_or_else(|| {
-                        said(
-                            value.span().start,
-                            &shown,
-                            &format!(
-                                "`{spelled}` is not a line; expected plain, rounded, double or thick"
-                            ),
-                        )
-                    })?;
-                    borders.push((key.get_ref().to_string(), line, value.span().start));
-                }
-            }
-            other => {
-                return Err(said(
-                    at,
-                    other,
-                    "unknown key; expected `base`, `name`, `colors` or `borders`",
-                ));
-            }
-        }
-    }
-
+/// The theme in the file at `path`, or what is wrong with it, said with the
+/// file's path and the line.
+fn theme_at(path: &Path) -> Result<Palettes, String> {
+    let shown = path.display().to_string();
+    let text = niobe_config::read::text(path).map_err(|error| format!("{shown}: {error}"))?;
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let called = name.unwrap_or(stem);
-    if called.is_empty() || called.chars().any(char::is_control) {
-        return Err(format!(
-            "{}: the theme has no name; set `name` or name the file",
-            path.display()
-        ));
-    }
-    if builtin(&called).is_some() {
-        return Err(format!(
-            "{}: `{called}` is the name of a built-in theme",
-            path.display()
-        ));
-    }
-    // A user theme's name lives as long as the process does, as the built-in
-    // ones do: it is read once, and a handful of files is a handful of names.
-    let leaked: &'static str = Box::leak(called.into_boxed_str());
-
-    let mut sixteen = base.at(theme::Depth::Sixteen).named(leaked);
-    let mut deep = base.at(theme::Depth::TrueColour).named(leaked);
-    for (key, (colour, is_hex), at) in &colours {
-        deep = deep
-            .with_colour(key, *colour)
-            .ok_or_else(|| said(*at, key, "unknown colour"))?;
-        if !is_hex {
-            sixteen = sixteen
-                .with_colour(key, *colour)
-                .ok_or_else(|| said(*at, key, "unknown colour"))?;
-        }
-    }
-    for (key, line, at) in &borders {
-        sixteen = sixteen
-            .with_border(key, *line)
-            .ok_or_else(|| said(*at, key, "unknown line"))?;
-        deep = deep
-            .with_border(key, *line)
-            .ok_or_else(|| said(*at, key, "unknown line"))?;
-    }
-
-    for (palette, depth) in [(&sixteen, "sixteen-colour"), (&deep, "24-bit")] {
-        if let Some(what) = palette.invisible().first() {
-            return Err(format!(
-                "{}: the {depth} table draws {what} on top of its own colour",
-                path.display()
-            ));
-        }
-    }
-    if let Some((what, ratio)) = deep.illegible().first() {
-        return Err(format!(
-            "{}: the 24-bit table draws {what} at {ratio:.1} to 1 against its background; \
-             3 to 1 is the least that can be read",
-            path.display()
-        ));
-    }
-    Ok(UserTheme { sixteen, deep })
+    theme::file::read(&text, &stem).map_err(|refusal| refusal.at(&shown))
 }
 
-/// What `value` is as text, or the error that says it is not.
-fn string<'a>(
-    value: &'a toml::Spanned<DeValue<'_>>,
-    at: usize,
-    key: &str,
-    said: &dyn Fn(usize, &str, &str) -> String,
-) -> Result<&'a str, String> {
-    match value.get_ref() {
-        DeValue::String(text) => Ok(text),
-        _ => Err(said(at, key, "expected a string")),
+/// The lines `niobe themes` prints: every theme the shell offers, where the
+/// user's own are kept, and every file that was refused.
+pub fn listing() -> Vec<String> {
+    let read = READ.get();
+    let mut lines = vec!["Built in:".to_owned()];
+    for (at, theme) in theme::builtins().iter().enumerate() {
+        let default = if at == 0 { "  (the default)" } else { "" };
+        lines.push(format!(
+            "  {:<12}{}{default}",
+            theme.name.to_lowercase(),
+            scene_word(theme.scene)
+        ));
     }
+    let directory = read
+        .and_then(|read| read.directory.as_ref())
+        .map(|directory| directory.display().to_string());
+    lines.push(String::new());
+    lines.push(match &directory {
+        Some(directory) => format!("Yours, in {directory}:"),
+        None => "Yours: no config directory (HOME and XDG_CONFIG_HOME are unset)".to_owned(),
+    });
+    let files = read.map_or(&[][..], |read| read.files.as_slice());
+    for (name, path) in files {
+        let scene = Theme::by_name(name).map_or("", |theme| scene_word(theme.scene));
+        lines.push(format!("  {name:<12}{scene:<12}{}", path.display()));
+    }
+    if files.is_empty() {
+        let into = directory.unwrap_or_else(|| "~/.config/niobe/themes".to_owned());
+        lines.push(format!(
+            "  none yet; start from a built-in one with `niobe themes show cyber > {into}/mine.toml`"
+        ));
+    }
+    let problems = read.map_or(&[][..], |read| read.problems.as_slice());
+    if !problems.is_empty() {
+        lines.push(String::new());
+        lines.push("Refused, and the shell does not open until they are fixed:".to_owned());
+        lines.extend(problems.iter().map(|problem| format!("  {problem}")));
+    }
+    lines
 }
 
-/// The built-in theme called `name`.
-fn builtin(name: &str) -> Option<Theme> {
-    Theme::builtin(name)
+/// How a scene is named in the listing.
+fn scene_word(scene: Scene) -> &'static str {
+    scene.word().unwrap_or("frames")
 }
 
-fn builtin_names() -> String {
-    theme::THEMES
+/// The whole file of the theme called `name`: a built-in one as it is
+/// bundled, a user's as it is on disk now.
+pub fn shown(name: &str) -> Result<String, String> {
+    if let Some(text) = theme::file::bundled(name) {
+        return Ok(text.to_owned());
+    }
+    let files = READ.get().map_or(&[][..], |read| read.files.as_slice());
+    match files
         .iter()
-        .map(|theme| format!("`{}`", theme.name.to_lowercase()))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .find(|(called, _)| called.eq_ignore_ascii_case(name))
+    {
+        Some((_, path)) => {
+            niobe_config::read::text(path).map_err(|error| format!("{}: {error}", path.display()))
+        }
+        None => Err(format!(
+            "`{name}` is not a theme; expected {}",
+            theme::listed()
+        )),
+    }
+}
+
+/// What `niobe themes check` says of the file at `path`: the theme it holds,
+/// or why it would be refused, at its line.
+pub fn check(path: &Path) -> Result<String, String> {
+    let palettes = theme_at(path)?;
+    let name = palettes.sixteen.name;
+    let taken = READ
+        .get()
+        .map_or(&[][..], |read| read.files.as_slice())
+        .iter()
+        .any(|(called, other)| called.eq_ignore_ascii_case(name) && !same_file(other, path));
+    if taken {
+        return Err(format!(
+            "{}: another theme file is already called `{name}`",
+            path.display()
+        ));
+    }
+    Ok(format!(
+        "{}: the theme `{name}`, scene {}, reads at both depths",
+        path.display(),
+        scene_word(palettes.sixteen.scene)
+    ))
+}
+
+/// Whether `a` and `b` name one file, however each is spelled.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn themed(text: &str) -> Result<UserTheme, String> {
-        theme_of(text, Path::new("/u/niobe/themes/midnight.toml"))
+    fn themed(text: &str) -> Result<Palettes, String> {
+        theme::file::read(text, "midnight")
+            .map_err(|refusal| refusal.at("/u/niobe/themes/midnight.toml"))
     }
 
     #[test]
@@ -316,7 +221,7 @@ mod tests {
         )
         .expect("a valid theme");
 
-        let cyber = theme::THEMES[0];
+        let cyber = theme::cyber();
         assert_eq!(user.sixteen.name, "midnight", "named by its file");
         // A name spells the same colour at either depth.
         assert_eq!(
@@ -339,6 +244,7 @@ mod tests {
             user.sixteen.border,
             theme::parse_border("rounded").expect("a line")
         );
+        assert_eq!(user.sixteen.scene, cyber.scene, "the base's scene");
     }
 
     /// `classic`'s 24-bit table is CGA's values, some of whose pairings are
@@ -458,19 +364,69 @@ mod tests {
         std::fs::write(dir.path().join("c.toml"), "[colors]\nhot = \"nope\"\n").expect("written");
         std::fs::write(dir.path().join("notes.txt"), "not a theme").expect("written");
 
-        let (themes, problems) = read(dir.path());
+        let (themes, files, problems) = read(dir.path());
 
         let names: Vec<&str> = themes.iter().map(|t| t.sixteen.name).collect();
         assert_eq!(names, ["a", "b"]);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].1, dir.path().join("a.toml"));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("c.toml:2: colors.hot"), "{problems:?}");
     }
 
     #[test]
     fn a_directory_that_is_not_there_has_no_themes_and_no_problem() {
-        let (themes, problems) = read(Path::new("/nonexistent/niobe/themes"));
+        let (themes, files, problems) = read(Path::new("/nonexistent/niobe/themes"));
 
         assert!(themes.is_empty());
+        assert!(files.is_empty());
         assert!(problems.is_empty());
+    }
+
+    /// A theme cloned from a built-in one with `niobe themes show` and only
+    /// its name changed is that theme under another name, at both depths.
+    #[test]
+    fn a_built_in_theme_shown_and_renamed_reads_as_that_theme() {
+        for builtin in theme::builtins() {
+            let text = shown(&builtin.name.to_lowercase()).expect("a built-in theme is shown");
+            let renamed = text.replacen(
+                &format!("name = \"{}\"", builtin.name),
+                "name = \"mine\"",
+                1,
+            );
+            assert_ne!(
+                renamed, text,
+                "{}: the name line is there to change",
+                builtin.name
+            );
+
+            let read = theme::file::read(&renamed, "ignored").expect("a shown theme reads");
+
+            assert_eq!(read.sixteen, builtin.named("mine"), "{}", builtin.name);
+            assert_eq!(read.deep, builtin.deep().named("mine"), "{}", builtin.name);
+        }
+    }
+
+    #[test]
+    fn a_name_no_theme_answers_to_is_refused_with_the_names_there_are() {
+        let said = shown("matrix").expect_err("no such theme");
+
+        assert!(said.contains("`matrix` is not a theme"), "{said}");
+        assert!(said.contains("`cyber`"), "{said}");
+    }
+
+    #[test]
+    fn a_file_checked_is_named_with_its_theme_or_refused_at_its_line() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let good = dir.path().join("dusk.toml");
+        std::fs::write(&good, "base = \"neo\"\nscene = \"none\"\n").expect("written");
+        let bad = dir.path().join("bad.toml");
+        std::fs::write(&bad, "[sixteen]\nhot = \"#ffffff\"\n").expect("written");
+
+        let said = check(&good).expect("a good file");
+        assert!(said.contains("the theme `dusk`, scene none"), "{said}");
+
+        let refused = check(&bad).expect_err("a 24-bit colour in the sixteen table");
+        assert!(refused.contains("bad.toml:2: sixteen.hot"), "{refused}");
     }
 }

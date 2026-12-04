@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# stellar: a modern editor's dark palette — VS Code's Dark Modern — with the warm light of a black
+# hole's disk in it: near-black chrome, a blue accent for focus and what the operator can press,
+# and gold where the editor marks what changed, which here titles the panes and carries the
+# operator's own words. Its panes are framed as cyber's are.
+
+name = "STELLAR"
+scene = "blackhole"
+
+[borders]
+border = "plain"
+border_focus = "thick"
+menu_border = "plain"
+
+# The design's own table: VS Code's Dark Modern, role for role where the editor has the role — its
+# #1f1f1f editor for the panes, its #181818 title and status bars for the menu row and the F-key
+# bar, its #2b2b2b borders, its #0078d4 focus border and buttons, its #cccccc text and #9d9d9d
+# descriptions, its link blue for the accent, its error red, warning yellow and added green, its
+# #313131 inputs for the F-key labels, its #222222 quick pick for a dialog, and its Dark+ token
+# colours for code. The editor's tan for a modified file, #e2c08d, is the theme's gold: the pane
+# titles, the operator's words and the light of the black hole's disk.
+#
+# In 24-bit colour, add_bg and del_bg are the added and removed colours laid at 14% over diff_bg,
+# shadow_fg is the body text at 40% over the shadow's black, and user_bg, where it is not a colour
+# of its own, is the operator's colour at 16% over pane_bg: a terminal cell has no transparency,
+# so a wash is written as the one colour it comes to.
+[colors]
+pane_bg = "#1f1f1f"
+frame = "#2b2b2b"
+frame_focus = "#0078d4"
+title = "#e2c08d"
+fg = "#cccccc"
+dim = "#9d9d9d"
+hot = "#4daafc"
+warn = "#cca700"
+
+menu_bg = "#181818"
+menu_fg = "#cccccc"
+menu_hot = "#4daafc"
+pulldown_fg = "#cccccc"
+pulldown_frame = "#454545"
+pulldown_dim = "#6e7681"
+menu_cursor_bg = "#0078d4"
+menu_cursor_fg = "#ffffff"
+keybar_bg = "#181818"
+keybar_fg = "#4daafc"
+fkey_bg = "#313131"
+fkey_fg = "#cccccc"
+
+add = "#2ea043"
+del = "#f85149"
+diff_bg = "#181818"
+add_bg = "#1b2b1e"
+del_bg = "#37201f"
+
+user = "#e2c08d"
+user_bg = "#3e3931"
+agent = "#4daafc"
+tool = "#c586c0"
+dir = "#e2c08d"
+code = "#9cdcfe"
+command = "#c586c0"
+
+dialog_bg = "#222222"
+dialog_fg = "#cccccc"
+dialog_dim = "#9d9d9d"
+dialog_frame = "#0078d4"
+dialog_title = "#0078d4"
+cursor_bg = "#04395e"
+cursor_fg = "#ffffff"
+shadow = "#000000"
+shadow_fg = "#525252"
+
+syntax_keyword = "#569cd6"
+syntax_type = "#4ec9b0"
+syntax_function = "#dcdcaa"
+syntax_property = "#9cdcfe"
+syntax_string = "#ce9178"
+syntax_number = "#b5cea8"
+syntax_constant = "#569cd6"
+syntax_comment = "#6a9955"
+syntax_attribute = "#c586c0"
+
+scroll_track = "border"
+scroll_thumb = "#4daafc"
+
+# The design's near-blacks collapse to the one black, and its greys to the two the sixteen have —
+# frame, menu bar and dialog share the dark one, secondary text takes the light one — which is
+# enough, because no two of those are ever drawn on each other. The menu bar is the one place the
+# greys part: the design draws it a shade darker than the panes, and on sixteen colours that is
+# the panes' own black, so the bar takes the dark grey instead and still reads as a bar. The gold
+# has no counterpart in the sixteen but the yellows, so the titles take the bright one.
+[sixteen]
+pane_bg = "black"
+frame = "dark-gray"
+frame_focus = "light-blue"
+title = "light-yellow"
+fg = "white"
+dim = "gray"
+hot = "light-blue"
+warn = "yellow"
+
+menu_bg = "dark-gray"
+menu_fg = "white"
+menu_hot = "light-blue"
+pulldown_fg = "white"
+pulldown_frame = "white"
+pulldown_dim = "gray"
+menu_cursor_bg = "blue"
+menu_cursor_fg = "white"
+keybar_bg = "dark-gray"
+keybar_fg = "light-blue"
+fkey_bg = "black"
+fkey_fg = "white"
+
+add = "light-green"
+del = "light-red"
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+user = "light-yellow"
+user_bg = "dark-gray"
+agent = "light-blue"
+tool = "light-magenta"
+dir = "light-yellow"
+code = "light-cyan"
+command = "light-magenta"
+
+dialog_bg = "dark-gray"
+dialog_fg = "white"
+dialog_dim = "gray"
+dialog_frame = "light-blue"
+dialog_title = "light-blue"
+cursor_bg = "blue"
+cursor_fg = "white"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-blue"
+syntax_type = "cyan"
+syntax_function = "light-yellow"
+syntax_property = "light-cyan"
+syntax_string = "yellow"
+syntax_number = "light-green"
+syntax_constant = "light-blue"
+syntax_comment = "green"
+syntax_attribute = "light-magenta"
+
+scroll_track = "border"
+scroll_thumb = "light-blue"

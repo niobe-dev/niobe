@@ -266,7 +266,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use crate::theme::{CLASSIC, Depth, NEO, STELLAR, Scene};
+    use crate::theme::{Depth, Scene, classic, neo, stellar};
 
     /// The rain drawn in `theme`'s colours, whatever scene the theme has.
     fn rained(theme: &Theme, millis: u64) -> Buffer {
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_rain_is_already_falling_when_it_begins_and_moves_after() {
-        let first = rained(&NEO, 0);
+        let first = rained(&neo(), 0);
         let lit = glyphs(&first);
         assert!(
             lit > 80 * 24 / 10,
@@ -309,13 +309,13 @@ mod tests {
             lit < 80 * 24 / 2,
             "{lit} cells lit: half the columns are gaps"
         );
-        assert_ne!(first, rained(&NEO, 500), "half a second on, it has moved");
-        assert_eq!(first, rained(&NEO, 0), "one moment draws one frame");
+        assert_ne!(first, rained(&neo(), 500), "half a second on, it has moved");
+        assert_eq!(first, rained(&neo(), 0), "one moment draws one frame");
     }
 
     #[test]
     fn a_column_between_lanes_is_never_written() {
-        let buffer = rained(&NEO, 1_234);
+        let buffer = rained(&neo(), 1_234);
         for y in 0..24 {
             for x in (0..80).step_by(2) {
                 assert_eq!(buffer[(x, y)].symbol(), " ", "({x}, {y})");
@@ -362,17 +362,17 @@ mod tests {
             };
             g > r && g > b
         };
-        assert!(greenest(&NEO));
-        assert!(!greenest(&STELLAR));
-        let sixteen = Ink::of(&CLASSIC);
-        assert_eq!(sixteen.trail[0].fg, Some(CLASSIC.hot));
+        assert!(greenest(&neo()));
+        assert!(!greenest(&stellar()));
+        let sixteen = Ink::of(&classic());
+        assert_eq!(sixteen.trail[0].fg, Some(classic().hot));
         assert_eq!(sixteen.trail[3].fg, Some(Color::Gray));
-        assert_eq!(Ink::of(&NEO).trail[0].fg, Some(Color::LightGreen));
+        assert_eq!(Ink::of(&neo()).trail[0].fg, Some(Color::LightGreen));
     }
 
     #[test]
     fn a_trail_fades_from_its_head_to_its_end() {
-        let ink = Ink::of(&NEO.at(Depth::TrueColour));
+        let ink = Ink::of(&neo().at(Depth::TrueColour));
         let green = |style: Style| match style.fg {
             Some(Color::Rgb(_, g, _)) => g,
             other => panic!("{other:?}"),

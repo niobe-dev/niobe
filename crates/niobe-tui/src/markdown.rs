@@ -278,7 +278,9 @@ const UNBROKEN: usize = usize::MAX / 4;
 /// before the cut and never the two parts together, and a click opened the
 /// part before the cut.
 pub(crate) fn unbroken(source: &str) -> Vec<String> {
-    let mut renderer = Renderer::new(UNBROKEN, &crate::theme::CLASSIC);
+    // The text is all that is read of what this renders, so no theme need be
+    // looked up for each reply a copy or an export reads.
+    let mut renderer = Renderer::new(UNBROKEN, &crate::theme::BLANK);
     renderer.unbroken = true;
     for event in Parser::new_ext(source, options()) {
         renderer.event(event);
@@ -1312,7 +1314,7 @@ fn split_word(word: &[(&str, Style)], width: usize) -> Vec<(Vec<Span<'static>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::CLASSIC;
+    use crate::theme::classic;
 
     fn plain(lines: &[Line<'_>]) -> Vec<String> {
         lines
@@ -1328,7 +1330,7 @@ mod tests {
     fn markdown_drawn_as_written_keeps_its_lines_and_their_spaces() {
         let source = "var l = List()\nvar y = l[0]  // borrows\n\tif y {\n        y.drop()\n\t}";
         assert_eq!(
-            plain(&render_as_written(source, 80, &CLASSIC)),
+            plain(&render_as_written(source, 80, &classic())),
             [
                 "var l = List()",
                 "var y = l[0]  // borrows",
@@ -1346,7 +1348,7 @@ mod tests {
     fn markdown_drawn_as_written_is_still_markdown() {
         let source =
             "Keeps `l[0]`\n  **one** holder\n\n- a\n- b\n    more\n\n```rust\nlet y = 1;\n```";
-        let lines = render_as_written(source, 80, &CLASSIC);
+        let lines = render_as_written(source, 80, &classic());
         assert_eq!(
             plain(&lines),
             [
@@ -1365,7 +1367,7 @@ mod tests {
             .iter()
             .find(|span| span.content == "let")
             .expect("the keyword is a span of its own");
-        assert_ne!(keyword.style.fg, Some(CLASSIC.code), "it is highlighted");
+        assert_ne!(keyword.style.fg, Some(classic().code), "it is highlighted");
     }
 
     /// A line wider than the pane wraps under its own indentation, so a
@@ -1374,7 +1376,7 @@ mod tests {
     fn a_line_drawn_as_written_wraps_under_its_indentation() {
         let source = "fn f() {\n    one two three four\n}";
         assert_eq!(
-            plain(&render_as_written(source, 14, &CLASSIC)),
+            plain(&render_as_written(source, 14, &classic())),
             ["fn f() {", "    one two", "    three four", "}"]
         );
     }
@@ -1461,7 +1463,7 @@ mod tests {
     }
 
     fn drawn(source: &str, width: usize) -> Vec<String> {
-        plain(&render(source, width, &CLASSIC))
+        plain(&render(source, width, &classic()))
     }
 
     fn span<'a>(lines: &'a [Line<'_>], content: &str) -> &'a Span<'a> {
@@ -1474,7 +1476,7 @@ mod tests {
 
     #[test]
     fn emphasis_and_code_are_styled_and_their_marks_are_gone() {
-        let lines = render("**How it works:** runs `claude` *quietly*", 80, &CLASSIC);
+        let lines = render("**How it works:** runs `claude` *quietly*", 80, &classic());
 
         assert_eq!(plain(&lines), ["How it works: runs claude quietly"]);
         assert!(
@@ -1483,7 +1485,7 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
-        assert_eq!(span(&lines, "claude").style.fg, Some(CLASSIC.code));
+        assert_eq!(span(&lines, "claude").style.fg, Some(classic().code));
         assert!(
             span(&lines, "quietly")
                 .style
@@ -1510,11 +1512,11 @@ mod tests {
 
     #[test]
     fn a_heading_is_bold_in_the_title_colour_with_no_hashes() {
-        let lines = render("## What makes it different", 80, &CLASSIC);
+        let lines = render("## What makes it different", 80, &classic());
 
         assert_eq!(plain(&lines), ["What makes it different"]);
         let heading = span(&lines, "What");
-        assert_eq!(heading.style.fg, Some(CLASSIC.title));
+        assert_eq!(heading.style.fg, Some(classic().title));
         assert!(heading.style.add_modifier.contains(Modifier::BOLD));
     }
 
@@ -1593,7 +1595,7 @@ mod tests {
 
     #[test]
     fn a_code_block_in_a_language_it_names_is_highlighted_in_the_themes_colours() {
-        for theme in [CLASSIC, crate::theme::STELLAR_TRUE] {
+        for theme in [classic(), crate::theme::stellar().deep()] {
             let colours = code_colours(
                 "```rust\nfn main() {\n    run(\"x\"); // go\n}\n```",
                 &theme,
@@ -1620,14 +1622,14 @@ mod tests {
 
     #[test]
     fn a_comment_left_open_in_a_code_block_colours_the_lines_until_it_closes() {
-        let colours = code_colours("```c\n/* one\ntwo */ int x;\n```", &CLASSIC);
+        let colours = code_colours("```c\n/* one\ntwo */ int x;\n```", &classic());
         assert_eq!(
             colours,
             [
-                ("/* one".to_owned(), Some(CLASSIC.syntax.comment)),
-                ("two */".to_owned(), Some(CLASSIC.syntax.comment)),
-                ("int".to_owned(), Some(CLASSIC.syntax.type_name)),
-                ("x;".to_owned(), Some(CLASSIC.code)),
+                ("/* one".to_owned(), Some(classic().syntax.comment)),
+                ("two */".to_owned(), Some(classic().syntax.comment)),
+                ("int".to_owned(), Some(classic().syntax.type_name)),
+                ("x;".to_owned(), Some(classic().code)),
             ]
         );
     }
@@ -1640,8 +1642,8 @@ mod tests {
             "    fn main() {}",
         ] {
             assert_eq!(
-                code_colours(source, &CLASSIC),
-                [("fn main() {}".to_owned(), Some(CLASSIC.code))],
+                code_colours(source, &classic()),
+                [("fn main() {}".to_owned(), Some(classic().code))],
                 "{source:?}"
             );
         }
@@ -1649,7 +1651,7 @@ mod tests {
 
     #[test]
     fn a_highlighted_line_cut_for_room_keeps_its_colours_on_both_rows() {
-        let lines = render("```rust\nlet name = \"abcdefgh\";\n```", 14, &CLASSIC);
+        let lines = render("```rust\nlet name = \"abcdefgh\";\n```", 14, &classic());
         assert_eq!(
             plain(&lines),
             ["╭ rust", "│ let name = \"", "┆ abcdefgh\";"]
@@ -1657,7 +1659,7 @@ mod tests {
         let strings: Vec<String> = lines
             .iter()
             .flat_map(|line| line.spans.iter())
-            .filter(|span| span.style.fg == Some(CLASSIC.syntax.string))
+            .filter(|span| span.style.fg == Some(classic().syntax.string))
             .map(|span| span.content.to_string())
             .collect();
         assert_eq!(strings, ["\"", "abcdefgh\""]);
@@ -1868,20 +1870,20 @@ mod tests {
         let lines = render(
             "[link](https://example.com) and ![img](x.png) and a footnote[^1]\n\n[^1]: said below",
             80,
-            &CLASSIC,
+            &classic(),
         );
         let text = plain(&lines).join("\n");
         assert!(text.contains("link (https://example.com)"), "{text}");
         assert!(text.contains("\u{29c9} img (x.png)"), "{text}");
         assert_eq!(text.matches("said below").count(), 1, "{text}");
 
-        let bare = plain(&render("<https://example.com>", 80, &CLASSIC)).join("\n");
+        let bare = plain(&render("<https://example.com>", 80, &classic())).join("\n");
         assert_eq!(bare, "https://example.com", "an address is not said twice");
     }
 
     #[test]
     fn a_link_reads_as_its_text_underlined() {
-        let lines = render("see [the docs](https://example.com) now", 80, &CLASSIC);
+        let lines = render("see [the docs](https://example.com) now", 80, &classic());
         assert_eq!(plain(&lines), ["see the docs (https://example.com) now"]);
         assert!(
             span(&lines, "docs")
@@ -2042,7 +2044,7 @@ mod tests {
     #[test]
     fn a_control_character_in_a_reply_moves_no_word_after_it_and_cuts_none_at_the_edge() {
         let source = "x\u{1b}\u{1b}\u{7}\u{1b} **end** `c\u{1b}d` e\n\n| k\u{1b}\u{1b} | v |\n|---|---|\n| a | b |";
-        let lines = render(source, 11, &CLASSIC);
+        let lines = render(source, 11, &classic());
         let measured: Vec<String> = lines
             .iter()
             .map(|line| crate::select::shown(line).trim_end().to_owned())

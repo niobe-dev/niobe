@@ -425,7 +425,7 @@ pub(super) fn draw(buffer: &mut Buffer, area: Rect, millis: u64, seed: u64, them
 mod tests {
     use super::*;
 
-    use crate::theme::{Depth, HAL};
+    use crate::theme::{Depth, hal};
 
     fn drawn(theme: &Theme, millis: u64) -> Buffer {
         let area = Rect::new(0, 0, 120, 30);
@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn the_earth_is_drawn_in_the_themes_own_colours() {
         let top = peak(7);
-        let sixteen = drawn(&HAL, top);
+        let sixteen = drawn(&hal(), top);
         assert!(
             sixteen
                 .content()
@@ -541,7 +541,7 @@ mod tests {
                 .any(|cell| cell.fg == Color::Blue || cell.bg == Color::Blue)
         );
 
-        let deep = HAL.at(Depth::TrueColour);
+        let deep = hal().at(Depth::TrueColour);
         let green_seas = deep
             .with_colour("code", Color::Rgb(0, 255, 0))
             .expect("code is a colour a theme file may set");
@@ -566,8 +566,8 @@ mod tests {
     #[test]
     fn any_moment_the_clock_can_say_is_drawn() {
         for millis in [u64::MAX, u64::MAX - 1, 1 << 63, 1_764_500_000_000] {
-            let _ = drawn(&HAL, millis);
-            let _ = drawn(&HAL.at(Depth::TrueColour), millis);
+            let _ = drawn(&hal(), millis);
+            let _ = drawn(&hal().at(Depth::TrueColour), millis);
         }
     }
 }

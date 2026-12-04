@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# cyber: jade, rose and bronze gold on near-black. The default.
+#
+# The design is a quiet desk with four accents, each with one job: a jade for what is live — the
+# pane with the keyboard, the keys, the cursor, the agent and what it added — a rose for where the
+# operator is, kept to the titles and small marks, a gold for the operator's own words and for
+# what runs low, and a cyan for what the machine runs: tools, commands and code. Errors take a red
+# apart from the rose.
+#
+# Every pane is drawn in the design's single line, and the focused one in a heavy single line,
+# which is the nearest a cell comes to the design's glow.
+
+name = "CYBER"
+scene = "skyline"
+
+[borders]
+border = "plain"
+border_focus = "thick"
+menu_border = "plain"
+
+# The design's own table. The neutrals are one graphite family with a breath of blue — desk,
+# menus, dialog, frames, the grey of what is secondary — under a warm off-white, rather than a
+# green desk, violet menus and a blue-white body, which read as three rooms. The accents are taken
+# toward a night city and a figure in oxblood leather with bronze-framed jade lenses: the lens
+# jade for what is live, the bronze for the operator's words and for dialog frames, a neon rose
+# for the titles and small marks only, a cyan for what the machine runs, and the leather for the
+# bubble behind what the operator sent. Each is a little less acid than a neon, so long reading on
+# it does not tire; every one reads on the desk at 6.5 to 1 or better, and the body at 15.7.
+#
+# Rose and jade are near opposites, and two thin lines of them side by side shimmer, which is why
+# the frames are graphite: the one place they meet is the focused pane's title, drawn inverted on
+# its jade border.
+#
+# In 24-bit colour, add_bg and del_bg are the added and removed colours laid at 14% over diff_bg,
+# shadow_fg is the body text at 40% over the shadow's black, and user_bg, where it is not a colour
+# of its own, is the operator's colour at 16% over pane_bg: a terminal cell has no transparency,
+# so a wash is written as the one colour it comes to.
+[colors]
+pane_bg = "#0c0c10"
+frame = "#3b3e4c"
+frame_focus = "#3ee69a"
+title = "#ff4fc0"
+fg = "#e9e6e1"
+dim = "#8b8f9e"
+hot = "#3ee69a"
+warn = "#e8b45a"
+
+menu_bg = "#121319"
+menu_fg = "#e9e6e1"
+menu_hot = "#3ee69a"
+pulldown_fg = "#e9e6e1"
+pulldown_frame = "#4a4e5e"
+pulldown_dim = "#8b8f9e"
+menu_cursor_bg = "#3ee69a"
+menu_cursor_fg = "#0c0c10"
+keybar_bg = "#121319"
+keybar_fg = "#3ee69a"
+# A graphite a step above the bar, not a colour: a band of the rose or the leather across the foot
+# of the screen was the most of one hue in the frame, and the keys are chrome.
+fkey_bg = "#1f212b"
+fkey_fg = "#e9e6e1"
+
+add = "#3ee69a"
+del = "#ff5f57"
+diff_bg = "#09090c"
+add_bg = "#102820"
+del_bg = "#2b1517"
+
+# The bronze on the leather: 8.4 to 1, and the one surface in the frame that is not graphite, so
+# the operator's side of the conversation is found at a glance.
+user = "#e8b45a"
+user_bg = "#34141f"
+agent = "#3ee69a"
+tool = "#5ad2e6"
+dir = "#ff4fc0"
+code = "#5ad2e6"
+command = "#5ad2e6"
+
+dialog_bg = "#1a1b23"
+dialog_fg = "#e9e6e1"
+dialog_dim = "#9a9eac"
+dialog_frame = "#e8b45a"
+dialog_title = "#ff4fc0"
+cursor_bg = "#3ee69a"
+cursor_fg = "#0c0c10"
+shadow = "#000000"
+shadow_fg = "#5d5c5a"
+
+syntax_keyword = "#ff4fc0"
+syntax_type = "#5ad2e6"
+syntax_function = "#3ee69a"
+syntax_property = "#b4b8c6"
+syntax_string = "#e8b45a"
+syntax_number = "#ff4fc0"
+syntax_constant = "#ff4fc0"
+syntax_comment = "#8b8f9e"
+syntax_attribute = "#a9adbb"
+
+scroll_track = "border"
+scroll_thumb = "#8b8f9e"
+
+# The sixteen keep the design: the frames recede to the dark grey and the pane with the keyboard
+# lights up in the bright green; the tools, commands and code take the plain cyan, since no blue
+# is left in the design; the dialogs and the F-key labels take the dark grey rather than a block
+# of magenta, which was the most of one colour on screen. Pane background and desk are one near-
+# black apart in the design and are both black here.
+[sixteen]
+pane_bg = "black"
+frame = "dark-gray"
+frame_focus = "light-green"
+title = "light-magenta"
+fg = "white"
+# The light grey, as every theme with grey frames takes: the dark one is the bubble a queued
+# prompt is drawn dim on.
+dim = "gray"
+hot = "light-green"
+warn = "light-yellow"
+
+menu_bg = "black"
+menu_fg = "white"
+menu_hot = "light-green"
+pulldown_fg = "white"
+pulldown_frame = "white"
+pulldown_dim = "dark-gray"
+menu_cursor_bg = "light-green"
+menu_cursor_fg = "black"
+keybar_bg = "black"
+keybar_fg = "light-green"
+fkey_bg = "dark-gray"
+fkey_fg = "white"
+
+add = "light-green"
+del = "light-red"
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+# The gold the design gives the operator's words is the bright yellow here, on the dark grey every
+# sixteen-colour bubble is drawn on.
+user = "light-yellow"
+user_bg = "dark-gray"
+agent = "light-green"
+tool = "cyan"
+dir = "light-magenta"
+code = "cyan"
+command = "cyan"
+
+# A dialog is a grey face framed in yellow, which is where the design frames it in gold; what is
+# secondary on it is black, which reads on the grey where the panes' own dark grey would not.
+dialog_bg = "dark-gray"
+dialog_fg = "white"
+dialog_dim = "black"
+dialog_frame = "yellow"
+dialog_title = "light-magenta"
+cursor_bg = "light-green"
+cursor_fg = "black"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-magenta"
+syntax_type = "cyan"
+syntax_function = "light-green"
+syntax_property = "white"
+syntax_string = "light-yellow"
+# The rose of the keywords' darker half, not the red: a number is not an error.
+syntax_number = "magenta"
+syntax_constant = "magenta"
+syntax_comment = "dark-gray"
+syntax_attribute = "dark-gray"
+
+scroll_track = "border"
+scroll_thumb = "gray"

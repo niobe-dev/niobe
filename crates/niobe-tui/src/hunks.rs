@@ -649,7 +649,7 @@ fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
 mod tests {
     use super::*;
     use crate::syntax::Language;
-    use crate::theme::CLASSIC;
+    use crate::theme::classic;
     use niobe_core::event::Mode;
     use ratatui::style::Color;
 
@@ -685,7 +685,7 @@ mod tests {
     }
 
     fn drawn_as(change: &Change, width: usize, open: bool) -> Vec<String> {
-        lines(change, width, open, &CLASSIC)
+        lines(change, width, open, &classic())
             .iter()
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn an_unchanged_line_in_a_language_the_highlighter_reads_is_highlighted_on_the_diffs_background()
      {
-        let theme = CLASSIC;
+        let theme = classic();
         let diff = rust_change(vec![context("let n = 1;"), added("x")]);
         let rows = lines(&diff, 40, false, &theme);
         assert_eq!(
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn a_changed_line_is_highlighted_where_its_wash_marks_it_and_keeps_its_colour_where_none_does()
     {
-        let deep = crate::theme::STELLAR_TRUE;
+        let deep = crate::theme::stellar().deep();
         let diff = rust_change(vec![removed("let a = 1;"), added("let b = 2;")]);
         let rows = lines(&diff, 40, false, &deep);
         assert_eq!(
@@ -764,7 +764,7 @@ mod tests {
                 ),
             ]
         );
-        let sixteen = CLASSIC;
+        let sixteen = classic();
         let rows = lines(&diff, 40, false, &sixteen);
         assert_eq!(
             words(&rows, 3),
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_comment_a_removed_line_opens_runs_on_in_the_old_file_and_not_in_the_new() {
-        let theme = crate::theme::STELLAR_TRUE;
+        let theme = crate::theme::stellar().deep();
         let diff = rust_change(vec![
             removed("/* gone"),
             added("let kept = 1;"),
@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn a_comment_the_last_line_of_one_hunk_opens_does_not_run_on_into_the_next() {
-        let theme = crate::theme::STELLAR_TRUE;
+        let theme = crate::theme::stellar().deep();
         let first = hunk(
             1,
             1,
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_docstring_the_last_line_of_one_hunk_opens_does_not_run_on_into_the_next() {
-        let theme = crate::theme::STELLAR_TRUE;
+        let theme = crate::theme::stellar().deep();
         let first = hunk(
             1,
             1,
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_change_in_no_language_the_highlighter_reads_is_drawn_as_before() {
-        let theme = CLASSIC;
+        let theme = classic();
         let diff = change(
             vec![hunk(1, 1, vec![context("let n = 1;"), added("x")])],
             None,
@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn a_proposed_line_wrapped_to_two_rows_is_highlighted_on_both() {
-        let theme = crate::theme::STELLAR_TRUE;
+        let theme = crate::theme::stellar().deep();
         let line = [added("let s = \"one two three four five\";")];
         let (rows, _) = proposed(
             &line,
@@ -1214,14 +1214,14 @@ mod tests {
                 .collect()
         };
 
-        let (cut, beyond) = proposed(&line, None, 22, false, &CLASSIC, &RowCount::default());
+        let (cut, beyond) = proposed(&line, None, 22, false, &classic(), &RowCount::default());
         let cut = text(&cut);
         assert_eq!(cut.len(), MAX_ROWS + 1);
         assert_eq!(cut[1], format!("+ {}", "x".repeat(20)));
         assert_eq!(cut[MAX_ROWS].trim_end(), "… 16 more rows");
         assert_eq!(beyond, 16);
 
-        let (open, beyond) = proposed(&line, None, 22, true, &CLASSIC, &RowCount::default());
+        let (open, beyond) = proposed(&line, None, 22, true, &classic(), &RowCount::default());
         let open = text(&open);
         assert_eq!(
             open.len(),
@@ -1238,17 +1238,17 @@ mod tests {
     #[test]
     fn lines_past_the_cut_count_every_row_they_wrap_to() {
         let wide = [added(&"x".repeat(700)), added(&"x".repeat(700))];
-        let (open, _) = proposed(&wide, None, 22, true, &CLASSIC, &RowCount::default());
+        let (open, _) = proposed(&wide, None, 22, true, &classic(), &RowCount::default());
         assert_eq!(open.len(), 70 + 1, "every row of both lines and the marker");
 
-        let (_, beyond) = proposed(&wide, None, 22, false, &CLASSIC, &RowCount::default());
+        let (_, beyond) = proposed(&wide, None, 22, false, &classic(), &RowCount::default());
         assert_eq!(beyond, 70 - MAX_ROWS);
 
         let mut apart = vec![added(&"x".repeat(700))];
         apart.extend((0..2 * CONTEXT_LINES + 1).map(|_| context("same")));
         apart.push(added("y"));
-        let (open, _) = proposed(&apart, None, 22, true, &CLASSIC, &RowCount::default());
-        let (_, beyond) = proposed(&apart, None, 22, false, &CLASSIC, &RowCount::default());
+        let (open, _) = proposed(&apart, None, 22, true, &classic(), &RowCount::default());
+        let (_, beyond) = proposed(&apart, None, 22, false, &classic(), &RowCount::default());
         assert_eq!(
             beyond,
             open.len() - 1 - MAX_ROWS,
@@ -1273,8 +1273,8 @@ mod tests {
             (22, false),
             (22, true),
         ] {
-            let laid = proposed(&lines, None, width, open, &CLASSIC, &kept);
-            let afresh = proposed(&lines, None, width, open, &CLASSIC, &RowCount::default());
+            let laid = proposed(&lines, None, width, open, &classic(), &kept);
+            let afresh = proposed(&lines, None, width, open, &classic(), &RowCount::default());
             assert_eq!(laid, afresh, "{width} columns, open: {open}");
         }
     }
@@ -1282,9 +1282,9 @@ mod tests {
     #[test]
     fn the_diff_is_drawn_on_its_own_background_and_not_the_panes() {
         let diff = change(vec![hunk(1, 1, vec![context("a"), added("b")])], None);
-        for line in lines(&diff, 20, false, &CLASSIC) {
-            assert_eq!(background(&line), Some(CLASSIC.diff_bg));
-            assert_ne!(background(&line), Some(CLASSIC.pane_bg));
+        for line in lines(&diff, 20, false, &classic()) {
+            assert_eq!(background(&line), Some(classic().diff_bg));
+            assert_ne!(background(&line), Some(classic().pane_bg));
         }
     }
 }

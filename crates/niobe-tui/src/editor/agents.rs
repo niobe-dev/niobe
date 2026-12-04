@@ -253,7 +253,7 @@ mod tests {
 
     fn drawn(agents: &[AgentRow], width: usize, seconds: u64) -> Vec<String> {
         let now = Stamp::new(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds), None);
-        rows(agents, width, Some(now), &crate::theme::CYBER)
+        rows(agents, width, Some(now), &crate::theme::cyber())
             .iter()
             .map(|line| {
                 line.spans
@@ -320,7 +320,7 @@ mod tests {
     fn without_a_clock_the_time_says_the_agent_is_running() {
         let mut agent = row(Glyph::At(Doing::Reading), "claude", "a.rs", true);
         agent.since = None;
-        let rows: Vec<String> = rows(&[agent], 24, None, &crate::theme::CYBER)
+        let rows: Vec<String> = rows(&[agent], 24, None, &crate::theme::cyber())
             .iter()
             .map(|line| {
                 line.spans
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn the_glyph_says_in_its_colour_what_the_agent_does() {
-        let theme = &crate::theme::CYBER;
+        let theme = &crate::theme::cyber();
         let glyph_style =
             |glyph| rows(&[row(glyph, "claude", "x", false)], 30, None, theme)[0].spans[0].style;
         assert_eq!(

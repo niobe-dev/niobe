@@ -108,7 +108,7 @@ fn shared_start(source: &str, piece: &str) -> usize {
 mod tests {
     use super::*;
     use crate::syntax::{Highlighter, Language};
-    use crate::theme::CYBER_TRUE;
+    use crate::theme::cyber;
 
     fn drawn(spans: &[Span<'_>]) -> Vec<(String, Option<Color>)> {
         spans
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn a_piece_of_a_line_is_coloured_by_the_tokens_it_holds_and_cut_where_they_are() {
-        let theme = CYBER_TRUE;
+        let theme = cyber().deep();
         let base = Style::new().fg(theme.code);
         let line = "let s = \"hi\";";
         let tokens = Highlighter::new(Language::Rust).line(line);
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_piece_cut_short_with_a_mark_keeps_the_mark_in_the_base_style() {
-        let theme = CYBER_TRUE;
+        let theme = cyber().deep();
         let base = Style::new().fg(theme.fg);
         let line = "fn main() {}";
         let tokens = Highlighter::new(Language::Rust).line(line);
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn a_piece_the_source_does_not_hold_is_drawn_whole_in_the_base_style() {
-        let theme = CYBER_TRUE;
+        let theme = cyber().deep();
         let base = Style::new().fg(theme.fg);
         let tokens = Highlighter::new(Language::Rust).line("fn x");
         assert_eq!(
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn markdown_emphasis_keeps_the_text_colour_and_a_heading_and_a_link_take_their_own() {
-        let theme = CYBER_TRUE;
+        let theme = cyber().deep();
         let base = Style::new().fg(theme.fg);
         let strong = style(TokenKind::Strong, base, &theme);
         assert_eq!(strong.fg, Some(theme.fg));
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_background_of_what_holds_the_line_stays_under_every_token() {
-        let theme = CYBER_TRUE;
+        let theme = cyber().deep();
         let base = Style::new().fg(theme.fg).bg(theme.add_bg);
         let line = "x = 1 // one";
         let tokens = Highlighter::new(Language::Rust).line(line);

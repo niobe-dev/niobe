@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# nexus: tech-noir. A smoky night lit by three kinds of light — sodium amber, searchlight blue-
+# white and neon — as the noir science fiction of the early eighties was shot, colour kept to the
+# light sources and the rest left near black.
+#
+# The light falls as that photography lit a room: warm in front, cold behind. What the operator
+# acts on — the accent, the focused pane, the keys, the cursor and their own words — is the amber
+# of a lamp, and the chrome around it — the frames and the titles — is the cold teal of light
+# through smoke. The agent speaks in the searchlight's cyan, commands and keywords are the pink of
+# neon tubes, and what failed is the red of fire.
+#
+# Every pane is drawn in a single line and the focused one in a double line, as the art deco the
+# genre built its interiors from doubled its edges.
+
+name = "NEXUS"
+scene = "sprawl"
+
+[borders]
+border = "plain"
+border_focus = "double"
+menu_border = "plain"
+
+# The design's own table: a smoke black with a little blue in it, never black itself; frames in
+# the steel teal of cold light on wet concrete; body text the warm off-white of paper under a
+# lamp; and the colours of light — sodium amber (#ff9a3c), lamp glow, searchlight, neon cyan and
+# pink, the red of fire, the brass of a room at sunset — kept to what the operator has to find.
+#
+# In 24-bit colour, add_bg and del_bg are the added and removed colours laid at 14% over diff_bg,
+# shadow_fg is the body text at 40% over the shadow's black, and user_bg, where it is not a colour
+# of its own, is the operator's colour at 16% over pane_bg: a terminal cell has no transparency,
+# so a wash is written as the one colour it comes to.
+[colors]
+pane_bg = "#0a0d11"
+frame = "#23414b"
+frame_focus = "#ff9a3c"
+title = "#3fd2d8"
+fg = "#ddd6c8"
+dim = "#71858e"
+hot = "#ff9a3c"
+warn = "#ffd84a"
+
+menu_bg = "#06080b"
+menu_fg = "#ddd6c8"
+menu_hot = "#ff9a3c"
+pulldown_fg = "#ddd6c8"
+pulldown_frame = "#3d6673"
+pulldown_dim = "#55666e"
+menu_cursor_bg = "#ff9a3c"
+menu_cursor_fg = "#0a0d11"
+keybar_bg = "#06080b"
+keybar_fg = "#ff9a3c"
+fkey_bg = "#17262d"
+fkey_fg = "#ddd6c8"
+
+add = "#5fd68f"
+del = "#ff4b4b"
+diff_bg = "#070a0d"
+add_bg = "#13271f"
+del_bg = "#2a1316"
+
+# The glow a lamp throws up on a face, on a bubble washed in the lamp's own amber.
+user = "#ffc58a"
+user_bg = "#312418"
+agent = "#a8dce8"
+tool = "#8197a5"
+dir = "#7aa2f7"
+code = "#e8c48a"
+command = "#ff5c8a"
+
+dialog_bg = "#121c22"
+dialog_fg = "#ddd6c8"
+dialog_dim = "#7f949d"
+dialog_frame = "#3fd2d8"
+dialog_title = "#3fd2d8"
+cursor_bg = "#ff9a3c"
+cursor_fg = "#0a0d11"
+shadow = "#000000"
+shadow_fg = "#585650"
+
+syntax_keyword = "#ff5c8a"
+syntax_type = "#3fd2d8"
+syntax_function = "#ffb15c"
+syntax_property = "#a8c4d2"
+syntax_string = "#e8c48a"
+syntax_number = "#ff8a65"
+syntax_constant = "#ff8a65"
+syntax_comment = "#63777f"
+syntax_attribute = "#c49bff"
+
+scroll_track = "border"
+scroll_thumb = "#ff9a3c"
+
+# The amber is the plain yellow, which most schemes draw darker and warmer than the bright one, so
+# it stays apart from the bright yellow of the operator's words and of a window running low. Steel
+# teal is the plain cyan, the searchlight the bright one.
+[sixteen]
+pane_bg = "black"
+frame = "cyan"
+frame_focus = "yellow"
+title = "light-cyan"
+fg = "white"
+dim = "gray"
+hot = "yellow"
+warn = "light-yellow"
+
+menu_bg = "black"
+menu_fg = "white"
+menu_hot = "yellow"
+pulldown_fg = "white"
+pulldown_frame = "cyan"
+pulldown_dim = "dark-gray"
+menu_cursor_bg = "yellow"
+menu_cursor_fg = "black"
+keybar_bg = "black"
+keybar_fg = "yellow"
+fkey_bg = "cyan"
+fkey_fg = "black"
+
+add = "light-green"
+del = "light-red"
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+user = "light-yellow"
+user_bg = "dark-gray"
+agent = "light-cyan"
+# The frames' steel teal: a call is the machinery, and draws in the colour the machinery around
+# the panes is drawn in.
+tool = "cyan"
+dir = "light-blue"
+code = "light-magenta"
+command = "light-magenta"
+
+dialog_bg = "dark-gray"
+dialog_fg = "white"
+dialog_dim = "gray"
+dialog_frame = "light-cyan"
+dialog_title = "light-cyan"
+cursor_bg = "yellow"
+cursor_fg = "black"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-magenta"
+syntax_type = "light-cyan"
+syntax_function = "yellow"
+syntax_property = "cyan"
+syntax_string = "light-yellow"
+syntax_number = "light-red"
+syntax_constant = "light-red"
+# Not the dark grey: a scheme such as Solarized draws it as its own background, and a comment
+# would vanish.
+syntax_comment = "gray"
+syntax_attribute = "magenta"
+
+scroll_track = "border"
+scroll_thumb = "yellow"

@@ -3945,11 +3945,11 @@ mod tests {
     fn the_loop_waits_only_as_briefly_as_what_moves_on_screen_needs() {
         let scene = |theme| App::new(Repo::default()).attached().with_theme(theme);
 
-        assert_eq!(wait_for(false, &scene(crate::theme::NEO)), BUSY_TICK);
-        assert_eq!(wait_for(false, &scene(crate::theme::CYBER)), TICK);
-        assert_eq!(wait_for(true, &scene(crate::theme::CYBER)), BUSY_TICK);
+        assert_eq!(wait_for(false, &scene(crate::theme::neo())), BUSY_TICK);
+        assert_eq!(wait_for(false, &scene(crate::theme::cyber())), TICK);
+        assert_eq!(wait_for(true, &scene(crate::theme::cyber())), BUSY_TICK);
 
-        let mut typing = scene(crate::theme::NEO);
+        let mut typing = scene(crate::theme::neo());
         typing.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         assert_eq!(wait_for(false, &typing), TICK);
     }

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen};
 use niobe_core::event::Event;
 use niobe_tui::app::{App, Arrival, COMPOSER_CAP, WorkingFile};
-use niobe_tui::theme::{Depth, THEMES};
+use niobe_tui::theme::{Depth, builtins};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A frame is drawn inside a 60 Hz budget at the largest supported snapshot
@@ -78,7 +78,7 @@ fn the_scene_in_an_empty_session_pane_plays_inside_a_frame_budget() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = App::new(niobe_tui::app::Repo::default())
             .attached()
             .with_depth(Depth::TrueColour)
@@ -113,7 +113,7 @@ fn the_scene_in_an_empty_session_pane_resizes_inside_a_frame_budget() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for theme in THEMES {
+    for theme in builtins() {
         let mut app = App::new(niobe_tui::app::Repo::default())
             .attached()
             .with_depth(Depth::TrueColour)
@@ -1156,7 +1156,7 @@ fn a_running_turn_redraws_inside_a_frame_budget_in_every_theme() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for theme in THEMES {
+    for theme in builtins() {
         for depth in [Depth::Sixteen, Depth::TrueColour] {
             let mut app = running_session().with_depth(depth).with_theme(theme);
             for _ in 0..LONG_SESSION_REPLIES {

@@ -22,6 +22,9 @@ jiff.workspace = true
 # A permission question lays out the arguments of a call it has no target
 # for by their keys, which are JSON as the backend hands them over.
 serde_json.workspace = true
+# The theme files, the shell's own bundled into it and the user's handed in as
+# text, are TOML.
+toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true

@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# classic: the DOS-blue theme, Turbo Pascal's IDE.
+#
+# The IBM CGA palette, which is exactly what the sixteen ANSI colours encode: the [sixteen] table
+# names them, so a terminal of sixteen draws it in the user's own scheme, and [colors] is the same
+# table in CGA's own values, for a terminal that can draw them — the deep blue Turbo Pascal's
+# editor was drawn in, which most schemes now give their blue a lighter shade than. The darker
+# navy a diff background would want is outside those sixteen, so it uses black.
+#
+# Each role takes the colour Turbo Pascal gives the same role: yellow text on the blue editor, its
+# words in white where they stand out of it, the windows framed in light grey and the active one
+# in a white double line with a white title, black on light grey with red hot letters for the menu
+# bar and an open menu, one flat light grey status line with black labels and the keys in red, a
+# green bar for the item under a cursor, black on grey dialogs in a white double frame under a
+# white title, a black shadow under a dialog that leaves what it falls on dark grey, and a scroll
+# bar that is a cyan shaded band down a window's edge with an arrow at either end and a cyan
+# thumb.
+#
+# Two of Turbo Pascal's choices are not taken. The operator's messages sit in dark grey bubbles,
+# which Turbo Pascal has no counterpart for, so the black shadow they cast still shows. And it has
+# no colour for a window running low; that takes the dark yellow CGA draws brown, short of the
+# bright red of what has run out.
+#
+# Pairings of two of CGA's own values are not held to the 3 to 1 contrast a 24-bit table is
+# otherwise checked against, since they are those names on the scheme they were made in: CGA's
+# blue and grey are a shade apart that no one colour reads on both of.
+
+name = "CLASSIC"
+scene = "rubik"
+
+[borders]
+border = "plain"
+border_focus = "double"
+menu_border = "plain"
+
+# The 24-bit table: each of the sixteen names below in the value CGA gave it. Dark yellow is CGA's
+# brown, #aa5500: the adapter halved its green rather than draw an olive.
+[colors]
+pane_bg = "#0000aa"
+frame = "#aaaaaa"
+frame_focus = "#ffffff"
+title = "#ffffff"
+fg = "#ffff55"
+dim = "#aaaaaa"
+hot = "#ffffff"
+warn = "#aa5500"
+
+menu_bg = "#aaaaaa"
+menu_fg = "#000000"
+menu_hot = "#aa0000"
+pulldown_fg = "#000000"
+pulldown_frame = "#000000"
+pulldown_dim = "#555555"
+menu_cursor_bg = "#00aa00"
+menu_cursor_fg = "#000000"
+keybar_bg = "#aaaaaa"
+keybar_fg = "#aa0000"
+fkey_bg = "#aaaaaa"
+fkey_fg = "#000000"
+
+add = "#55ff55"
+del = "#ff5555"
+diff_bg = "#000000"
+add_bg = "#000000"
+del_bg = "#000000"
+
+user = "#ffffff"
+user_bg = "#555555"
+agent = "#ffff55"
+tool = "#55ffff"
+dir = "#ff55ff"
+code = "#ffffff"
+command = "#ff55ff"
+
+dialog_bg = "#aaaaaa"
+dialog_fg = "#000000"
+dialog_dim = "#555555"
+dialog_frame = "#ffffff"
+dialog_title = "#ffffff"
+cursor_bg = "#00aa00"
+cursor_fg = "#000000"
+shadow = "#000000"
+shadow_fg = "#555555"
+
+syntax_keyword = "#55ffff"
+syntax_type = "#55ff55"
+syntax_function = "#ffff55"
+syntax_property = "#00aaaa"
+syntax_string = "#ff55ff"
+syntax_number = "#ff5555"
+syntax_constant = "#ff5555"
+syntax_comment = "#aaaaaa"
+syntax_attribute = "#aa5500"
+
+scroll_track = "#00aaaa"
+scroll_thumb = "#00aaaa"
+
+[sixteen]
+pane_bg = "blue"
+frame = "gray"
+frame_focus = "white"
+title = "white"
+fg = "light-yellow"
+dim = "gray"
+hot = "white"
+# CGA's dark yellow, which it draws brown: the amber of the sixteen.
+warn = "yellow"
+
+menu_bg = "gray"
+menu_fg = "black"
+# Turbo Pascal's red hot letters: the accent's white would vanish on the grey.
+menu_hot = "red"
+pulldown_fg = "black"
+pulldown_frame = "black"
+pulldown_dim = "dark-gray"
+menu_cursor_bg = "green"
+menu_cursor_fg = "black"
+# One flat grey, as Turbo Pascal's status line is: the keys' red is what tells where one label
+# ends and the next key begins.
+keybar_bg = "gray"
+keybar_fg = "red"
+fkey_bg = "gray"
+fkey_fg = "black"
+
+add = "light-green"
+del = "light-red"
+# The navy a diff would sit on is not one of the sixteen, so the block drops to black, which is
+# what sets it off from the blue panes.
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+# The operator's words in the white the editor keeps for what stands out, apart from the agent's
+# yellow.
+user = "white"
+# A dark grey bubble, the face of a window Turbo Pascal has set aside: black would be the very
+# colour of the shadow it casts on the blue.
+user_bg = "dark-gray"
+agent = "light-yellow"
+tool = "light-cyan"
+dir = "light-magenta"
+code = "white"
+command = "light-magenta"
+
+dialog_bg = "gray"
+dialog_fg = "black"
+# Turbo Pascal greys out what a dialog cannot do in dark grey on its grey face; the panes' grey
+# would be the face itself.
+dialog_dim = "dark-gray"
+dialog_frame = "white"
+dialog_title = "white"
+cursor_bg = "green"
+cursor_fg = "black"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-cyan"
+syntax_type = "light-green"
+syntax_function = "light-yellow"
+syntax_property = "cyan"
+syntax_string = "light-magenta"
+syntax_number = "light-red"
+syntax_constant = "light-red"
+syntax_comment = "gray"
+syntax_attribute = "yellow"
+
+# Turbo Pascal's scroll bar: a cyan band down the window's right edge, its thumb and arrows cyan
+# cells marked in the blue.
+scroll_track = "cyan"
+scroll_thumb = "cyan"

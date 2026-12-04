@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The scene the session pane shows before anything has happened in it: an
-//! animation of each theme's own, which [`Theme::scene`] names.
+//! The scene the session pane shows before anything has happened in it, which
+//! [`Theme::scene`] names: one of the animations drawn here, nothing, or a
+//! theme file's own frames of text ([`Flipbook`]), which are data and run
+//! nothing.
 //!
 //! Every scene is worked out whole from the seed, the moment it is drawn at
 //! and where each cell is, and nothing a frame shows depends on the frames
@@ -16,6 +18,7 @@
 
 mod blackhole;
 mod earthrise;
+mod flipbook;
 mod rain;
 mod rubik;
 mod skyline;
@@ -26,6 +29,8 @@ use std::time::Duration;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
+
+pub use flipbook::Flipbook;
 
 use crate::theme::{Scene, Theme};
 
@@ -62,6 +67,8 @@ pub(crate) fn draw(
         Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme, pixel),
         Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
         Scene::Earthrise => earthrise::draw(buffer, area, millis, seed, theme),
+        Scene::None => {}
+        Scene::Flipbook(book) => flipbook::draw(buffer, area, millis, theme, book),
     }
 }
 
@@ -95,6 +102,13 @@ pub(crate) fn frame(scene: Scene) -> Duration {
         }
         Scene::Rubik => Duration::from_millis(50),
         Scene::Rain => Duration::from_millis(33),
+        // Nothing moves, and a frame that changed nothing sends the terminal
+        // nothing, so a slow beat costs nothing and keeps the clock it is
+        // drawn at near the wall's.
+        Scene::None => Duration::from_secs(1),
+        // As often as the theme file says its frames change, which it holds
+        // to no more than twenty a second.
+        Scene::Flipbook(book) => book.interval(),
     }
 }
 
@@ -239,7 +253,7 @@ mod tests {
 
     use ratatui::style::Modifier;
 
-    use crate::theme::{Depth, THEMES};
+    use crate::theme::{Depth, builtins};
 
     fn drawn(theme: &Theme, area: Rect, millis: u64) -> Buffer {
         let mut buffer = Buffer::empty(area);
@@ -256,7 +270,7 @@ mod tests {
     }
 
     fn every_palette() -> Vec<Theme> {
-        THEMES
+        builtins()
             .iter()
             .flat_map(|theme| [theme.at(Depth::Sixteen), theme.at(Depth::TrueColour)])
             .collect()
@@ -264,7 +278,7 @@ mod tests {
 
     #[test]
     fn every_built_in_theme_has_a_scene_of_its_own() {
-        let scenes: Vec<Scene> = THEMES.iter().map(|theme| theme.scene).collect();
+        let scenes: Vec<Scene> = builtins().iter().map(|theme| theme.scene).collect();
         for scene in [
             Scene::Rain,
             Scene::Skyline,
@@ -282,8 +296,39 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_with_no_scene_draws_the_panes_colour_and_nothing_on_it() {
+        let theme = crate::theme::cyber().with_scene(Scene::None);
+        let buffer = drawn(&theme, Rect::new(0, 0, 20, 6), 12_345);
+
+        for cell in buffer.content() {
+            assert_eq!((cell.symbol(), cell.bg), (" ", theme.pane_bg));
+        }
+        assert_eq!(frame(Scene::None), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_themes_flipbook_is_drawn_as_its_scene() {
+        let read = crate::theme::file::read(
+            "[scene]\nframes = [\"<>\", \"><\"]\ninterval_ms = 250\ncolor = \"title\"\n",
+            "dusk",
+        )
+        .expect("a theme with a flipbook");
+        let theme = read.deep;
+        let area = Rect::new(0, 0, 6, 1);
+
+        let row = |millis| {
+            let buffer = drawn(&theme, area, millis);
+            (0..6).map(|x| buffer[(x, 0)].symbol()).collect::<String>()
+        };
+        assert_eq!(row(0), "  <>  ");
+        assert_eq!(row(250), "  ><  ");
+        assert_eq!(drawn(&theme, area, 0)[(2, 0)].fg, theme.title);
+        assert_eq!(frame(theme.scene), Duration::from_millis(250));
+    }
+
+    #[test]
     fn a_theme_at_either_depth_or_with_a_colour_changed_keeps_its_scene() {
-        for theme in THEMES {
+        for theme in builtins() {
             assert_eq!(theme.at(Depth::TrueColour).scene, theme.scene);
             let recoloured = theme
                 .with_colour("hot", Color::Rgb(1, 2, 3))

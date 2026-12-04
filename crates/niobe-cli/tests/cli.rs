@@ -1164,6 +1164,39 @@ fn the_help_says_how_the_mode_the_model_the_budget_and_the_theme_are_changed() {
     }
 }
 
+/// A built-in theme printed with `niobe themes show` and renamed is a theme
+/// of the user's own: `check` names it and `themes` lists it with its file.
+/// A file that would be refused fails `check` with its file and line.
+#[test]
+fn a_theme_shown_renamed_and_checked_is_listed_and_a_bad_one_fails_at_its_line() {
+    let setup = Configured::new("", "");
+    let shown = setup.run(&["themes", "show", "neo"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let text = stdout(&shown).replacen("name = \"NEO\"", "name = \"moss\"", 1);
+    let themes = setup.user.path().join("niobe").join("themes");
+    std::fs::create_dir_all(&themes).expect("the themes directory can be made");
+    let moss = themes.join("moss.toml");
+    std::fs::write(&moss, text).expect("the theme is written");
+
+    let checked = setup.run(&["themes", "check", &moss.display().to_string()]);
+    assert!(checked.status.success(), "{}", stderr(&checked));
+    assert!(stdout(&checked).contains("the theme `moss`, scene rain"));
+
+    let listed = stdout(&setup.run(&["themes"]));
+    assert!(listed.contains("  moss "), "{listed}");
+    assert!(listed.contains("moss.toml"), "{listed}");
+
+    let bad = setup.repo.path().join("bad.toml");
+    std::fs::write(&bad, "name = \"bad\"\n[colors]\nhot = \"orange\"\n").expect("written");
+    let refused = setup.run(&["themes", "check", &bad.display().to_string()]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("bad.toml:3: colors.hot"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
 /// The help names every key the shell's own Shortcuts sheet lists, each as
 /// a row of its own, and what the config and a typed command can do that the
 /// sheet does not show: the `titles` key that turns off the request a new

@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# neo: green on black, the terminal every film puts in front of a hacker. Its panes are framed as
+# classic's are.
+#
+# Three of the design's greens do not survive the reduction to sixteen colours — a pale mint body
+# text, a saturated green for the chrome and a deep green for what is secondary. Two of the
+# sixteen are left to carry them, so the body text keeps the bright one and the frame moves down
+# to the plain one: a Matrix terminal is bright text on black, and chrome that recedes behind it
+# is the right way round. title and hot stay bright with it, which is what separates a pane's
+# title from its border.
+#
+# The F-key labels are the place the design's near-blacks collapse: black on green rather than
+# green on near-black, because a label the same colour as the bar behind it is not a label.
+
+name = "NEO"
+scene = "rain"
+
+[borders]
+border = "plain"
+border_focus = "double"
+menu_border = "plain"
+
+# The design's own table. The fields the design does not name take the nearest thing it does: code
+# in the yellow-green of its highlights, a dialog in its bar colour framed in its bright green.
+#
+# In 24-bit colour, add_bg and del_bg are the added and removed colours laid at 14% over diff_bg,
+# shadow_fg is the body text at 40% over the shadow's black, and user_bg, where it is not a colour
+# of its own, is the operator's colour at 16% over pane_bg: a terminal cell has no transparency,
+# so a wash is written as the one colour it comes to.
+[colors]
+pane_bg = "#020803"
+frame = "#0f6b27"
+frame_focus = "#00ff41"
+title = "#00ff41"
+fg = "#9bffb0"
+dim = "#2e8b44"
+hot = "#00ff41"
+# The amber of the other phosphor terminal: the one warm colour on a green screen, short of the
+# red that means it has run out.
+warn = "#ffb000"
+
+menu_bg = "#001a08"
+menu_fg = "#00ff41"
+menu_hot = "#00ff41"
+pulldown_fg = "#00ff41"
+pulldown_frame = "#00ff41"
+pulldown_dim = "#2e8b44"
+menu_cursor_bg = "#00ff41"
+menu_cursor_fg = "#000000"
+keybar_bg = "#001a08"
+keybar_fg = "#00ff41"
+fkey_bg = "#003b12"
+fkey_fg = "#00ff41"
+
+add = "#00ff41"
+del = "#ff3b3b"
+diff_bg = "#010f05"
+add_bg = "#01310d"
+del_bg = "#25150d"
+
+user = "#ffffff"
+user_bg = "#2a302b"
+agent = "#00ff41"
+tool = "#7cff9e"
+dir = "#ffffff"
+code = "#d4ff00"
+command = "#5ce1ff"
+
+dialog_bg = "#0a2211"
+dialog_fg = "#9bffb0"
+dialog_dim = "#2e8b44"
+dialog_frame = "#00ff41"
+dialog_title = "#00ff41"
+cursor_bg = "#00ff41"
+cursor_fg = "#000000"
+shadow = "#000000"
+shadow_fg = "#3e6646"
+
+syntax_keyword = "#00ff41"
+syntax_type = "#5ce1ff"
+syntax_function = "#ffffff"
+syntax_property = "#9bffb0"
+syntax_string = "#ffb000"
+syntax_number = "#7cff9e"
+syntax_constant = "#7cff9e"
+syntax_comment = "#2e8b44"
+syntax_attribute = "#5ce1ff"
+
+scroll_track = "border"
+scroll_thumb = "#00ff41"
+
+[sixteen]
+pane_bg = "black"
+frame = "green"
+frame_focus = "light-green"
+title = "light-green"
+fg = "light-green"
+dim = "green"
+hot = "light-green"
+warn = "light-yellow"
+
+menu_bg = "black"
+menu_fg = "green"
+menu_hot = "light-green"
+pulldown_fg = "green"
+pulldown_frame = "green"
+pulldown_dim = "green"
+menu_cursor_bg = "light-green"
+menu_cursor_fg = "black"
+keybar_bg = "black"
+keybar_fg = "light-green"
+fkey_bg = "green"
+fkey_fg = "black"
+
+add = "light-green"
+del = "light-red"
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+user = "white"
+user_bg = "dark-gray"
+agent = "light-green"
+# Not the plain green: that is what is secondary, which is what a call's own words are drawn in,
+# and its name has to stand off them. Cyan is the nearest of the sixteen that is not a green, and
+# the plain one, so the name stays quieter than the agent's bright green.
+tool = "cyan"
+dir = "white"
+# Code stands out from the green prose the way a code span stands out in a rendered page: by being
+# the one thing that is not green.
+code = "white"
+# Not the operator's white: a command is drawn inside a sent prompt, so it has to stand off the
+# prompt as well as off the green prose. The bright cyan is the call name's hue made louder, which
+# is what it is: a name the backend runs.
+command = "light-cyan"
+
+# Inverted, so the dialog stands off the black panes: black on green. Nothing is darker than the
+# panes' black, so the shadow only dims what it falls on, as Far's black schemes do: a grey patch
+# beside the dialog would be lighter than the desk, which reads as a glow, not a shadow.
+dialog_bg = "green"
+dialog_fg = "black"
+# The panes' secondary green is the dialog's face, so what is secondary in it recedes to the grey
+# rather than vanish.
+dialog_dim = "dark-gray"
+dialog_frame = "black"
+dialog_title = "black"
+cursor_bg = "light-green"
+cursor_fg = "black"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-green"
+syntax_type = "light-cyan"
+syntax_function = "white"
+syntax_property = "cyan"
+syntax_string = "light-yellow"
+syntax_number = "yellow"
+syntax_constant = "yellow"
+syntax_comment = "green"
+syntax_attribute = "light-cyan"
+
+scroll_track = "border"
+scroll_thumb = "light-green"

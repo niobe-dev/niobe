@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# A theme file, as every theme Niobe draws in is written — the shell's own and yours alike. Copy
+# it to start your own: `niobe themes show <name> > ~/.config/niobe/themes/<yours>.toml`, change
+# `name`, and change what you like. docs/themes.md in Niobe's repository says what every key
+# colours.
+#
+# Each theme has two tables. [colors] is what a terminal that draws 24-bit colour gets (one that
+# sets COLORTERM to truecolor or 24bit); [sixteen] is what every other terminal gets, in the
+# sixteen ANSI names, which it draws in its own scheme.
+
+# hal: the austere white and black of the late-sixties space age, with one red: clean rounded
+# panels, black space behind them, and the red of a lit indicator on everything the operator acts
+# on — the accent, the focused pane, the keys, the cursors — and on the agent's own mark, the one
+# voice the machine speaks in. Code is the blue-white of a cockpit display, a window running low
+# the amber of a spacesuit's trim.
+#
+# The panes are framed in a single line and the focused one in a heavy line, the one mark of focus
+# besides its red.
+
+name = "HAL"
+scene = "earthrise"
+
+[borders]
+border = "plain"
+border_focus = "thick"
+menu_border = "plain"
+
+# The design's own table: the black of space for the panes, cool grey panels, white titles over a
+# cool off-white body, the indicator's red (#ff3d1f), a display's blue for code and a spacesuit's
+# amber for a window running low.
+#
+# In 24-bit colour, add_bg and del_bg are the added and removed colours laid at 14% over diff_bg,
+# shadow_fg is the body text at 40% over the shadow's black, and user_bg, where it is not a colour
+# of its own, is the operator's colour at 16% over pane_bg: a terminal cell has no transparency,
+# so a wash is written as the one colour it comes to.
+[colors]
+pane_bg = "#050506"
+frame = "#34383e"
+frame_focus = "#ff3d1f"
+title = "#f2f4f7"
+fg = "#d8dde3"
+dim = "#7c848e"
+hot = "#ff3d1f"
+warn = "#ffb000"
+
+menu_bg = "#000000"
+menu_fg = "#d8dde3"
+menu_hot = "#ff3d1f"
+pulldown_fg = "#d8dde3"
+pulldown_frame = "#5a6068"
+pulldown_dim = "#5a6068"
+menu_cursor_bg = "#ff3d1f"
+menu_cursor_fg = "#000000"
+keybar_bg = "#000000"
+keybar_fg = "#ff3d1f"
+fkey_bg = "#1c1f23"
+fkey_fg = "#d8dde3"
+
+add = "#5fcf86"
+del = "#ff5c7a"
+diff_bg = "#0a0b0c"
+add_bg = "#16261d"
+del_bg = "#2c161b"
+
+# White on a bubble washed in the indicator's red: the operator's words are the brightest thing in
+# the transcript.
+user = "#ffffff"
+user_bg = "#2d0e0a"
+agent = "#ff3d1f"
+tool = "#8fa3b8"
+dir = "#9cc8ff"
+code = "#9cc8ff"
+command = "#7fd4ff"
+
+dialog_bg = "#15171a"
+dialog_fg = "#d8dde3"
+dialog_dim = "#8a929b"
+dialog_frame = "#f2f4f7"
+dialog_title = "#f2f4f7"
+cursor_bg = "#ff3d1f"
+cursor_fg = "#000000"
+shadow = "#000000"
+shadow_fg = "#56585b"
+
+syntax_keyword = "#ff6a4d"
+syntax_type = "#7fb4ff"
+syntax_function = "#f2f4f7"
+syntax_property = "#a9b8c8"
+syntax_string = "#ffcf6b"
+syntax_number = "#c9a2ff"
+syntax_constant = "#c9a2ff"
+syntax_comment = "#6e7680"
+syntax_attribute = "#5fd0c8"
+
+scroll_track = "border"
+scroll_thumb = "#ff3d1f"
+
+# The red is the bright one and an error the plain, so the two stay apart; the frames are the dark
+# grey, which on a scheme that draws it as its own background leaves the focused pane, in red, as
+# the one frame drawn.
+[sixteen]
+pane_bg = "black"
+frame = "dark-gray"
+frame_focus = "light-red"
+title = "white"
+fg = "white"
+dim = "gray"
+hot = "light-red"
+warn = "yellow"
+
+menu_bg = "black"
+menu_fg = "white"
+menu_hot = "light-red"
+pulldown_fg = "white"
+pulldown_frame = "gray"
+pulldown_dim = "dark-gray"
+menu_cursor_bg = "light-red"
+menu_cursor_fg = "black"
+keybar_bg = "black"
+keybar_fg = "light-red"
+fkey_bg = "dark-gray"
+fkey_fg = "white"
+
+add = "light-green"
+del = "red"
+diff_bg = "black"
+add_bg = "black"
+del_bg = "black"
+
+user = "light-yellow"
+user_bg = "dark-gray"
+agent = "light-red"
+tool = "cyan"
+dir = "light-blue"
+code = "light-blue"
+command = "light-cyan"
+
+dialog_bg = "dark-gray"
+dialog_fg = "white"
+dialog_dim = "gray"
+dialog_frame = "white"
+dialog_title = "white"
+cursor_bg = "light-red"
+cursor_fg = "black"
+shadow = "black"
+shadow_fg = "dark-gray"
+
+syntax_keyword = "light-red"
+syntax_type = "light-blue"
+syntax_function = "white"
+syntax_property = "cyan"
+syntax_string = "yellow"
+syntax_number = "light-magenta"
+syntax_constant = "light-magenta"
+# Not the dark grey: a scheme such as Solarized draws it as its own background, and a comment
+# would vanish.
+syntax_comment = "gray"
+syntax_attribute = "light-cyan"
+
+scroll_track = "border"
+scroll_thumb = "light-red"

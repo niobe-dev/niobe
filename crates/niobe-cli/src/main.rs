@@ -312,6 +312,7 @@ fn run_other(command: Command, profile: Option<&str>, asked: &Asked) -> Result<(
         Command::Trust { yes } => trust(yes),
         Command::Untrust => untrust(),
         Command::Prices(model) => list_prices(model.as_deref()),
+        Command::Themes(asked) => run_themes(&asked),
         Command::Replay { log, speed } => replay(&log, speed, asked),
         Command::Help => {
             print_help();
@@ -2115,6 +2116,20 @@ fn list_prices(model: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Lists the themes, prints one's file or checks one, as `niobe themes` was
+/// asked; a file checked that would be refused fails the command.
+fn run_themes(asked: &args::Themes) -> Result<(), String> {
+    let lines = match asked {
+        args::Themes::List => themes::listing(),
+        args::Themes::Show(name) => themes::shown(name)?.lines().map(str::to_owned).collect(),
+        args::Themes::Check(path) => vec![themes::check(path)?],
+    };
+    for line in lines {
+        say!("{line}");
+    }
+    Ok(())
+}
+
 /// Folds a JSON Lines event log into the shell, for development. Nothing typed
 /// into a replayed log is recorded. Without a terminal, prints the fold.
 fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(), String> {
@@ -2385,6 +2400,11 @@ USAGE:
                            backend with that, once you agree
     niobe untrust          Take that back
     niobe prices [model]   List the prices in force today, or every price a model has had
+    niobe themes           List the themes, built in and your own, and any file refused
+    niobe themes show <name>
+                           Print a theme's whole file, to start one of your own from
+    niobe themes check <file>
+                           Say whether a theme file can be used, or what is wrong at which line
     niobe replay <file>    Fold a JSON Lines event log into the shell (development);
                            --speed <n> plays it into the panes at n times the pace it was
                            recorded at, no gap longer than two seconds
@@ -2438,30 +2458,36 @@ KEYS:
 THEMES:
     A theme of your own is a file in ~/.config/niobe/themes ($XDG_CONFIG_HOME
     when that is set), named for the theme, and is offered by --theme, the
-    config key and the theme list beside the built-in ones:
+    config key and the theme list beside the built-in ones. The built-in
+    themes are written in the same format; start from one:
 
-        base = \"cyber\"
+        niobe themes show nexus > ~/.config/niobe/themes/dusk.toml
+
+    and change its name and what you like:
+
+        name = \"dusk\"
+        base = \"nexus\"        # where the rest comes from; cyber where left out
+        scene = \"rain\"        # rain, skyline, rubik, blackhole, sprawl,
+                                # earthrise or none; the base's where left out
         [colors]
-        hot = \"#ff8800\"
-        fg = \"light-cyan\"
+        hot = \"#ff8800\"       # 24-bit, drawn on a terminal that says it can
+        fg = \"light-cyan\"     # one of the sixteen names, drawn everywhere
+        [sixteen]
+        hot = \"yellow\"        # what a terminal of sixteen colours draws
         [borders]
         border = \"rounded\"
 
-    Code in a reply and in a diff is highlighted in colours of its own:
-    syntax_keyword, syntax_type, syntax_function, syntax_property,
-    syntax_string, syntax_number, syntax_constant, syntax_comment and
-    syntax_attribute. A pane's scrollbar runs down its right border with a
-    thumb in scroll_thumb; scroll_track draws the track as a shaded band in
-    its own colour, with an arrow at either end, as classic does.
+    A scene may instead be frames of text, shown in turn: a [scene] table
+    with frames, a list of strings, interval_ms and the colour key to draw
+    them in. Nothing in a theme file is run.
 
-    Every colour left out is the base's. A colour in hex is drawn only on a
-    terminal that draws 24-bit colour; where it has the sixteen, the base's
-    sixteen-colour table is used with the colours spelled as names laid over
-    it. A colour or key that is not one, a pairing drawn on top of its own
-    colour and text under 3 to 1 against its background at 24 bits are each
-    refused at the file and line, and the shell does not open on the file.
+    Every colour left out is the base's. A colour or key that is not one, a
+    pairing drawn on top of its own colour and text under 3 to 1 against its
+    background at 24 bits are each refused at the file and line, and the
+    shell does not open on the file; niobe themes check says so before.
     Only your own config directory is looked in: a repository cannot change
-    how the shell is drawn.
+    how the shell is drawn. docs/themes.md in Niobe's repository describes
+    every key.
 
 PROFILES:
     A profile is a backend plus the environment and arguments it runs with,

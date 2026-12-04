@@ -954,10 +954,11 @@ mod tests {
     /// reply, `width` cells wide behind its two-cell gutter, and the link a
     /// click there opens, where it opens one.
     fn links_clicked(source: &str, width: usize) -> Vec<String> {
-        let lines: Vec<String> = crate::markdown::render(source, width - 2, &crate::theme::CLASSIC)
-            .iter()
-            .map(|line| format!("  {}", shown(line)))
-            .collect();
+        let lines: Vec<String> =
+            crate::markdown::render(source, width - 2, &crate::theme::classic())
+                .iter()
+                .map(|line| format!("  {}", shown(line)))
+                .collect();
         let mut opened = Vec::new();
         for (row, line) in lines.iter().enumerate() {
             for column in 0..text::width(line) {

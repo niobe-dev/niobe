@@ -1418,7 +1418,7 @@ mod tests {
     }
 
     fn laid(name: &str, tail: &Tail<'_>, width: usize) -> String {
-        let theme = &crate::theme::CYBER;
+        let theme = &crate::theme::cyber();
         text_of(&laid_row("  ", name, tail, width, Style::new(), theme))
     }
 
@@ -1507,7 +1507,7 @@ mod tests {
 
     #[test]
     fn a_name_reads_as_a_directory_as_what_an_agent_is_doing_to_it_or_plain() {
-        let theme = &crate::theme::CYBER;
+        let theme = &crate::theme::cyber();
         let reading = Activity {
             doing: Doing::Reading,
             ..editing(1)
@@ -1680,7 +1680,7 @@ mod tests {
     fn head_of(held: &str, located: Located<'_>) -> String {
         let mut buffer = super::super::Buffer::reading("a.txt");
         buffer.content = Some(Content::of("a.txt", held.as_bytes().to_vec()));
-        text_of(&head(&buffer, false, located, &crate::theme::CYBER))
+        text_of(&head(&buffer, false, located, &crate::theme::cyber()))
     }
 
     #[test]
@@ -1738,7 +1738,12 @@ mod tests {
             1,
         );
         editor.open("a.txt");
-        let foot = text_of(&foot(&editor, &Around::default(), 80, &crate::theme::CYBER));
+        let foot = text_of(&foot(
+            &editor,
+            &Around::default(),
+            80,
+            &crate::theme::cyber(),
+        ));
         assert!(
             foot.starts_with(" VIEW · e edit · Ln 1, Col 1 · follow off · "),
             "{foot:?}"
@@ -1748,7 +1753,7 @@ mod tests {
     #[test]
     fn the_foot_names_the_mode_first_and_the_key_that_leaves_it() {
         let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\n");
-        let theme = &crate::theme::CYBER;
+        let theme = &crate::theme::cyber();
         let read = text_of(&foot(&editor, &Around::default(), 80, theme));
         assert!(read.starts_with(" VIEW · e edit · "), "{read:?}");
         assert!(read.contains("Tab tree"), "{read:?}");
@@ -1902,7 +1907,7 @@ mod tests {
                     editor,
                     around,
                     Moment::default(),
-                    &crate::theme::CYBER,
+                    &crate::theme::cyber(),
                 );
             })
             .expect("a test backend draws");

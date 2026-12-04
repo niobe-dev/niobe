@@ -17201,7 +17201,7 @@ mod tests {
 
     #[test]
     fn a_key_after_esc_that_is_neither_a_digit_nor_a_menus_letter_is_typed() {
-        use crate::theme::CYBER;
+        use crate::theme::cyber;
         use ratatui::crossterm::event::KeyCode;
 
         let mut app = app();
@@ -17209,12 +17209,12 @@ mod tests {
         app.on_key(key(KeyCode::Char('x')));
         app.on_key(key(KeyCode::Char('9')));
         assert_eq!(app.composer().lines(), ["x9"]);
-        assert_eq!(*app.theme(), CYBER);
+        assert_eq!(*app.theme(), cyber());
     }
 
     #[test]
     fn a_digit_after_the_esc_that_closed_a_search_is_typed() {
-        use crate::theme::CYBER;
+        use crate::theme::cyber;
         use ratatui::crossterm::event::KeyCode;
 
         // That Esc already did something; the digit after it is the start of
@@ -17224,7 +17224,7 @@ mod tests {
         app.on_key(key(KeyCode::Esc));
         app.on_key(key(KeyCode::Char('9')));
         assert_eq!(app.composer().lines(), ["9"]);
-        assert_eq!(*app.theme(), CYBER);
+        assert_eq!(*app.theme(), cyber());
     }
 
     /// A session that lists `/clear`, laid out so a click or a notch lands
@@ -17280,27 +17280,25 @@ mod tests {
 
     #[test]
     fn a_shell_on_a_deep_terminal_draws_every_theme_at_that_depth() {
-        use crate::theme::{
-            CLASSIC_TRUE, CYBER_TRUE, Depth, HAL_TRUE, NEO, NEO_TRUE, NEXUS_TRUE, STELLAR_TRUE,
-        };
+        use crate::theme::{Depth, classic, cyber, hal, neo, nexus, stellar};
 
         // In either order: the depth is the terminal's, the theme the
         // operator's, and neither is allowed to undo the other.
-        let depth_first = app().with_depth(Depth::TrueColour).with_theme(NEO);
-        assert_eq!(*depth_first.theme(), NEO_TRUE);
-        let mut app = app().with_theme(NEO).with_depth(Depth::TrueColour);
-        assert_eq!(*app.theme(), NEO_TRUE);
+        let depth_first = app().with_depth(Depth::TrueColour).with_theme(neo());
+        assert_eq!(*depth_first.theme(), neo().deep());
+        let mut app = app().with_theme(neo()).with_depth(Depth::TrueColour);
+        assert_eq!(*app.theme(), neo().deep());
         assert_eq!(
             app.composer().style(),
-            Style::new().fg(NEO_TRUE.fg).bg(NEO_TRUE.pane_bg)
+            Style::new().fg(neo().deep().fg).bg(neo().deep().pane_bg)
         );
 
         for (name, drawn) in [
-            (STELLAR_TRUE.name, STELLAR_TRUE),
-            (NEXUS_TRUE.name, NEXUS_TRUE),
-            (HAL_TRUE.name, HAL_TRUE),
-            (CYBER_TRUE.name, CYBER_TRUE),
-            (CLASSIC_TRUE.name, CLASSIC_TRUE),
+            (stellar().deep().name, stellar().deep()),
+            (nexus().deep().name, nexus().deep()),
+            (hal().deep().name, hal().deep()),
+            (cyber().deep().name, cyber().deep()),
+            (classic().deep().name, classic().deep()),
         ] {
             app.choose(Purpose::Theme, name.to_owned());
             assert_eq!(*app.theme(), drawn);
@@ -17314,9 +17312,9 @@ mod tests {
     /// designed theme's 24-bit table.
     #[test]
     fn a_selection_in_the_composer_or_the_search_is_drawn_in_the_theme() {
-        use crate::theme::{Depth, THEMES};
+        use crate::theme::{Depth, builtins};
 
-        for theme in THEMES {
+        for theme in builtins() {
             for depth in [Depth::Sixteen, Depth::TrueColour] {
                 let mut app = app().with_depth(depth).with_theme(theme);
                 let drawn = *app.theme();
@@ -17341,14 +17339,14 @@ mod tests {
 
     #[test]
     fn a_shell_opened_on_a_theme_draws_its_composer_in_it() {
-        use crate::theme::NEO;
+        use crate::theme::neo;
 
-        let app = app().with_theme(NEO);
+        let app = app().with_theme(neo());
 
-        assert_eq!(*app.theme(), NEO);
+        assert_eq!(*app.theme(), neo());
         assert_eq!(
             app.composer().placeholder_style(),
-            Some(Style::new().fg(NEO.dim).bg(NEO.pane_bg))
+            Some(Style::new().fg(neo().dim).bg(neo().pane_bg))
         );
     }
 
@@ -26898,7 +26896,7 @@ mod tests {
 
     #[test]
     fn the_theme_list_switches_to_the_theme_chosen() {
-        use crate::theme::{CYBER, NEO};
+        use crate::theme::{cyber, neo};
 
         let mut app = app();
         app.on_key(alt('v'));
@@ -26907,16 +26905,17 @@ mod tests {
         let picker = app.picking().expect("the theme list");
         assert_eq!(picker.purpose, Purpose::Theme);
         assert_eq!(
-            picker.options[picker.at].value, CYBER.name,
+            picker.options[picker.at].value,
+            cyber().name,
             "on the theme in force"
         );
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Enter));
-        assert_eq!(app.theme().name, NEO.name);
+        assert_eq!(app.theme().name, neo().name);
         assert_eq!(
             app.composer().style(),
-            Style::new().fg(NEO.fg).bg(NEO.pane_bg),
+            Style::new().fg(neo().fg).bg(neo().pane_bg),
             "the composer is repainted in it"
         );
         assert_eq!(app.picking(), None);
@@ -26943,7 +26942,7 @@ mod tests {
 
     #[test]
     fn a_theme_picked_from_the_list_is_handed_out_to_be_kept_once() {
-        use crate::theme::NEO;
+        use crate::theme::neo;
 
         let mut app = app();
         app.on_key(alt('v'));
@@ -26955,7 +26954,7 @@ mod tests {
 
         assert_eq!(
             app.take_preferences(),
-            [Preference::Theme(NEO.name.to_owned())]
+            [Preference::Theme(neo().name.to_owned())]
         );
         assert_eq!(app.take_preferences(), [], "handed out once");
     }
@@ -29157,10 +29156,10 @@ mod tests {
         let frame = |theme: Theme| app().attached().with_theme(theme).scene_frame();
 
         for theme in [
-            crate::theme::CYBER,
-            crate::theme::STELLAR,
-            crate::theme::NEXUS,
-            crate::theme::HAL,
+            crate::theme::cyber(),
+            crate::theme::stellar(),
+            crate::theme::nexus(),
+            crate::theme::hal(),
         ] {
             assert_eq!(
                 frame(theme),
@@ -29170,12 +29169,12 @@ mod tests {
             );
         }
         assert_eq!(
-            frame(crate::theme::CLASSIC),
+            frame(crate::theme::classic()),
             Some(Duration::from_millis(50)),
             "the cube"
         );
         assert_eq!(
-            frame(crate::theme::NEO),
+            frame(crate::theme::neo()),
             Some(Duration::from_millis(33)),
             "the rain"
         );
@@ -29195,7 +29194,7 @@ mod tests {
     fn the_scene_stands_still_while_the_composer_holds_text() {
         let epoch = std::time::UNIX_EPOCH;
         let at = |millis: u64| Some(Stamp::new(epoch + Duration::from_millis(millis), None));
-        let mut app = app().attached().with_theme(crate::theme::NEO);
+        let mut app = app().attached().with_theme(crate::theme::neo());
         let now = Instant::now();
         app.tick(now, at(1_000));
         assert_eq!(app.scene_clock(), Duration::from_millis(1_000));

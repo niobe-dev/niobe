@@ -85,6 +85,8 @@ pub enum Command {
     Untrust,
     /// List the prices in force today, or every price one model has had.
     Prices(Option<String>),
+    /// Something about the themes: list them, print one's file, or check one.
+    Themes(Themes),
     /// Fold a JSON Lines event log, for development.
     Replay {
         /// The JSON Lines event log.
@@ -405,6 +407,22 @@ fn command(args: &[&str]) -> Result<Command, String> {
             no_more(rest)?;
             Command::Prices(Some((*model).to_owned()))
         }
+        ["themes"] => Command::Themes(Themes::List),
+        ["themes", "show"] => return Err("`themes show` needs a theme's name".to_owned()),
+        ["themes", "show", name, rest @ ..] => {
+            no_more(rest)?;
+            Command::Themes(Themes::Show((*name).to_owned()))
+        }
+        ["themes", "check"] => return Err("`themes check` needs a theme file".to_owned()),
+        ["themes", "check", file, rest @ ..] => {
+            no_more(rest)?;
+            Command::Themes(Themes::Check(PathBuf::from(file)))
+        }
+        ["themes", other, ..] => {
+            return Err(format!(
+                "unknown argument `{other}`; `themes` takes `show <name>` or `check <file>`"
+            ));
+        }
         ["replay"] => return Err("`replay` needs a log file".to_owned()),
         ["replay", file, rest @ ..] => Command::Replay {
             log: PathBuf::from(file),
@@ -413,6 +431,19 @@ fn command(args: &[&str]) -> Result<Command, String> {
         [other, ..] => return Err(format!("unknown argument `{other}`")),
     };
     Ok(command)
+}
+
+/// What `niobe themes` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Themes {
+    /// List every theme the shell offers, where the user's own are kept, and
+    /// every file that was refused.
+    List,
+    /// Print the whole file of the theme of this name, to start one from.
+    Show(String),
+    /// Read the file at this path as a theme, and say what it holds or why
+    /// it would be refused.
+    Check(PathBuf),
 }
 
 /// The session an id names.
@@ -709,6 +740,19 @@ mod tests {
 
     #[test]
     fn prices_takes_an_optional_model() {
+        assert_eq!(parsed(&["themes"]), Ok(Command::Themes(Themes::List)));
+        assert_eq!(
+            parsed(&["themes", "show", "neo"]),
+            Ok(Command::Themes(Themes::Show("neo".to_owned())))
+        );
+        assert_eq!(
+            parsed(&["themes", "check", "dusk.toml"]),
+            Ok(Command::Themes(Themes::Check(PathBuf::from("dusk.toml"))))
+        );
+        assert!(parsed(&["themes", "show"]).is_err());
+        assert!(parsed(&["themes", "check"]).is_err());
+        assert!(parsed(&["themes", "edit", "neo"]).is_err());
+        assert!(parsed(&["themes", "show", "neo", "cyber"]).is_err());
         assert_eq!(parsed(&["prices"]), Ok(Command::Prices(None)));
         assert_eq!(
             parsed(&["prices", "claude-opus-5"]),
@@ -1115,16 +1159,19 @@ mod tests {
 
     #[test]
     fn the_theme_flag_names_a_palette_either_way_round_and_ignores_its_case() {
-        use niobe_tui::NEO;
+        use niobe_tui::neo;
 
         assert_eq!(
             invocation(&["--theme", "neo"]).map(|i| i.theme),
-            Ok(Some(NEO))
+            Ok(Some(neo()))
         );
-        assert_eq!(invocation(&["--theme=NEO"]).map(|i| i.theme), Ok(Some(NEO)));
+        assert_eq!(
+            invocation(&["--theme=NEO"]).map(|i| i.theme),
+            Ok(Some(neo()))
+        );
         assert_eq!(
             invocation(&["--resume", "3", "--theme", "neo"]).map(|i| i.theme),
-            Ok(Some(NEO))
+            Ok(Some(neo()))
         );
         assert_eq!(invocation(&[]).map(|i| i.theme), Ok(None));
     }

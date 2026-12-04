@@ -269,9 +269,12 @@ start in `ask`. `plan` is not kept, and a profile's own `--permission-mode` stil
 have not switched. Niobe keeps all of these in `~/.config/niobe/choices.toml`, apart from the config
 you write; `--theme` still wins for one run.
 
-A theme of your own is a TOML file in `~/.config/niobe/themes`: a `base` theme and the colours to
-change, in hex or the sixteen names. `niobe --help` has the format; one that cannot be read is
-refused at its line.
+A theme of your own is a TOML file in `~/.config/niobe/themes`, in the same format the built-in
+themes are written in: `niobe themes show nexus > ~/.config/niobe/themes/dusk.toml` gives you one
+to change, and `niobe themes check` says whether a file can be used, or what is wrong at which
+line. Its scene can be one of the built-in animations, none, or frames of text you draw yourself.
+[`docs/themes.md`](docs/themes.md) describes every key, written so that an agent can make a theme
+for you.
 
 A repository can commit its own `.niobe/config.toml`. What it may put in front of a backend —
 an environment, arguments, a settings file, a login command, permission rules — stays out of

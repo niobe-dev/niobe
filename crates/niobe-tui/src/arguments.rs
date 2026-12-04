@@ -218,7 +218,7 @@ impl std::io::Write for Bounded {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::CYBER;
+    use crate::theme::cyber;
 
     /// `input`'s arguments, an argument to a row, `width` cells wide; `None`
     /// where it is not a JSON object.
@@ -228,7 +228,7 @@ mod tests {
     }
 
     fn drawn(input: &str, width: usize) -> Vec<String> {
-        lines(input, width, &CYBER)
+        lines(input, width, &cyber())
             .expect("the input is an object")
             .into_iter()
             .map(|line| {
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn what_is_not_an_object_is_left_to_be_shown_as_it_is() {
         for input in ["", "not json", "[1, 2]", "\"text\"", "42"] {
-            assert!(lines(input, 40, &CYBER).is_none(), "{input}");
+            assert!(lines(input, 40, &cyber()).is_none(), "{input}");
         }
     }
 
@@ -271,7 +271,7 @@ mod tests {
         let rows = lines(
             r#"{"dataSourceId":"abc","pageIds":"x,y","query":"etag","Idle":"no"}"#,
             40,
-            &CYBER,
+            &cyber(),
         )
         .expect("the input is an object");
         let drawn: Vec<(String, Option<_>)> = rows
@@ -284,10 +284,10 @@ mod tests {
         assert_eq!(
             drawn,
             [
-                ("Idle: no".to_owned(), Some(CYBER.fg)),
-                ("query: etag".to_owned(), Some(CYBER.fg)),
-                ("dataSourceId: abc".to_owned(), Some(CYBER.dim)),
-                ("pageIds: x,y".to_owned(), Some(CYBER.dim)),
+                ("Idle: no".to_owned(), Some(cyber().fg)),
+                ("query: etag".to_owned(), Some(cyber().fg)),
+                ("dataSourceId: abc".to_owned(), Some(cyber().dim)),
+                ("pageIds: x,y".to_owned(), Some(cyber().dim)),
             ]
         );
     }
@@ -295,7 +295,7 @@ mod tests {
     /// An empty object says it holds nothing, dim, rather than `{}`.
     #[test]
     fn an_empty_object_says_it_holds_nothing() {
-        let rows = lines(r#"{"filter":{}}"#, 40, &CYBER).expect("the input is an object");
+        let rows = lines(r#"{"filter":{}}"#, 40, &cyber()).expect("the input is an object");
         let said: Vec<String> = rows
             .iter()
             .map(|row| row.spans.iter().map(|span| span.content.as_ref()).collect())
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(said, ["filter: nothing"]);
         assert_eq!(
             rows[0].spans.last().and_then(|span| span.style.fg),
-            Some(CYBER.dim)
+            Some(cyber().dim)
         );
     }
 
@@ -366,12 +366,12 @@ mod tests {
 
     #[test]
     fn a_dim_key_and_a_detail_are_drawn_dim_and_text_in_the_body_colour() {
-        let rows = lines(r#"{"query":"etag","page_id":"abc"}"#, 40, &CYBER)
+        let rows = lines(r#"{"query":"etag","page_id":"abc"}"#, 40, &cyber())
             .expect("the input is an object");
         let colours =
             |row: &Line<'_>| -> Vec<_> { row.spans.iter().map(|span| span.style.fg).collect() };
-        assert_eq!(colours(&rows[0]), [Some(CYBER.dim), Some(CYBER.fg)]);
-        assert_eq!(colours(&rows[1]), [Some(CYBER.dim), Some(CYBER.dim)]);
+        assert_eq!(colours(&rows[0]), [Some(cyber().dim), Some(cyber().fg)]);
+        assert_eq!(colours(&rows[1]), [Some(cyber().dim), Some(cyber().dim)]);
     }
 
     /// One argument more than the cut would leave is drawn, not counted: a

@@ -655,7 +655,7 @@ pub(super) fn draw(
 mod tests {
     use super::*;
 
-    use crate::theme::{CLASSIC, Depth};
+    use crate::theme::{Depth, classic};
 
     fn drawn(theme: &Theme, area: Rect, millis: u64, over: Rect) -> Buffer {
         let mut buffer = Buffer::empty(area);
@@ -744,7 +744,7 @@ mod tests {
     fn the_cube_hangs_clear_of_what_is_laid_over_the_pane() {
         let area = Rect::new(0, 0, 120, 30);
         let over = Rect::new(0, 0, 44, 6);
-        for theme in [CLASSIC, CLASSIC.at(Depth::TrueColour)] {
+        for theme in [classic(), classic().at(Depth::TrueColour)] {
             for millis in [0, 5_000, MOVES * SOLVING + REST / 2] {
                 let buffer = drawn(&theme, area, millis, over);
                 let cube: Vec<(u16, u16)> = (0..30)
@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn the_solved_cube_shows_three_faces_in_the_themes_colours() {
         let buffer = drawn(
-            &CLASSIC,
+            &classic(),
             Rect::new(0, 0, 120, 30),
             MOVES * SOLVING + 10,
             Rect::default(),
@@ -777,12 +777,12 @@ mod tests {
             .flat_map(|cell| [cell.fg, cell.bg])
             .collect();
         let faces = [
-            CLASSIC.warn,
-            CLASSIC.del,
-            CLASSIC.agent,
-            CLASSIC.user,
-            CLASSIC.tool,
-            CLASSIC.add,
+            classic().warn,
+            classic().del,
+            classic().agent,
+            classic().user,
+            classic().tool,
+            classic().add,
         ];
         let shown = faces.iter().filter(|face| seen.contains(face)).count();
         assert!((2..=4).contains(&shown), "{shown} faces in {seen:?}");
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn the_cube_moves_while_it_turns_and_breathes_while_it_rests() {
         let area = Rect::new(0, 0, 120, 30);
-        let theme = CLASSIC.at(Depth::TrueColour);
+        let theme = classic().at(Depth::TrueColour);
         assert_ne!(
             drawn(&theme, area, 2_100, Rect::default()),
             drawn(&theme, area, 2_300, Rect::default())

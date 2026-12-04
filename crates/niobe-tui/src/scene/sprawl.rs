@@ -1322,7 +1322,7 @@ pub(super) fn draw(buffer: &mut Buffer, area: Rect, millis: u64, seed: u64, them
 mod tests {
     use super::*;
 
-    use crate::theme::{Depth, NEXUS};
+    use crate::theme::{Depth, nexus};
 
     fn drawn(theme: &Theme, millis: u64) -> Buffer {
         let area = Rect::new(0, 0, 120, 30);
@@ -1649,14 +1649,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(towers(0), towers(40_000));
-        assert_ne!(drawn(&NEXUS, 10_000), drawn(&NEXUS, 10_300));
+        assert_ne!(drawn(&nexus(), 10_000), drawn(&nexus(), 10_300));
     }
 
     /// The city is lit in the theme's own accent, so a theme laid over
     /// `nexus` relights it.
     #[test]
     fn the_city_is_lit_in_the_themes_own_colours() {
-        let sixteen = NEXUS.at(Depth::Sixteen);
+        let sixteen = nexus().at(Depth::Sixteen);
         let buffer = drawn(&sixteen, 3_000);
         let lit_in = |colour: Color| {
             buffer
@@ -1668,7 +1668,7 @@ mod tests {
         assert!(lit_in(sixteen.hot) > 100, "{}", lit_in(sixteen.hot));
         assert!(lit_in(sixteen.title) > 0);
 
-        let relit = NEXUS
+        let relit = nexus()
             .at(Depth::TrueColour)
             .with_colour("hot", Color::Rgb(0, 200, 0))
             .expect("a colour");
@@ -1697,8 +1697,8 @@ mod tests {
     #[test]
     fn any_moment_the_clock_can_say_is_drawn() {
         for millis in [u64::MAX, u64::MAX - 1, 1 << 63, 1_764_500_000_000] {
-            let _ = drawn(&NEXUS, millis);
-            let _ = drawn(&NEXUS.at(Depth::TrueColour), millis);
+            let _ = drawn(&nexus(), millis);
+            let _ = drawn(&nexus().at(Depth::TrueColour), millis);
         }
     }
 }

@@ -686,7 +686,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use crate::theme::{CYBER, Depth};
+    use crate::theme::{Depth, cyber};
 
     fn city(theme: &Theme, millis: u64) -> Buffer {
         let area = Rect::new(0, 0, 120, 30);
@@ -723,7 +723,7 @@ mod tests {
                 .map(|(at, cell)| (at, cell.symbol().to_owned()))
                 .collect()
         };
-        for theme in [CYBER, CYBER.at(Depth::TrueColour)] {
+        for theme in [cyber(), cyber().at(Depth::TrueColour)] {
             for millis in [0, 33_000, 3_600_000] {
                 let now = city(&theme, millis);
                 assert!(
@@ -816,7 +816,7 @@ mod tests {
     /// tower beside it hides what of it would reach that far.
     #[test]
     fn a_side_shows_in_the_gap_beside_its_tower_and_never_over_a_front() {
-        let deep = CYBER.at(Depth::TrueColour);
+        let deep = cyber().at(Depth::TrueColour);
         let buffer = city(&deep, 33_000);
         let ink = Ink::of(&deep);
         let shaded = buffer
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn the_top_of_the_sky_holds_only_stars_and_craft() {
         for millis in [0, 7_000, 90_000, 1_000_000] {
-            let top = row(&city(&CYBER, millis), 0);
+            let top = row(&city(&cyber(), millis), 0);
             assert!(
                 top.chars().all(|glyph| " .·+<>=-".contains(glyph)),
                 "{top:?}"
@@ -897,7 +897,7 @@ mod tests {
             lit: 50,
             sign: None,
         };
-        let ink = Ink::of(&CYBER);
+        let ink = Ink::of(&cyber());
         let lit = |x: i64, millis: u64| window(&tower, x, 4, millis, &ink).is_some();
         let windows = 0..400;
         let at = |millis: u64| windows.clone().filter(|x| lit(*x, millis)).count();
@@ -946,12 +946,12 @@ mod tests {
 
     #[test]
     fn neon_lights_the_city_in_the_themes_own_colours() {
-        let sixteen = city(&CYBER, 33_000);
+        let sixteen = city(&cyber(), 33_000);
         let colours: Vec<Color> = sixteen.content().iter().map(|cell| cell.fg).collect();
-        for neon in [CYBER.warn, CYBER.command, CYBER.title] {
+        for neon in [cyber().warn, cyber().command, cyber().title] {
             assert!(colours.contains(&neon), "{neon:?} is nowhere");
         }
-        let deep = CYBER.at(Depth::TrueColour);
+        let deep = cyber().at(Depth::TrueColour);
         let glow = city(&deep, 33_000);
         let sky = |y: u16| glow[(0, y)].bg;
         assert_ne!(sky(0), sky(14), "the sky glows toward the horizon");
@@ -962,7 +962,7 @@ mod tests {
     /// rather than the titles' pink.
     #[test]
     fn the_far_towers_stand_in_a_violet_haze_of_the_rose_and_the_cyan() {
-        let deep = CYBER.at(Depth::TrueColour);
+        let deep = cyber().at(Depth::TrueColour);
         let haze = faded(deep.title, deep.tool, 50, deep.title);
         assert_eq!(haze, Color::Rgb(0xad, 0x91, 0xd3));
         let far = Style::new().bg(faded(haze, deep.pane_bg, 14, Color::Magenta));
@@ -987,7 +987,7 @@ mod tests {
             lit: 50,
             sign: None,
         };
-        let ink = Ink::of(&CYBER);
+        let ink = Ink::of(&cyber());
         let word: String = (10..20)
             .filter_map(|x| roof(&tower, x, 7, 0, &ink).map(|(glyph, _)| glyph))
             .collect();
