@@ -160,6 +160,7 @@ faint green or red, and the line's own colour and its `+`/`-` sign already mark 
 | --------- | --------------- |
 | `user`    | The operator's own messages. |
 | `user_bg` | The bubble behind them. The built-in 24-bit tables mix `user` at 16% over `pane_bg`, or use a colour of their own. |
+| `suggestion` | The prompt the backend guesses the operator sends next, shown in the empty composer. Keep it apart from `dim`, which the key hints beside it are drawn in; most built-in themes use a quieter shade of `user`. |
 | `agent`   | The assistant's messages. |
 | `tool`    | A tool call's glyph and name. Keep it apart from `fg`, so a call does not read as a reply. |
 | `dir`     | A directory in the Editor's tree. |
@@ -212,7 +213,7 @@ A theme has to be readable, so a file is refused when:
   `fkey_bg` equal to `keybar_bg` when the F-key numbers share the label's text colour;
 - the 24-bit table draws text at less than **3 to 1** contrast against its background (WCAG's bar
   for large text). The pairs measured include body, secondary and title text, the accent and the
-  warning colour on `pane_bg`; every voice on `pane_bg`; `user` and `command` on `user_bg`; diff
+  warning colour on `pane_bg`; every voice and `suggestion` on `pane_bg`; `user` and `command` on `user_bg`; diff
   text on `diff_bg`, `add_bg` and `del_bg`; the menu bar, F-key bar and open menu text on their
   backgrounds, along with `del` and `menu_bg` on the menu row; `dialog_fg`, `dialog_dim`, `warn`
   and `hot` on `dialog_bg`; `cursor_fg` on `cursor_bg`; and every `syntax_*` colour on `pane_bg`,

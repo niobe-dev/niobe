@@ -71,6 +71,9 @@ del_bg = "#25150d"
 
 user = "#ffffff"
 user_bg = "#2a302b"
+# The operator's white at 55% over the black, for the prompt the backend guesses they send next:
+# a grey apart from the green of the key hints beside it.
+suggestion = "#8d908e"
 agent = "#00ff41"
 tool = "#7cff9e"
 dir = "#ffffff"
@@ -131,6 +134,7 @@ del_bg = "black"
 
 user = "white"
 user_bg = "dark-gray"
+suggestion = "gray"
 agent = "light-green"
 # Not the plain green: that is what is secondary, which is what a call's own words are drawn in,
 # and its name has to stand off them. Cyan is the nearest of the sixteen that is not a green, and

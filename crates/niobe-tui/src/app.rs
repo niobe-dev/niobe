@@ -9407,32 +9407,46 @@ impl App {
     /// advertises before what the bar holds beside it: the key that sets a
     /// mode where none is reported, and the key that opens a line where Enter
     /// would be sent for it, matter more than a reminder of what the composer
-    /// can do.
+    /// can do. A guess at the next prompt is drawn in the theme's
+    /// [`Theme::suggestion`], everything else the placeholder says in its
+    /// secondary colour, as the key hints beside it are.
     pub(crate) fn fit_placeholder(&mut self, columns: usize) {
         let aside = self.asking().is_some() && self.ask_focus == AskFocus::Deferred;
-        let said = match (self.shell_mode, aside) {
+        let (said, colour) = match (self.shell_mode, aside) {
             (true, _) => match self.hands_commands {
-                true => SHELL_PLACEHOLDER.to_owned(),
-                false => SHELL_KEPT_PLACEHOLDER.to_owned(),
+                true => (SHELL_PLACEHOLDER.to_owned(), self.theme.dim),
+                false => (SHELL_KEPT_PLACEHOLDER.to_owned(), self.theme.dim),
             },
             // The keys came here from a question the turn still waits on,
             // which an operator who put it aside by typing past it may not
             // know: the prompt says how to go back to it.
-            (false, true) => ASIDE_PLACEHOLDER.to_owned(),
+            (false, true) => (ASIDE_PLACEHOLDER.to_owned(), self.theme.dim),
+            // The guess is words the operator may send, drawn apart from the
+            // key hints beside it, which a placeholder is one of.
             (false, false) => match self.offered_suggestion() {
-                Some(suggestion) => crate::text::truncate(&suggestion, columns),
-                None => placeholder(
-                    columns,
-                    Offers {
-                        files: !self.repo.files.is_empty(),
-                        shell: self.runs_commands,
-                        commands: !self.session.commands().is_empty(),
-                    },
+                Some(suggestion) => (
+                    crate::text::truncate(&suggestion, columns),
+                    self.theme.suggestion,
+                ),
+                None => (
+                    placeholder(
+                        columns,
+                        Offers {
+                            files: !self.repo.files.is_empty(),
+                            shell: self.runs_commands,
+                            commands: !self.session.commands().is_empty(),
+                        },
+                    ),
+                    self.theme.dim,
                 ),
             },
         };
         if self.composer.placeholder_text() != said {
             self.composer.set_placeholder_text(said);
+        }
+        let style = Style::new().fg(colour).bg(self.theme.pane_bg);
+        if self.composer.placeholder_style() != Some(style) {
+            self.composer.set_placeholder_style(style);
         }
     }
 
@@ -14101,7 +14115,8 @@ struct Offers {
 /// out is the editor's own default, a colour no theme chose — a named light
 /// blue, which the user's scheme paints even under a designed theme's 24-bit
 /// table. A selection is drawn as the transcript's is, the panes' background
-/// on the body text.
+/// on the body text. The placeholder is written in the secondary colour, which
+/// [`App::fit_placeholder`] changes where it shows the backend's guess.
 fn paint_composer(composer: &mut TextArea<'static>, theme: &Theme) {
     composer.set_placeholder_style(Style::new().fg(theme.dim).bg(theme.pane_bg));
     composer.set_style(Style::new().fg(theme.fg).bg(theme.pane_bg));
@@ -14625,6 +14640,25 @@ mod tests {
             "Tab took it, and moved nothing"
         );
         assert!(app.take_produced().is_empty(), "nothing is sent unasked");
+    }
+
+    /// The guess takes the suggestion's colour, and once it is gone what the
+    /// placeholder says next is drawn as the key hints are, twice over.
+    #[test]
+    fn the_placeholder_is_drawn_in_the_suggestions_colour_only_while_it_shows_one() {
+        let colour = |app: &App| app.composer.placeholder_style().and_then(|style| style.fg);
+        let mut app = suggesting(laid_out(), "run the tests");
+        assert_eq!(colour(&app), Some(app.theme.suggestion));
+
+        app.apply(&Event::AssistantDelta {
+            text: "The agent finished.".to_owned(),
+        });
+        app.apply(&Event::TurnEnded);
+        for _ in 0..2 {
+            app.fit_placeholder(200);
+            assert_ne!(app.composer.placeholder_text(), "run the tests");
+            assert_eq!(colour(&app), Some(app.theme.dim));
+        }
     }
 
     #[test]

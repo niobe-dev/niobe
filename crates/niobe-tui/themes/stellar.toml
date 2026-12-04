@@ -66,6 +66,9 @@ del_bg = "#37201f"
 
 user = "#e2c08d"
 user_bg = "#3e3931"
+# The operator's gold at 60% over the panes, for the prompt the backend guesses they send next,
+# apart from the grey of the key hints beside it.
+suggestion = "#948061"
 agent = "#4daafc"
 tool = "#c586c0"
 dir = "#e2c08d"
@@ -132,6 +135,7 @@ del_bg = "black"
 
 user = "light-yellow"
 user_bg = "dark-gray"
+suggestion = "yellow"
 agent = "light-blue"
 tool = "light-magenta"
 dir = "light-yellow"

@@ -77,6 +77,9 @@ del_bg = "#000000"
 
 user = "#ffffff"
 user_bg = "#555555"
+# CGA's cyan for the prompt the backend guesses the operator sends next: on the blue, apart
+# from the grey of the key hints beside it, and quieter than the white of what they sent.
+suggestion = "#00aaaa"
 agent = "#ffff55"
 tool = "#55ffff"
 dir = "#ff55ff"
@@ -147,6 +150,7 @@ user = "white"
 # A dark grey bubble, the face of a window Turbo Pascal has set aside: black would be the very
 # colour of the shadow it casts on the blue.
 user_bg = "dark-gray"
+suggestion = "cyan"
 agent = "light-yellow"
 tool = "light-cyan"
 dir = "light-magenta"

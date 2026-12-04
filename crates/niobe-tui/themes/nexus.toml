@@ -72,6 +72,9 @@ del_bg = "#2a1316"
 # The glow a lamp throws up on a face, on a bubble washed in the lamp's own amber.
 user = "#ffc58a"
 user_bg = "#312418"
+# The operator's peach at 60% over the smoke, for the prompt the backend guesses they send next,
+# apart from the steel of the key hints beside it.
+suggestion = "#9d7b5a"
 agent = "#a8dce8"
 tool = "#8197a5"
 dir = "#7aa2f7"
@@ -135,6 +138,7 @@ del_bg = "black"
 
 user = "light-yellow"
 user_bg = "dark-gray"
+suggestion = "yellow"
 agent = "light-cyan"
 # The frames' steel teal: a call is the machinery, and draws in the colour the machinery around
 # the panes is drawn in.

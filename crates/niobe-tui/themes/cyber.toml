@@ -81,6 +81,9 @@ del_bg = "#2b1517"
 # the operator's side of the conversation is found at a glance.
 user = "#e8b45a"
 user_bg = "#34141f"
+# The bronze at 60% over the desk: the operator's colour, quieter, for the prompt the backend
+# guesses they send next, apart from the graphite of the key hints beside it.
+suggestion = "#90713c"
 agent = "#3ee69a"
 tool = "#5ad2e6"
 dir = "#ff4fc0"
@@ -150,6 +153,7 @@ del_bg = "black"
 # sixteen-colour bubble is drawn on.
 user = "light-yellow"
 user_bg = "dark-gray"
+suggestion = "yellow"
 agent = "light-green"
 tool = "cyan"
 dir = "light-magenta"

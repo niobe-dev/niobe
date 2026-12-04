@@ -304,6 +304,11 @@ pub struct Theme {
     /// names, a grey or a black that sets the bubble off from the panes and
     /// keeps the operator's colour legible on it.
     pub user_bg: Color,
+    /// The prompt the backend guesses the operator sends next, shown in the
+    /// empty composer: quieter than [`Theme::user`], since it is words the
+    /// operator has not written, and never [`Theme::dim`], which the key
+    /// hints beside it are drawn in, since it is no key to press.
+    pub suggestion: Color,
     /// The assistant's messages.
     pub agent: Color,
     /// A tool call's glyph and name: an accent of their own, never the
@@ -584,6 +589,7 @@ impl Theme {
             (t.user, t.pane_bg, "the operator's own message"),
             (t.user, t.user_bg, "the operator's message in its bubble"),
             (t.user_bg, t.pane_bg, "the bubble of the operator's message"),
+            (t.suggestion, t.pane_bg, "the suggested prompt"),
             (t.command, t.user_bg, "a command named in a sent prompt"),
             (
                 t.dim,
@@ -660,6 +666,7 @@ impl Theme {
             (t.user, t.pane_bg, "the operator's own message"),
             (t.user, t.user_bg, "the operator's message in its bubble"),
             (t.command, t.user_bg, "a command named in a sent prompt"),
+            (t.suggestion, t.pane_bg, "the suggested prompt"),
             (t.agent, t.pane_bg, "an assistant message"),
             (t.tool, t.pane_bg, "a tool call"),
             (t.code, t.pane_bg, "code in a reply"),
@@ -870,6 +877,7 @@ pub(crate) const BLANK: Theme = Theme {
     del_bg: Color::Reset,
     user: Color::Reset,
     user_bg: Color::Reset,
+    suggestion: Color::Reset,
     agent: Color::Reset,
     tool: Color::Reset,
     dir: Color::Reset,
@@ -911,7 +919,7 @@ pub fn register_user(themes: Vec<Palettes>) -> bool {
 
 impl Theme {
     /// The colours a theme file may set, by the key it spells them with.
-    pub const COLOUR_KEYS: [&'static str; 52] = [
+    pub const COLOUR_KEYS: [&'static str; 53] = [
         "pane_bg",
         "frame",
         "frame_focus",
@@ -939,6 +947,7 @@ impl Theme {
         "del_bg",
         "user",
         "user_bg",
+        "suggestion",
         "agent",
         "tool",
         "dir",
@@ -1050,6 +1059,7 @@ impl Theme {
             "del_bg" => &mut self.del_bg,
             "user" => &mut self.user,
             "user_bg" => &mut self.user_bg,
+            "suggestion" => &mut self.suggestion,
             "agent" => &mut self.agent,
             "tool" => &mut self.tool,
             "dir" => &mut self.dir,
@@ -1179,7 +1189,7 @@ mod tests {
 
     /// Every colour of one theme, so that a field added to [`Theme`] and left
     /// out of a check here is a field the checks below do not cover.
-    fn colours(t: &Theme) -> [Color; 40] {
+    fn colours(t: &Theme) -> [Color; 41] {
         [
             t.pane_bg,
             t.frame,
@@ -1207,6 +1217,7 @@ mod tests {
             t.del_bg,
             t.user,
             t.user_bg,
+            t.suggestion,
             t.agent,
             t.tool,
             t.code,
@@ -1748,6 +1759,11 @@ mod tests {
                 (t.dir, t.fg, "a directory of the Editor's tree and a file"),
                 (t.dir, t.hot, "a directory and a file an agent is editing"),
                 (t.dir, t.tool, "a directory and a file an agent is reading"),
+                (
+                    t.suggestion,
+                    t.dim,
+                    "the suggested prompt and the key hints beside it",
+                ),
             ] {
                 assert_ne!(one, other, "{}: {what} are one colour", t.name);
             }

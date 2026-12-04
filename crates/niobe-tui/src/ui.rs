@@ -10241,6 +10241,44 @@ mod tests {
         assert!(!bar.contains("Ask for a change"), "{bar}");
     }
 
+    /// The guess is something the operator may send, not a key to press, so
+    /// it is drawn in a colour of its own rather than the key hints' beside it.
+    #[test]
+    fn the_suggestion_is_drawn_in_a_colour_apart_from_the_key_hints() {
+        let mut app = App::new(crate::app::Repo::default()).attached();
+        for event in [
+            niobe_core::Event::UserMessage {
+                text: "fix the bug".to_owned(),
+            },
+            niobe_core::Event::TurnEnded,
+            niobe_core::Event::PromptSuggested {
+                text: "run the tests".to_owned(),
+            },
+        ] {
+            app.apply(&event);
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| draw(frame, &mut app))
+            .expect("drawing never fails on a test backend");
+        let buffer = terminal.backend().buffer();
+        let colour_of = |text: &str| {
+            (0..40u16).find_map(|y| {
+                let row: Vec<&str> = (0..140u16).map(|x| buffer[(x, y)].symbol()).collect();
+                let at = row.concat().find(text)?;
+                let x = u16::try_from(at).expect("the row is ASCII and 140 columns wide");
+                Some(buffer[(x, y)].fg)
+            })
+        };
+
+        let suggestion = colour_of("run the tests").expect("the suggestion is drawn");
+        let hint = colour_of("Tab takes suggestion").expect("the hint is drawn");
+        assert_eq!(suggestion, app.theme().suggestion);
+        assert_eq!(hint, app.theme().dim);
+        assert_ne!(suggestion, hint);
+    }
+
     /// Where Tab finishes the word being typed, the bar does not offer it as
     /// the way to the panes.
     #[test]

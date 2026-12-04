@@ -68,6 +68,9 @@ del_bg = "#2c161b"
 # the transcript.
 user = "#ffffff"
 user_bg = "#2d0e0a"
+# A sand for the prompt the backend guesses the operator sends next: quieter than their white,
+# and warm where the key hints beside it are a cool grey.
+suggestion = "#a08a5c"
 agent = "#ff3d1f"
 tool = "#8fa3b8"
 dir = "#9cc8ff"
@@ -131,6 +134,7 @@ del_bg = "black"
 
 user = "light-yellow"
 user_bg = "dark-gray"
+suggestion = "yellow"
 agent = "light-red"
 tool = "cyan"
 dir = "light-blue"
