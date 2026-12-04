@@ -191,6 +191,7 @@ pub(crate) fn stdout_cell_aspect() -> Option<f32> {
 /// and down holding `cells` columns and rows; `None` where either is
 /// nothing, or the shape is none a terminal's font has — a terminal that
 /// counts its pixels wrongly is drawn for as one that does not count them.
+#[cfg(any(unix, test))]
 fn cell_aspect(pixels: (u16, u16), cells: (u16, u16)) -> Option<f32> {
     let (wide, tall) = (f32::from(pixels.0), f32::from(pixels.1));
     let (columns, rows) = (f32::from(cells.0), f32::from(cells.1));
