@@ -74,30 +74,41 @@ pub struct Measured {
     pub peak: u64,
     /// How long it ran.
     pub wall: Duration,
+    /// The wrapper's process id, which every process of the command
+    /// descends from; `None` in a record written before records named it.
+    pub pid: Option<u32>,
 }
 
 impl Measured {
     /// The record as one line: a version, then the CPU time in
-    /// microseconds, the peak in bytes and the run in milliseconds.
+    /// microseconds, the peak in bytes and the run in milliseconds, and in
+    /// the second version the wrapper's process id.
     pub fn line(&self) -> String {
-        format!(
-            "1 {} {} {}\n",
-            self.cpu.as_micros(),
-            self.peak,
-            self.wall.as_millis()
-        )
+        let (cpu, peak, wall) = (self.cpu.as_micros(), self.peak, self.wall.as_millis());
+        match self.pid {
+            Some(pid) => format!("2 {cpu} {peak} {wall} {pid}\n"),
+            None => format!("1 {cpu} {peak} {wall}\n"),
+        }
     }
 
-    /// A record [`Measured::line`] wrote, without its line break; `None` for
-    /// anything else, which a reader passes over.
+    /// A record [`Measured::line`] wrote, without its line break, in either
+    /// version — a wrapper from before a `niobe` upgrade may still be
+    /// running a command; `None` for anything else, which a reader passes
+    /// over.
     pub fn parse(line: &str) -> Option<Self> {
         let mut fields = line.split(' ');
-        if fields.next()? != "1" {
-            return None;
-        }
+        let named = match fields.next()? {
+            "1" => false,
+            "2" => true,
+            _ => return None,
+        };
         let cpu = fields.next()?.parse::<u64>().ok()?;
         let peak = fields.next()?.parse::<u64>().ok()?;
         let wall = fields.next()?.parse::<u64>().ok()?;
+        let pid = match named {
+            true => Some(fields.next()?.parse::<u32>().ok()?),
+            false => None,
+        };
         if fields.next().is_some() {
             return None;
         }
@@ -105,6 +116,7 @@ impl Measured {
             cpu: Duration::from_micros(cpu),
             peak,
             wall: Duration::from_millis(wall),
+            pid,
         })
     }
 }
@@ -229,6 +241,7 @@ fn children_took(wall: Duration) -> Option<Measured> {
         cpu: Duration::from_micros(cpu),
         peak: peak.saturating_mul(RSS_UNIT),
         wall,
+        pid: Some(std::process::id()),
     })
 }
 
@@ -291,9 +304,18 @@ mod tests {
             cpu: Duration::from_micros(4_200_017),
             peak: 812_000_000,
             wall: Duration::from_millis(9_031),
+            pid: None,
         };
-        assert_eq!(measured.line(), "1 4200017 812000000 9031\n");
         assert_eq!(Measured::parse("1 4200017 812000000 9031"), Some(measured));
+        let named = Measured {
+            pid: Some(4242),
+            ..measured
+        };
+        assert_eq!(named.line(), "2 4200017 812000000 9031 4242\n");
+        assert_eq!(
+            Measured::parse("2 4200017 812000000 9031 4242"),
+            Some(named)
+        );
     }
 
     #[test]
@@ -301,6 +323,9 @@ mod tests {
         for line in [
             "",
             "2 1 2 3",
+            "2 1 2 3 4 5",
+            "2 1 2 3 -4",
+            "3 1 2 3 4",
             "1 1 2",
             "1 1 2 3 4",
             "1 -1 2 3",

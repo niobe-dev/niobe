@@ -104,10 +104,23 @@ fn cpu_said(read: &serde_json::Value) -> String {
     let processors = read["processors"].as_u64();
     match (busy, processors) {
         (Some(share), Some(processors)) => format!(
-            "{floor}{time} of CPU time; {:.0}% of the machine's {processors} processors in use now",
-            share * 100.0
+            "{floor}{time} of CPU time; {} of the machine's {processors} processors in use now",
+            percent(share)
         ),
         _ => format!("{floor}{time} of CPU time"),
+    }
+}
+
+/// A share as a whole percent, which says `<1%` for some that rounds to none
+/// and `>99%` for less than all that rounds to all, as the Usage pane does.
+fn percent(share: f64) -> String {
+    let rounded = (share * 100.0).round();
+    if rounded < 1.0 && share > 0.0 {
+        "<1%".to_owned()
+    } else if rounded >= 100.0 && share < 1.0 {
+        ">99%".to_owned()
+    } else {
+        format!("{rounded:.0}%")
     }
 }
 
@@ -188,6 +201,34 @@ mod tests {
         let said = read_back(&Reading::default());
         assert_eq!(said[1], "cpu      — (the processes could not be listed)");
         assert_eq!(said[3], "disk     — (the repository could not be measured)");
+    }
+
+    #[test]
+    fn a_load_under_a_whole_percent_is_some_and_none_is_none() {
+        let busy = |share| {
+            let mut read = reading();
+            read.cpu = read.cpu.map(|cpu| Cpu {
+                busy: Some(share),
+                ..cpu
+            });
+            read_back(&read)[1].clone()
+        };
+        assert!(
+            busy(0.0004).contains("; <1% of the machine's"),
+            "{}",
+            busy(0.0004)
+        );
+        assert!(busy(0.0).contains("; 0% of the machine's"), "{}", busy(0.0));
+        assert!(
+            busy(0.996).contains("; >99% of the machine's"),
+            "{}",
+            busy(0.996)
+        );
+        assert!(
+            busy(1.0).contains("; 100% of the machine's"),
+            "{}",
+            busy(1.0)
+        );
     }
 
     #[test]

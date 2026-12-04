@@ -782,12 +782,16 @@ reviewers that encode both, for an agent working in this tree.
   prefix the operator had set, with the wrapper's own variables taken out of its environment,
   waited for while the wrapper outlives the signal the CLI ends its group with, and what
   `getrusage(2)` of the children says it took — CPU time, the largest process's peak memory —
-  appended as one line to that file, only where it is a regular file already, before it leaves
+  appended as one line to that file with the wrapper's process id, only where it is a regular file already, before it leaves
   with the line's status or by the signal that ended it; `nix` is a dependency for that call
   alone. `sampler.rs` reads what the agent's work takes on a thread of its own, every two seconds:
   `ps` for the CLI's process, everything descending from it and everything left in a group one of
   them led, for the memory they hold now and the CPU time of those still running, the wrapper's
-  records for what each command that ended took, the machine's physical memory once — `sysctl
+  records for what each command that ended took — read after `ps`, so a command gone from the
+  listing has its record in — and how busy they keep the processors from what each process still
+  running used since the last reading and, of each command that ended, what its record says beyond
+  what was seen under its wrapper, at the pace it ran, never from the session's total, which a
+  process ending inside a command takes its time out of; the machine's physical memory once — `sysctl
   hw.memsize` on macOS, `/proc/meminfo` on Linux — and the repository's size, walked as `du -x`
   counts it with `.niobe/` left out, at the start and every half minute or more, never more often
   than twenty times as long as the last walk took and given up past two million entries; it hands

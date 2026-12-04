@@ -37,8 +37,9 @@ fn records_in(dir: &Path) -> std::path::PathBuf {
     records
 }
 
-/// The record lines `records` holds, each as its four numbers.
-fn lines(records: &Path) -> Vec<[u64; 4]> {
+/// The record lines `records` holds, each as its five numbers: the version,
+/// the CPU time, the peak, the run and the wrapper's process id.
+fn lines(records: &Path) -> Vec<[u64; 5]> {
     std::fs::read_to_string(records)
         .expect("the records file reads")
         .lines()
@@ -47,7 +48,7 @@ fn lines(records: &Path) -> Vec<[u64; 4]> {
                 .split(' ')
                 .map(|field| field.parse().unwrap())
                 .collect();
-            fields.try_into().expect("a record holds four numbers")
+            fields.try_into().expect("a record holds five numbers")
         })
         .collect()
 }
@@ -67,7 +68,10 @@ fn a_command_says_the_cpu_time_of_what_ended_under_it() {
     // the processes as they run would miss; `times` is bash's own account of
     // what its children took, read apart from the wrapper.
     let burn = "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done";
-    let output = wrapped(&records, &format!("bash -c '{burn}'; times"));
+    let output = wrapped(
+        &records,
+        &format!("echo \"wrapper $PPID\"; bash -c '{burn}'; times"),
+    );
     assert!(output.status.success(), "{output:?}");
     let printed = String::from_utf8(output.stdout).expect("times prints text");
     let children: Vec<&str> = printed
@@ -81,8 +85,15 @@ fn a_command_says_the_cpu_time_of_what_ended_under_it() {
 
     let recorded = lines(&records);
     assert_eq!(recorded.len(), 1, "{recorded:?}");
-    let [version, cpu_us, peak, _wall] = recorded[0];
-    assert_eq!(version, 1);
+    let [version, cpu_us, peak, _wall, pid] = recorded[0];
+    assert_eq!(version, 2);
+    // Named by the wrapper, the parent of the shell the line ran in, which
+    // every process of the command descends from.
+    let wrapper = printed
+        .lines()
+        .find_map(|line| line.strip_prefix("wrapper "))
+        .expect("the shell printed its parent");
+    assert_eq!(pid.to_string(), wrapper);
     let cpu = cpu_us as f64 / 1e6;
     // At least what bash says its children took, since the wrapper's child is
     // bash and bash's own time is in it too; `times` rounds to milliseconds.

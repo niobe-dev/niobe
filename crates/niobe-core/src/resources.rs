@@ -38,7 +38,11 @@ pub struct Cpu {
     pub time: Duration,
     /// The share of the machine's processors the processes kept busy
     /// between the last two readings, from 0 to 1; `None` before there were
-    /// two.
+    /// two. It is what each process still running used since the reading
+    /// before, and what the commands that ended since used beyond what was
+    /// seen of them — not how far [`Cpu::time`] moved, which a process
+    /// ending inside a command takes its time out of until the command's
+    /// record puts it back.
     pub busy: Option<f64>,
     /// Whether [`Cpu::time`] counts only what was seen running, so that the
     /// processes that ended between two readings are missing from it: where
