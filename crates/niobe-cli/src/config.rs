@@ -499,10 +499,12 @@ fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
 /// value, so no switch bundled after one of them is a switch.
 const VALUED_SWITCHES: &str = "IrMmeExiCFD";
 
-/// Every directory a switch word may put on Ruby's or Perl's load path,
-/// read over-generously: after each `I` in it, the rest of the word —
-/// `-Ilib`, `-wI.`, `-l0I.`, `-W2I.` — and after each `Mlib=` or `mlib=`,
-/// the directories it lists — `-Mlib=a,b`, `-wmlib=.` — however the
+/// Every directory a switch word may put on Ruby's or Perl's load path, or
+/// have Ruby change into before it opens the script, read over-generously:
+/// after each `I`, `C`, `X` or `x` in it, the rest of the word — `-Ilib`,
+/// `-wI.`, `-l0I.`, `-W2I.`, `-Ctools` — and after each `Mlib` or `mlib`,
+/// every word of what follows — `-Mlib=a,b`, `-wmlib=.`,
+/// `-Mlib qw(a b)` — however the
 /// interpreter's own switch grammar would read the letters before. Reading
 /// a directory no interpreter meant only asks about more; following each
 /// interpreter's grammar to the letter has left one spelling unread after
@@ -516,13 +518,21 @@ fn include_dirs(word: &str) -> Vec<&str> {
         let after = switches
             .get(at.saturating_add(c.len_utf8())..)
             .unwrap_or("");
-        if c == 'I' && !after.is_empty() {
+        // `-I` puts a directory on the load path; Ruby's `-C`, `-X` and
+        // `-x` change into one before the script is opened.
+        if matches!(c, 'I' | 'C' | 'X' | 'x') && !after.is_empty() {
             dirs.push(after);
         }
+        // `-Mlib=a,b` and `-M'lib qw(a b)'`: every word of what follows
+        // `lib` is a directory on `@INC`.
         if matches!(c, 'M' | 'm')
-            && let Some(listed) = after.strip_prefix("lib=")
+            && let Some(listed) = after.strip_prefix("lib")
         {
-            dirs.extend(listed.split(',').filter(|dir| !dir.is_empty()));
+            dirs.extend(
+                listed
+                    .split(|c: char| "=,()'\"".contains(c) || c.is_whitespace())
+                    .filter(|dir| !matches!(*dir, "" | "q" | "qw")),
+            );
         }
     }
     dirs
@@ -2908,14 +2918,28 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
                 path_candidates(word).map(str::to_owned).collect(),
                 Named::Command,
             ),
-            // `ruby -Ilib` and `perl -I lib` find what they load in `lib`.
-            Runs::Directory => (
-                match include_dirs(word).as_slice() {
-                    [] => vec![included(word).to_owned()],
-                    dirs => dirs.iter().map(|dir| (*dir).to_owned()).collect(),
-                },
-                Named::Directory,
-            ),
+            // `ruby -Ilib` and `perl -I lib` find what they load in `lib`,
+            // and a word that also loads, `-r./tools/Init`, is read for that
+            // too: neither reading may hide the other.
+            Runs::Directory => {
+                if let Some(target) = attached_to(REQUIRE, word) {
+                    match module_run(target, &read_from, run, (source, Named::Package)) {
+                        Some(loaded) => {
+                            if !run_paths(loaded, &read_from, true, run, (source, Named::Command)) {
+                                return false;
+                            }
+                        }
+                        None => return false,
+                    }
+                }
+                (
+                    match include_dirs(word).as_slice() {
+                        [] => vec![included(word).to_owned()],
+                        dirs => dirs.iter().map(|dir| (*dir).to_owned()).collect(),
+                    },
+                    Named::Directory,
+                )
+            }
             // `python -m pkg.tool` runs `pkg/tool.py`, or the
             // `__main__.py` of the package `pkg/tool`.
             Runs::Module => {
@@ -3198,6 +3222,11 @@ impl Position {
             Self::Program if interpreter => (Runs::No, Self::Script(resolves)),
             Self::Program => (Runs::Path, Self::Arguments),
             Self::Script(_) if word == "-m" => (Runs::No, Self::MainModule),
+            // Ruby's `-C dir` and `-X dir` change into `dir` before the
+            // script is opened.
+            Self::Script(Resolves::WithIncludes) if matches!(word, "-C" | "-X") => {
+                (Runs::No, Self::Include)
+            }
             Self::Script(how) if VALUED.contains(&word) => (Runs::No, Self::Value(how)),
             Self::Script(how) if LOADS.contains(&word) => (Runs::No, Self::Module(how)),
             Self::Script(Resolves::WithIncludes) if word == INCLUDE => (Runs::No, Self::Include),
@@ -5183,6 +5212,7 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -0I. -MFoo run.pl"}]}]}}"#,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -W2I. -rboot run.rb"}]}]}}"#,
             r#"{"env":{"RUBYOPT":"-W2I. -rboot"}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl \"-Mlib qw(.)\" -MFoo run.pl"}]}]}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
@@ -5316,6 +5346,14 @@ mod tests {
                 r#"{"env":{"PERL5OPT":"-Mlib=lib,vendor -MFoo"}}"#.to_owned(),
                 vec!["lib/Foo.pm", "vendor/Foo.pm"],
             ),
+            // A load whose path holds an `I` is read as a load as well.
+            (
+                hook("ruby -r./tools/Init run.rb"),
+                vec!["tools/Init.rb", "run.rb"],
+            ),
+            // Ruby changes into `-C`'s directory before it opens the script.
+            (hook("ruby -C tools run.rb"), vec!["tools/run.rb"]),
+            (hook("ruby -Ctools run.rb"), vec!["tools/run.rb"]),
         ] {
             let clone = Cloned::new(TEAM);
             clone.write("claude.json", &settings);
