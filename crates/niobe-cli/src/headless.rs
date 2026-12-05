@@ -22,7 +22,13 @@
 //! A turn that finished with a sub-agent or a shell command still working in
 //! the background is waited past: the end of each starts a turn of the
 //! backend's own, and the run ends with the first turn that finishes with
-//! nothing left running in the background, its reply the reply. Work that
+//! nothing left running in the background, its reply the reply. A sub-agent
+//! is waited for however long it works, since its calls and its progress
+//! arrive as it goes; a shell command says nothing until it ends, and a
+//! server, a watcher or `tail -f` never does, so with only commands left
+//! running the run waits [`BACKGROUND_GRACE`] past the backend's last word
+//! and then ends with the reply it has, the commands stopped with the
+//! backend ([`Turn::left_running`]). Work that
 //! ends while one of those turns is under way, and that the turn does not
 //! take in, is answered by a turn of the backend's own after it, which the
 //! backend says is coming ([`Event::TurnFollows`]) and the run waits for too
@@ -76,6 +82,21 @@ pub const STOP_GRACE: Duration = Duration::from_secs(3);
 /// the backend asking the model again — and nothing follows. Long past the
 /// start of a reply, which is what clears it.
 pub const OWED_TURN_GRACE: Duration = Duration::from_secs(120);
+
+/// How long a run waits, past a turn that finished with a shell command
+/// still running in the background and no sub-agent, for the backend to be
+/// heard from again — counted again from each thing it says — before it
+/// ends with the reply it has. A command's end starts a turn of the
+/// backend's own, but nothing in the stream tells a build from a server, a
+/// watcher or `tail -f`, which never end: while a command runs the backend
+/// says nothing of it. Ten minutes is the longest the CLI's Bash tool runs a
+/// command in the foreground (a `timeout` of 600000 ms, which the recorded
+/// transcripts show the model asking for a workspace's tests), so a command
+/// meant to end is waited for as long as the model could have waited for it
+/// itself, and a run whose command never ends still ends, inside the
+/// fifteen minutes `niobe bench` gives a task where its turn took under
+/// five.
+pub const BACKGROUND_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// What a prompt no rule allows is refused with. The backend hands it to the
 /// agent, which can then say what it could not do rather than retry it.
@@ -138,6 +159,26 @@ pub struct Turn {
     pub state: SessionState,
 }
 
+impl Turn {
+    /// What the run says where shell commands the agent put in the
+    /// background were still running as it ended, which the backend's end
+    /// stops, so that a caller does not take their work for done.
+    pub fn left_running(&self) -> Option<String> {
+        match self.state.background_commands().len() {
+            0 => None,
+            1 => Some(
+                "a shell command the agent put in the background was still running when the \
+                 run ended, and is stopped with the backend"
+                    .to_owned(),
+            ),
+            n => Some(format!(
+                "{n} shell commands the agent put in the background were still running when \
+                 the run ended, and are stopped with the backend"
+            )),
+        }
+    }
+}
+
 /// Sends `prompt` to `bridge` and waits for its turn to end, handing every
 /// event to `journal` in the order it happened and answering each permission
 /// prompt by `allowed`. `pause` is called whenever the backend has nothing
@@ -157,19 +198,22 @@ pub fn run(
         pause,
         stopping,
         owed_turn: OWED_TURN_GRACE,
+        background: BACKGROUND_GRACE,
         now: &mut Instant::now,
     };
     run_waiting(bridge, journal, allowed, prompt, budget, waits)
 }
 
 /// How a run waits: what it does while the backend has nothing new, what
-/// says it has been asked to stop, and how long it waits for a turn the
-/// backend said follows.
+/// says it has been asked to stop, how long it waits for a turn the
+/// backend said follows, and how long past a turn that left only shell
+/// commands running in the background.
 struct Waits<'a> {
     pause: &'a mut dyn FnMut(),
     stopping: &'a mut dyn FnMut() -> Option<String>,
     owed_turn: Duration,
-    /// The clock the wait for an owed turn is measured by: the machine's,
+    background: Duration,
+    /// The clock the bounded waits are measured by: the machine's,
     /// or, in a test, one its pauses move on, so that how long the run
     /// waited does not turn on how long a loaded machine took to sleep.
     now: &'a mut dyn FnMut() -> Instant,
@@ -188,6 +232,7 @@ fn run_waiting(
         pause,
         stopping,
         owed_turn,
+        background,
         now,
     } = waits;
     let started_at = SystemTime::now();
@@ -218,6 +263,9 @@ fn run_waiting(
     // until when the run waits to hear from the agent in it.
     let mut follows = false;
     let mut owed_until: Option<Instant> = None;
+    // Until when the run waits to hear from the backend while only shell
+    // commands run in the background.
+    let mut background_until: Option<Instant> = None;
     while outcome.is_none() {
         if stopped.is_none()
             && let Some(why) = stopping()
@@ -230,7 +278,11 @@ fn run_waiting(
             outcome = Some(Outcome::Stopped(why.clone()));
             break;
         }
-        if owed_until.is_some_and(|by| now() >= by) {
+        if owed_until
+            .into_iter()
+            .chain(background_until)
+            .any(|by| now() >= by)
+        {
             outcome = Some(Outcome::Finished);
             break;
         }
@@ -247,11 +299,20 @@ fn run_waiting(
             // the turn's request failing and being retried, which can take
             // longer than the grace — but not proof the turn came, since a
             // backend warns of other things too: the grace starts again
-            // from it rather than ending, so the wait stays bounded.
+            // from it rather than ending, so the wait stays bounded. Past
+            // commands left running, any word of the backend's — a command's
+            // end among them — starts the grace again, and the session's own
+            // agent at work is a turn under way, which its end bounds again.
             if event.is_main_agent_at_work() {
                 owed_until = None;
-            } else if owed_until.is_some() && matches!(event, Event::Error { fatal: false, .. }) {
-                owed_until = Some(now() + owed_turn);
+                background_until = None;
+            } else {
+                if owed_until.is_some() && matches!(event, Event::Error { fatal: false, .. }) {
+                    owed_until = Some(now() + owed_turn);
+                }
+                if background_until.is_some() {
+                    background_until = Some(now() + background);
+                }
             }
             let ending = match event {
                 // What the backend says after the run's end is recorded, and
@@ -311,14 +372,24 @@ fn run_waiting(
                 // a command there, and each one's end starts a turn of the
                 // CLI's own that answers with what it came to. Ended here,
                 // the run would print "it is running" as its reply and stop
-                // the work with the backend. One that failed ends the run as
-                // it stands, since nothing says another turn follows. Nor is
-                // one the backend said a turn follows: work ended under it
-                // that it did not take in.
+                // the work with the backend. A sub-agent is waited for
+                // without a bound, as it is heard from while it works; a
+                // command for [`BACKGROUND_GRACE`] past the backend's last
+                // word, since one may never end. One that failed ends the
+                // run as it stands, since nothing says another turn follows.
+                // Nor is one the backend said a turn follows: work ended
+                // under it that it did not take in.
                 Event::TurnEnded => match (limited.take(), std::mem::take(&mut follows)) {
                     (Some(why), _) => Some(Outcome::Failed(why)),
                     (None, follows) => match ended(failure.take(), &state, budget) {
-                        Outcome::Finished if still_working(&state) => None,
+                        Outcome::Finished if !state.running_agents().is_empty() => {
+                            background_until = None;
+                            None
+                        }
+                        Outcome::Finished if !state.background_commands().is_empty() => {
+                            background_until = Some(now() + background);
+                            None
+                        }
                         Outcome::Finished if follows => {
                             owed_until = Some(now() + owed_turn);
                             None
@@ -357,13 +428,6 @@ fn run_waiting(
         started_at,
         state,
     }
-}
-
-/// Whether something the backend runs in the background is still going: a
-/// sub-agent or a shell command, whose end the backend answers in a turn of
-/// its own.
-fn still_working(state: &SessionState) -> bool {
-    !state.running_agents().is_empty() || !state.background_commands().is_empty()
 }
 
 /// Records why the run is stopping and asks the backend to stop the turn,
@@ -727,6 +791,126 @@ mod tests {
         assert_eq!(turn.reply, "two tests failed");
     }
 
+    fn put_in_the_background(id: &str) -> Event {
+        Event::BackgroundCommandStarted {
+            id: ToolCallId::new(id),
+        }
+    }
+
+    /// A dev server, a watcher or `tail -f` never ends, and says nothing
+    /// while it runs: the run waits the grace past the turn's end, and no
+    /// longer, and says the command is stopped with the backend.
+    #[test]
+    fn a_command_left_running_that_never_ends_ends_the_run_with_the_reply_it_has() {
+        let (turn, waited) = ran_graced(
+            vec![vec![
+                said("server up"),
+                put_in_the_background("toolu_server"),
+                Event::TurnEnded,
+            ]],
+            OWED_TURN_GRACE,
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(turn.outcome, Outcome::Finished);
+        assert_eq!(turn.reply, "server up");
+        assert!(waited >= Duration::from_millis(50), "{waited:?}");
+        assert!(waited < Duration::from_millis(70), "{waited:?}");
+        assert_eq!(
+            turn.left_running().as_deref(),
+            Some(
+                "a shell command the agent put in the background was still running when the \
+                 run ended, and is stopped with the backend"
+            )
+        );
+    }
+
+    /// The end of one of two commands starts a turn of the backend's own,
+    /// whose reply is the reply; the grace past the other is counted from
+    /// that turn's end, not from the first.
+    #[test]
+    fn the_grace_past_a_command_left_running_starts_again_from_the_backends_next_word() {
+        let mut batches = vec![vec![
+            put_in_the_background("toolu_server"),
+            put_in_the_background("toolu_build"),
+            said("both are running"),
+            Event::TurnEnded,
+        ]];
+        batches.extend(std::iter::repeat_with(Vec::new).take(3));
+        batches.push(vec![
+            Event::BackgroundCommandEnded {
+                id: ToolCallId::new("toolu_build"),
+            },
+            said("the build passed"),
+            Event::TurnEnded,
+        ]);
+        let (turn, waited) = ran_graced(batches, OWED_TURN_GRACE, Duration::from_millis(50));
+
+        assert_eq!(turn.outcome, Outcome::Finished);
+        assert_eq!(turn.reply, "the build passed");
+        assert!(waited >= Duration::from_millis(80), "{waited:?}");
+        assert!(waited < Duration::from_millis(100), "{waited:?}");
+        assert!(turn.left_running().is_some());
+    }
+
+    /// A word of the backend's that no turn follows — a command's end it
+    /// took in under the turn before — still starts the grace again.
+    #[test]
+    fn a_word_of_the_backends_with_no_turn_after_it_starts_the_grace_again() {
+        let mut batches = vec![vec![
+            put_in_the_background("toolu_server"),
+            put_in_the_background("toolu_build"),
+            said("both are running"),
+            Event::TurnEnded,
+        ]];
+        batches.extend(std::iter::repeat_with(Vec::new).take(3));
+        batches.push(vec![Event::BackgroundCommandEnded {
+            id: ToolCallId::new("toolu_build"),
+        }]);
+        let (turn, waited) = ran_graced(batches, OWED_TURN_GRACE, Duration::from_millis(50));
+
+        assert_eq!(turn.outcome, Outcome::Finished);
+        assert_eq!(turn.reply, "both are running");
+        assert!(waited >= Duration::from_millis(80), "{waited:?}");
+        assert!(waited < Duration::from_millis(100), "{waited:?}");
+    }
+
+    /// A sub-agent is heard from as it works, so it is waited for past the
+    /// grace a command alone would get, and a command running beside it
+    /// does not cut that wait short.
+    #[test]
+    fn a_sub_agent_running_beside_a_command_is_waited_for_past_the_grace() {
+        let agent = niobe_core::event::AgentId::from("toolu_a");
+        let mut batches = vec![vec![
+            Event::AgentSpawn {
+                id: agent.clone(),
+                parent: None,
+                kind: Some("reviewer".to_owned()),
+                label: "review fetch.py".to_owned(),
+            },
+            put_in_the_background("toolu_server"),
+            said("a reviewer is running"),
+            Event::TurnEnded,
+        ]];
+        batches.extend(std::iter::repeat_with(Vec::new).take(10));
+        batches.push(vec![Event::AgentExit {
+            id: agent,
+            outcome: niobe_core::event::AgentOutcome::Completed,
+        }]);
+        batches.push(vec![said("the review found one bug"), Event::TurnEnded]);
+        let (turn, waited) = ran_graced(batches, OWED_TURN_GRACE, Duration::from_millis(50));
+
+        assert_eq!(turn.outcome, Outcome::Finished);
+        assert_eq!(turn.reply, "the review found one bug");
+        assert!(waited >= Duration::from_millis(150), "{waited:?}");
+    }
+
+    #[test]
+    fn a_run_that_left_nothing_running_says_nothing_of_it() {
+        let (turn, ..) = ran(vec![ended_turn("done")], &Allowlist::new(), None);
+        assert_eq!(turn.left_running(), None);
+    }
+
     /// The backend's own turn for a command that ended while the turn before
     /// it ran, as `background-commands.jsonl` recorded: the command has
     /// ended, so nothing running says another turn is coming.
@@ -779,6 +963,7 @@ mod tests {
                 pause: &mut || clock.pause(),
                 stopping: &mut || None,
                 owed_turn: Duration::from_millis(50),
+                background: BACKGROUND_GRACE,
                 now: &mut || clock.now(),
             },
         );
@@ -791,6 +976,17 @@ mod tests {
     /// Runs the batches with `owed_turn` as the grace for the turn the
     /// backend said follows, each drain that finds nothing waiting 10 ms.
     fn ran_owing(batches: Vec<Vec<Event>>, owed_turn: Duration) -> (Turn, Duration) {
+        ran_graced(batches, owed_turn, BACKGROUND_GRACE)
+    }
+
+    /// Runs the batches with `owed_turn` as the grace for the turn the
+    /// backend said follows and `background` as the one past commands left
+    /// running, each drain that finds nothing waiting 10 ms.
+    fn ran_graced(
+        batches: Vec<Vec<Event>>,
+        owed_turn: Duration,
+        background: Duration,
+    ) -> (Turn, Duration) {
         let mut bridge = Scripted {
             batches: batches.into(),
             ..Scripted::default()
@@ -806,6 +1002,7 @@ mod tests {
                 pause: &mut || clock.pause(),
                 stopping: &mut || None,
                 owed_turn,
+                background,
                 now: &mut || clock.now(),
             },
         );

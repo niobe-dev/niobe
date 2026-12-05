@@ -1438,6 +1438,9 @@ fn print_turn(
             "session {session} saved — `niobe --resume {session}` continues it"
         ));
     }
+    if let Some(left) = turn.left_running() {
+        note(&left);
+    }
     match &turn.outcome {
         headless::Outcome::Finished => Ok(0),
         headless::Outcome::Budget(why) => {

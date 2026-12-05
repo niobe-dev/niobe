@@ -892,7 +892,11 @@ reviewers that encode both, for an agent working in this tree.
   figure priced by the table; `headless.rs` is
   `niobe -p`: one turn sent through the same `Bridge` and recorded through the same `Journal` as
   the shell's — waited past where it finished with a sub-agent or a shell command still running
-  in the background, to the end of the turn the CLI starts on its own once that work ends — or
+  in the background, to the end of the turn the CLI starts on its own once that work ends — a
+  sub-agent however long it works, since it is heard from as it goes, and commands alone for ten
+  minutes past the CLI's last word, after which the run ends with the reply it has and says on
+  standard error that the commands still running are stopped with the CLI, since a server or a
+  watcher never ends — or
   where the bridge says the CLI owes a turn for work that ended under one that did not take it in,
   to that turn, for two minutes at most before the agent is heard from in it, counted again from
   each warning the CLI gives meanwhile, as it does retrying the turn's request — whose
