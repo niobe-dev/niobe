@@ -14,6 +14,12 @@
 //! regular file, no larger than [`MOST_KEPT`]. What the next session is
 //! handed is taken out of the directory as it is read: that session keeps
 //! again whatever it still holds unsaved when it ends.
+//!
+//! A keep writes the files it holds and removes nothing, since two sessions
+//! can run in one repository and what one kept as it ended is still to be
+//! handed on when the other ends. Of one file kept by two sessions, the
+//! later keep is the one handed on: it comes from the session the operator
+//! could still work in after the other had ended.
 
 use std::path::{Path, PathBuf};
 
@@ -51,9 +57,10 @@ fn base() -> Option<PathBuf> {
     Some(config.parent()?.join("recover"))
 }
 
-/// Keeps `unsaved`, from the session in the repository rooted at `root`, in
-/// place of anything kept for it before. Returns why anything could not be,
-/// for the caller to say.
+/// Keeps `unsaved`, from the session in the repository rooted at `root`,
+/// beside what another session kept there, each in place of what was kept
+/// before of the same file. Returns why anything could not be, for the
+/// caller to say.
 pub fn keep(root: &Path, unsaved: &[Unsaved]) -> Result<(), String> {
     let base = base().ok_or("there is no home directory to keep them in")?;
     keep_in(&base, root, unsaved)
@@ -67,7 +74,6 @@ pub fn recovered(root: &Path) -> Vec<Unsaved> {
 
 fn keep_in(base: &Path, root: &Path, unsaved: &[Unsaved]) -> Result<(), String> {
     let dir = kept_for(base, root);
-    forget(&dir);
     if unsaved.is_empty() {
         return Ok(());
     }
@@ -109,8 +115,18 @@ fn recovered_from(base: &Path, root: &Path) -> Vec<Unsaved> {
         .take(MOST_FILES)
         .collect();
     names.sort();
-    let kept = names.iter().filter_map(|path| read_kept(path)).collect();
-    forget(&dir);
+    let kept = names.iter().filter_map(|path| take(path)).collect();
+    // Only once nothing is left in it: what is past the most handed on
+    // waits for the session after.
+    let _ = std::fs::remove_dir(&dir);
+    kept
+}
+
+/// What the file at `path` keeps, read and then removed, so it is handed on
+/// once; one that does not hold what [`keep_in`] writes is removed too.
+fn take(path: &Path) -> Option<Unsaved> {
+    let kept = read_kept(path);
+    let _ = std::fs::remove_file(path);
     kept
 }
 
@@ -132,21 +148,6 @@ fn read_kept(path: &Path) -> Option<Unsaved> {
         bytes: text.as_bytes().to_vec(),
         base,
     })
-}
-
-/// Removes what is kept in `dir`, and `dir` once empty: what the session
-/// before kept is handed on once, and what this one keeps replaces it.
-fn forget(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json") {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
 }
 
 /// `dir` and the directories above it, made where they are not, the last
@@ -201,19 +202,58 @@ mod tests {
     }
 
     #[test]
-    fn keeping_replaces_what_was_kept_and_keeping_nothing_leaves_nothing() {
+    fn a_session_that_keeps_nothing_leaves_what_another_session_kept() {
+        let base = tempfile::tempdir().expect("a temporary directory");
+        let root = tempfile::tempdir().expect("a temporary directory");
+        keep_in(base.path(), root.path(), &[unsaved("a.rs", "mine", None)]).expect("kept");
+        keep_in(base.path(), root.path(), &[]).expect("kept");
+        assert_eq!(
+            recovered_from(base.path(), root.path()),
+            [unsaved("a.rs", "mine", None)]
+        );
+        assert!(!kept_for(base.path(), root.path()).exists(), "taken whole");
+    }
+
+    #[test]
+    fn two_sessions_keeping_different_files_are_both_handed_on() {
+        let base = tempfile::tempdir().expect("a temporary directory");
+        let root = tempfile::tempdir().expect("a temporary directory");
+        keep_in(base.path(), root.path(), &[unsaved("a.rs", "one", None)]).expect("kept");
+        keep_in(base.path(), root.path(), &[unsaved("b.rs", "two", None)]).expect("kept");
+        let mut back = recovered_from(base.path(), root.path());
+        back.sort_by(|one, other| one.path.cmp(&other.path));
+        assert_eq!(
+            back,
+            [unsaved("a.rs", "one", None), unsaved("b.rs", "two", None)]
+        );
+    }
+
+    #[test]
+    fn of_one_file_kept_twice_the_session_that_ended_last_is_handed_on() {
         let base = tempfile::tempdir().expect("a temporary directory");
         let root = tempfile::tempdir().expect("a temporary directory");
         keep_in(base.path(), root.path(), &[unsaved("a.rs", "old", None)]).expect("kept");
-        keep_in(base.path(), root.path(), &[unsaved("b.rs", "new", None)]).expect("kept");
+        keep_in(base.path(), root.path(), &[unsaved("a.rs", "new", None)]).expect("kept");
         assert_eq!(
             recovered_from(base.path(), root.path()),
-            [unsaved("b.rs", "new", None)]
+            [unsaved("a.rs", "new", None)]
         );
-        keep_in(base.path(), root.path(), &[unsaved("a.rs", "x", None)]).expect("kept");
-        keep_in(base.path(), root.path(), &[]).expect("kept");
+    }
+
+    #[test]
+    fn past_the_most_the_editor_holds_the_rest_wait_for_the_session_after() {
+        let base = tempfile::tempdir().expect("a temporary directory");
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let first: Vec<Unsaved> = (0..MOST_FILES)
+            .map(|n| unsaved(&format!("a{n}.rs"), "x", None))
+            .collect();
+        keep_in(base.path(), root.path(), &first).expect("kept");
+        keep_in(base.path(), root.path(), &[unsaved("b.rs", "y", None)]).expect("kept");
+        let handed = recovered_from(base.path(), root.path());
+        assert_eq!(handed.len(), MOST_FILES);
+        let rest = recovered_from(base.path(), root.path());
+        assert_eq!(rest.len(), 1, "nothing lost");
         assert_eq!(recovered_from(base.path(), root.path()), []);
-        assert!(!kept_for(base.path(), root.path()).exists());
     }
 
     #[test]

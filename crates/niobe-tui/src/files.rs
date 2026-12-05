@@ -80,9 +80,10 @@ pub trait Files {
 
     /// Keeps `unsaved`, the files the Editor held unsaved edits to as the
     /// session ended without the operator choosing to lose them, where the
-    /// next session finds them; and forgets whatever was kept before, which
-    /// this session was offered already. Called once, as the session ends,
-    /// after the last frame: it may wait on the disk.
+    /// next session finds them, beside what another session in the
+    /// repository kept, which keeping nothing leaves. What was kept before
+    /// this session began it was handed as it started. Called once, as the
+    /// session ends, after the last frame: it may wait on the disk.
     fn keep(&mut self, unsaved: Vec<Unsaved>);
 
     /// Asks which lines of the file at `path` the commit checked out does
