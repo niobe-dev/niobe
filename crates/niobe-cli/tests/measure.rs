@@ -179,6 +179,47 @@ fn the_line_runs_without_the_wrappers_own_variables() {
 }
 
 #[test]
+fn the_line_is_handed_the_prefix_the_operator_had_and_never_the_wrapper() {
+    // A `claude` the line starts reads the prefix: were it still the wrapper,
+    // without the variable that makes `niobe` the wrapper, every command of
+    // that `claude` would be run as `niobe "<line>"` and refused.
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let records = records_in(dir.path());
+    let line = "echo ${CLAUDE_CODE_SHELL_PREFIX-none}";
+    let niobe = env!("CARGO_BIN_EXE_niobe");
+    let output = Command::new(niobe)
+        .arg(line)
+        .env("NIOBE_MEASURE", &records)
+        .env("CLAUDE_CODE_SHELL", "bash")
+        .env("CLAUDE_CODE_SHELL_PREFIX", niobe)
+        .env_remove("NIOBE_SHELL_PREFIX_BEFORE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the binary runs");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "none\n");
+
+    let theirs = dir.path().join("theirs.sh");
+    std::fs::write(&theirs, "#!/bin/sh\nexec /bin/sh -c \"$1\"\n").expect("the prefix is written");
+    let mut permissions = std::fs::metadata(&theirs)
+        .expect("it is there")
+        .permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&theirs, permissions).expect("it is executable");
+    let output = Command::new(niobe)
+        .arg(line)
+        .env("NIOBE_MEASURE", &records)
+        .env("CLAUDE_CODE_SHELL_PREFIX", niobe)
+        .env("NIOBE_SHELL_PREFIX_BEFORE", &theirs)
+        .stdin(Stdio::null())
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{}\n", theirs.display())
+    );
+}
+
+#[test]
 fn the_operators_own_prefix_still_wraps_the_line() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let records = records_in(dir.path());

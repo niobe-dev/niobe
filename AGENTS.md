@@ -779,7 +779,9 @@ reviewers that encode both, for an agent working in this tree.
   command, hook and MCP server through the `CLAUDE_CODE_SHELL_PREFIX` the binary names it in: the
   line run in the shell the CLI would have run it in — the one its snapshot names, or
   `CLAUDE_CODE_SHELL`, or the login shell where that is bash or zsh, or bash — or through the
-  prefix the operator had set, with the wrapper's own variables taken out of its environment,
+  prefix the operator had set, with the wrapper's own variables taken out of its environment and
+  the prefix in it the operator's again, or none where they had none, so a `claude` it starts runs
+  its own commands,
   waited for while the wrapper outlives the signal the CLI ends its group with, and what
   `getrusage(2)` of the children says it took — CPU time, the largest process's peak memory —
   appended as one line to that file with the wrapper's process id, only where it is a regular file already, before it leaves

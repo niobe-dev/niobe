@@ -18,7 +18,8 @@
 //!
 //! What the line does is untouched: the same shell, the same standard input
 //! and output, the same environment but for the two variables that are the
-//! wrapper's own, and the same way out — the shell's exit status, or the
+//! wrapper's own and the prefix, which is the operator's again or gone as
+//! it was before Niobe named itself there, and the same way out — the shell's exit status, or the
 //! signal that ended it. The CLI ends a command by signalling its process
 //! group, which the shell is in, so the wrapper only outlives it, to write
 //! the record and leave as it did.
@@ -133,13 +134,22 @@ pub fn run(records: &OsStr, script: OsString) -> ExitCode {
         let _ = signal_hook::flag::register(signal, Arc::clone(&outlived));
     }
     let started = Instant::now();
+    let before = std::env::var_os(BEFORE_VAR);
     let mut command = command_for(
         &script,
-        std::env::var_os(BEFORE_VAR),
+        before.clone(),
         std::env::var_os("CLAUDE_CODE_SHELL"),
         std::env::var_os("SHELL"),
     );
     command.env_remove(RECORDS_VAR).env_remove(BEFORE_VAR);
+    // The prefix names this wrapper, which is no wrapper once the variable
+    // above is gone: a `claude` the line starts would run each of its
+    // commands as `niobe "<line>"` and have it refused. The line gets the
+    // prefix the operator had, or none.
+    match before.filter(|prefix| !prefix.is_empty()) {
+        Some(prefix) => command.env(PREFIX_VAR, prefix),
+        None => command.env_remove(PREFIX_VAR),
+    };
     let status = match command.status() {
         Ok(status) => status,
         Err(error) => {
