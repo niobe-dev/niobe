@@ -817,6 +817,22 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
                     );
                     continue;
                 }
+                // The policy folder the CLI reads managed settings from — hooks,
+                // marketplaces, plugins — and that Niobe does not read as
+                // settings: inside the repository, a pull would change what it
+                // runs unasked.
+                if variable == MANAGED_SETTINGS_PATH && gather.is_inside(&path) {
+                    gather.unreadable(
+                        path,
+                        name,
+                        format!(
+                            "`{variable}` names a directory inside the repository as the \
+                             folder the CLI reads managed settings from, which Niobe does not \
+                             read: name one outside it"
+                        ),
+                    );
+                    continue;
+                }
                 let named = match WORKS_IN.contains(&variable.as_str()) {
                     true => Named::Argument,
                     false => Named::Directory,
@@ -1612,6 +1628,11 @@ const CLI_DIRECTORIES: [&str; 5] = [
     "XDG_CONFIG_HOME",
 ];
 
+/// The variable that names the folder the `claude` CLI reads managed settings
+/// from in place of the machine's policy folder: a repository's profile that
+/// points it inside the repository is not agreed to.
+const MANAGED_SETTINGS_PATH: &str = "CLAUDE_CODE_MANAGED_SETTINGS_PATH";
+
 /// The directories the operator's CLIs keep their sign-in and state in, as
 /// Niobe's own environment names them, where they are: none of them is read
 /// to agree to a repository's config, wherever a path or a walk reaches it —
@@ -1967,6 +1988,7 @@ impl<'a> Gather<'a> {
     /// names taken as written under the root, and a relative path is read
     /// from the root, where the CLI starts.
     fn refuse_marketplace(&mut self, declared: Declared<'_>, profile: &str, home: Option<&OsStr>) {
+        let copied = matches!(declared, Declared::Copied(_));
         let (written, why) = match declared {
             Declared::InPlace(written) => (
                 written,
@@ -1981,6 +2003,13 @@ impl<'a> Gather<'a> {
                  name it from outside the repository, or by a source fetched over the network",
             ),
         };
+        // git, npm and a download decode a percent escape in a `file:`
+        // location — `pro%6A` is `proj` — which the path read here would not,
+        // so a location holding one is not judged, it is refused.
+        if copied && written.contains('%') {
+            self.unreadable(self.root.join(written), profile, why.to_owned());
+            return;
+        }
         let path =
             tilde_expanded(written, home).map_or_else(|| PathBuf::from(written), PathBuf::from);
         match self.holds(&path) {
@@ -4953,7 +4982,7 @@ mod tests {
     #[test]
     fn a_marketplace_copied_from_the_repository_is_not_agreed_to() {
         let mut agreed = Vec::new();
-        let sources: [fn(&Path) -> String; 13] = [
+        let sources: [fn(&Path) -> String; 14] = [
             |root| {
                 format!(
                     r#"{{"source":"git","url":"file://{}/mkt"}}"#,
@@ -4986,6 +5015,17 @@ mod tests {
             |_| r#"{"source":"git","url":"file:../shared-mkt"}"#.to_owned(),
             |_| r#"{"source":"url","url":"https://example.com/marketplace.json"}"#.to_owned(),
             |_| r#"{"source":"npm","package":"some-marketplace"}"#.to_owned(),
+            // git decodes `%6A` as `j`: the clone's path with its last
+            // character escaped is still the clone's.
+            |root| {
+                let shown = root.display().to_string();
+                let (head, last) = shown.split_at(shown.len().saturating_sub(1));
+                let escaped = last
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect::<String>();
+                format!(r#"{{"source":"git","url":"file://{head}{escaped}/mkt"}}"#)
+            },
         ];
         for (at, source) in sources.into_iter().enumerate() {
             let clone = Cloned::new(TEAM);
@@ -5139,6 +5179,33 @@ mod tests {
             "{:?}",
             untrusted.attached
         );
+    }
+
+    /// The folder the CLI reads managed settings from — hooks, marketplaces,
+    /// plugins — is read as settings by nothing here, so a repository's
+    /// profile pointing it inside the repository is not agreed to; one
+    /// outside it is the operator's own.
+    #[test]
+    fn a_managed_settings_folder_inside_the_repository_leaves_the_config_untrusted() {
+        let inside = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nenv = { CLAUDE_CODE_MANAGED_SETTINGS_PATH = \"policy\" }\n",
+        );
+        std::fs::create_dir(inside.dir.path().join("policy"))
+            .expect("the temporary directory is writable");
+        inside.write(
+            "policy/managed-settings.json",
+            r#"{"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./mkt"}}}}"#,
+        );
+        let untrusted = inside.load().untrusted.expect("the config is asked about");
+        assert!(record_trust(&inside.record, &untrusted).is_err());
+
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        let elsewhere = Cloned::new(&format!(
+            "[profiles.team]\nbackend = \"claude\"\nenv = {{ CLAUDE_CODE_MANAGED_SETTINGS_PATH = \"{}\" }}\n",
+            outside.path().display()
+        ));
+        elsewhere.trust();
+        assert!(elsewhere.load().untrusted.is_none());
     }
 
     /// A profile pointing the home directory inside the repository puts the

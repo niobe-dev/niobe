@@ -854,7 +854,8 @@ reviewers that encode both, for an agent working in this tree.
   link to it has as well as its own, since the CLI's `JSON.parse` takes a lone surrogate or deeper
   nesting serde refuses — the repository's
   root itself named as such a directory, or the CLI's own directory, where it keeps its sign-in,
-  pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
+  or the folder `CLAUDE_CODE_MANAGED_SETTINGS_PATH` has it read managed settings from, which
+  nothing here reads, pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
   plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches, a
   plugin's zip `--plugin-url` has the CLI download at every launch, a marketplace the settings
   a repository's profile hands the CLI — its `settings` file, or a file or JSON given to
@@ -863,7 +864,8 @@ reviewers that encode both, for an agent working in this tree.
   clone holds, which the CLI registers without asking and loads plugins from in place, and a
   marketplace or a plugin the CLI copies from inside the repository by git, npm or a download —
   an inline `settings` marketplace's plugins among them — by a location that is a path, a `file:`
-  address or one opening with `/`, `.` or `~`. Niobe follows no marketplace and reads no list:
+  address or one opening with `/`, `.` or `~` — one holding a percent escape, which git and npm
+  decode, refused unjudged. Niobe follows no marketplace and reads no list:
   such a path is the clone's where, read from the root the CLI starts in with a leading `~`
   expanded, it lies inside the repository by its parts — `.` and `..` taken out before anything
   is looked at, as Node's `path.resolve` gives the CLI it — or where it really leads there, links
