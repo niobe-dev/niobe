@@ -3283,6 +3283,19 @@ impl Position {
             Self::Script(how) if joined_load || attached_to(REQUIRE, word).is_some() => {
                 (Runs::Load, Self::Script(how))
             }
+            // A bundle of switches ending in one that takes a value waits
+            // for it, as that switch alone does: `bash -eo pipefail x.sh`.
+            Self::Script(how)
+                if word
+                    .strip_prefix('-')
+                    .filter(|switches| switches.len() > 1)
+                    .is_some_and(|switches| {
+                        switches.chars().all(|c| c.is_ascii_alphabetic())
+                            && switches.ends_with(['o', 'O', 'W', 'X'])
+                    }) =>
+            {
+                (Runs::No, Self::Value(how))
+            }
             Self::Script(how) if word.starts_with('-') || SUBCOMMANDS.contains(&word) => {
                 (Runs::No, Self::Script(how))
             }
@@ -5760,6 +5773,8 @@ mod tests {
             "python3.11 -W ignore h.py",
             "bash -o pipefail i.sh",
             "node --require ./j.js k.js",
+            "bash -eo pipefail m.sh",
+            "bash --noprofile --norc -eo pipefail n.sh",
         ];
         let hooks: Vec<String> = commands
             .iter()
@@ -5774,7 +5789,7 @@ mod tests {
         );
         let scripts = [
             "a.sh", "b.sh", "c.sh", "d.py", "e.ts", "f.ts", "g.py", "h.py", "i.sh", "j.js", "k.js",
-            "l.py",
+            "l.py", "m.sh", "n.sh",
         ];
         for script in scripts {
             clone.write(script, "one");
