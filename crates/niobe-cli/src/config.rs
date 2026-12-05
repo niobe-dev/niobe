@@ -1744,12 +1744,15 @@ fn env_entry(
 /// How a path a variable's value names is agreed to, and the package
 /// directory a module the value names is loaded from, whoever sets the
 /// variable — the CLI's environment or an MCP server's: each as a directory
-/// everything under which is agreed to, but where the variable only names
-/// where a program works ([`WORKS_IN`]), as a file alone.
+/// everything under which is agreed to ([`Named::Within`], or for `PATH`
+/// [`Named::Directory`], which the repository's root cannot be), but where
+/// the variable only names where a program works ([`WORKS_IN`]), as a file
+/// alone.
 fn value_named(variable: &str) -> (Named, Named) {
-    match WORKS_IN.contains(&variable) {
-        true => (Named::Argument, Named::Argument),
-        false => (Named::Directory, Named::Package),
+    match (WORKS_IN.contains(&variable), variable == "PATH") {
+        (true, _) => (Named::Argument, Named::Argument),
+        (false, true) => (Named::Directory, Named::Package),
+        (false, false) => (Named::Within, Named::Package),
     }
 }
 
@@ -1889,6 +1892,15 @@ enum Named {
     /// [`Directory`](Self::Directory) is — but one holding nothing git would
     /// deliver, an `npm install`'s, names nothing, as no package there did.
     Package,
+    /// As a directory a variable's value or an interpreter's `-I` names as
+    /// one code may be loaded from — `PYTHONPATH=src`, `perl -Ilib` — agreed
+    /// to as a [`Directory`](Self::Directory) is; but the repository's root
+    /// named so, `-I.` or `WORKSPACE=.`, names nothing, as `cd .` does: the
+    /// script it runs is read for itself, and a file a script loads in turn
+    /// is not read. `PATH` alone names the root as a
+    /// [`Directory`](Self::Directory), since every program a command names
+    /// is then looked for there.
+    Within,
 }
 
 /// Where the text of a JSON file whose commands are read comes from, and
@@ -2366,7 +2378,9 @@ impl<'a> Gather<'a> {
         // in full by the config the operator agrees to, as written.
         let kind = match named {
             Named::Settings | Named::Command | Named::Argument => looked.file,
-            Named::Directory | Named::Package => looked.file || (looked.directory && inside),
+            Named::Directory | Named::Package | Named::Within => {
+                looked.file || (looked.directory && inside)
+            }
         };
         // The repository's root named as a directory the CLI loads from is
         // everything a pull changes, and cannot be agreed to as it stands; a
@@ -2387,6 +2401,9 @@ impl<'a> Gather<'a> {
                  CLI needs outside it"
                     .to_owned(),
             );
+            return None;
+        }
+        if root && looked.directory && matches!(named, Named::Within) {
             return None;
         }
         if root && looked.directory && matches!(named, Named::Directory | Named::Package) {
@@ -2825,7 +2842,7 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
                 Named::Command,
             ),
             // `ruby -Ilib` and `perl -I lib` find what they load in `lib`.
-            Runs::Directory => (vec![included(word).to_owned()], Named::Directory),
+            Runs::Directory => (vec![included(word).to_owned()], Named::Within),
             // `python -m pkg.tool` runs `pkg/tool.py`, or the
             // `__main__.py` of the package `pkg/tool`.
             Runs::Module => {
@@ -3201,7 +3218,15 @@ fn split_words(command: &str) -> Vec<String> {
                 // A parenthesis or a backquote opens or closes a command of
                 // its own: `$(./x.sh)` runs `./x.sh`, and so does a
                 // function's body, `f() { ./x.sh; }`.
+                // `>(./x.sh)` is a process substitution, a command of its own
+                // whatever redirection writes to it: `2> >(./x.sh)` runs
+                // `./x.sh`.
+                let substitution = c == '>' && chars.peek() == Some(&'(');
+                if substitution && words.last().map(String::as_str) == Some(REDIRECT) {
+                    words.pop();
+                }
                 let marker = match c {
+                    '>' if substitution => Some(SEPARATOR),
                     '>' => Some(REDIRECT),
                     ';' | '|' | '&' | '\n' | '(' | ')' | '`' => Some(SEPARATOR),
                     _ => None,
@@ -3316,7 +3341,7 @@ struct Run {
     paths: BTreeMap<PathBuf, usize>,
     /// Each directory a variable's value or an interpreter's `-I` names as
     /// one code is loaded from, agreed to by everything under it
-    /// ([`Named::Directory`]), and the first file naming it.
+    /// ([`Named::Within`]), and the first file naming it.
     directories: BTreeMap<PathBuf, usize>,
     /// Each package directory a module they load first by a bare name is
     /// loaded from ([`Module::Package`]), and the first file naming it.
@@ -3345,7 +3370,7 @@ impl Run {
     fn put(&mut self, path: PathBuf, named: Named, source: usize) -> bool {
         let full = self.named() >= CANDIDATES;
         let paths = match named {
-            Named::Directory => &mut self.directories,
+            Named::Directory | Named::Within => &mut self.directories,
             Named::Package => &mut self.packages,
             Named::Settings | Named::Argument | Named::Command => &mut self.paths,
         };
@@ -3365,7 +3390,7 @@ impl Run {
         let packages = std::mem::take(&mut self.packages).into_iter();
         paths
             .map(|(path, at)| (path, at, Named::Command))
-            .chain(directories.map(|(path, at)| (path, at, Named::Directory)))
+            .chain(directories.map(|(path, at)| (path, at, Named::Within)))
             .chain(packages.map(|(path, at)| (path, at, Named::Package)))
             .collect()
     }
@@ -5039,6 +5064,56 @@ mod tests {
                 "{case}: {script} changed unasked"
             );
             clone.trust();
+        }
+    }
+
+    /// The repository's root named as a directory code may be loaded from —
+    /// `-I.` in a variable or on a command line, `PYTHONPATH=.` in an MCP
+    /// server's `env` — names nothing, as `cd .` does: the config is agreed
+    /// to, and the script the command runs is still read for itself.
+    #[test]
+    fn the_repository_root_a_value_or_an_include_names_names_nothing() {
+        let flags = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nsettings = \"claude.json\"\n\
+             env = { CFLAGS = \"-I. -O2\" }\n",
+        );
+        flags.write("claude.json", "{}");
+        assert!(flags.trust_if_it_can().is_ok(), "-I. in a variable");
+
+        let perl = Cloned::new(TEAM);
+        perl.write(
+            "claude.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -I. run.pl"}]}]}}"#,
+        );
+        each_change_is_asked_about(&perl, &["run.pl"], "perl -I. run.pl");
+
+        let server = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"mcp.json\"]\n",
+        );
+        server.write(
+            "mcp.json",
+            r#"{"mcpServers":{"s":{"command":"python3","args":["-m","srv"],
+                "env":{"PYTHONPATH":".","WORKSPACE":"${CLAUDE_PROJECT_DIR}"}}}}"#,
+        );
+        assert!(
+            server.trust_if_it_can().is_ok(),
+            "the root in a server's env"
+        );
+    }
+
+    /// A process substitution, `>(./x.sh)`, is a command of its own whatever
+    /// writes to it, so the script it runs is read.
+    #[test]
+    fn a_script_a_process_substitution_runs_is_read() {
+        for hook in ["jq . | tee >(./tools/log.sh)", "true 2> >(./tools/log.sh)"] {
+            let clone = Cloned::new(TEAM);
+            clone.write(
+                "claude.json",
+                &format!(
+                    r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{hook}"}}]}}]}}}}"#
+                ),
+            );
+            each_change_is_asked_about(&clone, &["tools/log.sh"], hook);
         }
     }
 
