@@ -266,13 +266,18 @@ impl Reader {
         for leader in self.leaders.try_iter() {
             self.account.lead(leader);
         }
-        let listed = ps().map(|printed| listing(&printed));
+        let printed = ps();
+        let processes = printed.as_deref().map(listing);
         let ended = match &self.files {
             Some(files) => new_records(&files.records(), &mut self.records_read),
             None => Vec::new(),
         };
         let now = Instant::now();
-        let (cpu, memory) = self.account.read(listed.as_deref(), ended, now);
+        let listed = processes.as_deref().map(|processes| Listing {
+            processes,
+            whole: printed.as_deref().is_some_and(whole),
+        });
+        let (cpu, memory) = self.account.read(listed, ended, now);
         Reading {
             cpu,
             memory,
@@ -297,6 +302,21 @@ struct Process {
 /// line; a line that does not read as one is passed over.
 fn listing(printed: &str) -> Vec<Process> {
     printed.lines().filter_map(process).collect()
+}
+
+/// Whether what `ps` printed is all it printed, rather than cut at
+/// [`PS_BYTES`].
+fn whole(printed: &str) -> bool {
+    u64::try_from(printed.len()).is_ok_and(|read| read < PS_BYTES)
+}
+
+/// The machine's processes as `ps` listed them, and whether that is every
+/// one of them: a listing cut at [`PS_BYTES`] leaves some out, so a group or
+/// a backend process it does not list may still be running.
+#[derive(Debug, Clone, Copy)]
+struct Listing<'a> {
+    processes: &'a [Process],
+    whole: bool,
 }
 
 fn process(line: &str) -> Option<Process> {
@@ -351,7 +371,8 @@ fn cpu_time(text: &str) -> Option<Duration> {
 
 /// The agent's processes among `listed`: each backend process in `leaders`
 /// and everything descending from it, and everything in a group one of
-/// those leads or `groups` remembers one leading.
+/// those leads or `groups` remembers one leading — which
+/// [`Account::forget_gone`] keeps to groups still there.
 fn agents<'a>(
     listed: &'a [Process],
     leaders: &[u32],
@@ -391,13 +412,17 @@ struct Account {
     machine: Option<u64>,
     /// Whether the wrapper's records cover every shell command.
     measured: bool,
-    /// Every backend process this session started, the newest last.
+    /// Every backend process this session started that the last whole
+    /// listing still listed, the newest last.
     leaders: Vec<u32>,
-    /// The process groups the agent's processes have been seen in.
+    /// The process groups the agent's processes have been seen in that the
+    /// last whole listing still had a process in.
     groups: HashSet<u32>,
-    /// The CPU time each backend process was last seen with, kept once it
-    /// is gone, since nothing else will say what it used.
+    /// The CPU time each backend process in `leaders` was last seen with.
     leaders_seen: BTreeMap<u32, Duration>,
+    /// The CPU time the backend processes that are gone were last seen
+    /// with, kept since nothing else will say what they used.
+    leaders_gone: Duration,
     /// What the commands that ended took.
     ended: Duration,
     /// How many commands have ended.
@@ -421,6 +446,7 @@ impl Account {
             leaders: Vec::new(),
             groups: HashSet::new(),
             leaders_seen: BTreeMap::new(),
+            leaders_gone: Duration::ZERO,
             ended: Duration::ZERO,
             commands: 0,
             command_peak: 0,
@@ -443,11 +469,14 @@ impl Account {
     /// known when its record says what it took in all.
     fn read(
         &mut self,
-        listed: Option<&[Process]>,
+        listed: Option<Listing<'_>>,
         ended: Vec<Measured>,
         now: Instant,
     ) -> (Option<Cpu>, Option<Memory>) {
-        let agents = listed.map(|listed| agents(listed, &self.leaders, &mut self.groups));
+        let agents = listed.map(|listed| agents(listed.processes, &self.leaders, &mut self.groups));
+        if let Some(listed) = listed.filter(|listed| listed.whole) {
+            self.forget_gone(listed.processes);
+        }
         if let Some(agents) = &agents {
             self.load.seen(agents);
         }
@@ -461,6 +490,26 @@ impl Account {
             Some(agents) => self.listed(&agents, now),
             None => (None, None),
         }
+    }
+
+    /// Forgets the groups no process of a whole listing, `listed`, is in,
+    /// and the backend processes it does not list, keeping what each of
+    /// those was last seen using. A group's id is not given to another
+    /// while it has a process in it, but once it has none that id, as a
+    /// process's, can come round again — macOS's after 99,999 — to lead
+    /// something that is not the agent's.
+    fn forget_gone(&mut self, listed: &[Process]) {
+        let pids: HashSet<u32> = listed.iter().map(|process| process.pid).collect();
+        let groups: HashSet<u32> = listed.iter().map(|process| process.group).collect();
+        self.groups.retain(|group| groups.contains(group));
+        let (seen, gone) = (&mut self.leaders_seen, &mut self.leaders_gone);
+        self.leaders.retain(|leader| {
+            let listed = pids.contains(leader);
+            if !listed && let Some(time) = seen.remove(leader) {
+                *gone = gone.saturating_add(time);
+            }
+            listed
+        });
     }
 
     fn ended(&mut self, measured: Measured, now: Instant) {
@@ -487,7 +536,7 @@ impl Account {
         let leaders = self
             .leaders_seen
             .values()
-            .fold(Duration::ZERO, |sum, time| sum.saturating_add(*time));
+            .fold(self.leaders_gone, |sum, time| sum.saturating_add(*time));
         let total = leaders.saturating_add(running).saturating_add(self.ended);
         self.shown = self.shown.max(total);
         let busy = self.load.busy(now, self.cores);
@@ -855,6 +904,14 @@ fn publish(path: &Path, reading: &Reading, commands: u64) {
 mod tests {
     use super::*;
 
+    /// `processes` as a listing that holds every process.
+    fn whole_listing(processes: &[Process]) -> Option<Listing<'_>> {
+        Some(Listing {
+            processes,
+            whole: true,
+        })
+    }
+
     fn at(pid: u32, parent: u32, group: u32, cpu_secs: u64) -> Process {
         Process {
             pid,
@@ -948,12 +1005,111 @@ mod tests {
     }
 
     #[test]
+    fn a_group_gone_from_a_listing_is_not_the_agents_when_its_id_comes_back() {
+        let start = Instant::now();
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        account.read(
+            whole_listing(&[at(100, 10, 100, 0), at(200, 100, 200, 0)]),
+            Vec::new(),
+            start,
+        );
+        // The command ended and its group with it.
+        account.read(
+            whole_listing(&[at(100, 10, 100, 0)]),
+            Vec::new(),
+            start + Duration::from_secs(2),
+        );
+        // The ids came round, and 200 leads a group nothing of the agent's
+        // started: an operator's `!` command, say.
+        let (cpu, memory) = account.read(
+            whole_listing(&[
+                at(100, 10, 100, 0),
+                at(200, 1, 200, 0),
+                at(201, 200, 200, 5),
+            ]),
+            Vec::new(),
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(memory.expect("a reading").processes, 1);
+        assert_eq!(cpu.expect("a reading").time, Duration::ZERO);
+    }
+
+    #[test]
+    fn a_listing_cut_short_forgets_no_group_and_no_backend() {
+        let start = Instant::now();
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        account.lead(101);
+        account.read(
+            whole_listing(&[
+                at(100, 10, 100, 30),
+                at(101, 10, 101, 0),
+                at(200, 101, 200, 0),
+            ]),
+            Vec::new(),
+            start,
+        );
+        // Cut where `ps` printed more than is read: the first backend and
+        // the group's process are past the cut, not gone.
+        let cut = Listing {
+            processes: &[at(101, 10, 101, 0)],
+            whole: false,
+        };
+        account.read(Some(cut), Vec::new(), start + Duration::from_secs(2));
+        let (cpu, memory) = account.read(
+            whole_listing(&[
+                at(100, 10, 100, 31),
+                at(101, 10, 101, 0),
+                at(300, 1, 200, 4),
+            ]),
+            Vec::new(),
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(memory.expect("a reading").processes, 3);
+        assert_eq!(cpu.expect("a reading").time, Duration::from_secs(35));
+    }
+
+    #[test]
+    fn what_ps_printed_is_whole_only_short_of_the_bound() {
+        assert!(whole("1 0 1 0 0:00.01\n"));
+        let bound = usize::try_from(PS_BYTES).expect("the bound fits");
+        assert!(!whole(&" ".repeat(bound)));
+    }
+
+    #[test]
+    fn a_backend_gone_from_a_listing_is_not_the_agents_when_its_id_comes_back() {
+        let start = Instant::now();
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        account.read(whole_listing(&[at(100, 10, 100, 30)]), Vec::new(), start);
+        account.lead(101);
+        account.read(
+            whole_listing(&[at(101, 10, 101, 2)]),
+            Vec::new(),
+            start + Duration::from_secs(2),
+        );
+        // 100 is something else's now, under launchd.
+        let (cpu, memory) = account.read(
+            whole_listing(&[at(101, 10, 101, 2), at(100, 1, 100, 50)]),
+            Vec::new(),
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(memory.expect("a reading").processes, 1);
+        assert_eq!(
+            cpu.expect("a reading").time,
+            Duration::from_secs(32),
+            "the first backend's thirty seconds and the second's two"
+        );
+    }
+
+    #[test]
     fn the_cpu_time_adds_the_backend_what_runs_and_what_ended_and_never_goes_back() {
         let start = Instant::now();
         let mut account = Account::new(4, true, None);
         account.lead(100);
         let (cpu, memory) = account.read(
-            Some(&[at(100, 10, 100, 3), at(200, 100, 200, 5)]),
+            whole_listing(&[at(100, 10, 100, 3), at(200, 100, 200, 5)]),
             Vec::new(),
             start,
         );
@@ -973,7 +1129,7 @@ mod tests {
             pid: Some(200),
         };
         let (cpu, memory) = account.read(
-            Some(&[at(100, 10, 100, 4)]),
+            whole_listing(&[at(100, 10, 100, 4)]),
             vec![ended],
             start + Duration::from_secs(2),
         );
@@ -991,7 +1147,7 @@ mod tests {
         // Its processes gone with no record yet — one left in the
         // background ended — the time shown holds.
         let (cpu, _) = account.read(
-            Some(&[at(100, 10, 100, 4)]),
+            whole_listing(&[at(100, 10, 100, 4)]),
             Vec::new(),
             start + Duration::from_secs(4),
         );
@@ -1008,7 +1164,7 @@ mod tests {
             at(200, 100, 200, 0),  // the wrapper
             at(201, 200, 200, 10), // a compiler ten seconds in
         ];
-        account.read(Some(&compiling), Vec::new(), start);
+        account.read(whole_listing(&compiling), Vec::new(), start);
         // The compiler ended and its shell waited for it, so its ten seconds
         // are in no process listed; the next one kept the one processor busy.
         let next = [
@@ -1016,7 +1172,11 @@ mod tests {
             at(200, 100, 200, 0),
             at(202, 200, 200, 2),
         ];
-        let (cpu, _) = account.read(Some(&next), Vec::new(), start + Duration::from_secs(2));
+        let (cpu, _) = account.read(
+            whole_listing(&next),
+            Vec::new(),
+            start + Duration::from_secs(2),
+        );
         assert_eq!(cpu.expect("a reading").busy, Some(1.0));
     }
 
@@ -1026,7 +1186,7 @@ mod tests {
         let mut account = Account::new(1, true, None);
         account.lead(100);
         account.read(
-            Some(&[
+            whole_listing(&[
                 at(100, 10, 100, 0),
                 at(200, 100, 200, 0),
                 at(201, 200, 200, 3),
@@ -1044,7 +1204,7 @@ mod tests {
             pid: Some(200),
         };
         let (cpu, _) = account.read(
-            Some(&[at(100, 10, 100, 0)]),
+            whole_listing(&[at(100, 10, 100, 0)]),
             vec![ended],
             start + Duration::from_secs(2),
         );
@@ -1061,7 +1221,7 @@ mod tests {
             pid: Some(300),
         };
         let (cpu, _) = account.read(
-            Some(&[at(100, 10, 100, 0)]),
+            whole_listing(&[at(100, 10, 100, 0)]),
             vec![quick],
             start + Duration::from_secs(4),
         );
@@ -1073,7 +1233,7 @@ mod tests {
         let start = Instant::now();
         let mut account = Account::new(1, true, None);
         account.lead(100);
-        account.read(Some(&[at(100, 10, 100, 0)]), Vec::new(), start);
+        account.read(whole_listing(&[at(100, 10, 100, 0)]), Vec::new(), start);
         let unnamed = Measured {
             cpu: Duration::from_secs(5),
             peak: 0,
@@ -1081,7 +1241,7 @@ mod tests {
             pid: None,
         };
         let (cpu, _) = account.read(
-            Some(&[at(100, 10, 100, 0)]),
+            whole_listing(&[at(100, 10, 100, 0)]),
             vec![unnamed],
             start + Duration::from_secs(2),
         );
@@ -1095,7 +1255,7 @@ mod tests {
         let start = Instant::now();
         let mut account = Account::new(1, true, None);
         account.lead(100);
-        account.read(Some(&[at(100, 10, 100, 0)]), Vec::new(), start);
+        account.read(whole_listing(&[at(100, 10, 100, 0)]), Vec::new(), start);
         let ended = Measured {
             cpu: Duration::from_secs(2),
             peak: 0,
@@ -1105,7 +1265,7 @@ mod tests {
         let unlisted = account.read(None, vec![ended], start + Duration::from_secs(2));
         assert_eq!(unlisted, (None, None));
         let (cpu, _) = account.read(
-            Some(&[at(100, 10, 100, 0)]),
+            whole_listing(&[at(100, 10, 100, 0)]),
             Vec::new(),
             start + Duration::from_secs(4),
         );
@@ -1119,10 +1279,10 @@ mod tests {
         let start = Instant::now();
         let mut account = Account::new(1, true, None);
         account.lead(100);
-        account.read(Some(&[at(100, 10, 100, 30)]), Vec::new(), start);
+        account.read(whole_listing(&[at(100, 10, 100, 30)]), Vec::new(), start);
         account.lead(101);
         let (cpu, _) = account.read(
-            Some(&[at(101, 10, 101, 2)]),
+            whole_listing(&[at(101, 10, 101, 2)]),
             Vec::new(),
             start + Duration::from_secs(1),
         );
@@ -1133,7 +1293,11 @@ mod tests {
     fn without_the_wrapper_the_cpu_time_is_a_floor() {
         let mut account = Account::new(1, false, None);
         account.lead(100);
-        let (cpu, _) = account.read(Some(&[at(100, 10, 100, 3)]), Vec::new(), Instant::now());
+        let (cpu, _) = account.read(
+            whole_listing(&[at(100, 10, 100, 3)]),
+            Vec::new(),
+            Instant::now(),
+        );
         assert!(cpu.expect("a reading").floor);
     }
 
@@ -1141,7 +1305,11 @@ mod tests {
     fn the_memory_says_how_much_the_machine_has() {
         let mut account = Account::new(1, true, Some(16_000_000_000));
         account.lead(100);
-        let (_, memory) = account.read(Some(&[at(100, 10, 100, 3)]), Vec::new(), Instant::now());
+        let (_, memory) = account.read(
+            whole_listing(&[at(100, 10, 100, 3)]),
+            Vec::new(),
+            Instant::now(),
+        );
         assert_eq!(memory.expect("a reading").machine, Some(16_000_000_000));
     }
 
