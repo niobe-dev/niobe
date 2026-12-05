@@ -474,7 +474,9 @@ const INCLUDE: &str = "-I";
 
 /// The value attached to the short option `option` in `word` — `lib` of
 /// `-Ilib` — where `word` holds it and more, after it alone or after other
-/// short switches bundled before it, `-wI.`, as Ruby and Perl read them.
+/// short switches bundled before it, `-wI.`, as Ruby and Perl read them: a
+/// switch that takes a value ([`VALUED_SWITCHES`]) takes the rest of the
+/// word, so `-Isrc` is `-I src` and holds no `-r`.
 fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
     let letter = option.strip_prefix('-')?.chars().next()?;
     let switches = word
@@ -486,11 +488,21 @@ fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
                 .get(at.saturating_add(c.len_utf8())..)
                 .filter(|value| !value.is_empty());
         }
-        if !c.is_ascii_alphabetic() {
+        if !c.is_ascii_alphabetic() || VALUED_SWITCHES.contains(c) {
             return None;
         }
     }
     None
+}
+
+/// Ruby's and Perl's short switches that take the rest of their word as a
+/// value, so no switch bundled after one of them is a switch.
+const VALUED_SWITCHES: &str = "IrMmeExiCFKdDl";
+
+/// The directories Perl's `-Mlib=a,b` puts on `@INC`, as `-I` does.
+fn perl_lib(word: &str) -> Option<impl Iterator<Item = &str>> {
+    let dirs = word.strip_prefix("-Mlib=")?;
+    Some(dirs.split(',').filter(|dir| !dir.is_empty()))
 }
 
 /// The directory a word after [`INCLUDE`], or one with it attached, names.
@@ -2874,7 +2886,13 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
                 Named::Command,
             ),
             // `ruby -Ilib` and `perl -I lib` find what they load in `lib`.
-            Runs::Directory => (vec![included(word).to_owned()], Named::Directory),
+            Runs::Directory => (
+                match perl_lib(word) {
+                    Some(dirs) => dirs.map(str::to_owned).collect(),
+                    None => vec![included(word).to_owned()],
+                },
+                Named::Directory,
+            ),
             // `python -m pkg.tool` runs `pkg/tool.py`, or the
             // `__main__.py` of the package `pkg/tool`.
             Runs::Module => {
@@ -3163,7 +3181,9 @@ impl Position {
             Self::Script(how) if joined_load || attached_to(REQUIRE, word).is_some() => {
                 (Runs::Load, Self::Script(how))
             }
-            Self::Script(Resolves::WithIncludes) if attached_to(INCLUDE, word).is_some() => {
+            Self::Script(Resolves::WithIncludes)
+                if attached_to(INCLUDE, word).is_some() || perl_lib(word).is_some() =>
+            {
                 (Runs::Directory, Self::Script(Resolves::WithIncludes))
             }
             Self::Script(how) if word.starts_with('-') || SUBCOMMANDS.contains(&word) => {
@@ -5104,13 +5124,13 @@ mod tests {
     }
 
     /// The repository's root named as a directory code is loaded from
-    /// cannot be agreed to: an interpreter's `-I.`, on a command line or in
-    /// the options `RUBYOPT` and `PERL5OPT` hold, from which `-r` and `-M`
-    /// then load a module by a bare name, and a variable whose value names
-    /// the root as a directory a program itself loads code from — `PATH`,
-    /// `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` — in a profile's `env` or an
-    /// MCP server's. An attached `-I.` in any other variable's value,
-    /// `CFLAGS`, is a word like any other.
+    /// cannot be agreed to: an interpreter's `-I.` or `-Mlib=.`, on a
+    /// command line or in any variable's value but a compiler's flags, from
+    /// which `-r` and `-M` then load a module by a bare name, and a variable
+    /// whose value names the root as a directory a program itself loads code
+    /// from — `PATH`, `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` — in a
+    /// profile's `env` or an MCP server's. An attached `-I.` in a compiler's
+    /// flags, `CFLAGS`, is a word like any other.
     #[test]
     fn the_repository_root_named_as_where_code_is_loaded_from_is_not_agreed_to() {
         let flags = Cloned::new(
@@ -5129,6 +5149,7 @@ mod tests {
             r#"{"env":{"RUBYOPT":"-wI. -rboot"}}"#,
             r#"{"env":{"JRUBY_OPTS":"-I. -rboot"}}"#,
             r#"{"env":{"RAKEOPT":"-I. -rboot"}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -Mlib=. -MFoo run.pl"}]}]}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
@@ -5245,6 +5266,16 @@ mod tests {
             ),
             (
                 hook("perl -Ilib -MFoo run.pl"),
+                vec!["lib/Foo.pm", "run.pl"],
+            ),
+            // `-Isrc` is `-I src`: the `r` in it is no `-r`.
+            (hook("ruby -Isrc -rx run.rb"), vec!["src/x.rb", "run.rb"]),
+            (
+                hook("perl -Isrc -MFoo run.pl"),
+                vec!["src/Foo.pm", "run.pl"],
+            ),
+            (
+                hook("perl -Mlib=lib -MFoo run.pl"),
                 vec!["lib/Foo.pm", "run.pl"],
             ),
         ] {
