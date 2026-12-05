@@ -6827,7 +6827,7 @@ impl App {
         // still being written stay with it.
         self.produce_prompt(text, Vec::new());
         self.sent_here = true;
-        // The menu's New session, F3 and a typed `/clear` all send it here.
+        // The menu's New session and a typed `/clear` both send it here.
         self.clear_sent |= name == "clear";
         self.scroll_to_tail();
     }

@@ -77,6 +77,9 @@ struct Machine<'a> {
     /// Writes the bytes that call the operator back — a bell, a desktop
     /// notification — to the terminal the shell draws on.
     ring: &'a mut dyn FnMut(&str) -> io::Result<()>,
+    /// Reads how many times taller than wide the terminal's cell is now;
+    /// `None` where the terminal does not say.
+    shape: fn() -> Option<f32>,
 }
 
 /// What the loop asks of the terminal around a stop.
@@ -236,7 +239,6 @@ fn open(app: App, around: Around<'_>) -> io::Result<(Ended, App)> {
         &std::collections::hash_map::RandomState::new(),
         0_u8,
     ));
-    app.shape_cells(crate::quiet::stdout_cell_aspect());
     let app = app;
 
     let mut guard = TerminalGuard::enter(io::stdout())?;
@@ -342,6 +344,7 @@ fn open(app: App, around: Around<'_>) -> io::Result<(Ended, App)> {
             suspend: &mut suspend,
             stops: stops_can_be_continued(),
             ring: &mut ring,
+            shape: crate::quiet::stdout_cell_aspect,
         },
     );
 
@@ -479,7 +482,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 let area = terminal.size()?;
                 terminal.resize(area.into())?;
             }
-            terminal.draw(|frame| ui::draw(frame, app))?;
+            draw_frame(terminal, app, machine.shape)?;
             // After the draw, so that the question the operator is called back
             // for is on screen by the time the bell reaches them.
             ring_for(app, machine.ring)?;
@@ -560,6 +563,26 @@ fn event_loop<B: Backend<Error = io::Error>>(
         ended = Ended::Open(target);
     }
     Ok(ended)
+}
+
+/// Draws the next frame of `app` on `terminal`, for cells of the shape
+/// `shape` reads the terminal's to be now.
+///
+/// Read before every frame, as ratatui reads the size at the top of every
+/// draw, rather than on a resize: a font made larger or smaller changes the
+/// cell's shape, and where the shell reads the terminal itself no resize
+/// reaches it as an event — nothing here handles SIGWINCH, and the window
+/// size the frame is drawn at is the only word of one. The read is one
+/// `ioctl` on the descriptor the shell draws on, which opens, starts and
+/// signals nothing.
+fn draw_frame<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    shape: fn() -> Option<f32>,
+) -> Result<(), B::Error> {
+    app.shape_cells(shape());
+    terminal.draw(|frame| ui::draw(frame, app))?;
+    Ok(())
 }
 
 /// How long the loop waits for a key before it draws again.
@@ -812,9 +835,8 @@ fn hand_over(app: &mut App, events: Vec<Event>) {
                 app.on_keys_read(&std::mem::take(&mut keys), arrival);
                 app.on_paste(&text);
             }
-            // The next draw reads the new size. A font made larger or smaller
-            // resizes the window in cells, and can change their shape.
-            Event::Resize(_, _) => app.shape_cells(crate::quiet::stdout_cell_aspect()),
+            // A resize needs nothing: the next draw reads the size and the
+            // cell's shape again, as every draw does.
             _ => {}
         }
     }
@@ -1943,6 +1965,36 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// What `terminal` shows, cell by cell.
+    fn shown(
+        terminal: &ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> ratatui::buffer::Buffer {
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn every_frame_is_drawn_for_the_cell_shape_the_terminal_says_it_has_then() {
+        // The black hole's shadow is drawn round for the cell's shape, and an
+        // empty session pane under `stellar` shows it. A font zoomed in or
+        // out mid-session changes that shape with no event the loop reads,
+        // since it reads the terminal itself where `poll(2)` sees it.
+        let mut app = App::new(Repo::default()).with_theme(crate::theme::stellar());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))
+            .expect("a test backend always opens");
+        draw_frame(&mut terminal, &mut app, || Some(2.0)).expect("a test backend always draws");
+        let first = shown(&terminal);
+        draw_frame(&mut terminal, &mut app, || Some(2.0)).expect("a test backend always draws");
+        assert_eq!(shown(&terminal), first, "the scene is held at one moment");
+
+        draw_frame(&mut terminal, &mut app, || Some(2.6)).expect("a test backend always draws");
+        assert_eq!(app.cell_aspect(), Some(2.6));
+        assert_ne!(
+            shown(&terminal),
+            first,
+            "the frame after the font changed is drawn for its cell"
+        );
     }
 
     #[test]
