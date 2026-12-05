@@ -681,6 +681,12 @@ pub struct Translator {
     /// record no cost covers, so the session's figure stays a floor until a
     /// `/clear` starts the conversation over.
     short: BTreeSet<String>,
+    /// The model the CLI last guessed the operator's next prompt on, where
+    /// no bill has come since. The guess is a request of its own, which the
+    /// CLI bills into the running totals the next `result` reports; with
+    /// none to come — the output ended, or a `/clear` started the totals
+    /// over — what it cost is in no figure, which is then said to be short.
+    unbilled_guess: Option<String>,
     /// The call each permission prompt the CLI has asked is about, by the
     /// id the CLI asked it under, so that a prompt it withdraws is known.
     open_requests: BTreeMap<String, ToolCallId>,
@@ -870,6 +876,7 @@ impl Translator {
             restored_unknown: false,
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
+            unbilled_guess: None,
             open_requests: BTreeMap::new(),
             cut: false,
             turn_follows: None,
@@ -1403,13 +1410,16 @@ impl Translator {
     /// A message in flight was a request the account was billed for, and
     /// with the output ended no `message_delta` or `result` will count it, so
     /// it is counted here from the snapshot its last `assistant` line
-    /// carried, as one cut off mid-turn is.
+    /// carried, as one cut off mid-turn is. A guess at the next prompt no
+    /// bill has reported since will not be either, and has no snapshot to
+    /// count from, so the session's figure is said to be short by it.
     pub(crate) fn finish(&mut self) -> Vec<Event> {
         let mut out = self.take_aside();
         out.extend(self.take_failure());
         for (stream, message) in std::mem::take(&mut self.in_flight) {
             self.cut_off(&stream, message, CarriedOn::No, &mut out);
         }
+        out.extend(self.unbilled_guess.take().map(short_by_unknown));
         out
     }
 
@@ -1521,7 +1531,11 @@ impl Translator {
             // none of it is counted or shown.
             wire::Message::ToolProgress(_) => {}
             wire::Message::CommandLifecycle(lifecycle) => self.lifecycle(lifecycle, &mut out),
-            wire::Message::PromptSuggestion(suggestion) => out.extend(suggested(suggestion)),
+            wire::Message::PromptSuggestion(suggestion) => {
+                // Billed whether or not it is one the shell may offer.
+                self.unbilled_guess = Some(self.model.clone().unwrap_or_default());
+                out.extend(suggested(suggestion));
+            }
             // Only the line a message arrived on says what type it was, so
             // whoever read that line is the one that can report it.
             wire::Message::Unknown => {}
@@ -2370,6 +2384,9 @@ impl Translator {
     /// is counted again: the CLI's totals from here on hold nothing from
     /// before.
     fn reset(&mut self, out: &mut Vec<Event>) {
+        // The totals a guess since the last bill went into restart without
+        // being reported, so the conversation the clear ends is short by it.
+        out.extend(self.unbilled_guess.take().map(short_by_unknown));
         // The CLI drops a goal with the conversation it was set in.
         self.goal = None;
         self.reported.clear();
@@ -3772,6 +3789,9 @@ impl Translator {
     /// models that never produced a message of their own, such as the small
     /// model it summarises with — and those are reported here or nowhere.
     fn report_cost(&mut self, outcome: &wire::Outcome, out: &mut Vec<Event>) {
+        if !outcome.model_usage.is_empty() || outcome.total_cost_usd.is_some() {
+            self.unbilled_guess = None;
+        }
         if std::mem::take(&mut self.restored_unknown) {
             self.take_as_reported(outcome, out);
             return;
@@ -4179,7 +4199,9 @@ fn covered_elsewhere(model: String) -> Event {
 }
 
 /// A record of nothing under `model` that no cost covers, put after each
-/// settlement of a model whose first resumed bill went uncounted.
+/// settlement of a model whose first resumed bill went uncounted, and where
+/// a guess at the next prompt was billed into running totals no `result`
+/// will report.
 ///
 /// A settlement covers every record of its model folded before it, the
 /// uncounted turn's among them, and would leave the session's figure reading
@@ -9892,6 +9914,78 @@ mod tests {
                 text: "run hello.py".to_owned()
             }]
         );
+    }
+
+    /// The CLI bills a guess into the running totals the next `result`
+    /// reports, and the recording's last guess, after its last turn, is in
+    /// none: with the output ended, the session's figure is a floor.
+    #[test]
+    fn a_guess_no_result_billed_before_the_output_ended_leaves_the_figure_a_floor() {
+        let mut translator = Translator::new("max");
+        let mut events: Vec<Event> = include_str!("../tests/fixtures/prompt-suggestion.jsonl")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .flat_map(|line| translator.line(line))
+            .collect();
+        let whole = niobe_core::session::SessionState::replay(&events)
+            .totals()
+            .cost_fully_reported();
+        events.extend(translator.finish());
+
+        let totals = niobe_core::session::SessionState::replay(&events)
+            .totals()
+            .clone();
+        assert!(whole, "the third result billed the guess after the second");
+        assert!(!totals.cost_fully_reported(), "{:?}", totals.unsettled);
+        assert_eq!(
+            (
+                totals.input,
+                totals.output,
+                totals.cache_read,
+                totals.cache_write
+            ),
+            (522, 575, 201_858, 20_443)
+        );
+    }
+
+    /// The line a turn's end bills the session's running totals with, which
+    /// `cost` dollars all of are.
+    fn running_bill(cost: f64) -> String {
+        format!(
+            r#"{{"type":"result","subtype":"success","usage":{{"input_tokens":1,"output_tokens":1}},"modelUsage":{{"opus-5":{{"inputTokens":1,"outputTokens":1,"costUSD":{cost}}}}},"total_cost_usd":{cost}}}"#
+        )
+    }
+
+    /// A `/clear` starts the CLI's running totals over, so a guess made
+    /// after the conversation's last turn reaches no bill of it: the
+    /// conversation the clear ends is a floor, and the one it starts owes
+    /// nothing for it. A guess a later bill covers leaves nothing owed.
+    #[test]
+    fn a_guess_a_clear_leaves_unbilled_leaves_the_conversation_before_it_a_floor() {
+        let mut translator = translator();
+        let guess = r#"{"type":"prompt_suggestion","suggestion":"run it"}"#;
+        let mut events = translator.line(&running_bill(0.25));
+        events.extend(translator.line(guess));
+        events.extend(translator.line(&running_bill(0.5)));
+        let billed = niobe_core::session::SessionState::replay(&events);
+        assert!(billed.totals().cost_fully_reported(), "{events:?}");
+
+        events.extend(translator.line(guess));
+        let from = events.len();
+        events.extend(translator.line(
+            r#"{"type":"conversation_reset","new_conversation_id":"s-2","trigger":"clear"}"#,
+        ));
+        let cleared = events[from..]
+            .iter()
+            .position(|event| matches!(event, Event::Cleared))
+            .map(|at| from + at)
+            .expect("a conversation_reset is said as a clear");
+
+        let before = niobe_core::session::SessionState::replay(&events[..cleared]);
+        assert!(!before.totals().cost_fully_reported(), "{events:?}");
+        let after = niobe_core::session::SessionState::replay(&events[cleared..]);
+        assert!(after.totals().cost_fully_reported(), "{events:?}");
+        assert!(translator.finish().is_empty());
     }
 
     /// The CLI keeps its own guesses to a short line, so one that is not is

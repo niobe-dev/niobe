@@ -360,7 +360,10 @@ pub struct Options {
     /// model, from the conversation's cache, and bills it into the session's
     /// running totals, where the next turn's `result` reports it: 506 input,
     /// 33,638 cache-read, 86 cache-write and 4 output tokens for one guess,
-    /// measured on Claude Code 2.1.333 with Sonnet. It makes none after a
+    /// measured on Claude Code 2.1.333 with Sonnet. A guess after the
+    /// conversation's last turn — before the CLI leaves or a `/clear` starts
+    /// its totals over — reaches no `result`, so the session's figure is said
+    /// to be a floor for it rather than read as whole. It makes none after a
     /// session's first turn, none while the cache is cold, in plan mode or
     /// near a rate limit, and none where the user's own settings turn
     /// `promptSuggestionEnabled` off. Off unless asked for: a session that

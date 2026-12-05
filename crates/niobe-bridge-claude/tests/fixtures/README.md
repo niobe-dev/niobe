@@ -1849,4 +1849,7 @@ guess after turn 3 is in no `result` the recording holds. The last
 `tests/stream.rs` folds it and asserts the two suggestions and no notice or
 warning, that the session offers `run hello.py` after its three turns, and that
 its totals are the last cumulative `modelUsage` whole — 522, 575, 201,858,
-20,443 and $0.1087518 — guess included; `tests/conformance.rs` lists the shape.
+20,443 and $0.1087518 — the guess after turn 2 included and the one after turn
+3 in none of them; `tests/conformance.rs` lists the shape. Since no `result`
+follows that last guess, the translator's unit test folds the recording to its
+end and finds the session's figure a floor once the output has ended.
