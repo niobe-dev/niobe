@@ -11,6 +11,9 @@
 //! An `@` begins a file only where it begins a word, at the start of a line or
 //! after a space, which is what keeps an address such as `ops@example.com`
 //! from opening a list.
+//!
+//! The CLI reads such an `@` the same way in whatever it is sent, so the words
+//! Niobe sends on the operator's behalf have theirs defused ([`defused`]).
 
 /// The `@` word the cursor is in, after its `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,13 +86,61 @@ pub(crate) fn of_lines(path: &str, first: usize, last: usize) -> Option<String> 
     Some(format!("@{}", written(&format!("{path}{lines}"))))
 }
 
+/// Whether `c` is a blank where the CLI reads a mention: one JavaScript's
+/// `\s` matches, which is Rust's whitespace and the byte order mark, or
+/// U+0085, which Rust counts as whitespace and `\s` does not. Taking that one
+/// as a blank too is safe on both sides it is asked on: a bare path holding
+/// it is written quoted, which the CLI still reads whole, and an `@` after
+/// it is defused although the CLI would not have read it.
+fn blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// What [`defused`] puts before an `@` the CLI would read as opening a
+/// mention: the zero-width space, U+200B. It has been a format character
+/// rather than a space since Unicode 4.0.1, so JavaScript's `\s` does not
+/// match it and the `@` after it no longer opens a word; it changes no
+/// character the model reads, as a backslash or a quote would. The words it
+/// goes into are never drawn as sent: the transcript says how many bytes a
+/// hand-off of commands was, and keeps a prompt as typed, without the words
+/// about saves that rode after it.
+const DEFUSER: char = '\u{200b}';
+
+/// The full-width marks the CLI (2.1.333) also lets open a mention after, as
+/// it does a blank: the ideographic full stop and comma and the full-width
+/// question and exclamation marks, which end a sentence with no space after
+/// them in Chinese and Japanese.
+const OPENS_AFTER: [char; 4] = ['\u{3002}', '\u{3001}', '\u{ff1f}', '\u{ff01}'];
+
+/// `text` with every `@` the CLI would read as opening a file mention — at
+/// the start of the text, or after a [`blank`], line breaks among them, or
+/// one of [`OPENS_AFTER`] — put after a [`DEFUSER`], and every other
+/// character as it was.
+///
+/// The CLI (2.1.333) reads `(?:^|[\s。、？！])@` anywhere in a prompt as a
+/// mention, bare or quoted, inside fenced code too, and reads the file it names into the request with
+/// no permission asked. So words Niobe writes on the operator's behalf from
+/// what it did not get from their typing — what a `!` command printed, a
+/// path the operator saved — go through here: an output that says
+/// `see @.env` would otherwise send `.env` to the model. A prompt the
+/// operator typed does not, since a mention there is what they asked for.
+pub(crate) fn defused(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut opens = true;
+    for c in text.chars() {
+        if c == '@' && opens {
+            out.push(DEFUSER);
+        }
+        out.push(c);
+        opens = blank(c) || OPENS_AFTER.contains(&c);
+    }
+    out
+}
+
 /// Whether the CLI reads `@` and `path`, bare, as `path` and nothing less.
 /// It passes over a bare mention that opens with `"`, which it leaves to
 /// its reading of a quoted one.
 fn reads_whole_bare(path: &str) -> bool {
-    // Rust's whitespace is JavaScript's `\s` but for the byte order mark,
-    // which `\s` takes as a blank too.
-    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
     !path.starts_with('"')
         && !path.chars().any(blank)
         && path
@@ -311,12 +362,57 @@ pub(crate) fn candidates<'a>(files: &'a [String], typed: &str, limit: usize) -> 
         .collect()
 }
 
+/// Whether the CLI reads a file mention anywhere in `text`: an `@` at its
+/// start or after a character JavaScript's `\s` matches or one of the four
+/// full-width marks the CLI adds to it, written out here — `\s` from the
+/// ECMAScript list: the tab, the line feed, the vertical tab, the form feed,
+/// the carriage return, the space, U+00A0, U+1680, U+2000 to U+200A, U+2028,
+/// U+2029, U+202F, U+205F, U+3000 and U+FEFF — rather than from what
+/// [`defused`] treats as opening one, so the two cannot agree by sharing a
+/// mistake.
+#[cfg(test)]
+pub(crate) fn reads_a_mention(text: &str) -> bool {
+    const JS_BLANKS: &str =
+        "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+    const CLI_MARKS: &str = "\u{3002}\u{3001}\u{ff1f}\u{ff01}";
+    let opener = |c: char| {
+        JS_BLANKS.contains(c) || ('\u{2000}'..='\u{200a}').contains(&c) || CLI_MARKS.contains(c)
+    };
+    let mut before = None;
+    text.chars().any(|c| {
+        let opens = c == '@' && before.is_none_or(opener);
+        before = Some(c);
+        opens
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn lines(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn an_at_after_anything_the_cli_opens_a_mention_after_is_defused_and_nothing_else_moves() {
+        let openers = [
+            '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2005}',
+            '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}', '\u{feff}',
+            '\u{3002}', '\u{3001}', '\u{ff1f}', '\u{ff01}',
+        ];
+        let text: String = openers.iter().map(|opener| format!("{opener}@a")).collect();
+        let text = format!("@.env {text} ops@example.com @@x `@y`");
+        let out = defused(&text);
+        assert!(reads_a_mention(&text));
+        assert!(!reads_a_mention(&out), "{out:?}");
+        assert_eq!(out.replace(DEFUSER, ""), text, "only the defuser is added");
+        assert_eq!(
+            out.matches(DEFUSER).count(),
+            openers.len() + 2,
+            "the first `@`, one after each opener and the `@@`'s first: {out:?}"
+        );
+        assert_eq!(defused("no mention here"), "no mention here");
     }
 
     #[test]

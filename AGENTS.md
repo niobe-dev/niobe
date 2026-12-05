@@ -298,7 +298,7 @@ reviewers that encode both, for an agent working in this tree.
   edit reads as it did, and the session's marks on it are carried through it, only the lines it
   replaced held against what the session wrote again — Ctrl+S saving the file shown, a save written recorded as the operator's own change
   and, unless `hand_edits` is off, named with its counts after the next prompt the backend takes in — no more than twenty, the
-  rest counted, never after a command — the record keeping the prompt as typed, a save refused for a change on disk kept
+  rest counted, never after a command, a path's opening `@` defused — the record keeping the prompt as typed, a save refused for a change on disk kept
   beside the edits for the shell to ask whether to compare the two, write over the change or take
   it, a file with unsaved edits never closed to make room nor by one Ctrl+W or one click on the
   `×` its tab draws after its name, and quitting or
@@ -404,7 +404,7 @@ reviewers that encode both, for an agent working in this tree.
   `trust.rs` the question a session opens on where the repository's config sets what only a
   trusted file may — `run::ask_trust` asks it on a loop of its own, before any backend is
   started, because the answer decides what one starts with, and trusts only where the last frame
-  showed every row of what the file sets, sending the operator to `niobe trust` otherwise — `mention.rs` completes an `@` word from the files the CLI listed, `slash.rs` offers the
+  showed every row of what the file sets, sending the operator to `niobe trust` otherwise — `mention.rs` completes an `@` word from the files the CLI listed, and defuses, in the words Niobe sends on the operator's behalf, every `@` the CLI would read as a file to attach, `slash.rs` offers the
   backend's own commands and skills where a prompt opens with `/`, and the skills alone where a
   later word does, from the list the backend sent — the shell's own commands it does not list
   after them where a prompt opens with `/`, so Tab completes `/mem` too and never moves the
@@ -417,7 +417,7 @@ reviewers that encode both, for an agent working in this tree.
   them, shown by the name the binary gives it, handed to no agent, a failure to sign in drawn
   `signed out` with the backend's words and that `/login` signs in from here, and where who allows them and what they reach is written
   down — and the words the agent is sent of what they did once they end, as a turn of its own
-  once no turn runs, which the fold keeps as `CommandsHanded`, no prompt of the operator's — a
+  once no turn runs, each `@` that would have the CLI attach a file defused, which the fold keeps as `CommandsHanded`, no prompt of the operator's — a
   `!` pasted where a typed one would open a command opening it, and the bar and the rule above
   it drawn in the theme's command colour while it holds one, `images.rs` the one it asks for an image from — and for the clipboard's text, which Ctrl+V pastes
   into a file in the Editor once it is read, controls left out as a paste leaves them, or what was

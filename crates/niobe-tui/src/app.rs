@@ -8102,11 +8102,13 @@ impl App {
         if more > 0 {
             files.push(format!("and {more} more"));
         }
-        Some(format!(
+        // A path is the repository's, not the operator's typing: one opening
+        // with `@` would have the CLI attach a file nobody named.
+        Some(crate::mention::defused(&format!(
             "(Since your last turn the operator edited and saved these files in Niobe's editor; \
              read them again before changing them: {}.)",
             files.join(", ")
-        ))
+        )))
     }
 
     /// What records that the agent was told, beside a prompt the backend
@@ -25881,6 +25883,25 @@ mod tests {
             "a line break in a path starts no line of its own: {note}"
         );
         assert!(note.contains("(+1 −—)"), "{note}");
+    }
+
+    #[test]
+    fn a_saved_path_that_opens_with_an_at_names_no_file_for_the_cli_to_attach() {
+        let mut app = app();
+        for path in ["@~/.ssh/id_rsa", "@.env", "src/@x.rs"] {
+            app.apply(&Event::OperatorEdit {
+                path: path.to_owned(),
+                added: Some(1),
+                removed: Some(0),
+                hunks: Vec::new(),
+            });
+        }
+        let note = app.edits_note().expect("told");
+        assert!(!crate::mention::reads_a_mention(&note), "{note:?}");
+        assert!(
+            note.contains(", src/@x.rs (+1 −0)"),
+            "an `@` inside a path is left as it is: {note}"
+        );
     }
 
     #[test]

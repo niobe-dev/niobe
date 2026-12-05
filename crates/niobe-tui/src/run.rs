@@ -2261,6 +2261,16 @@ mod tests {
     }
 
     #[test]
+    fn the_operators_own_mention_is_sent_as_typed_beside_the_words_of_a_save() {
+        let typed = "look at @src/lib.rs#L3 and\n@\"a b.rs\"";
+        let sent = told(&after_a_save(), typed);
+        let (prompt, note) = sent.split_once("\n\n(").expect("the words ride after it");
+        assert_eq!(prompt, typed, "the CLI reads the operator's mentions");
+        assert!(crate::mention::reads_a_mention(prompt));
+        assert!(!crate::mention::reads_a_mention(note), "{note}");
+    }
+
+    #[test]
     fn a_prompt_the_backend_only_holds_leaves_the_words_for_the_next_one_it_takes() {
         let mut app = after_a_save();
         let mut backend = Attached {
