@@ -497,7 +497,7 @@ fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
 
 /// Ruby's and Perl's short switches that take the rest of their word as a
 /// value, so no switch bundled after one of them is a switch.
-const VALUED_SWITCHES: &str = "IrMmeExiCFKdDl";
+const VALUED_SWITCHES: &str = "IrMmeExiCFD";
 
 /// The directories Perl's `-Mlib=a,b` puts on `@INC`, as `-I` does.
 fn perl_lib(word: &str) -> Option<impl Iterator<Item = &str>> {
@@ -677,6 +677,7 @@ impl Piece {
         Self {
             paths: path_candidates(word)
                 .chain(attached_to(INCLUDE, word).filter(|_| includes))
+                .chain(perl_lib(word).filter(|_| includes).into_iter().flatten())
                 .map(str::to_owned)
                 .collect(),
             target: target.map(str::to_owned),
@@ -5150,6 +5151,9 @@ mod tests {
             r#"{"env":{"JRUBY_OPTS":"-I. -rboot"}}"#,
             r#"{"env":{"RAKEOPT":"-I. -rboot"}}"#,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -Mlib=. -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -lI. -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -dI. -rboot run.rb"}]}]}}"#,
+            r#"{"env":{"PERL5OPT":"-Mlib=vendor,."}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
@@ -5277,6 +5281,11 @@ mod tests {
             (
                 hook("perl -Mlib=lib -MFoo run.pl"),
                 vec!["lib/Foo.pm", "run.pl"],
+            ),
+            (hook("ruby -dIsrc -rx run.rb"), vec!["src/x.rb", "run.rb"]),
+            (
+                r#"{"env":{"PERL5OPT":"-Mlib=lib,vendor -MFoo"}}"#.to_owned(),
+                vec!["lib/Foo.pm", "vendor/Foo.pm"],
             ),
         ] {
             let clone = Cloned::new(TEAM);
