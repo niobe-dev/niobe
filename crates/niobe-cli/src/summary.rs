@@ -5,7 +5,11 @@
 //! output is not a terminal.
 //!
 //! Every figure is read off the same fold the shell's panes read, and the cost
-//! carries the same label the Usage pane gives it.
+//! carries the same label the Usage pane gives it — but where nothing said how
+//! the session is billed: the pane shows no figure then, and this prints it
+//! with a billing line saying it may be money spent or what a plan's work
+//! would have cost, since an imported transcript names no billing and its
+//! recorded cost would otherwise be lost.
 
 use niobe_core::session::SessionState;
 use niobe_tui::Billed;
