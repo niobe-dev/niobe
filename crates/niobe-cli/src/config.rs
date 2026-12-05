@@ -649,7 +649,7 @@ impl Piece {
     fn word(word: &str, target: Option<&str>) -> Self {
         Self {
             paths: path_candidates(word)
-                .chain(attached_to(INCLUDE, word))
+                .chain(attached_to(INCLUDE, word).filter(|dir| !matches!(*dir, "." | "./")))
                 .map(str::to_owned)
                 .collect(),
             target: target.map(str::to_owned),
@@ -1744,15 +1744,13 @@ fn env_entry(
 /// How a path a variable's value names is agreed to, and the package
 /// directory a module the value names is loaded from, whoever sets the
 /// variable — the CLI's environment or an MCP server's: each as a directory
-/// everything under which is agreed to ([`Named::Within`], or for `PATH`
-/// [`Named::Directory`], which the repository's root cannot be), but where
-/// the variable only names where a program works ([`WORKS_IN`]), as a file
-/// alone.
+/// everything under which is agreed to, which the repository's root cannot
+/// be ([`Named::Directory`]), but where the variable only names where a
+/// program works ([`WORKS_IN`]), as a file alone.
 fn value_named(variable: &str) -> (Named, Named) {
-    match (WORKS_IN.contains(&variable), variable == "PATH") {
-        (true, _) => (Named::Argument, Named::Argument),
-        (false, true) => (Named::Directory, Named::Package),
-        (false, false) => (Named::Within, Named::Package),
+    match WORKS_IN.contains(&variable) {
+        true => (Named::Argument, Named::Argument),
+        false => (Named::Directory, Named::Package),
     }
 }
 
@@ -1892,14 +1890,14 @@ enum Named {
     /// [`Directory`](Self::Directory) is — but one holding nothing git would
     /// deliver, an `npm install`'s, names nothing, as no package there did.
     Package,
-    /// As a directory a variable's value or an interpreter's `-I` names as
-    /// one code may be loaded from — `PYTHONPATH=src`, `perl -Ilib` — agreed
-    /// to as a [`Directory`](Self::Directory) is; but the repository's root
-    /// named so, `-I.` or `WORKSPACE=.`, names nothing, as `cd .` does: the
-    /// script it runs is read for itself, and a file a script loads in turn
-    /// is not read. `PATH` alone names the root as a
-    /// [`Directory`](Self::Directory), since every program a command names
-    /// is then looked for there.
+    /// As a directory an interpreter's `-I` names on a command line —
+    /// `perl -Ilib run.pl` — agreed to as a [`Directory`](Self::Directory)
+    /// is; but the repository's root named so, `perl -I. run.pl`, names
+    /// nothing, as `cd .` does: the script it runs is read for itself, and a
+    /// module the script loads in turn is not read. A variable's value
+    /// naming the root is a [`Directory`](Self::Directory), refused: `PATH`,
+    /// `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` and the library paths have
+    /// the program itself, not a script, load code from where they name.
     Within,
 }
 
@@ -2384,7 +2382,8 @@ impl<'a> Gather<'a> {
         };
         // The repository's root named as a directory the CLI loads from is
         // everything a pull changes, and cannot be agreed to as it stands; a
-        // command's word naming it, as `cd .` does, names no file it runs.
+        // command's word naming it, as `cd .` does, names no file it runs,
+        // and neither does an interpreter's `-I .` ([`Named::Within`]).
         // A path into, or a directory holding, a CLI's own directory names
         // its sign-in: it is not read, and the config is not agreed to.
         if inside
@@ -3341,8 +3340,11 @@ struct Run {
     paths: BTreeMap<PathBuf, usize>,
     /// Each directory a variable's value or an interpreter's `-I` names as
     /// one code is loaded from, agreed to by everything under it
-    /// ([`Named::Within`]), and the first file naming it.
+    /// ([`Named::Directory`]), and the first file naming it.
     directories: BTreeMap<PathBuf, usize>,
+    /// Each directory an interpreter's `-I` names on a command line
+    /// ([`Named::Within`]), and the first file naming it.
+    within: BTreeMap<PathBuf, usize>,
     /// Each package directory a module they load first by a bare name is
     /// loaded from ([`Module::Package`]), and the first file naming it.
     packages: BTreeMap<PathBuf, usize>,
@@ -3361,6 +3363,7 @@ impl Run {
         self.paths
             .len()
             .saturating_add(self.directories.len())
+            .saturating_add(self.within.len())
             .saturating_add(self.packages.len())
     }
 
@@ -3370,7 +3373,8 @@ impl Run {
     fn put(&mut self, path: PathBuf, named: Named, source: usize) -> bool {
         let full = self.named() >= CANDIDATES;
         let paths = match named {
-            Named::Directory | Named::Within => &mut self.directories,
+            Named::Directory => &mut self.directories,
+            Named::Within => &mut self.within,
             Named::Package => &mut self.packages,
             Named::Settings | Named::Argument | Named::Command => &mut self.paths,
         };
@@ -3387,10 +3391,12 @@ impl Run {
     fn take(&mut self) -> Vec<(PathBuf, usize, Named)> {
         let paths = std::mem::take(&mut self.paths).into_iter();
         let directories = std::mem::take(&mut self.directories).into_iter();
+        let within = std::mem::take(&mut self.within).into_iter();
         let packages = std::mem::take(&mut self.packages).into_iter();
         paths
             .map(|(path, at)| (path, at, Named::Command))
-            .chain(directories.map(|(path, at)| (path, at, Named::Within)))
+            .chain(directories.map(|(path, at)| (path, at, Named::Directory)))
+            .chain(within.map(|(path, at)| (path, at, Named::Within)))
             .chain(packages.map(|(path, at)| (path, at, Named::Package)))
             .collect()
     }
@@ -5067,10 +5073,12 @@ mod tests {
         }
     }
 
-    /// The repository's root named as a directory code may be loaded from —
-    /// `-I.` in a variable or on a command line, `PYTHONPATH=.` in an MCP
-    /// server's `env` — names nothing, as `cd .` does: the config is agreed
-    /// to, and the script the command runs is still read for itself.
+    /// An interpreter's `-I.`, in a variable's flags or on a command line,
+    /// names nothing, as `cd .` does: the config is agreed to, and the
+    /// script the command runs is still read for itself. A variable whose
+    /// value names the root as a directory a program itself loads code from
+    /// — `PATH`, `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` — in a profile's
+    /// `env` or an MCP server's, cannot be agreed to.
     #[test]
     fn the_repository_root_a_value_or_an_include_names_names_nothing() {
         let flags = Cloned::new(
@@ -5090,15 +5098,29 @@ mod tests {
         let server = Cloned::new(
             "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"mcp.json\"]\n",
         );
-        server.write(
-            "mcp.json",
-            r#"{"mcpServers":{"s":{"command":"python3","args":["-m","srv"],
-                "env":{"PYTHONPATH":".","WORKSPACE":"${CLAUDE_PROJECT_DIR}"}}}}"#,
-        );
-        assert!(
-            server.trust_if_it_can().is_ok(),
-            "the root in a server's env"
-        );
+        for variable in ["PATH", "PYTHONPATH"] {
+            server.write(
+                "mcp.json",
+                &format!(
+                    r#"{{"mcpServers":{{"s":{{"command":"python3","args":["-m","srv"],
+                        "env":{{"{variable}":".:/usr/bin"}}}}}}}}"#
+                ),
+            );
+            assert!(
+                server.trust_if_it_can().is_err(),
+                "the root as a server's {variable}"
+            );
+        }
+
+        for variable in ["ZDOTDIR", "GIT_EXEC_PATH", "PYTHONPATH"] {
+            let own = Cloned::new(&format!(
+                "[profiles.team]\nbackend = \"claude\"\nenv = {{ {variable} = \".\" }}\n"
+            ));
+            assert!(
+                own.trust_if_it_can().is_err(),
+                "the root as the profile's {variable}"
+            );
+        }
     }
 
     /// A process substitution, `>(./x.sh)`, is a command of its own whatever
