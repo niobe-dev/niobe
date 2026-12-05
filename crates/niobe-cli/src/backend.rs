@@ -2239,6 +2239,8 @@ mod tests {
         for env in [
             r#"{ NODE_OPTIONS = "--require ./x.js" }"#,
             r#"{ NODE_OPTIONS = "--require=x.js" }"#,
+            r#"{ NODE_OPTIONS = "--require ./x" }"#,
+            r#"{ NODE_OPTIONS = "-r \"./x.js\"" }"#,
             r#"{ XDG_CONFIG_HOME = ".niobe" }"#,
         ] {
             let config = users_env(&user, env);
