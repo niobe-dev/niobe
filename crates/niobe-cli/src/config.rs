@@ -473,9 +473,24 @@ const REQUIRE: &str = "-r";
 const INCLUDE: &str = "-I";
 
 /// The value attached to the short option `option` in `word` — `lib` of
-/// `-Ilib` — where `word` opens with it and holds more.
+/// `-Ilib` — where `word` holds it and more, after it alone or after other
+/// short switches bundled before it, `-wI.`, as Ruby and Perl read them.
 fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
-    word.strip_prefix(option).filter(|value| !value.is_empty())
+    let letter = option.strip_prefix('-')?.chars().next()?;
+    let switches = word
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))?;
+    for (at, c) in switches.char_indices() {
+        if c == letter {
+            return switches
+                .get(at.saturating_add(c.len_utf8())..)
+                .filter(|value| !value.is_empty());
+        }
+        if !c.is_ascii_alphabetic() {
+            return None;
+        }
+    }
+    None
 }
 
 /// The directory a word after [`INCLUDE`], or one with it attached, names.
@@ -707,8 +722,9 @@ impl Piece {
 /// Each piece is read with the spellings of the root in it written as
 /// `project` ([`Piece::rooted`]); a `-r` with its value attached, as Ruby
 /// takes it, names a module, and where `includes` says the value is an
-/// interpreter's options ([`interpreter_options`]), a `-I` with its value
-/// attached, as Ruby and Perl take it, a path — `-I.` among them, the
+/// interpreter's options ([`interpreter_options`]) — any but a compiler's
+/// flags — a `-I` with its value attached, alone or bundled after other
+/// switches as Ruby and Perl take it, a path — `-I.` among them, the
 /// repository's root, which cannot be agreed to: what `-r` and `-M` then
 /// load from it by a bare name has no bound.
 fn value_pieces<'a>(
@@ -1749,13 +1765,29 @@ fn env_entry(
     }
 }
 
-/// Whether `variable` is one an interpreter reads its own options from —
-/// `RUBYOPT`, `PERL5OPT` — where `-Ilib` puts a directory on its load path.
-/// In any other variable, `CFLAGS = "-I. -O2"`, an attached `-I` is a word
-/// of the value like any other.
+/// Whether an attached `-I` in `variable`'s value is read as a directory
+/// code is loaded from: in every variable — `RUBYOPT`, `PERL5OPT`,
+/// `JRUBY_OPTS`, `RAKEOPT`, `SPEC_OPTS` and whatever else hands its words to
+/// an interpreter as options — but a C compiler's flags, where `-I.` names
+/// where headers are found when something is built, not code run.
 fn interpreter_options(variable: &str) -> bool {
-    matches!(variable, "RUBYOPT" | "PERL5OPT")
+    !COMPILER_FLAGS.contains(&variable)
 }
+
+/// The variables that hold a compiler's flags, whose `-I` names where
+/// headers are looked for at a build.
+const COMPILER_FLAGS: [&str; 10] = [
+    "CFLAGS",
+    "CPPFLAGS",
+    "CXXFLAGS",
+    "OBJCFLAGS",
+    "OBJCXXFLAGS",
+    "FFLAGS",
+    "CGO_CFLAGS",
+    "CGO_CPPFLAGS",
+    "CGO_CXXFLAGS",
+    "CGO_FFLAGS",
+];
 
 /// How a path a variable's value names is agreed to, and the package
 /// directory a module the value names is loaded from, whoever sets the
@@ -5093,6 +5125,10 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -I. -MFoo run.pl"}]}]}}"#,
             r#"{"env":{"RUBYOPT":"-I. -rboot"}}"#,
             r#"{"env":{"PERL5OPT":"-I. -MFoo"}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -wI. -rboot run.rb"}]}]}}"#,
+            r#"{"env":{"RUBYOPT":"-wI. -rboot"}}"#,
+            r#"{"env":{"JRUBY_OPTS":"-I. -rboot"}}"#,
+            r#"{"env":{"RAKEOPT":"-I. -rboot"}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
