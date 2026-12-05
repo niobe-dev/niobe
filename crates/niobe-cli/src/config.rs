@@ -534,14 +534,21 @@ enum Module {
 }
 
 /// The module `target`, a word after one of [`LOADS`], names ([`Module`]).
-/// A name with a scheme — `node:fs`, `file:///x.mjs` — names no file from
-/// the directory Node runs in, and is read as a path that names nothing.
+/// A name with one of the schemes Node reads — `node:fs`, `file:///x.mjs`,
+/// `data:` — names no file from the directory Node runs in, and is read as a
+/// path that names nothing; any other name holding a `:` is a bare name,
+/// which `require` looks for under `node_modules` as it does any other.
 fn module(target: &str) -> Module {
+    let scheme = ["node:", "file:", "data:"].iter().any(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|opening| opening.eq_ignore_ascii_case(scheme))
+    });
     let path = matches!(target, "" | "." | "..")
         || ["./", "../", "/", "-"]
             .iter()
             .any(|opening| target.starts_with(opening))
-        || target.contains(':');
+        || scheme;
     if path {
         return Module::Files(target.to_owned());
     }
@@ -579,6 +586,26 @@ fn value_words<'a>(
             load_target(std::mem::replace(&mut previous, word), word),
         )
     })
+}
+
+/// The words of a variable's value: its blank-separated words, each split
+/// again at `:` as a list of paths is — but a module a runtime loads first,
+/// after one of [`LOADS`] or joined to it by `=`, which is one name however
+/// many `:` it holds, as `require` reads `-r a:b`.
+fn value_pieces(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(char::is_whitespace)
+        .filter(|word| !word.is_empty())
+        .scan("", |previous, word| {
+            let whole = load_target(previous, word).is_some();
+            *previous = word;
+            Some((word, whole))
+        })
+        .flat_map(|(word, whole)| {
+            let at = (!whole).then_some(':');
+            word.split(move |c| Some(c) == at)
+                .filter(|piece| !piece.is_empty())
+        })
 }
 
 /// What in the words of a variable's value could name a file by a relative
@@ -1516,7 +1543,7 @@ fn env_entry(
     // time, and a value is as many words as a settings document holds.
     let mut read: BTreeSet<&str> = BTreeSet::new();
     let mut loaded: BTreeSet<&str> = BTreeSet::new();
-    for (word, target) in value_words(value.split(|c: char| c == ':' || c.is_whitespace())) {
+    for (word, target) in value_words(value_pieces(value)) {
         if !gather.read_word(name) {
             return;
         }
@@ -2476,11 +2503,7 @@ fn commands_run(value: &serde_json::Value, root: &Path, source: usize, run: &mut
         // as the list of paths it may be.
         let words: Vec<String> = match globs {
             true => shell_words(&command),
-            false => command
-                .split(|c: char| c == ':' || c.is_ascii_whitespace())
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            false => value_pieces(&command).map(str::to_owned).collect(),
         };
         let mut base: Option<PathBuf> = None;
         let mut after_cd = false;
@@ -4227,6 +4250,8 @@ mod tests {
             ("/abs/foo", files("/abs/foo")),
             (".", files(".")),
             ("node:fs", files("node:fs")),
+            ("file:///x.mjs", files("file:///x.mjs")),
+            ("a:b", package("node_modules/a:b", true)),
             ("foo/../../x", files("node_modules/foo/../../x")),
         ] {
             assert_eq!(module(target), expected, "{target}");
@@ -4243,7 +4268,7 @@ mod tests {
     fn a_module_required_by_a_bare_name_is_trusted_by_the_package_node_loads_it_from() {
         let clone = Cloned::new(
             "[profiles.team]\nbackend = \"claude\"\nsettings = \"claude.json\"\n\
-             env = { NODE_OPTIONS = \"--require foo -r bar --import @s/baz/register -r qux\" }\n",
+             env = { NODE_OPTIONS = \"--require foo -r bar --import @s/baz/register -r qux -r c:d\" }\n",
         );
         let dir = clone.dir.path();
         for sub in [
@@ -4251,12 +4276,14 @@ mod tests {
             "node_modules/bar/lib",
             "node_modules/@s/baz",
             "node_modules/hook",
+            "node_modules/a:b",
+            "node_modules/c:d",
         ] {
             std::fs::create_dir_all(dir.join(sub)).expect("the temporary directory is writable");
         }
         clone.write(
             "claude.json",
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node -r hook h.js"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node -r hook -r a:b h.js"}]}]}}"#,
         );
         clone.write("h.js", "hook()");
         clone.write(".gitignore", "node_modules/\n");
@@ -4266,6 +4293,8 @@ mod tests {
         clone.write("node_modules/@s/baz/register.js", "one()");
         clone.write("node_modules/hook/index.js", "one()");
         clone.write("node_modules/qux.js", "one()");
+        clone.write("node_modules/a:b/index.js", "one()");
+        clone.write("node_modules/c:d/index.js", "one()");
         git_in(dir, &["init", "-q"]);
         git_in(
             dir,
@@ -4279,6 +4308,8 @@ mod tests {
                 "node_modules/@s/baz/register.js",
                 "node_modules/hook/index.js",
                 "node_modules/qux.js",
+                "node_modules/a:b/index.js",
+                "node_modules/c:d/index.js",
             ],
         );
         clone.trust();
@@ -4296,6 +4327,8 @@ mod tests {
             "node_modules/@s/baz/register.js",
             "node_modules/hook/index.js",
             "node_modules/qux.js",
+            "node_modules/a:b/index.js",
+            "node_modules/c:d/index.js",
         ] {
             clone.write(script, "two()");
             assert!(clone.load().untrusted.is_some(), "{script} changed unasked");
