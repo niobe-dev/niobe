@@ -12175,14 +12175,18 @@ impl App {
     /// Notes that the clear sent from here no longer waits on the backend:
     /// it started the conversation over, or the turn the clear ran as or the
     /// session ended without that, and nothing will start it over now.
+    ///
+    /// A turn that ends having said another follows is not the clear's: the
+    /// backend says so while it still holds a message sent during that turn,
+    /// and a clear sent as it began is that message. Called before
+    /// [`App::follow_owed_turn`], so `owed` is still where that turn left it.
     fn clear_answered(&mut self, event: &Event) {
-        if matches!(
-            event,
-            Event::Cleared
-                | Event::TurnEnded
-                | Event::SessionLeft
-                | Event::Error { fatal: true, .. }
-        ) {
+        let answered = match event {
+            Event::Cleared | Event::SessionLeft | Event::Error { fatal: true, .. } => true,
+            Event::TurnEnded => self.owed != Owed::Announced,
+            _ => false,
+        };
+        if answered {
             self.clear_sent = false;
         }
     }
@@ -27796,6 +27800,50 @@ mod tests {
             })
         );
         assert_eq!(app.session().user_messages(), 2);
+    }
+
+    /// A clear sent just as the backend starts a turn of its own waits
+    /// behind that turn, which says another follows because the backend
+    /// holds the clear: its end is not the clear's, and what was held behind
+    /// the clear is the new conversation's.
+    #[test]
+    fn a_turn_that_says_another_follows_does_not_answer_a_clear_held_behind_it() {
+        let (mut app, mut recorded) = held_behind_a_clear("plum");
+        assert_eq!(
+            recorded,
+            [Event::UserMessage {
+                text: "/clear".to_owned()
+            }],
+            "plum is held behind the clear"
+        );
+
+        app.apply(&Event::AssistantMessage {
+            text: "the background work is done".to_owned(),
+            agent: None,
+        });
+        app.apply(&Event::TurnFollows);
+        app.apply(&Event::TurnEnded);
+        hand_on(&mut app, &mut recorded);
+        assert!(
+            !recorded.contains(&Event::UserMessage {
+                text: "plum".to_owned()
+            }),
+            "the turn the clear waited behind ended, not the clear: {recorded:?}"
+        );
+
+        app.apply(&Event::Cleared);
+        hand_on(&mut app, &mut recorded);
+        assert_eq!(
+            recorded.last(),
+            Some(&Event::UserMessage {
+                text: "plum".to_owned()
+            })
+        );
+        assert_eq!(app.session().user_messages(), 1, "plum alone is counted");
+        assert!(
+            app.entries().iter().any(|entry| entry.body == "plum"),
+            "plum's bubble survives the clear"
+        );
     }
 
     /// A clear that never reached the backend holds nothing back.
