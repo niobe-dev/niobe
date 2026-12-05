@@ -397,7 +397,55 @@ fn run_waiting(
                         ended => Some(ended),
                     },
                 },
-                _ => None,
+                // Named one by one rather than by a wildcard, so that a new
+                // event fails to compile here until someone decides whether
+                // it ends a headless turn.
+                Event::AssistantMessage { .. }
+                | Event::PermissionRequest { .. }
+                | Event::SessionMeta(_)
+                | Event::UserMessage { .. }
+                | Event::CommandsHanded { .. }
+                | Event::PromptNotSent { .. }
+                | Event::Titled { .. }
+                | Event::PromptSuggested { .. }
+                | Event::AssistantDelta { .. }
+                | Event::Narration { .. }
+                | Event::ToolCallStart { .. }
+                | Event::ToolCallEnd { .. }
+                | Event::PromptTaken
+                | Event::PromptWithdrawn
+                | Event::Usage(_)
+                | Event::UsageWindows(_)
+                | Event::Billing { .. }
+                | Event::Account { .. }
+                | Event::ModelConfigured { .. }
+                | Event::Context(_)
+                | Event::Cleared
+                | Event::CompactionStarted
+                | Event::CompactionEnded
+                | Event::Compacted { .. }
+                | Event::PermissionResponse { .. }
+                | Event::PermissionWithdrawn { .. }
+                | Event::ModeSelected { .. }
+                | Event::ModeUnknown
+                | Event::ModelSelected { .. }
+                | Event::ModelRefused { .. }
+                | Event::FileChange { .. }
+                | Event::OperatorEdit { .. }
+                | Event::EditsHanded { .. }
+                | Event::TestRun { .. }
+                | Event::AgentSpawn { .. }
+                | Event::AgentProgress { .. }
+                | Event::AgentExit { .. }
+                | Event::BackgroundCommandStarted { .. }
+                | Event::BackgroundCommandEnded { .. }
+                | Event::Commands { .. }
+                | Event::McpServers { .. }
+                | Event::Models { .. }
+                | Event::TurnTotalDiffers { .. }
+                | Event::Notice { .. }
+                | Event::Looked
+                | Event::Goal { .. } => None,
             };
             // A warning is the turn's failure only where the turn ends on it:
             // the backend reports a turn that failed with the warning just
