@@ -821,7 +821,9 @@ reviewers that encode both, for an agent working in this tree.
   directory `--plugin-dir`, the hidden `--plugin-dir-no-mcp` or `CLAUDE_CODE_PLUGIN_DIRS` hands
   the CLI — the variable set in the profile's `env` or in the `env` block of the settings it hands
   the CLI — a file there refused since the CLI loads it as a zip, which Niobe does not open, or a
-  directory any variable names but the few that only
+  directory any variable in the profile's `env` names — or, in a settings `env` block, which the
+  CLI sets in its environment as it starts, one of its plugin seed, cache and bundle directories
+  names — but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
   any other directory an argument names being one a program works in and not agreed to, each
   directory `--add-dir` takes up to the next flag among them, since what the CLI loads from one —
@@ -854,8 +856,8 @@ reviewers that encode both, for an agent working in this tree.
   link to it has as well as its own, since the CLI's `JSON.parse` takes a lone surrogate or deeper
   nesting serde refuses — the repository's
   root itself named as such a directory, or the CLI's own directory, where it keeps its sign-in,
-  or the folder `CLAUDE_CODE_MANAGED_SETTINGS_PATH` has it read managed settings from, which
-  nothing here reads, pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
+  or the folder `CLAUDE_CODE_MANAGED_SETTINGS_PATH` names for managed settings, which nothing
+  here reads, pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
   plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches, a
   plugin's zip `--plugin-url` has the CLI download at every launch, a marketplace the settings
   a repository's profile hands the CLI — its `settings` file, or a file or JSON given to
