@@ -54,9 +54,33 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(20);
 
 /// How long a turn passed the signal that stopped the bench is given to end
-/// by itself: `niobe -p` gives its backend three seconds to close, then saves
-/// the turn and reports it.
-const STOP_GRACE: Duration = Duration::from_secs(5);
+/// by itself: `niobe -p` gives its backend [`crate::headless::STOP_GRACE`]
+/// to close the turn, then closes the backend, which waits up to
+/// [`crate::backend::CLOSING`] on a CLI slow to leave, then saves the turn
+/// and reports it, which [`REPORTING`] leaves time for. That is 3 s, 2.85 s
+/// and 0.5 s: 6.35 s, inside the seven and a half seconds GitHub Actions
+/// gives a cancelled job between the signal and the kill, with the rest for
+/// the bench to say where the stopped task's copy is kept.
+const STOP_GRACE: Duration = crate::headless::STOP_GRACE
+    .saturating_add(crate::backend::CLOSING)
+    .saturating_add(REPORTING);
+
+/// How long `niobe -p` is given, once its backend has closed, to finish
+/// saving the turn and print its report.
+const REPORTING: Duration = Duration::from_millis(500);
+
+// The bench's own `STOP_GRACE` is held under the grace a job runner gives
+// between the signal that cancels a job and the kill — seven and a half
+// seconds on GitHub Actions — so that a cancelled bench still says where it
+// stopped. The runner's grace is named inside the check, where the oldest
+// compiler the workspace builds on counts it as used.
+const _: () = {
+    const RUNNER_GRACE: Duration = Duration::from_millis(7_500);
+    assert!(
+        STOP_GRACE.as_millis() < RUNNER_GRACE.as_millis(),
+        "a stopped task's grace must end before a job runner kills the bench"
+    );
+};
 
 /// Whether a signal has asked the bench to stop, and which.
 pub type Stopped<'a> = &'a dyn Fn() -> Option<Stopping>;

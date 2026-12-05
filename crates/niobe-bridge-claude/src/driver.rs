@@ -96,6 +96,16 @@ const GOODBYE: Duration = Duration::from_millis(500);
 /// after the shell has handed the terminal back.
 const TEARDOWN: Duration = Duration::from_secs(2);
 
+/// The longest dropping a [`Session`] whose CLI has not left waits on it:
+/// [`GOODBYE`] for the CLI to leave on its closed input, [`TEARDOWN`] for it
+/// to leave on SIGTERM, [`crate::group::LEFTOVERS`] for what is left of its
+/// group and [`LET_GO`] for the threads that read it. What must close a
+/// session inside a deadline of its own counts this in.
+pub const CLOSING: Duration = GOODBYE
+    .saturating_add(TEARDOWN)
+    .saturating_add(crate::group::LEFTOVERS)
+    .saturating_add(LET_GO);
+
 /// How much of what the CLI writes to standard error is kept: the end of it,
 /// since a CLI that fails says why last.
 ///

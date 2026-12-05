@@ -386,6 +386,97 @@ fn a_bench_ended_by_sigterm_takes_the_running_turn_and_its_cli_with_it() {
     let _ = std::fs::remove_dir_all(kept);
 }
 
+/// A `claude` that writes its pid to `pid_file`, does not stop the turn it
+/// is asked to stop, stays when its input closes, and takes 1.7 s to leave
+/// on SIGTERM, as one writing its session out does — under the two seconds a
+/// closing session gives it. On its way out it writes `niobe-waited` in the
+/// copy it runs in where the `niobe -p` that started it is still there to
+/// see it go. The wait ignores SIGTERM, so that what ends its group once that
+/// `niobe -p` is gone cannot cut it short.
+fn slow_to_leave(pid_file: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         niobe=$PPID\n\
+         trap '(trap \"\" TERM; exec sleep 1.7); kill -0 \"$niobe\" 2>/dev/null && : > niobe-waited; exit 143' TERM\n\
+         echo $$ > '{}'\n\
+         while read -r line; do :; done\n\
+         while :; do sleep 100 & wait $!; done\n",
+        pid_file.display()
+    )
+}
+
+/// A turn stopped by the signal that stopped the bench is given what
+/// `niobe -p` takes to stop it: the turn's own grace, then its backend's
+/// close, which waits on a CLI that takes its time to leave on SIGTERM.
+/// Killed before that is over, `niobe -p` neither saves the turn nor
+/// reports it.
+#[test]
+fn a_bench_stopped_by_sigterm_waits_out_the_close_of_a_cli_slow_to_leave() {
+    let setup = Setup::new("");
+    let pid_file = setup.dir.path().join("claude.pid");
+    executable(
+        &setup.dir.path().join("bin").join("claude"),
+        &slow_to_leave(&pid_file),
+    );
+    setup.task("slow", "done.txt");
+    let mut bench = setup
+        .command(&["--json", "--timeout", "600"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the niobe binary runs");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let pid = loop {
+        match std::fs::read_to_string(&pid_file) {
+            Ok(pid) if !pid.trim().is_empty() => break pid.trim().to_owned(),
+            _ => {
+                assert!(Instant::now() < deadline, "the stand-in claude never ran");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let sent = Command::new("kill")
+        .args(["-TERM", &bench.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while bench
+        .try_wait()
+        .expect("the bench can be waited on")
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the bench outlived its SIGTERM");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alive(&pid) {
+        if Instant::now() >= deadline {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            panic!("the stand-in claude outlived the bench a SIGTERM ended");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut said = String::new();
+    std::io::Read::read_to_string(
+        bench.stderr.as_mut().expect("standard error is piped"),
+        &mut said,
+    )
+    .expect("standard error reads");
+    let kept = said
+        .lines()
+        .find_map(|line| line.split_once("kept at ").map(|(_, at)| at.to_owned()))
+        .unwrap_or_else(|| panic!("the stopped task's copy is named: {said}"));
+    let waited = Path::new(&kept).join("niobe-waited").exists();
+    let _ = std::fs::remove_dir_all(&kept);
+    assert!(
+        waited,
+        "the bench killed `niobe -p` while it waited on its CLI to leave: {said}"
+    );
+}
+
 #[test]
 fn a_turn_may_edit_inside_its_copy_and_nowhere_else() {
     let inside = Setup::new(&asks_to_edit("README"));

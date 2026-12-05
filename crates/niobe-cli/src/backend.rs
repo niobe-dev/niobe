@@ -182,6 +182,11 @@ pub fn resources_asked() -> String {
     )
 }
 
+/// The longest a backend's session, dropped, waits on a CLI that has not
+/// left: given its closed input, then SIGTERM, then what is left of its
+/// process group and the threads that read it, before it is let go of.
+pub const CLOSING: std::time::Duration = niobe_bridge_claude::CLOSING;
+
 /// The environment variable that names a directory to keep a copy of what
 /// crosses the `claude` CLI's pipes in, so that a recording is taken from the
 /// session as it ran, with no program put in front of the CLI on `PATH`.
