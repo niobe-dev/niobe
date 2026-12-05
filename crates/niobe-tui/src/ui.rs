@@ -5957,8 +5957,9 @@ const AWAITED_SAID: &str = "asked of the backend";
 
 /// The line under windows carried over from an earlier session: when they
 /// were recorded, since they are not a measurement of now, and that they are
-/// an earlier session's where nothing says when.
-fn carried_said(app: &App, at: Option<Stamp>) -> String {
+/// an earlier session's where nothing says when. Cost & usage reads it out
+/// after the windows in the same words.
+pub(crate) fn carried_said(app: &App, at: Option<Stamp>) -> String {
     match at
         .zip(app.stamp())
         .and_then(|(at, now)| clock::past(now, at))

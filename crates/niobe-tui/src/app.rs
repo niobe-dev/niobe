@@ -7908,11 +7908,18 @@ impl App {
     /// rows waiting for it. None of that on an account known to be metered,
     /// which has no plan windows.
     pub fn plan_windows(&self) -> PlanWindows {
+        self.plan_windows_at(self.read_at())
+    }
+
+    /// The plan's windows as they stand at `now`, in seconds since the Unix
+    /// epoch: what [`App::plan_windows`] draws, and what Cost & usage reads
+    /// out, so the menu and the pane never say two things about one window.
+    fn plan_windows_at(&self, now: u64) -> PlanWindows {
         let folded = self.account_windows().copied();
         let recorded = match (folded, self.windows_recorded) {
             (Some(windows), false) => {
                 return PlanWindows::Reported {
-                    windows: since_reset(windows, self.read_at()),
+                    windows: since_reset(windows, now),
                     at: self.windows_at,
                 };
             }
@@ -7948,7 +7955,7 @@ impl App {
         };
         if let Some((windows, at)) = newest {
             return PlanWindows::Carried {
-                windows: since_reset(windows, self.read_at()),
+                windows: since_reset(windows, now),
                 at,
             };
         }
@@ -12659,14 +12666,22 @@ impl App {
     }
 
     /// What Cost & usage says: the plan's windows and when they come back,
-    /// where a backend has reported them, and otherwise that the breakdown
-    /// behind the item is not implemented yet.
+    /// where the Usage pane draws them — the very windows it draws at `now`,
+    /// each whose reset has come around since unmeasured, and those carried
+    /// from an earlier reading said to be so in the pane's words — and
+    /// otherwise that the breakdown behind the item is not implemented yet.
     ///
     /// `now` is seconds since the Unix epoch, taken by the caller so that the
     /// wording can be asserted against a fixed clock.
     pub fn cost_hint(&self, now: u64) -> String {
-        let Some(windows) = self.account_windows() else {
-            return "Cost & usage — the usage breakdown is not implemented yet".to_owned();
+        let (windows, carried) = match self.plan_windows_at(now) {
+            PlanWindows::Reported { windows, .. } => (windows, None),
+            PlanWindows::Carried { windows, at } => {
+                (windows, Some(crate::ui::carried_said(self, at)))
+            }
+            PlanWindows::None | PlanWindows::Awaited => {
+                return "Cost & usage — the usage breakdown is not implemented yet".to_owned();
+            }
         };
         let mut parts = Vec::new();
         if let Some(window) = windows.five_hour {
@@ -12678,6 +12693,7 @@ impl App {
         if windows.using_overage {
             parts.push("spending beyond the plan".to_owned());
         }
+        parts.extend(carried);
         format!("Cost & usage — {}", parts.join(" · "))
     }
 
@@ -13836,19 +13852,29 @@ const UNMEASURED: f64 = f64::NAN;
 /// level below nothing — since a `0%` beside a touched window, or a `100%`
 /// beside one with room left, says something the pane above it does not.
 ///
+/// `window` is one [`since_reset`] has read at `now`, as the pane draws it: a
+/// window whose reset has come around since holds a level nothing measured,
+/// which is said as such rather than counted down from nothing — a replayed
+/// session is read long after the window it recorded came back — with the
+/// next reset where the window has a fixed one, and the five-hour window none,
+/// since it starts again only with the next request.
+///
 /// The reset is shown as the time left rather than as a wall clock, because
 /// what the operator is deciding is whether to wait, and a clock time would
-/// have to pick a time zone to be read in. A window whose reset has passed
-/// says so instead of counting down from nothing: a replayed session is read
-/// long after the window it recorded came back.
+/// have to pick a time zone to be read in.
 fn window_hint(label: &str, window: UsageWindow, now: u64) -> String {
     let share = crate::ui::window_share(window.utilization);
     let used = share.trim();
-    match window.resets_at {
-        None => format!("{label} window {used}, no reset time reported"),
-        Some(at) if at <= now => format!("{label} window {used}, already reset"),
-        Some(at) => format!(
-            "{label} window {used}, resets in {}",
+    let level = match window.utilization.is_finite() {
+        true => format!("{label} window {used}"),
+        false => format!("{label} window {used}, not measured since its reset"),
+    };
+    match (window.resets_at, window.utilization.is_finite()) {
+        (None, true) => format!("{level}, no reset time reported"),
+        (None, false) => level,
+        (Some(at), _) if at <= now => format!("{level}, already reset"),
+        (Some(at), _) => format!(
+            "{level}, resets in {}",
             crate::clock::left(Duration::from_secs(at - now))
         ),
     }
@@ -20141,8 +20167,17 @@ mod tests {
                 .contains("the usage breakdown is not implemented yet")
         );
 
-        // Choosing it is what puts the line under the transcript.
-        app.apply(&Event::UsageWindows(windows(1_789_000_000)));
+        // Choosing it is what puts the line under the transcript, read at the
+        // moment the loop last ticked, before the windows come back.
+        const NOW: u64 = 1_789_000_000;
+        app.apply(&Event::UsageWindows(windows(NOW)));
+        app.tick(
+            Instant::now(),
+            Some(Stamp::new(
+                std::time::UNIX_EPOCH + Duration::from_secs(NOW),
+                None,
+            )),
+        );
         app.perform(crate::menu::Action::Usage);
         assert!(
             app.hint()
@@ -20205,10 +20240,104 @@ mod tests {
             overage: niobe_core::event::Overage::Unreported,
         }));
 
+        // The level before the reset is not now's, and spending beyond the
+        // plan was a state of the window that was full, as the pane draws it.
         assert_eq!(
             app.cost_hint(NOW),
-            "Cost & usage — 5h window 90%, already reset · 7d window 40%, no reset time \
-             reported · spending beyond the plan"
+            "Cost & usage — 5h window —, not measured since its reset · 7d window 40%, no \
+             reset time reported"
+        );
+    }
+
+    /// A seven-day window comes back at the same moment every week, so once
+    /// its reset has passed Cost & usage counts down to the next one, as the
+    /// pane names it, beside a level nothing has measured since.
+    #[test]
+    fn a_seven_day_window_that_has_come_back_counts_down_to_its_next_reset() {
+        const NOW: u64 = 1_789_000_000;
+
+        let mut app = app();
+        app.apply(&Event::UsageWindows(UsageWindows {
+            five_hour: None,
+            seven_day: Some(UsageWindow {
+                utilization: 0.4,
+                resets_at: Some(NOW - 3_600),
+            }),
+            using_overage: false,
+            overage: niobe_core::event::Overage::Unreported,
+        }));
+
+        assert_eq!(
+            app.cost_hint(NOW),
+            "Cost & usage — 7d window —, not measured since its reset, resets in 6d 23h"
+        );
+    }
+
+    /// Windows an earlier session recorded are what the pane draws until this
+    /// session's backend reports, so Cost & usage reads them out too, said to
+    /// be an earlier reading in the pane's words.
+    #[test]
+    fn cost_and_usage_reads_out_an_earlier_sessions_windows_as_the_pane_dates_them() {
+        const NOW: u64 = 1_789_000_000;
+
+        let app = app().with_carried_windows(
+            windows(NOW),
+            std::time::UNIX_EPOCH + Duration::from_secs(NOW - 600),
+        );
+
+        assert!(
+            matches!(app.plan_windows_at(NOW), PlanWindows::Carried { .. }),
+            "{:?}",
+            app.plan_windows_at(NOW)
+        );
+        assert_eq!(
+            app.cost_hint(NOW),
+            "Cost & usage — 5h window 33%, resets in 1h 30m · 7d window 23%, resets in 4d 6h · \
+             as of an earlier session"
+        );
+    }
+
+    /// Cost & usage and the Usage pane read the windows at one moment alike:
+    /// once a five-hour window's reset has come around with no newer report,
+    /// the pane draws its level unmeasured and no `extra` row, so the menu
+    /// reads out neither the stale level nor the plan spending beyond its fee.
+    #[test]
+    fn cost_and_usage_reads_a_window_that_has_since_reset_as_the_usage_pane_does() {
+        const NOW: u64 = 1_789_000_000;
+
+        let mut app = app();
+        app.apply(&Event::UsageWindows(UsageWindows {
+            five_hour: Some(UsageWindow {
+                utilization: 0.9,
+                resets_at: Some(NOW - 1),
+            }),
+            seven_day: None,
+            using_overage: true,
+            overage: niobe_core::event::Overage::Unreported,
+        }));
+        app.tick(
+            Instant::now(),
+            Some(Stamp::new(
+                std::time::UNIX_EPOCH + Duration::from_secs(NOW),
+                None,
+            )),
+        );
+
+        let PlanWindows::Reported { windows, .. } = app.plan_windows() else {
+            panic!("the session's own report is what the pane draws");
+        };
+        assert!(
+            windows
+                .five_hour
+                .is_some_and(|window| window.utilization.is_nan())
+                && !windows.using_overage,
+            "the pane draws the window unmeasured and no extra row: {windows:?}"
+        );
+
+        app.perform(crate::menu::Action::Usage);
+        assert_eq!(
+            app.hint(),
+            Some("Cost & usage — 5h window —, not measured since its reset")
         );
     }
 
