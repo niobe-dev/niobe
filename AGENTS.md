@@ -831,10 +831,14 @@ reviewers that encode both, for an agent working in this tree.
   config names, past which it is not agreed to; with the
   files the commands of every JSON file a profile names or such a directory holds run — a settings
   file's hooks, an MCP config's servers, a plugin's hooks, MCP and LSP servers and monitors, in a
-  file the `.claude-plugin/plugin.json` at the plugin directory's root names whatever it is called,
+  file the `.claude-plugin/plugin.json` at the plugin's root names whatever it is called,
   under a key or its `experimental`, and in the file of each the CLI loads at that root where it
-  is there (`hooks/hooks.json`, `.mcp.json`, `.lsp.json`, `monitors/monitors.json`), each file read once however often it
-  is named and each path a manifest names counted among those a config may name, read from the keys
+  is there (`hooks/hooks.json`, `.mcp.json`, `.lsp.json`, `monitors/monitors.json`) — the plugin
+  being the directory named, or, where nothing at its top marks it as one plugin as the CLI
+  decides it, each child it lists whose manifest is there, one level down, as the CLI loads a
+  folder of plugins, a `plugin.json` anywhere else naming nothing — each file read once however often it
+  is named, a manifest once for each plugin holding it, and each path a manifest names and each
+  manifest looked for counted among those a config may name, read from the keys
   the CLI runs and no others — and the directories their globs list, a pull that changes any of
   them puts the trust question back; a file the CLI reads commands from that cannot be read — one
   the CLI is handed as settings or an MCP config, file or text, or a file whose text opens as a
@@ -842,8 +846,9 @@ reviewers that encode both, for an agent working in this tree.
   link to it has as well as its own, since the CLI's `JSON.parse` takes a lone surrogate or deeper
   nesting serde refuses — the repository's
   root itself named as such a directory, or the CLI's own directory, where it keeps its sign-in,
-  pointed inside the repository, leaves the config untrusted. A file such a script reads or
-  runs in turn is not covered. `backend.rs` is the only module
+  pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
+  plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches. A
+  file such a script reads or runs in turn is not covered. `backend.rs` is the only module
   that names a bridge, so it is also where the `claude` CLI's own sessions are found and read in,
   and where the words a terse conversation, one asked for its decisions, and one told it can read
   what its work took from the machine append to the CLI's system prompt are written, and the
