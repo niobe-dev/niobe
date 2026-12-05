@@ -585,10 +585,16 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
 
     let mut journal = StoreJournal::pending(root.clone());
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     // Started with the shell and stopped with it: the thread behind it reads
     // the repository while the session runs, and a piped run never gets here.
-    let mut watching = repo::watch(&root, SystemTime::now(), loaded.config.pull_requests());
-    let mut started = Started::beside(&root, backend, files, measure.is_some());
+    // After the commands, whose reaper is told of each `gh` it runs.
+    let mut watching = repo::watch(
+        &root,
+        SystemTime::now(),
+        loaded.config.pull_requests(),
+        started.commands.reaper(),
+    );
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
@@ -975,12 +981,13 @@ fn resume(
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
         &root,
         began(stored.iter().map(|stored| stored.at)),
         loaded.config.pull_requests(),
+        started.commands.reaper(),
     );
-    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {
@@ -1244,12 +1251,13 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
         &root,
         began(times.iter().flatten().copied()),
         loaded.config.pull_requests(),
+        started.commands.reaper(),
     );
-    let mut started = Started::beside(&root, backend, files, measure.is_some());
     let ended = niobe_tui::run(
         app.recovering(recover::recovered(&root)),
         niobe_tui::Around {

@@ -5,7 +5,8 @@
 //! cannot answer.
 //!
 //! A session stops the processes it started on its way out: the CLI and its
-//! process group, and every `!` command's group. SIGKILL gives it no way out
+//! process group, every `!` command's group, and the group of a `gh` asked
+//! for the pull requests. SIGKILL gives it no way out
 //! to take, and the groups it started are left running with nobody to see
 //! them end. The CLI notices its standard input closing and leaves, but not
 //! what it started, and a `!` command never notices anything.
@@ -121,6 +122,15 @@ impl Reaper {
     /// Tells the reaper the group `group` leads has nobody left in it.
     pub fn forget(&self, group: u32) {
         self.tell(&format!("-{group}\n"));
+    }
+
+    /// Closes the pipe as a session killed outright does, without killing
+    /// the reaper first.
+    #[cfg(test)]
+    pub(crate) fn as_if_killed(&self) {
+        if let Ok(mut watcher) = self.0.lock() {
+            watcher.told = None;
+        }
     }
 
     fn tell(&self, line: &str) {

@@ -669,6 +669,10 @@ pub struct Watcher {
     /// where the loop takes it from.
     compared: Sender<ShownChange>,
     read_compared: Receiver<ShownChange>,
+    /// Ends the `gh` asked for the pull requests, if one is running, as the
+    /// session ends: the reading thread holds the rest of it, and is cut off
+    /// with the process wherever it stands.
+    _pulls: Option<crate::pulls::Asking>,
 }
 
 impl Watch for Watcher {
@@ -730,15 +734,27 @@ impl Watch for Watcher {
 /// session the shell shows began, which for one resumed is long before the
 /// shell opened on it. Where `pull_requests` — the user's config turning
 /// them on — each read carries the branch's pull requests as `gh` last
-/// answered for them ([`crate::pulls`]).
-pub fn watch(root: &Path, began: SystemTime, pull_requests: bool) -> Watcher {
+/// answered for them ([`crate::pulls`]), each `gh` told to `reaper` while it
+/// runs and killed if it still is when the [`Watcher`] is dropped.
+pub fn watch(
+    root: &Path,
+    began: SystemTime,
+    pull_requests: bool,
+    reaper: Option<&crate::reaper::Reaper>,
+) -> Watcher {
     let (reads, from_reads) = channel();
     let (nudge, nudged) = channel();
     let root = root.to_path_buf();
     let name = describe(&root).name;
 
     let reading = root.clone();
-    let pulls = pull_requests.then(|| crate::pulls::Pulls::start(&root));
+    let (pulls, asking) = match pull_requests {
+        true => {
+            let (pulls, asking) = crate::pulls::Pulls::start(&root, reaper);
+            (Some(pulls), Some(asking))
+        }
+        false => (None, None),
+    };
     std::thread::spawn(move || keep_reading(&reading, (&name, began), (&reads, &nudged), pulls));
     let (shown, read_shown) = channel();
     let (compared, read_compared) = channel();
@@ -751,6 +767,7 @@ pub fn watch(root: &Path, began: SystemTime, pull_requests: bool) -> Watcher {
         read_shown,
         compared,
         read_compared,
+        _pulls: asking,
     }
 }
 
@@ -3712,7 +3729,7 @@ mod tests {
         let work = dir.path().join("work");
         std::fs::write(work.join("kept.txt"), "a\nb\nc\nd\n").expect("the file is written");
 
-        let mut watching = watch(&work, SystemTime::now(), false);
+        let mut watching = watch(&work, SystemTime::now(), false, None);
         // Reading the repository starts `git` more than once; with three
         // copies of this binary running at once the slowest read measured came
         // back in 7.25 s, and one that never comes waits the same either way.
@@ -3738,7 +3755,7 @@ mod tests {
         commit_at(&work, "while it ran", now - 1_800, false);
         let began = SystemTime::UNIX_EPOCH + Duration::from_secs(now - 3_600);
 
-        let mut watching = watch(&work, began, false);
+        let mut watching = watch(&work, began, false, None);
         let read = within(&mut watching, Duration::from_secs(60)).expect("a read comes back");
 
         let subjects: Vec<&str> = read
@@ -3753,7 +3770,7 @@ mod tests {
     fn a_watch_on_a_directory_that_is_not_a_repository_hands_over_nothing() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
 
-        let mut watching = watch(dir.path(), SystemTime::now(), false);
+        let mut watching = watch(dir.path(), SystemTime::now(), false, None);
 
         assert_eq!(
             within(&mut watching, Duration::from_secs(1)),
@@ -3826,6 +3843,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")),
             SystemTime::now(),
             false,
+            None,
         );
 
         let began = Instant::now();

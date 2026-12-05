@@ -234,6 +234,12 @@ impl Commands {
         self
     }
 
+    /// The reaper told of every group, for what else starts one for the
+    /// session to tell it of theirs.
+    pub fn reaper(&self) -> Option<&Reaper> {
+        self.reaper.as_ref()
+    }
+
     /// Tells the reaper of each process group the backend leads, as `groups`
     /// names them, and, once each is seen with nobody left in it, that it has
     /// ended. The group it leads already is told of at once, so that a
