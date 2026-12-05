@@ -68,7 +68,7 @@ use crate::app::WorkingFile;
 use crate::files::{Content, Opened, Outcome, Save, Saved};
 use crate::tree::{Node, Tree};
 use agents::AgentRow;
-use buffer::{Relocate, find_in, push_capped, snap_column, step_glyph};
+use buffer::{Recovered, Relocate, find_in, push_capped, snap_column, step_glyph};
 use marks::{Head, Located, Marks};
 
 pub(crate) use buffer::{Buffer, FLASH, Find, Flash, Matcher};
@@ -281,6 +281,9 @@ pub(crate) struct Editor {
     /// The unsaved edits the session before kept, by path, each held until
     /// its file is read and then put over it: see [`Editor::recover`].
     recovering: HashMap<String, crate::files::Unsaved>,
+    /// The unsaved edits the session before kept that are not text the
+    /// Editor holds, kept again as this session ends rather than lost.
+    unheld: Vec<crate::files::Unsaved>,
     /// Whether Ctrl+V asked for the system's clipboard since the shell last
     /// looked: it is read by another program, off the draw path, and pasted
     /// once it is handed back.
@@ -711,14 +714,23 @@ impl Editor {
         };
         let (read_before, change) = buffer.landed(opened.content, opened.version, now);
         let path = buffer.path.clone();
-        if let Some(kept) = self.recovering.remove(&buffer.path)
-            && buffer.recover(&kept.bytes, kept.base)
-        {
-            self.said = Some(format!(
-                "{}: the unsaved edits the last session ended with are back — Ctrl+S saves \
-                 them, Ctrl+W twice closes the file without them",
-                buffer.path
-            ));
+        if let Some(kept) = self.recovering.remove(&buffer.path) {
+            match buffer.recover(&kept.bytes, kept.base.clone()) {
+                Recovered::Held => {
+                    self.said = Some(format!(
+                        "{path}: the unsaved edits the last session ended with are back — \
+                         Ctrl+S saves them, Ctrl+W twice closes the file without them"
+                    ));
+                }
+                Recovered::Already => {}
+                Recovered::NotHeld => {
+                    self.said = Some(format!(
+                        "{path}: the unsaved edits the last session ended with are not text \
+                         the Editor opens — they are kept for the next session"
+                    ));
+                    self.unheld.push(kept);
+                }
+            }
         }
         if !buffer.is_dirty() {
             self.marks.locate(&buffer.path, buffer.text_lines(), None);
@@ -1301,7 +1313,10 @@ impl Editor {
     }
 
     /// The text of every file it holds unsaved edits to, as a save would
-    /// write it, and the version each was edited over.
+    /// write it, and the version each was edited over — and the edits the
+    /// session before kept that it does not hold, whose file was not read
+    /// yet or which are not text it opens, since they were taken from where
+    /// they were kept and are nowhere else.
     pub(crate) fn unsaved_texts(&self) -> Vec<crate::files::Unsaved> {
         self.buffers
             .iter()
@@ -1316,6 +1331,8 @@ impl Editor {
                     base: buffer.version.clone(),
                 })
             })
+            .chain(self.recovering.values().cloned())
+            .chain(self.unheld.iter().cloned())
             .collect()
     }
 
@@ -2131,6 +2148,82 @@ mod tests {
 
     fn shift(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    /// What the session before kept of `a.rs`: `bytes`, edited over `v1`.
+    fn kept(bytes: &[u8]) -> crate::files::Unsaved {
+        crate::files::Unsaved {
+            path: "a.rs".to_owned(),
+            bytes: bytes.to_vec(),
+            base: Some(Version::new("v1".to_owned())),
+        }
+    }
+
+    /// The Editor handed `kept` to recover, and `a.rs` read as `content`.
+    fn recovered_over(kept: crate::files::Unsaved, content: Content) -> Editor {
+        let mut editor = listed(&["a.rs"]);
+        editor.recover(vec![kept]);
+        assert_eq!(editor.take_asked(), ["a.rs"]);
+        editor.opened(
+            Opened {
+                path: "a.rs".to_owned(),
+                content,
+                version: None,
+            },
+            None,
+        );
+        editor
+    }
+
+    #[test]
+    fn kept_edits_to_a_file_that_is_not_text_or_not_there_now_are_held_over_it_unsaved() {
+        for read in [
+            Content::Unreadable("it is not there".to_owned()),
+            Content::Binary { bytes: 3 },
+        ] {
+            let mut editor = recovered_over(kept(b"mine\n"), read.clone());
+            assert_eq!(text_of(&editor), "mine\n", "{read:?}");
+            assert_eq!(editor.unsaved_texts(), [kept(b"mine\n")], "{read:?}");
+            assert_eq!(
+                editor
+                    .shown()
+                    .and_then(Buffer::disk)
+                    .map(|disk| &disk.content),
+                Some(&read),
+                "what the file is now is what it changed to on disk"
+            );
+            assert!(
+                editor
+                    .take_said()
+                    .is_some_and(|said| said.contains("are back")),
+                "{read:?}"
+            );
+            editor.on_key(ctrl('s'));
+            assert_eq!(
+                editor.take_saves().first().map(|save| save.base.clone()),
+                Some(kept(b"mine\n").base),
+                "written only over what they were edited from, so a change is asked about"
+            );
+        }
+    }
+
+    #[test]
+    fn kept_edits_the_editor_cannot_hold_as_text_are_kept_again_and_said_so() {
+        let mut editor = recovered_over(kept(b"a\0b"), Content::of("a.rs", b"theirs\n".to_vec()));
+        assert_eq!(text_of(&editor), "theirs\n", "the file as it is");
+        assert_eq!(editor.unsaved_texts(), [kept(b"a\0b")]);
+        assert!(
+            editor
+                .take_said()
+                .is_some_and(|said| said.contains("kept for the next session")),
+        );
+    }
+
+    #[test]
+    fn kept_edits_whose_file_was_never_read_are_kept_again() {
+        let mut editor = listed(&["a.rs"]);
+        editor.recover(vec![kept(b"mine\n")]);
+        assert_eq!(editor.unsaved_texts(), [kept(b"mine\n")]);
     }
 
     #[test]

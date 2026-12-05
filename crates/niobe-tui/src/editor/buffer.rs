@@ -185,6 +185,19 @@ pub(crate) struct Disk {
     pub(crate) version: Option<Version>,
 }
 
+/// What became of the edits a session before kept, put over the file they
+/// were made to: see [`Buffer::recover`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recovered {
+    /// They are held, unsaved.
+    Held,
+    /// The file holds them already, which leaves nothing to hold.
+    Already,
+    /// They are not held: they are not text the Editor holds — a NUL, or
+    /// more lines than it opens — or the file was not read yet.
+    NotHeld,
+}
+
 impl Buffer {
     /// A buffer for the file at `path`, which is being read.
     pub(super) fn reading(path: &str) -> Self {
@@ -376,20 +389,24 @@ impl Buffer {
     /// Holds `bytes`, the text the session before held unsaved for it, made
     /// over the file's version `base`, in place of what it was just read as:
     /// unsaved, byte for byte, and where the file is no longer `base`, beside
-    /// what it holds now, which it says changed on disk. Returns whether
-    /// there was anything to hold: not where it is not text, the bytes are
-    /// not text or are what it holds.
-    pub(super) fn recover(&mut self, bytes: &[u8], base: Option<Version>) -> bool {
-        let Some(Content::Text(text)) = self.content.as_ref() else {
-            return false;
-        };
-        if text.bytes() == bytes || std::str::from_utf8(bytes).is_err() {
-            return false;
+    /// what it holds now, which it says changed on disk. That holds for a
+    /// file read as no text at all — gone, binary or too large — since the
+    /// edits are the operator's either way, and a save of them writes only
+    /// over what they were edited from and asks about anything else.
+    pub(super) fn recover(&mut self, bytes: &[u8], base: Option<Version>) -> Recovered {
+        if let Some(Content::Text(text)) = self.content.as_ref()
+            && text.bytes() == bytes
+        {
+            return Recovered::Already;
         }
         let recovered = files::Content::of(&self.path, bytes.to_vec());
-        let Some(read) = self.content.replace(recovered) else {
-            return false;
+        if !matches!(recovered, Content::Text(_)) {
+            return Recovered::NotHeld;
+        }
+        let Some(read) = self.content.take() else {
+            return Recovered::NotHeld;
         };
+        self.content = Some(recovered);
         if base.is_none() || base != self.version {
             let version = std::mem::replace(&mut self.version, base);
             self.disk = Some(Disk {
@@ -404,7 +421,7 @@ impl Buffer {
         self.relocate = Relocate::Whole;
         self.line = self.line.min(self.lines().len().saturating_sub(1));
         snap_column(self);
-        true
+        Recovered::Held
     }
 
     /// Owes the session's marks on it the lines from `from` to `to`, as
