@@ -251,7 +251,8 @@ pub fn args_checked(selected: &Selected<'_>, root: &Path) -> Result<(), String> 
 /// inside the repository whether or not the clone holds it yet. Any other value
 /// is refused where a word of it names, by a relative path, a file or directory
 /// the repository holds — a `NODE_OPTIONS` requiring `./x.js`, or `./x`,
-/// which Node loads as `./x.js` ([`value_candidates`]) — as
+/// which Node loads as `./x.js` ([`value_candidates`]); a module required
+/// by a bare name is no relative path, and its package is not looked for — as
 /// [`args_checked`] refuses an argument. A repository's own profile is let
 /// through: its environment was trusted with it.
 pub fn env_checked(
@@ -284,7 +285,6 @@ pub fn env_checked(
                 })
             }
             _ => value_candidates(value.split_whitespace())
-                .into_iter()
                 .filter(|candidate| Path::new(candidate).is_relative())
                 .map(|candidate| root.join(candidate))
                 .find(|path| std::fs::symlink_metadata(path).is_ok())
@@ -517,21 +517,82 @@ fn unquoted(word: &str) -> &str {
         .unwrap_or(word)
 }
 
-/// What in the words of a variable's value could name a file: what
-/// [`path_candidates`] reads of each, and every file Node may load for a
-/// module one of [`LOADS`] names ([`node_candidates`]) — `--require ./x`,
-/// `-r "./x.js"`, `--import=./x` — as `NODE_OPTIONS` hands them.
-fn value_candidates<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut candidates = Vec::new();
-    let mut previous = "";
-    for word in words {
-        candidates.extend(path_candidates(word).map(str::to_owned));
-        if let Some(target) = load_target(previous, word) {
-            candidates.extend(node_candidates(target));
-        }
-        previous = word;
+/// Where Node finds the module a word after one of [`LOADS`] names, by a
+/// path from the directory it runs in.
+#[derive(Debug, PartialEq, Eq)]
+enum Module {
+    /// Among the files [`node_candidates`] lists: a module named by a path —
+    /// `./x`, `../x`, `/x` — or a bare name that climbs out of its package.
+    Files(String),
+    /// In the package directory, `dir`, under `node_modules` that a bare
+    /// name — `foo`, `foo/register`, `@scope/foo/register` — opens with,
+    /// wherever in it the rest of the name, or the package's own manifest,
+    /// leads; and, for a name that is the package's alone, among the files
+    /// `beside` it Node tries first, `node_modules/foo.js` and the like.
+    /// Node never looks for a bare name at `./foo`.
+    Package { dir: String, beside: Vec<String> },
+}
+
+/// The module `target`, a word after one of [`LOADS`], names ([`Module`]).
+/// A name with a scheme — `node:fs`, `file:///x.mjs` — names no file from
+/// the directory Node runs in, and is read as a path that names nothing.
+fn module(target: &str) -> Module {
+    let path = matches!(target, "" | "." | "..")
+        || ["./", "../", "/", "-"]
+            .iter()
+            .any(|opening| target.starts_with(opening))
+        || target.contains(':');
+    if path {
+        return Module::Files(target.to_owned());
     }
-    candidates
+    let in_modules = format!("node_modules/{target}");
+    if target.split('/').any(|part| part == "..") {
+        return Module::Files(in_modules);
+    }
+    let parts = match target.starts_with('@') {
+        true => 2,
+        false => 1,
+    };
+    let package: Vec<&str> = target.split('/').take(parts).collect();
+    let dir = format!("node_modules/{}", package.join("/"));
+    let beside = match dir == in_modules {
+        true => NODE_EXTENSIONS
+            .iter()
+            .map(|ext| format!("{dir}.{ext}"))
+            .collect(),
+        false => Vec::new(),
+    };
+    Module::Package { dir, beside }
+}
+
+/// Each word of a variable's value that is not empty, beside the module a
+/// runtime loads first that it names after the word before it
+/// ([`load_target`]), as `NODE_OPTIONS` hands them: `--require ./x`,
+/// `-r "./x.js"`, `--import=./x`.
+fn value_words<'a>(
+    words: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    let mut previous = "";
+    words.filter(|word| !word.is_empty()).map(move |word| {
+        (
+            word,
+            load_target(std::mem::replace(&mut previous, word), word),
+        )
+    })
+}
+
+/// What in the words of a variable's value could name a file by a relative
+/// path: what [`path_candidates`] reads of each, and every file Node may load
+/// for a module one of [`LOADS`] names by a path ([`Module::Files`]). A bare
+/// name is no path: Node loads it from a package ([`Module::Package`]).
+fn value_candidates<'a>(words: impl Iterator<Item = &'a str>) -> impl Iterator<Item = String> {
+    value_words(words).flat_map(|(word, target)| {
+        let files = match target.map(module) {
+            Some(Module::Files(path)) => node_candidates(&path),
+            Some(Module::Package { .. }) | None => Vec::new(),
+        };
+        path_candidates(word).map(str::to_owned).chain(files)
+    })
 }
 
 /// `settings` as a path, with a leading `~` replaced by `home`.
@@ -1098,6 +1159,14 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
         };
         gather.add(path, profile, Named::Command);
     }
+    // A package Node loads a module from is agreed to whole, by what git
+    // would deliver of it: which of its files runs is its manifest's to say.
+    for (path, at) in run.packages {
+        let Some((_, profile)) = sources.get(at) else {
+            continue;
+        };
+        gather.add(path, profile, Named::Package);
+    }
     gather.files
 }
 
@@ -1425,9 +1494,12 @@ fn json_value(text: &str) -> Option<serde_json::Value> {
 /// hands the CLI, which the CLI sets in its own environment as it starts and
 /// reads its plugin directories from after — has the CLI read: the plugin
 /// directories [`PLUGIN_DIRS`] names among `plugins`, each path a word of it
-/// names as a directory everything under which is agreed to, or as a file
-/// where the variable only names where a program works, and the CLI's own
-/// directory or its managed settings' folder inside the repository refused.
+/// names, or Node loads first for a module one of [`LOADS`] names
+/// ([`Module`]), as a directory everything under which is agreed to, or as a
+/// file where the variable only names where a program works, and the CLI's
+/// own directory or its managed settings' folder inside the repository
+/// refused. Each word is counted against [`WORDS`] before it is read, and a
+/// word or a module read once in the value is not read again.
 fn env_entry(
     gather: &mut Gather<'_>,
     plugins: &mut BTreeSet<usize>,
@@ -1439,47 +1511,79 @@ fn env_entry(
         gather_plugin_directories(gather, plugins, entries, name, home);
         return;
     }
-    for candidate in value_candidates(value.split(|c: char| c == ':' || c.is_whitespace())) {
-        let path = gather.root.join(candidate);
-        // The CLI's own directory holds its sign-in and is written
-        // as it runs: inside the repository it is neither the
-        // clone's to hand over nor a thing to agree to by its bytes.
-        if CLI_DIRECTORIES.contains(&variable) && gather.is_inside(&path) {
-            gather.unreadable(
-                path,
-                name,
-                format!(
-                    "`{variable}` names a directory inside the repository, which the \
-                         CLI keeps its sign-in in and writes to as it runs: name one \
-                         outside it"
-                ),
-            );
-            // One refusal leaves the config untrusted; a refusal for each
-            // word would be a row for each of as many words as a settings
-            // document holds, none of them counted.
+    let root = gather.root;
+    // A word or a module read once in a value names nothing more the next
+    // time, and a value is as many words as a settings document holds.
+    let mut read: BTreeSet<&str> = BTreeSet::new();
+    let mut loaded: BTreeSet<&str> = BTreeSet::new();
+    for (word, target) in value_words(value.split(|c: char| c == ':' || c.is_whitespace())) {
+        if !gather.read_word(name) {
             return;
         }
-        // A folder of managed settings Niobe does not read as settings:
-        // inside the repository, a pull would change what it runs
-        // unasked wherever the CLI honours it.
-        if variable == MANAGED_SETTINGS_PATH && gather.is_inside(&path) {
-            gather.unreadable(
-                path,
-                name,
-                format!(
-                    "`{variable}` names a directory inside the repository as the \
-                         folder the CLI reads managed settings from, which Niobe does not \
-                         read: name one outside it"
-                ),
-            );
-            return;
-        }
-        let named = match WORKS_IN.contains(&variable) {
-            true => Named::Argument,
-            false => Named::Directory,
+        let words = match read.insert(word) {
+            true => path_candidates(word).map(str::to_owned).collect(),
+            false => Vec::new(),
         };
-        gather.add(path, name, named);
+        let (files, package) = match target.filter(|target| loaded.insert(target)).map(module) {
+            Some(Module::Files(path)) => (node_candidates(&path), None),
+            Some(Module::Package { dir, beside }) => (beside, Some(dir)),
+            None => (Vec::new(), None),
+        };
+        let (file, directory) = match WORKS_IN.contains(&variable) {
+            true => (Named::Argument, Named::Argument),
+            false => (Named::Directory, Named::Package),
+        };
+        let paths = words.into_iter().chain(files).map(|path| (path, file));
+        for (path, named) in paths.chain(package.map(|dir| (dir, directory))) {
+            if gather.capped || !env_path(gather, (variable, root.join(path), named), name) {
+                return;
+            }
+        }
     }
+}
+
+/// Gathers `path`, which the variable `variable` names for the profile
+/// `name` as `named` says, as [`env_entry`] reads it. `false` where it is the
+/// CLI's own directory or its managed settings' folder inside the
+/// repository, which is refused, and refused once.
+fn env_path(
+    gather: &mut Gather<'_>,
+    (variable, path, named): (&str, PathBuf, Named),
+    name: &str,
+) -> bool {
+    // The CLI's own directory holds its sign-in and is written as it runs:
+    // inside the repository it is neither the clone's to hand over nor a
+    // thing to agree to by its bytes.
+    if CLI_DIRECTORIES.contains(&variable) && gather.is_inside(&path) {
+        gather.unreadable(
+            path,
+            name,
+            format!(
+                "`{variable}` names a directory inside the repository, which the CLI keeps \
+                 its sign-in in and writes to as it runs: name one outside it"
+            ),
+        );
+        // One refusal leaves the config untrusted; a refusal for each word
+        // would be a row for each of as many words as a settings document
+        // holds, none of them counted.
+        return false;
+    }
+    // A folder of managed settings Niobe does not read as settings: inside
+    // the repository, a pull would change what it runs unasked wherever the
+    // CLI honours it.
+    if variable == MANAGED_SETTINGS_PATH && gather.is_inside(&path) {
+        gather.unreadable(
+            path,
+            name,
+            format!(
+                "`{variable}` names a directory inside the repository as the folder the CLI \
+                 reads managed settings from, which Niobe does not read: name one outside it"
+            ),
+        );
+        return false;
+    }
+    gather.add(path, name, named);
+    true
 }
 
 /// Reads one settings document, `value`, for [`settings_marketplaces`]: each
@@ -1537,6 +1641,11 @@ enum Named {
     /// command that names a directory is a directory the command works in
     /// or on, a build's output among them, and not code it runs.
     Command,
+    /// As the package directory under `node_modules` Node loads a module
+    /// from by a bare name ([`Module::Package`]), agreed to as a
+    /// [`Directory`](Self::Directory) is — but one holding nothing git would
+    /// deliver, an `npm install`'s, names nothing, as no package there did.
+    Package,
 }
 
 /// Where the text of a JSON file whose commands are read comes from, and
@@ -1791,6 +1900,12 @@ struct Gather<'a> {
     /// Whether more paths were named than one config is agreed to with,
     /// past which nothing more is looked at.
     capped: bool,
+    /// How many words the values of the variables the profiles and their
+    /// settings set have held between them.
+    words: usize,
+    /// Each package directory found to hold nothing git would deliver, by
+    /// its real path where it has one, so it is walked once.
+    vacant: BTreeSet<PathBuf>,
     /// The operator's CLIs' own directories, which nothing here reads.
     cli_directories: Vec<PathBuf>,
     /// The operator's home directory, where the repository holds it.
@@ -1839,11 +1954,26 @@ impl<'a> Gather<'a> {
             looked: BTreeMap::new(),
             budget: crate::manifest::Budget::default(),
             capped: false,
+            words: 0,
+            vacant: BTreeSet::new(),
             cli_directories: cli_directories(home),
             held_home: held_home(root, home),
             ignored: None,
             refused: BTreeSet::new(),
         }
+    }
+
+    /// Counts one more word of a variable's value that `profile` sets, and
+    /// says whether it is still to be read: past [`WORDS`] words between
+    /// every value, the config is marked as one that cannot be agreed to.
+    /// Each word may name a module Node looks for by two dozen names, and a
+    /// settings document holds a mebibyte of them.
+    fn read_word(&mut self, profile: &str) -> bool {
+        self.words = self.words.saturating_add(1);
+        if self.words > WORDS {
+            self.too_many(profile);
+        }
+        !self.capped
     }
 
     /// What is at `path`, looked at once; `None` once more paths have been
@@ -1989,7 +2119,7 @@ impl<'a> Gather<'a> {
         // in full by the config the operator agrees to, as written.
         let kind = match named {
             Named::Settings | Named::Command | Named::Argument => looked.file,
-            Named::Directory => looked.file || (looked.directory && inside),
+            Named::Directory | Named::Package => looked.file || (looked.directory && inside),
         };
         // The repository's root named as a directory the CLI loads from is
         // everything a pull changes, and cannot be agreed to as it stands; a
@@ -2012,7 +2142,7 @@ impl<'a> Gather<'a> {
             );
             return None;
         }
-        if root && looked.directory && matches!(named, Named::Directory) {
+        if root && looked.directory && matches!(named, Named::Directory | Named::Package) {
             self.unreadable(
                 path,
                 profile,
@@ -2037,7 +2167,16 @@ impl<'a> Gather<'a> {
                 Some(at)
             }
             None => {
+                if self.vacant.contains(&key) {
+                    return None;
+                }
                 let text = self.contents(&path);
+                if matches!(named, Named::Package)
+                    && matches!(&text, Contents::Directory(manifest) if manifest.text.is_empty())
+                {
+                    self.vacant.insert(key);
+                    return None;
+                }
                 if matches!(text, Contents::Unreadable(_)) {
                     self.refused.insert(path.clone());
                 }
@@ -2281,10 +2420,17 @@ impl<'a> Gather<'a> {
 /// nothing else, and the rest of the file — permission rules, models, text —
 /// is not a command. Of a command, what it runs is covered — its program,
 /// the script an interpreter such as `sh` is handed, the script or the module
-/// to load first that `node` or a runtime that resolves as it does is handed,
-/// under every name it tries ([`node_run`]), the program a wrapper such as
-/// `env` or `timeout` runs — and not the files it reads, writes or
-/// mentions, which change as it works. A command's words are read as a shell
+/// to load first that `node` or a runtime that resolves as it does is handed
+/// by a path, under each name `require` tries for it ([`node_run`]) — the
+/// path, the path with each extension, a directory's `index` and the `main`
+/// its `package.json` names; an `--import` tries only the path, and the rest
+/// name nothing — a module to load first named by a bare name, as the
+/// package directory under the `node_modules` of the root, or of a directory
+/// a `cd` moves to, and the files beside it `require` tries first
+/// ([`module_run`]), the program a wrapper such as `env` or `timeout` runs —
+/// and not the files it reads, writes or mentions, which change as it works.
+/// A package Node finds in a `node_modules` above the root, or between a
+/// `cd`'s directory and the root, or through `NODE_PATH`, is not covered. A command's words are read as a shell
 /// reads them ([`shell_words`]): its
 /// quotes, escapes, continued lines and `$'…'`, and a string handed to
 /// `sh -c` or `eval`; the spellings of the repository's root a hook runs
@@ -2404,9 +2550,10 @@ fn commands_run(value: &serde_json::Value, root: &Path, source: usize, run: &mut
                 false => {
                     let mut candidates: Vec<String> =
                         path_candidates(word).map(str::to_owned).collect();
-                    // `NODE_OPTIONS=--require ./x` loads `./x.js`.
+                    // `NODE_OPTIONS=--require ./x` loads `./x.js`, and
+                    // `--require x` the package `node_modules/x`.
                     if let Some(target) = load_target(previous, word) {
-                        match node_run(target, &read_from, run) {
+                        match module_run(target, &read_from, run, source) {
                             Some(node) => candidates.extend(node),
                             None => return false,
                         }
@@ -2425,11 +2572,15 @@ fn commands_run(value: &serde_json::Value, root: &Path, source: usize, run: &mut
                             let path = word.replace('.', "/");
                             vec![format!("{path}.py"), format!("{path}/__main__.py")]
                         }
-                        // `node scripts/fmt` runs `scripts/fmt.js`, and
-                        // `node --require=./x` loads `./x.js`.
+                        // `node scripts/fmt` runs `scripts/fmt.js`,
+                        // `node --require=./x` loads `./x.js`, and
+                        // `node -r x` the package `node_modules/x`.
                         Runs::Node => {
-                            let target = load_target(previous, word).unwrap_or(word);
-                            match node_run(target, &read_from, run) {
+                            let loaded = match load_target(previous, word) {
+                                Some(target) => module_run(target, &read_from, run, source),
+                                None => node_run(word, &read_from, run),
+                            };
+                            match loaded {
                                 Some(node) => node,
                                 None => return false,
                             }
@@ -2458,7 +2609,7 @@ fn commands_run(value: &serde_json::Value, root: &Path, source: usize, run: &mut
                         if named.as_os_str().len() > LONGEST_PATH {
                             continue;
                         }
-                        if !run.paths.contains_key(&named) && run.paths.len() >= CANDIDATES {
+                        if !run.paths.contains_key(&named) && run.named() >= CANDIDATES {
                             return false;
                         }
                         run.paths.entry(named).or_insert(source);
@@ -2816,12 +2967,48 @@ const CLI_READS: [&str; 7] = [
 #[derive(Default)]
 struct Run {
     paths: BTreeMap<PathBuf, usize>,
+    /// Each package directory a module they load first by a bare name is
+    /// loaded from ([`Module::Package`]), and the first file naming it.
+    packages: BTreeMap<PathBuf, usize>,
     words: usize,
     /// How many directory entries their globs have looked at between them.
     globbed: usize,
     /// How many `package.json` files have been read for the `main` Node
     /// runs a directory by.
     manifests: usize,
+}
+
+impl Run {
+    /// How many paths the commands have named between them, of the
+    /// [`CANDIDATES`] a config may name.
+    fn named(&self) -> usize {
+        self.paths.len().saturating_add(self.packages.len())
+    }
+}
+
+/// What Node may load first for `target`, a module one of [`LOADS`] names,
+/// read from each of `from`: the files [`node_run`] lists for one named by a
+/// path, and for one named by a bare name the files beside its package that
+/// Node tries first, the package directory there put among `run.packages` as
+/// named by the file at position `source`.
+/// `None` once the commands have named more than [`CANDIDATES`] paths, or
+/// had more than [`MANIFESTS`] `package.json` files read.
+fn module_run(target: &str, from: &[&Path], run: &mut Run, source: usize) -> Option<Vec<String>> {
+    let (dir, beside) = match module(target) {
+        Module::Files(path) => return node_run(&path, from, run),
+        Module::Package { dir, beside } => (dir, beside),
+    };
+    for base in from {
+        let package = base.join(&dir);
+        if package.as_os_str().len() > LONGEST_PATH {
+            continue;
+        }
+        if !run.packages.contains_key(&package) && run.named() >= CANDIDATES {
+            return None;
+        }
+        run.packages.entry(package).or_insert(source);
+    }
+    Some(beside)
 }
 
 /// How many `package.json` files the commands of the files one config names
@@ -2868,9 +3055,10 @@ fn package_main(manifest: &Path) -> Option<String> {
 }
 
 /// How many words the commands of the files one config names may hold
-/// between them, past which the config is not agreed to. A hook is a line;
-/// a mebibyte of words in each of a hundred files was minutes before the
-/// question was asked.
+/// between them, past which the config is not agreed to, and as many again
+/// the values of the variables its profiles and their settings set
+/// ([`Gather::read_word`]). A hook is a line; a mebibyte of words in each of a
+/// hundred files was minutes before the question was asked.
 const WORDS: usize = 200_000;
 
 /// How many files one glob is read as matching, at most.
@@ -3983,7 +4171,7 @@ mod tests {
             (r#"--require ./x"#, "x.js"),
             (r#"--require \"./x.js\""#, "x.js"),
             (r#"-r ./x"#, "x.cjs"),
-            (r#"--import=./x"#, "x.mjs"),
+            (r#"--import=./x.mjs"#, "x.mjs"),
         ] {
             let clone = Cloned::new(&format!(
                 "[profiles.team]\nbackend = \"claude\"\n\
@@ -4011,6 +4199,131 @@ mod tests {
             assert!(clone.load().untrusted.is_some(), "{script} changed unasked");
             clone.trust();
         }
+    }
+
+    /// A bare name is read as Node reads it, from the package it opens
+    /// with; a path, a name with a scheme and one climbing out of its
+    /// package are read as paths.
+    #[test]
+    fn a_module_is_found_where_node_looks_for_its_name() {
+        let package = |dir: &str, beside: bool| Module::Package {
+            dir: dir.to_owned(),
+            beside: match beside {
+                true => NODE_EXTENSIONS
+                    .iter()
+                    .map(|ext| format!("{dir}.{ext}"))
+                    .collect(),
+                false => Vec::new(),
+            },
+        };
+        let files = |path: &str| Module::Files(path.to_owned());
+        for (target, expected) in [
+            ("foo", package("node_modules/foo", true)),
+            ("foo/register", package("node_modules/foo", false)),
+            ("@s/foo", package("node_modules/@s/foo", true)),
+            ("@s/foo/register", package("node_modules/@s/foo", false)),
+            ("./foo", files("./foo")),
+            ("../foo", files("../foo")),
+            ("/abs/foo", files("/abs/foo")),
+            (".", files(".")),
+            ("node:fs", files("node:fs")),
+            ("foo/../../x", files("node_modules/foo/../../x")),
+        ] {
+            assert_eq!(module(target), expected, "{target}");
+        }
+    }
+
+    /// Node loads a module `--require foo` or `--import @s/bar/x` names by a
+    /// bare name from the package of that name under the repository's
+    /// `node_modules`, or from `node_modules/foo.js` beside it, never from
+    /// `./foo`: a package the clone commits there is agreed to by what it
+    /// holds, wherever its `main` leads, and one git ignores and does not
+    /// track — an `npm install`'s — brings no question.
+    #[test]
+    fn a_module_required_by_a_bare_name_is_trusted_by_the_package_node_loads_it_from() {
+        let clone = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nsettings = \"claude.json\"\n\
+             env = { NODE_OPTIONS = \"--require foo -r bar --import @s/baz/register -r qux\" }\n",
+        );
+        let dir = clone.dir.path();
+        for sub in [
+            "node_modules/foo",
+            "node_modules/bar/lib",
+            "node_modules/@s/baz",
+            "node_modules/hook",
+        ] {
+            std::fs::create_dir_all(dir.join(sub)).expect("the temporary directory is writable");
+        }
+        clone.write(
+            "claude.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node -r hook h.js"}]}]}}"#,
+        );
+        clone.write("h.js", "hook()");
+        clone.write(".gitignore", "node_modules/\n");
+        clone.write("node_modules/foo/index.js", "one()");
+        clone.write("node_modules/bar/package.json", r#"{"main":"lib/main.js"}"#);
+        clone.write("node_modules/bar/lib/main.js", "one()");
+        clone.write("node_modules/@s/baz/register.js", "one()");
+        clone.write("node_modules/hook/index.js", "one()");
+        clone.write("node_modules/qux.js", "one()");
+        git_in(dir, &["init", "-q"]);
+        git_in(
+            dir,
+            &[
+                "add",
+                "-f",
+                ".gitignore",
+                "node_modules/foo/index.js",
+                "node_modules/bar/package.json",
+                "node_modules/bar/lib/main.js",
+                "node_modules/@s/baz/register.js",
+                "node_modules/hook/index.js",
+                "node_modules/qux.js",
+            ],
+        );
+        clone.trust();
+        assert!(clone.load().untrusted.is_none(), "trusted as it stands");
+
+        clone.write("node_modules/foo/installed.js", "built");
+        assert!(
+            clone.load().untrusted.is_none(),
+            "what an install leaves is not the clone's"
+        );
+
+        for script in [
+            "node_modules/foo/index.js",
+            "node_modules/bar/lib/main.js",
+            "node_modules/@s/baz/register.js",
+            "node_modules/hook/index.js",
+            "node_modules/qux.js",
+        ] {
+            clone.write(script, "two()");
+            assert!(clone.load().untrusted.is_some(), "{script} changed unasked");
+            clone.trust();
+        }
+    }
+
+    /// A clone trusted before `npm install` is still trusted after it: the
+    /// packages it leaves where git ignores them are not the clone's, and
+    /// name nothing as no package did.
+    #[test]
+    fn a_package_installed_where_git_ignores_it_after_the_config_was_trusted_brings_no_question() {
+        let clone = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\n\
+             env = { NODE_OPTIONS = \"--require foo\" }\n",
+        );
+        let dir = clone.dir.path();
+        clone.write(".gitignore", "node_modules/\n");
+        git_in(dir, &["init", "-q"]);
+        git_in(dir, &["add", ".gitignore"]);
+        clone.trust();
+        assert!(clone.load().untrusted.is_none(), "trusted as it stands");
+
+        std::fs::create_dir_all(dir.join("node_modules/foo"))
+            .expect("the temporary directory is writable");
+        clone.write("node_modules/foo/index.js", "installed()");
+
+        assert!(clone.load().untrusted.is_none());
     }
 
     /// A config is a mebibyte of whatever its clone wrote: a word repeated
@@ -4203,6 +4516,39 @@ mod tests {
             untrusted.attached.len()
         );
         assert!(record_trust(&clone.record, &untrusted).is_err());
+    }
+
+    /// Every word the variables of a config's profiles and their settings
+    /// set is counted between them, before any is read for the files it
+    /// names: a module Node may load by two dozen names, required tens of
+    /// thousands of times in each of several settings documents, leaves the
+    /// config not agreed to with a handful of paths looked at, rather than
+    /// read by every name for every word — a module the CLI's own directory
+    /// names by an absolute path, which no early refusal stops, among them.
+    #[test]
+    fn values_of_more_words_than_a_config_may_hold_are_read_no_further() {
+        let clone = Cloned::new(TEAM);
+        for (variable, target) in [("NODE_OPTIONS", "a"), ("HOME", "/a")] {
+            let mut gather = Gather::new(clone.dir.path(), None);
+            let value = format!("-r {target} ").repeat(WORDS / 4);
+
+            for _ in 0..3 {
+                env_entry(
+                    &mut gather,
+                    &mut BTreeSet::new(),
+                    (variable, &value),
+                    "team",
+                    None,
+                );
+            }
+
+            assert!(gather.capped, "{variable}");
+            assert!(
+                gather.looked.len() < 64,
+                "{variable}: {} looked at",
+                gather.looked.len()
+            );
+        }
     }
 
     /// A JSON file the CLI reads hooks or servers from, under a directory a
