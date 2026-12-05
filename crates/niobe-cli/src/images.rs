@@ -1001,7 +1001,10 @@ mod tests {
             let _ = done.send(outcomes);
         });
 
-        let outcomes = finished.recv_timeout(Duration::from_secs(8));
+        // A read that waits on the pipe waits for ever; a reader that reads
+        // and refuses ends a moment after the two seconds above, however a
+        // loaded machine holds up its opens, so the wait here is long.
+        let outcomes = finished.recv_timeout(Duration::from_secs(30));
         stop.store(true, Ordering::Relaxed);
         swapping.join().expect("the swapping thread ends");
         let outcomes = outcomes.expect("no read waited on the pipe");
