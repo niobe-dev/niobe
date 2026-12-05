@@ -17,10 +17,12 @@
 //! each in the order the repository first gave them, as a file browser lists
 //! them. A file in the repository's root hangs from no node at all.
 //!
-//! A file git reported as a rename — `old => new` — is not split at its
-//! slashes: the two halves are one claim about one file, and a tree built
-//! from them would put half of it in a directory it was never in. It hangs
-//! from the root, whole.
+//! A file git reported as a rename, drawn `old => new`, is not hung by
+//! either path: the two are one claim about one file, and a tree built from
+//! one of them would put the claim in a directory half of it was never in.
+//! It hangs from the root, whole. Which file is a rename is what the file
+//! says ([`Listed::renamed`]), never read off its name, which may hold
+//! ` => ` itself.
 //!
 //! The tree is built once for each read of the repository rather than on
 //! every frame, and folding a node only skips the rows it holds, so a
@@ -39,6 +41,10 @@ pub trait Listed {
     fn added(&self) -> Option<u64>;
     /// The lines it removes, where it says.
     fn removed(&self) -> Option<u64>;
+    /// Whether it is a rename, which hangs from the root whole.
+    fn renamed(&self) -> bool {
+        false
+    }
 }
 
 impl Listed for WorkingFile {
@@ -52,6 +58,10 @@ impl Listed for WorkingFile {
 
     fn removed(&self) -> Option<u64> {
         self.removed
+    }
+
+    fn renamed(&self) -> bool {
+        self.was.is_some()
     }
 }
 
@@ -122,7 +132,7 @@ impl Tree {
     pub fn of<F: Listed>(files: &[F]) -> Self {
         let mut built = Built::default();
         for (at, file) in files.iter().enumerate() {
-            built.place(at, file.path());
+            built.place(at, file.path(), file.renamed());
         }
         let mut nodes = Vec::with_capacity(files.len() + built.dirs.len());
         built.flatten(ROOT, 0, "", files, &mut nodes);
@@ -193,16 +203,15 @@ struct Building<'a> {
 }
 
 impl<'a> Built<'a> {
-    /// Hangs the `at`th file, at `path`, under its directories.
-    fn place(&mut self, at: usize, path: &'a str) {
+    /// Hangs the `at`th file, at `path`, under its directories, or from the
+    /// root where it is `whole`.
+    fn place(&mut self, at: usize, path: &'a str, whole: bool) {
         let mut parent = ROOT;
         // git lists a repository inside the working tree that it does not
         // track as its directory, slash and all: one entry, named by itself,
         // and no directory holding a file with no name.
         let entry = path.strip_suffix('/').unwrap_or(path);
-        if !path.contains(" => ")
-            && let Some((dirs, _)) = entry.rsplit_once('/')
-        {
+        if !whole && let Some((dirs, _)) = entry.rsplit_once('/') {
             for (depth, name) in dirs.split('/').enumerate() {
                 parent = match self.last.get(depth) {
                     Some((had, dir)) if *had == name => *dir,
@@ -355,6 +364,7 @@ mod tests {
     fn file(path: &str) -> WorkingFile {
         WorkingFile {
             path: path.to_owned(),
+            was: None,
             added: Some(1),
             removed: Some(2),
             new: false,
@@ -368,11 +378,9 @@ mod tests {
             .iter()
             .map(|node| match node {
                 Node::Dir(dir) => format!("{}{}", "  ".repeat(dir.depth), dir.name),
-                Node::File { at, depth, under } => format!(
-                    "{}{}",
-                    "  ".repeat(*depth),
-                    files[*at].path.get(*under..).unwrap_or_default()
-                ),
+                Node::File { at, depth, under } => {
+                    format!("{}{}", "  ".repeat(*depth), files[*at].named(*under))
+                }
             })
             .collect()
     }
@@ -489,11 +497,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_whose_name_holds_an_arrow_is_no_rename_and_hangs_under_its_directory() {
+        let files = [file("docs/x => y.md"), file("docs/z.md")];
+        assert_eq!(unfolded(&files), ["docs/", "  x => y.md", "  z.md"]);
+    }
+
+    #[test]
     fn a_rename_hangs_whole_from_the_root() {
-        let files = [file("src/{old => new}/x.rs"), file("src/lib.rs")];
+        let files = [
+            WorkingFile {
+                was: Some("src/old/x.rs".to_owned()),
+                ..file("src/new/x.rs")
+            },
+            file("src/lib.rs"),
+        ];
         assert_eq!(
             unfolded(&files),
-            ["src/", "  lib.rs", "src/{old => new}/x.rs"]
+            ["src/", "  lib.rs", "src/old/x.rs => src/new/x.rs"]
         );
     }
 

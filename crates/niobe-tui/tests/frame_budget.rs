@@ -1366,6 +1366,7 @@ fn a_large_working_tree_redraws_inside_a_frame_budget() {
     repo.working = (0..BIG_WORKING_TREE)
         .map(|n| WorkingFile {
             path: format!("crates/niobe-{}/src/module_{n:03}.rs", n % 7),
+            was: None,
             added: Some(n as u64),
             removed: Some(n as u64 / 3),
             new: false,
@@ -1399,6 +1400,7 @@ fn a_huge_working_tree_redraws_inside_a_frame_budget() {
     repo.working = (0..HUGE_WORKING_TREE)
         .map(|n| WorkingFile {
             path: format!("node_modules/pkg-{:03}/lib/file_{n:05}.js", n / 64),
+            was: None,
             added: Some(n as u64 % 400),
             removed: Some(0),
             new: true,
@@ -2124,6 +2126,7 @@ fn editor_over_a_large_repository() -> App {
         .iter()
         .map(|path| WorkingFile {
             path: path.clone(),
+            was: None,
             added: Some(1),
             removed: Some(0),
             new: true,

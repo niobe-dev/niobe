@@ -241,11 +241,12 @@ fn tree_row(
                 .map(|(added, removed)| Counts::of(added, removed));
             let under = marks.doing_under(&dir.path).filter(|_| !open);
             let activity = dir_activity(editor, dir);
-            (dir.depth, glyph, dir.name.as_str(), counts, activity, under)
+            let name = std::borrow::Cow::Borrowed(dir.name.as_str());
+            (dir.depth, glyph, name, counts, activity, under)
         }
         Node::File { at, depth, under } => {
             let path = editor.file_at(*at).unwrap_or_default();
-            let name = path.get(*under..).unwrap_or(path);
+            let name = editor.named_at(*at, *under);
             let counts = editor.working_file(path).map(|file| {
                 Counts::of(
                     (file.added.unwrap_or(0), file.added.is_some()),
@@ -267,7 +268,7 @@ fn tree_row(
         (true, false) => style.add_modifier(Modifier::UNDERLINED),
         (false, _) => style,
     };
-    laid_row(&lead, name, &tail, width, name_style, theme)
+    laid_row(&lead, &name, &tail, width, name_style, theme)
 }
 
 /// What a row's name is drawn in: a directory in the theme's colour for
@@ -1937,6 +1938,31 @@ mod tests {
         assert!(frame.contains(" Changes · c all files "), "{frame}");
         assert!(frame.contains("Nothing changed yet"), "{frame}");
         assert!(!frame.contains("a.rs"), "{frame}");
+    }
+
+    #[test]
+    fn a_renamed_files_row_carries_its_counts_in_every_file_and_says_the_rename_in_the_changes() {
+        let mut editor = editor_over(&["b.rs"], &[], "");
+        let files = vec!["b.rs".to_owned()];
+        let worked = crate::app::Worked::of(&[crate::app::WorkingFile {
+            path: "b.rs".to_owned(),
+            was: Some("a.rs".to_owned()),
+            added: Some(6),
+            removed: Some(3),
+            new: false,
+        }]);
+        editor.list(
+            (&files, &std::sync::Arc::new(crate::tree::Tree::of(&files))),
+            (&std::sync::Arc::new(worked), 2),
+            2,
+        );
+        let frame = drawn_now(&mut editor);
+        let row = frame.lines().find(|line| line.contains("b.rs"));
+        assert!(row.is_some_and(|row| row.contains("+6 −3")), "{frame}");
+        editor.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let frame = drawn_now(&mut editor);
+        let row = frame.lines().find(|line| line.contains("a.rs => b.rs"));
+        assert!(row.is_some_and(|row| row.contains("+6 −3")), "{frame}");
     }
 
     #[test]

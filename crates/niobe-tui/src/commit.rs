@@ -158,7 +158,7 @@ fn file_lines(files: &[WorkingFile]) -> Vec<Toned> {
             ),
             counted('−', lost, file.removed, Tone::Removed),
             piece("  ", Tone::Plain),
-            piece(&file.path, Tone::Plain),
+            piece(&file.named(0), Tone::Plain),
         ]);
     }
     lines
@@ -184,6 +184,7 @@ mod tests {
     fn file(path: &str, added: Option<u64>, removed: Option<u64>) -> WorkingFile {
         WorkingFile {
             path: path.to_owned(),
+            was: None,
             added,
             removed,
             new: false,

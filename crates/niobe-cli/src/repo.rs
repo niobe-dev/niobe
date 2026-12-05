@@ -1471,6 +1471,7 @@ fn new_file(
         });
     WorkingFile {
         path: path.to_owned(),
+        was: None,
         added,
         removed: Some(0),
         new: true,
@@ -1741,17 +1742,20 @@ fn branch_status(status: &str) -> Branch {
 fn working_tree(numstat: &str) -> Vec<WorkingFile> {
     changes(numstat)
         .into_iter()
-        .map(|change| WorkingFile {
-            path: match change.path {
-                Changed::Path(path) => path,
-                // Shown the way `git diff --numstat` shows a rename without
-                // `-z`, so the pane says the same thing the operator's own
-                // `git` would.
-                Changed::Renamed { from, to } => format!("{from} => {to}"),
-            },
-            added: change.added,
-            removed: change.removed,
-            new: false,
+        .map(|change| {
+            // Both halves of a rename handed over as they are, never joined
+            // into one name the shell would have to split again.
+            let (path, was) = match change.path {
+                Changed::Path(path) => (path, None),
+                Changed::Renamed { from, to } => (to, Some(from)),
+            };
+            WorkingFile {
+                path,
+                was,
+                added: change.added,
+                removed: change.removed,
+                new: false,
+            }
         })
         .collect()
 }
@@ -1846,7 +1850,7 @@ pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff
 /// What changed in `file`, a file of the working tree of the repository at
 /// `root`, for its dialog: against the commit checked out, as `git diff`
 /// with three lines around each change prints it, for a file git tracks — a
-/// rename, `old => new`, read as git pairs the two — and every line it holds
+/// rename read by both its paths, as git pairs the two — and every line it holds
 /// for one git does not track yet. A file git would call binary has no lines
 /// shown: one it tracks as git says, by its bytes or its `diff` attribute,
 /// and one it does not by a NUL in its first 8000 bytes, git's test. Past
@@ -1860,8 +1864,8 @@ pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff
 /// git does not track is read only as a regular file, by the directories on
 /// the way, none of them followed where it is a link.
 pub(crate) fn show_change(root: &Path, file: &WorkingFile) -> Result<ChangeRead, String> {
-    let paths: Vec<&str> = match (file.new, file.path.split_once(" => ")) {
-        (false, Some((from, to))) => vec![&file.path, from, to],
+    let paths: Vec<&str> = match (file.new, &file.was) {
+        (false, Some(was)) => vec![was, &file.path],
         (true, _) | (false, None) => vec![&file.path],
     };
     for path in &paths {
@@ -2491,6 +2495,7 @@ mod tests {
             files,
             [WorkingFile {
                 path: "src/lib.rs".to_owned(),
+                was: None,
                 added: Some(12),
                 removed: Some(3),
                 new: false,
@@ -2515,7 +2520,9 @@ mod tests {
 
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].path, "keep.txt");
-        assert_eq!(files[1].path, "old.txt => new.txt");
+        assert_eq!(files[0].was, None);
+        assert_eq!(files[1].path, "new.txt");
+        assert_eq!(files[1].was.as_deref(), Some("old.txt"));
         assert_eq!(files[1].added, Some(1));
     }
 
@@ -2911,7 +2918,7 @@ mod tests {
              0\t0\t\0old.rs\0new.rs\0",
         )
         .into_iter()
-        .map(|file| (file.path, file.added, file.removed))
+        .map(|file| (file.named(0).into_owned(), file.added, file.removed))
         .collect();
         assert_eq!(
             files,
@@ -3016,6 +3023,7 @@ mod tests {
             read.working,
             [WorkingFile {
                 path: "kept.txt".to_owned(),
+                was: None,
                 added: Some(2),
                 removed: Some(0),
                 new: false,
@@ -3053,18 +3061,21 @@ mod tests {
             [
                 WorkingFile {
                     path: "kept.txt".to_owned(),
+                    was: None,
                     added: Some(1),
                     removed: Some(0),
                     new: false,
                 },
                 WorkingFile {
                     path: "large.txt".to_owned(),
+                    was: None,
                     added: None,
                     removed: Some(0),
                     new: true,
                 },
                 WorkingFile {
                     path: "sub/dir/inner.txt".to_owned(),
+                    was: None,
                     added: Some(3),
                     removed: Some(0),
                     new: true,
@@ -3300,6 +3311,7 @@ mod tests {
             read.working,
             [WorkingFile {
                 path: "new.txt".to_owned(),
+                was: None,
                 added: Some(1),
                 removed: Some(0),
                 new: true,
@@ -3410,6 +3422,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_whose_name_holds_an_arrow_is_read_as_itself_alone() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(
+            work,
+            &[
+                ("x => y.txt", b"one\n"),
+                ("x", b"one\n"),
+                ("y.txt", b"one\n"),
+            ],
+        );
+        for path in ["x => y.txt", "x", "y.txt"] {
+            std::fs::write(work.join(path), format!("{path}\n")).expect("written");
+        }
+        let read = show_change(
+            work,
+            &WorkingFile {
+                path: "x => y.txt".to_owned(),
+                ..WorkingFile::default()
+            },
+        );
+        let Ok(ChangeRead::Lines { hunks, cut: None }) = read else {
+            panic!("a change reads as lines: {read:?}");
+        };
+        let added: Vec<&str> = hunks
+            .iter()
+            .flat_map(niobe_core::diff::Hunk::lines)
+            .filter(|line| matches!(line, niobe_core::diff::Line::Added(_)))
+            .map(niobe_core::diff::Line::text)
+            .collect();
+        assert_eq!(added, ["x => y.txt"], "no other file's change is read");
+    }
+
+    #[test]
     fn a_renamed_file_is_read_as_git_pairs_its_two_paths() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         let work = dir.path();
@@ -3419,7 +3465,8 @@ mod tests {
         let read = show_change(
             work,
             &WorkingFile {
-                path: "old.txt => new.txt".to_owned(),
+                path: "new.txt".to_owned(),
+                was: Some("old.txt".to_owned()),
                 ..WorkingFile::default()
             },
         );
@@ -3637,12 +3684,14 @@ mod tests {
             [
                 WorkingFile {
                     path: "HEAD".to_owned(),
+                    was: None,
                     added: Some(1),
                     removed: Some(0),
                     new: true,
                 },
                 WorkingFile {
                     path: "kept.txt".to_owned(),
+                    was: None,
                     added: Some(1),
                     removed: Some(0),
                     new: false,
@@ -3651,8 +3700,9 @@ mod tests {
         );
     }
 
-    /// A rename is the pane's one row, `old => new`, and two files to a
-    /// caller asking which are uncommitted: neither path is the other's.
+    /// A rename is the pane's one row, by the path it has now and the one it
+    /// had, and two files to a caller asking which are uncommitted: neither
+    /// path is the other's.
     #[test]
     fn a_file_renamed_and_not_committed_is_uncommitted_under_both_its_paths() {
         let dir = repository();
@@ -3662,8 +3712,18 @@ mod tests {
 
         let pane = read(&work, ("work", SystemTime::now()), &mut Counts::default())
             .expect("the repository reads");
-        let paths: Vec<String> = pane.working.into_iter().map(|file| file.path).collect();
-        assert_eq!(paths, ["kept.txt => moved.txt", "loose.txt"]);
+        let paths: Vec<(String, Option<String>)> = pane
+            .working
+            .into_iter()
+            .map(|file| (file.path, file.was))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("loose.txt".to_owned(), None),
+                ("moved.txt".to_owned(), Some("kept.txt".to_owned())),
+            ]
+        );
 
         assert_eq!(
             uncommitted(&work).expect("the repository reads"),
@@ -3695,12 +3755,14 @@ mod tests {
             [
                 WorkingFile {
                     path: "staged.txt".to_owned(),
+                    was: None,
                     added: Some(4),
                     removed: Some(0),
                     new: true,
                 },
                 WorkingFile {
                     path: "untracked.txt".to_owned(),
+                    was: None,
                     added: Some(1),
                     removed: Some(0),
                     new: true,
@@ -3940,6 +4002,7 @@ mod tests {
         none_ran(&[monitored, cleaned, processed, converted, diffed]);
         let changed = |path: &str| WorkingFile {
             path: path.to_owned(),
+            was: None,
             added: Some(1),
             removed: Some(1),
             new: false,

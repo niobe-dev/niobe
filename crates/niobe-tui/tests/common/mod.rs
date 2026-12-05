@@ -399,6 +399,7 @@ const RAN_FOR: u64 = 102;
 fn working_tree() -> Vec<WorkingFile> {
     let counted = |path: &str, added: u64, removed: u64| WorkingFile {
         path: path.to_owned(),
+        was: None,
         added: Some(added),
         removed: Some(removed),
         new: false,
@@ -406,6 +407,7 @@ fn working_tree() -> Vec<WorkingFile> {
     vec![
         WorkingFile {
             path: "CHANGELOG.md".to_owned(),
+            was: None,
             added: Some(0),
             removed: Some(0),
             new: false,
@@ -418,6 +420,7 @@ fn working_tree() -> Vec<WorkingFile> {
         counted("docs/adr/0004-etags.md", 34, 1),
         WorkingFile {
             path: "docs/diagrams/cache.png".to_owned(),
+            was: None,
             added: None,
             removed: None,
             new: false,
@@ -434,11 +437,10 @@ fn working_tree() -> Vec<WorkingFile> {
             97,
             0,
         ),
-        counted(
-            "tests/fixtures/manifest.json => tests/fixtures/manifest.v2.json",
-            6,
-            3,
-        ),
+        WorkingFile {
+            was: Some("tests/fixtures/manifest.json".to_owned()),
+            ..counted("tests/fixtures/manifest.v2.json", 6, 3)
+        },
         counted("web/components/Catalog.tsx", 54, 31),
         counted("web/components/Manifest.tsx", 18, 7),
         counted("web/hooks/useCatalog.ts", 27, 18),
@@ -465,8 +467,8 @@ fn read_repository() -> Repo {
         // changed, which is all a picture of the screen needs of them.
         files: working_tree()
             .into_iter()
+            .filter(|file| file.was.is_none())
             .map(|file| file.path)
-            .filter(|path| !path.contains(" => "))
             .collect(),
         head: None,
         commits: Vec::new(),

@@ -443,9 +443,9 @@ impl Editor {
         }
     }
 
-    /// The path the tree's `at`th file was listed by: as the repository lists
-    /// it, or, in the changes, as git names the change — `old => new` for a
-    /// rename.
+    /// The path of the tree's `at`th file, the one its row opens: as the
+    /// repository lists it, or, in the changes, the path the change left the
+    /// file at — for a rename, the one it was renamed to.
     pub(crate) fn file_at(&self, at: usize) -> Option<&str> {
         match self.view {
             TreeView::All => self.files.get(at).map(String::as_str),
@@ -453,9 +453,17 @@ impl Editor {
         }
     }
 
-    /// The file the tree's `at`th row opens: a rename's the file it became.
-    fn opens_at(&self, at: usize) -> Option<String> {
-        self.file_at(at).map(renamed_to)
+    /// What the tree's `at`th file's row names it by, less the `under`
+    /// bytes the directory row above it said: a rename in the changes whole,
+    /// `old => new`, as the Changes pane draws it.
+    pub(crate) fn named_at(&self, at: usize, under: usize) -> std::borrow::Cow<'_, str> {
+        let path = self.file_at(at).unwrap_or_default();
+        match (self.view, self.working.by_path.get(path)) {
+            (TreeView::Changes, Some(file)) => file.named(under),
+            (TreeView::All, _) | (TreeView::Changes, None) => {
+                std::borrow::Cow::Borrowed(path.get(under..).unwrap_or(path))
+            }
+        }
     }
 
     /// Whether the directory at `dir` is folded in the tree as it is listed.
@@ -1769,7 +1777,7 @@ impl Editor {
                 self.set_folded(&dir.path, !folded);
             }
             Some(Node::File { at, .. }) => {
-                if let Some(path) = self.opens_at(at) {
+                if let Some(path) = self.file_at(at).map(str::to_owned) {
                     self.open(&path);
                 }
             }
@@ -1857,29 +1865,6 @@ pub(crate) enum TreeView {
     /// Only the files the working tree changed, as the Changes pane lists
     /// them.
     Changes,
-}
-
-/// The file a change git names by `path` leaves: the path itself, or for a
-/// rename — `old => new`, or `dir/{old => new}/rest` where the two share a
-/// start or an end — the new path.
-fn renamed_to(path: &str) -> String {
-    let Some((before, after)) = path.split_once(" => ") else {
-        return path.to_owned();
-    };
-    match (before.rfind('{'), after.find('}')) {
-        (Some(open), Some(close)) => {
-            let lead = before.get(..open).unwrap_or_default();
-            let tail = after.get(close + 1..).unwrap_or_default();
-            let new = after.get(..close).unwrap_or_default();
-            // `dir/{ => sub}/x` names `dir/sub/x`, and `dir/{sub => }/x`
-            // names `dir/x`: one slash between the parts, never two.
-            match new.is_empty() {
-                true => format!("{lead}{}", tail.strip_prefix('/').unwrap_or(tail)),
-                false => format!("{lead}{new}{tail}"),
-            }
-        }
-        _ => after.to_owned(),
-    }
 }
 
 /// An edit a key asks for.
@@ -2087,8 +2072,21 @@ mod tests {
     fn working(path: &str) -> WorkingFile {
         WorkingFile {
             path: path.to_owned(),
+            was: None,
             added: Some(1),
             removed: Some(0),
+            new: false,
+        }
+    }
+
+    /// The working tree's entry for a file git sees as moved from `from` to
+    /// `to`, adding six lines and removing three.
+    fn renamed(from: &str, to: &str) -> WorkingFile {
+        WorkingFile {
+            path: to.to_owned(),
+            was: Some(from.to_owned()),
+            added: Some(6),
+            removed: Some(3),
             new: false,
         }
     }
@@ -2867,6 +2865,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_open_is_read_again_where_the_working_tree_says_it_was_renamed_to() {
+        let mut editor = listed(&["b.rs"]);
+        editor.open("b.rs");
+        read(&mut editor, "b.rs", "one\n");
+        assert!(editor.take_refreshes().is_empty(), "nothing moved yet");
+        relist(&mut editor, &["b.rs"], &[renamed("a.rs", "b.rs")], 2);
+        assert_eq!(editor.take_refreshes(), ["b.rs"]);
+    }
+
+    #[test]
     fn a_file_read_again_keeps_the_cursor_the_view_and_the_search() {
         let mut editor = listed(&["a.txt"]);
         editor.open("a.txt");
@@ -3241,16 +3249,50 @@ mod tests {
         relist(
             &mut editor,
             &list,
-            &[working("src/{old => new}/x.rs"), working("a.rs => b.rs")],
+            &[
+                renamed("src/old/x.rs", "src/new/x.rs"),
+                renamed("a.rs", "b.rs"),
+            ],
             2,
         );
         editor.on_key(key(KeyCode::Char('c')));
-        assert_eq!(rows(&editor), ["src/{old => new}/x.rs", "a.rs => b.rs"]);
+        assert_eq!(rows(&editor), ["src/new/x.rs", "b.rs"]);
+        let named: Vec<_> = (0..2).map(|at| editor.named_at(at, 0)).collect();
+        assert_eq!(named, ["src/old/x.rs => src/new/x.rs", "a.rs => b.rs"]);
         editor.on_key(key(KeyCode::Enter));
         editor.on_key(key(KeyCode::Tab));
         editor.on_key(key(KeyCode::Down));
         editor.on_key(key(KeyCode::Enter));
         assert_eq!(editor.take_asked(), ["src/new/x.rs", "b.rs"]);
+    }
+
+    #[test]
+    fn a_rename_between_names_holding_braces_opens_the_name_it_became() {
+        let list = ["{b}.txt"];
+        let mut editor = listed(&list);
+        relist(&mut editor, &list, &[renamed("{a}.txt", "{b}.txt")], 2);
+        editor.on_key(key(KeyCode::Char('c')));
+        editor.on_key(key(KeyCode::Enter));
+        assert_eq!(editor.take_asked(), ["{b}.txt"]);
+    }
+
+    #[test]
+    fn every_file_finds_a_renamed_file_by_the_path_it_has_now() {
+        let list = ["src/b.rs"];
+        let mut editor = listed(&list);
+        relist(&mut editor, &list, &[renamed("old/a.rs", "src/b.rs")], 2);
+        let file = editor.working_file("src/b.rs");
+        assert_eq!(
+            file.map(|file| (file.added, file.removed)),
+            Some((Some(6), Some(3))),
+            "the row of the file it became carries the rename's counts"
+        );
+        assert_eq!(
+            editor.changes_under("src/"),
+            Some(((6, true), (3, true))),
+            "summed under the directory it is in now"
+        );
+        assert_eq!(editor.changes_under("old/"), None);
     }
 
     #[test]
@@ -3275,22 +3317,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_opens_the_path_it_became_however_git_wrote_it() {
-        assert_eq!(renamed_to("src/lib.rs"), "src/lib.rs");
-        assert_eq!(renamed_to("a.rs => b.rs"), "b.rs");
-        assert_eq!(renamed_to("src/{old => new}/x.rs"), "src/new/x.rs");
-        assert_eq!(renamed_to("src/{ => sub}/x.rs"), "src/sub/x.rs");
-        assert_eq!(renamed_to("src/{sub => }/x.rs"), "src/x.rs");
-        assert_eq!(renamed_to("{a => b}.rs"), "b.rs");
-        assert_eq!(
-            renamed_to("a => b}"),
-            "b}",
-            "a brace with no pair is a name"
-        );
-        assert_eq!(renamed_to("é{ => }"), "é");
-    }
-
-    #[test]
     fn a_folded_directory_knows_a_change_under_it_at_any_depth() {
         let mut editor = listed(&["src/a/b.rs", "docs/x.md"]);
         relist(
@@ -3298,6 +3324,7 @@ mod tests {
             &["src/a/b.rs", "docs/x.md"],
             &[WorkingFile {
                 path: "src/a/b.rs".to_owned(),
+                was: None,
                 added: Some(1),
                 removed: Some(0),
                 new: false,
@@ -3501,6 +3528,7 @@ mod tests {
             &["a.rs", "b.rs", "c.rs"],
             &[WorkingFile {
                 path: "b.rs".to_owned(),
+                was: None,
                 added: Some(1),
                 removed: Some(0),
                 new: true,

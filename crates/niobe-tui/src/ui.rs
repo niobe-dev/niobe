@@ -8467,13 +8467,10 @@ fn working_file_row(
     theme: &Theme,
 ) -> Line<'static> {
     // A rename is one claim about one file, and keeps the whole of it.
-    let name = match file.path.contains(" => ") {
-        true => file.path.as_str(),
-        false => file.path.get(under..).unwrap_or(&file.path),
-    };
+    let name = file.named(under);
     counted_row(
         (&tree_indent(depth), ""),
-        name,
+        &name,
         (tag, &measured('+', file.added), &removed_of(file)),
         columns,
         width,

@@ -171,8 +171,8 @@ impl Worked {
 }
 
 impl Worked {
-    /// The path of its `at`th change, as git names it: what a row of its
-    /// tree names by [`crate::tree::Node::File::at`].
+    /// The path of its `at`th change, the one the file has now: what a row
+    /// of its tree names by [`crate::tree::Node::File::at`].
     pub(crate) fn path(&self, at: usize) -> Option<&str> {
         self.paths.get(at).map(|path| &**path)
     }
@@ -365,9 +365,15 @@ pub struct Person {
 /// whole tree, including changes no tool of this session made.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkingFile {
-    /// The path, as the repository gives it: relative to the repository root,
-    /// and `old => new` for a file the repository sees as renamed.
+    /// The path it has now, relative to the repository root: for a file the
+    /// repository sees as renamed, the path it was renamed to.
     pub path: String,
+    /// Where it was before, for a file the repository sees as renamed, from
+    /// the repository root; `None` for every other file. Kept apart from
+    /// [`WorkingFile::path`] rather than written into it, since a name may
+    /// hold ` => ` or braces itself, which no reading of the two as one
+    /// string could tell from git's.
+    pub was: Option<String>,
     /// Lines added. `None` for a file the repository counts no lines in, which
     /// is what it says about a binary one.
     pub added: Option<u64>,
@@ -377,6 +383,18 @@ pub struct WorkingFile {
     /// counted the way git counts a file once it is added, or not at all
     /// where it was too large to read; it removed none.
     pub new: bool,
+}
+
+impl WorkingFile {
+    /// What a row of the working tree names it by: `was => path` for a
+    /// rename, as `git diff --numstat` without `-z` writes one, and its path
+    /// less the `under` bytes the directory row above it said otherwise.
+    pub fn named(&self, under: usize) -> std::borrow::Cow<'_, str> {
+        match &self.was {
+            Some(was) => std::borrow::Cow::Owned(format!("{was} => {}", self.path)),
+            None => std::borrow::Cow::Borrowed(self.path.get(under..).unwrap_or(&self.path)),
+        }
+    }
 }
 
 /// A pane of the right-hand stack that scrolls and holds folding sections.
@@ -440,8 +458,8 @@ pub enum Section {
     /// One of those commits, by its whole name: it folds nothing, and Enter
     /// on it opens it whole.
     Commit(String),
-    /// A file of the working tree, by its path as the repository gives it:
-    /// it folds nothing, and Enter on it opens what changed in it.
+    /// A file of the working tree, by the path it has now: it folds
+    /// nothing, and Enter on it opens what changed in it.
     WorkingFile(std::sync::Arc<str>),
     /// The checked-out branch's pull requests.
     PullRequests,
@@ -8871,7 +8889,7 @@ impl App {
         let Some(file) = self.repo.working.iter().find(|file| file.path == path) else {
             return;
         };
-        let title = file.path.clone();
+        let title = file.named(0).into_owned();
         self.detail = Some(crate::detail::Detail::verbatim(&title, "", CHANGE_READING));
         self.change_wanted = Some(file.clone());
         self.awaited = Some(Awaited::Change {
@@ -26108,6 +26126,7 @@ mod tests {
             files: vec!["a.rs".to_owned(), "b.rs".to_owned()],
             working: vec![WorkingFile {
                 path: path.to_owned(),
+                was: None,
                 added: Some(added),
                 removed: Some(0),
                 new: false,

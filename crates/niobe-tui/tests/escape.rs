@@ -383,6 +383,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             behind: None,
             working: vec![WorkingFile {
                 path: format!("wf{p}.rs"),
+                was: None,
                 added: Some(1),
                 removed: Some(1),
                 new: false,
@@ -428,6 +429,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             read: true,
             working: vec![WorkingFile {
                 path: format!("fmt{p}.rs"),
+                was: None,
                 added: Some(1),
                 removed: Some(0),
                 new: false,
@@ -668,6 +670,7 @@ fn commit_dialog(p: &str) -> App {
             message: format!("{p}: shipped {p}\n\n{p}"),
             files: vec![niobe_tui::app::WorkingFile {
                 path: p.to_owned(),
+                was: None,
                 added: Some(1),
                 removed: None,
                 new: false,
@@ -692,6 +695,7 @@ fn change_dialog(p: &str) -> App {
         read: true,
         working: vec![niobe_tui::app::WorkingFile {
             path: path.clone(),
+            was: None,
             added: Some(1),
             removed: Some(1),
             new: false,

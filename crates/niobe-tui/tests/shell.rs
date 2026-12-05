@@ -136,6 +136,7 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
 
     let file = |path: &str, added, removed| WorkingFile {
         path: path.to_owned(),
+        was: None,
         added: Some(added),
         removed: Some(removed),
         new: false,
@@ -5550,6 +5551,7 @@ fn enter_on_a_commit_opens_it_whole_in_a_dialog() {
             message: "feat(tui): draw modern's cyborg\n\nThe body, whole.\n".to_owned(),
             files: vec![WorkingFile {
                 path: "crates/niobe-tui/src/scene.rs".to_owned(),
+                was: None,
                 added: Some(16),
                 removed: Some(2),
                 new: false,
@@ -5601,6 +5603,7 @@ fn enter_on_a_working_tree_file_opens_its_change_in_a_dialog() {
 
     let file = |path: &str, new: bool| WorkingFile {
         path: path.to_owned(),
+        was: None,
         added: Some(1),
         removed: Some(u64::from(!new)),
         new,
@@ -8590,6 +8593,7 @@ fn a_reply_of_emoji_is_wrapped_as_wide_as_it_is_drawn() {
 fn new_files_are_in_the_working_tree_marked_new_and_counted_where_read() {
     let working = |path: &str, added: Option<u64>, new: bool| niobe_tui::app::WorkingFile {
         path: path.to_owned(),
+        was: None,
         added,
         removed: Some(0),
         new,
@@ -8624,6 +8628,7 @@ fn the_working_tree_counts_line_up_in_a_column_for_each_side() {
     let working = |path: &str, added: Option<u64>, removed: Option<u64>, new: bool| {
         niobe_tui::app::WorkingFile {
             path: path.to_owned(),
+            was: None,
             added,
             removed,
             new,
@@ -8708,6 +8713,7 @@ fn a_working_tree_of_nothing_but_a_binary_file_has_no_line_counts() {
         read: true,
         working: vec![niobe_tui::app::WorkingFile {
             path: "docs/diagram.png".to_owned(),
+            was: None,
             added: None,
             removed: None,
             new: false,
@@ -9248,6 +9254,7 @@ fn the_history_opened_before_its_load_lands_says_it_is_reading() {
 fn a_new_file_leaves_its_removed_column_blank_and_a_tracked_one_keeps_it() {
     let working = |path: &str, new: bool| niobe_tui::app::WorkingFile {
         path: path.to_owned(),
+        was: None,
         added: Some(4),
         removed: Some(0),
         new,
