@@ -427,7 +427,8 @@ fn under(
 
 /// The whole command an agent's shell call ran, as Ctrl+T draws it under the
 /// row: `$ ` before its first line, every line of it, and each wrapped rather
-/// than cut, since this is where the operator reads the exact text. Where the
+/// than cut, its indent and every run of spaces kept, since this is where the
+/// operator reads the exact text. Where the
 /// backend did not report the whole command, the one line the call was read
 /// by stands for it.
 fn command_lines(call: &Call, room: usize, theme: &Theme) -> Vec<Line<'static>> {
@@ -438,7 +439,7 @@ fn command_lines(call: &Call, room: usize, theme: &Theme) -> Vec<Line<'static>> 
         .lines()
         .enumerate()
         .flat_map(|(at, line)| {
-            let mut parts = text::wrap(line, inner);
+            let mut parts = text::wrap_words_exact(line, inner);
             if parts.is_empty() {
                 parts.push(String::new());
             }
@@ -483,10 +484,11 @@ fn printed_lines(
         lines.push(Line::from(Span::styled(above, dim.italic())));
     }
     // Wrapped rather than cut at the edge: a path cut at the pane's edge has
-    // nothing that opens it. A line is already no longer than
+    // nothing that opens it. Every space kept, since what a command prints
+    // in columns is lined up by them. A line is already no longer than
     // `Printed::LINE`, so wrapping one is a few rows, never thousands.
     lines.extend(printed.tail.iter().flat_map(|line| {
-        let mut parts = text::wrap(line, room.max(1));
+        let mut parts = text::wrap_words_exact(line, room.max(1));
         if parts.is_empty() {
             // A blank line is a line of what was printed too.
             parts.push(String::new());
@@ -1906,6 +1908,42 @@ mod tests {
         assert!(rows.iter().all(|row| text::width(row) <= 60), "{rows:?}");
     }
 
+    /// Ctrl+T is where the operator reads the exact command, so a line of it
+    /// keeps its indent and every run of spaces: a heredoc's Python flush
+    /// against its margin is another program.
+    #[test]
+    fn ctrl_t_draws_a_shell_calls_command_with_its_indents_and_runs_of_spaces() {
+        let mut app = app();
+        shell_call(
+            &mut app,
+            "python - <<'EOF'\nfor i in range(3):\n    print(i,   'a  b')\nEOF",
+        );
+
+        let detail = Detail {
+            diffs_open: true,
+            columns: Columns::of(app.entries()),
+            ..Detail::default()
+        };
+        let rows: Vec<String> = lines(&app.entries()[0], 60, detail, &Theme::default())
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows[1..4],
+            [
+                "  $ python - <<'EOF'",
+                "    for i in range(3):",
+                "        print(i,   'a  b')",
+            ],
+            "{rows:?}"
+        );
+    }
+
     #[test]
     fn a_command_the_operator_ran_keeps_its_command_on_its_row() {
         let mut app = app();
@@ -2365,6 +2403,21 @@ mod tests {
         assert!(
             drawn.iter().any(String::is_empty),
             "the blank line was lost"
+        );
+    }
+
+    /// What a command printed in columns — a listing, a table — keeps its
+    /// columns: the spaces between them are what lines them up.
+    #[test]
+    fn a_command_that_printed_columns_keeps_the_spaces_that_line_them_up() {
+        let output = "name     size\n  lib.rs   12\n";
+
+        let rows = printed_rows(output, output.len() as u64);
+
+        assert_eq!(
+            rows[1..3],
+            ["  name     size", "    lib.rs   12"],
+            "{rows:?}"
         );
     }
 
