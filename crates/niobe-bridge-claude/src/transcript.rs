@@ -3839,17 +3839,24 @@ mod tests {
             );
         }
 
-        let started = std::time::Instant::now();
-        let events = events(&dir.path().join("s.jsonl"), "max", Path::new("/repo"))
-            .expect("the file is readable");
-
         // A ceiling set by a loaded machine running a debug build, not by the
         // code: looking at every agent for every record took over a minute.
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "{:?}",
-            started.elapsed()
-        );
+        // It shares its binary with every other test of the crate, so a read
+        // the machine held past it is read once more, as a timing test on a
+        // loaded machine is (AGENTS.md §9), and only a ceiling missed twice
+        // fails.
+        let ceiling = Duration::from_secs(30);
+        let read = || {
+            let started = std::time::Instant::now();
+            let events = events(&dir.path().join("s.jsonl"), "max", Path::new("/repo"))
+                .expect("the file is readable");
+            (events, started.elapsed())
+        };
+        let (mut events, mut took) = read();
+        if took >= ceiling {
+            (events, took) = read();
+        }
+        assert!(took < ceiling, "{took:?} twice past {ceiling:?}");
         assert_eq!(
             events.last(),
             Some(&Event::UserMessage {
