@@ -382,6 +382,22 @@ pub(crate) fn is_interrupt_note(text: &str) -> bool {
     text.starts_with("[Request interrupted by user")
 }
 
+/// Whether `content`, a user turn's, holds the note [`is_interrupt_note`]
+/// reads, as a block of its own: what [`Envelope::says_interrupted`] reads
+/// off a message, for a reader that has the content before the message.
+pub(crate) fn says_interrupted(content: Option<&Content>) -> bool {
+    let Some(Content::Blocks(blocks)) = content else {
+        return false;
+    };
+    blocks.iter().any(|block| match block {
+        Block::Text { text } => is_interrupt_note(text),
+        Block::ToolUse { .. }
+        | Block::ToolResult { .. }
+        | Block::Thinking { .. }
+        | Block::Other => false,
+    })
+}
+
 impl Envelope {
     /// Whether this is the note the CLI writes into the conversation where
     /// the operator's interrupt stopped the request in flight:
@@ -389,16 +405,7 @@ impl Envelope {
     /// same words with ` for tool use]` while a call ran, as recorded from
     /// 2.1.285 and 2.1.292.
     pub(crate) fn says_interrupted(&self) -> bool {
-        let Some(Content::Blocks(blocks)) = &self.message.content else {
-            return false;
-        };
-        blocks.iter().any(|block| match block {
-            Block::Text { text } => is_interrupt_note(text),
-            Block::ToolUse { .. }
-            | Block::ToolResult { .. }
-            | Block::Thinking { .. }
-            | Block::Other => false,
-        })
+        says_interrupted(self.message.content.as_ref())
     }
 
     /// The words the CLI wrote where a plan's usage limit stopped a request,

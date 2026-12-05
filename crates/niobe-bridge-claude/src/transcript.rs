@@ -680,6 +680,53 @@ fn timed_within(
     Ok(timed)
 }
 
+/// Whether `record`, the session's own, says the failure the translator
+/// holds from the message before it was the turn's, as the live `result`
+/// that repeats it or the output ending does: a message the session went on
+/// with, after which no stop forgets it; a turn that says something, which
+/// a prompt starts; and the accounting the CLI writes as it leaves.
+///
+/// Not the interrupt note, which says the operator's stop cut the request
+/// and has the translator forget it. Nor what the CLI writes between the
+/// two where a stop cuts a call — the call's result, refused, in a turn of
+/// its own, as 2.1.332 writes it — or anything that settles nothing on the
+/// live stream: those leave the failure held for what follows.
+fn settles_a_held_failure(record: &Result<Line, serde_json::Error>) -> bool {
+    match record {
+        Ok(Line::User(user)) => {
+            let content = user.message.content.as_ref();
+            says_something(content) && !wire::says_interrupted(content)
+        }
+        Ok(Line::Assistant(_) | Line::CostState(_)) => true,
+        Ok(
+            Line::PermissionMode(_)
+            | Line::AiTitle(_)
+            | Line::Attachment(_)
+            | Line::System(_)
+            | Line::Aside
+            | Line::Unknown,
+        )
+        | Err(_) => false,
+    }
+}
+
+/// Whether `content` holds any of what [`said`] reads as prose, without
+/// putting it together: a turn of nothing but the results of calls says
+/// nothing.
+fn says_something(content: Option<&wire::Content>) -> bool {
+    match content {
+        Some(wire::Content::Text(text)) => !text.trim().is_empty(),
+        Some(wire::Content::Blocks(blocks)) => blocks.iter().any(|block| match block {
+            wire::Block::Text { text } => !text.trim().is_empty(),
+            wire::Block::ToolUse { .. }
+            | wire::Block::ToolResult { .. }
+            | wire::Block::Thinking { .. }
+            | wire::Block::Other => false,
+        }),
+        None => false,
+    }
+}
+
 /// Opens `timed` with what conversation it is, where no reply in it named a
 /// model: the CLI says which conversation it is only with the model a reply
 /// ran on, and a transcript with none — commands run, a prompt left before
@@ -1282,6 +1329,9 @@ struct Fold {
     accountings: VecDeque<Option<SystemTime>>,
     /// When the record being folded was stamped, where it was.
     at: Option<SystemTime>,
+    /// When the session's last message was stamped, where it was: when a
+    /// failure the translator holds from it happened, which is said later.
+    replied_at: Option<SystemTime>,
     /// The running totals the last accounting folded recorded, which a
     /// process that resumes the session restores; nothing before the first.
     restored: Spent,
@@ -1367,6 +1417,7 @@ impl Fold {
             times: Vec::new(),
             accountings,
             at: None,
+            replied_at: None,
             restored: Spent::default(),
             restored_start: None,
             outside_accounting: false,
@@ -1400,6 +1451,7 @@ impl Fold {
 
     /// Every event folded, each with the time of the record it came from.
     fn timed(mut self) -> Vec<Timed> {
+        self.say_held_failure();
         self.put_down_compaction();
         self.flush_command();
         if let Some(more) = self
@@ -1427,6 +1479,9 @@ impl Fold {
     /// as U+FFFD, or once what it nested too deep was left out, is said to
     /// have, with the warning the live stream gives.
     fn record(&mut self, record: &Record<'_>, parsed: Parsed, agent: Option<&str>) {
+        if agent.is_none() && settles_a_held_failure(&parsed.record) {
+            self.say_held_failure();
+        }
         let start = self.out.len();
         if parsed.mended.halves {
             self.unread_record(|| translate::warn(translate::HALF_A_CHARACTER.to_owned()));
@@ -1502,6 +1557,17 @@ impl Fold {
                 ))
             }),
         }
+    }
+
+    /// Says the failure the translator holds from the session's last message,
+    /// where it holds one, at the time that message was stamped.
+    fn say_held_failure(&mut self) {
+        let Some(failure) = self.translator.take_failure() else {
+            return;
+        };
+        self.times.resize(self.out.len(), None);
+        self.out.push(failure);
+        self.times.push(self.replied_at);
     }
 
     /// Says that a record was not read whole with the event `warning` makes,
@@ -1599,9 +1665,14 @@ impl Fold {
             api_error,
         }));
         // A request that failed is the turn's failure, which the live stream
-        // says when the turn's `result` repeats it; a transcript keeps no
-        // `result`, so it is said where the CLI wrote it.
-        self.out.extend(self.translator.take_failure());
+        // says when the turn's `result` repeats it, and forgets where the
+        // interrupt note after it says the operator's stop cut it. A
+        // transcript keeps no `result`, so it is said before the next record
+        // of the session's that is not that note (`Fold::record`), or where
+        // the transcript ends.
+        if parent.is_none() {
+            self.replied_at = self.at;
+        }
 
         // Counted here only where no accounting is still to come. A message
         // names the model it ran on as the family — `claude-opus-5` — and the
@@ -3386,6 +3457,21 @@ mod tests {
     /// Folds `lines` as the transcript of a session in `/repo` whose
     /// sub-agents' own transcripts say `agents`.
     fn folded_knowing(lines: &[&str], agents: BTreeMap<String, RecordedAgent>) -> Vec<Event> {
+        fold_of(lines, agents).out
+    }
+
+    /// Folds `lines` as the whole transcript of a session in `/repo`: what
+    /// is said once the transcript has ended said too.
+    fn read_back(lines: &[&str]) -> Vec<Event> {
+        fold_of(lines, BTreeMap::new())
+            .timed()
+            .into_iter()
+            .map(|timed| timed.event)
+            .collect()
+    }
+
+    /// The fold of `lines`, as [`folded_knowing`] reads them, left open.
+    fn fold_of(lines: &[&str], agents: BTreeMap<String, RecordedAgent>) -> Fold {
         let accountings = lines
             .iter()
             .filter_map(|line| match serde_json::from_str::<Line>(line) {
@@ -3408,7 +3494,7 @@ mod tests {
             };
             fold.record(&record, parsed, None);
         }
-        fold.out
+        fold
     }
 
     /// A call to the sub-agent tool, as the transcript writes it.
@@ -4558,6 +4644,91 @@ mod tests {
             2,
             "{events:?}"
         );
+    }
+
+    /// The message Claude Code 2.1.333 writes for the request its own abort
+    /// cut where the operator stopped a turn during a call, taking the abort
+    /// for a sleep, as its transcript keeps it.
+    const CUT_BY_THE_STOP: &str = r#"{"type":"assistant","error":"server_error","isApiErrorMessage":true,"message":{"id":"m-cut","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Your computer went to sleep mid-response. The response above may be incomplete."}],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+
+    /// A call of the session's to `Bash`, as the transcript keeps it.
+    const BASH_CALL: &str = r#"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 30"}}]}}"#;
+
+    /// The note the CLI writes where the operator stopped a call.
+    const INTERRUPTED_FOR_TOOL_USE: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+
+    fn warnings(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Read back as the live session read it: the stop the operator asked
+    /// for, and no failure of the request it cut.
+    #[test]
+    fn the_request_a_stop_cut_is_not_said_as_a_failure_when_read_back() {
+        let events = read_back(&[
+            &prompt("wait a while"),
+            BASH_CALL,
+            CUT_BY_THE_STOP,
+            INTERRUPTED_FOR_TOOL_USE,
+        ]);
+        assert!(warnings(&events).is_empty(), "{events:?}");
+
+        // The call's result, refused, goes between the two where the CLI
+        // writes one, as 2.1.332 does for a call the operator stopped.
+        let refused = read_back(&[
+            &prompt("wait a while"),
+            BASH_CALL,
+            CUT_BY_THE_STOP,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}"#,
+            INTERRUPTED_FOR_TOOL_USE,
+        ]);
+        assert!(warnings(&refused).is_empty(), "{refused:?}");
+    }
+
+    /// A failure the session went on past was not the stop's, as the live
+    /// session reads it.
+    #[test]
+    fn a_failure_the_session_went_on_past_is_said_when_read_back_though_a_stop_follows() {
+        let events = read_back(&[
+            &prompt("wait a while"),
+            BASH_CALL,
+            CUT_BY_THE_STOP,
+            r#"{"type":"assistant","message":{"id":"msg_2","model":"claude-opus-5-5","content":[{"type":"text","text":"Trying again."}]}}"#,
+            INTERRUPTED_FOR_TOOL_USE,
+        ]);
+
+        assert_eq!(warnings(&events).len(), 1, "{events:?}");
+    }
+
+    /// A failure no stop followed is the turn's, said where the next record
+    /// of the session's is read, or where the transcript ends.
+    #[test]
+    fn a_failure_no_stop_followed_is_said_when_read_back() {
+        let words = "API Error: Your computer went to sleep mid-response. The response above may \
+                     be incomplete.";
+        let at_the_end = read_back(&[&prompt("wait a while"), BASH_CALL, CUT_BY_THE_STOP]);
+        assert_eq!(warnings(&at_the_end), [words], "{at_the_end:?}");
+
+        let before_the_next = folded(&[
+            &prompt("wait a while"),
+            BASH_CALL,
+            CUT_BY_THE_STOP,
+            &prompt("try again"),
+        ]);
+        assert_eq!(warnings(&before_the_next), [words], "{before_the_next:?}");
+        let said = before_the_next
+            .iter()
+            .position(|event| matches!(event, Event::Error { .. }));
+        let asked = before_the_next
+            .iter()
+            .rposition(|event| matches!(event, Event::UserMessage { text } if text == "try again"));
+        assert!(said < asked, "{before_the_next:?}");
     }
 
     #[test]
