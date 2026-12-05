@@ -499,10 +499,33 @@ fn attached_to<'a>(option: &str, word: &'a str) -> Option<&'a str> {
 /// value, so no switch bundled after one of them is a switch.
 const VALUED_SWITCHES: &str = "IrMmeExiCFD";
 
-/// The directories Perl's `-Mlib=a,b` puts on `@INC`, as `-I` does.
-fn perl_lib(word: &str) -> Option<impl Iterator<Item = &str>> {
-    let dirs = word.strip_prefix("-Mlib=")?;
-    Some(dirs.split(',').filter(|dir| !dir.is_empty()))
+/// Every directory a switch word may put on Ruby's or Perl's load path,
+/// read over-generously: after each `I` in it, the rest of the word —
+/// `-Ilib`, `-wI.`, `-l0I.`, `-W2I.` — and after each `Mlib=` or `mlib=`,
+/// the directories it lists — `-Mlib=a,b`, `-wmlib=.` — however the
+/// interpreter's own switch grammar would read the letters before. Reading
+/// a directory no interpreter meant only asks about more; following each
+/// interpreter's grammar to the letter has left one spelling unread after
+/// another. A word that does not open with a single `-` holds none.
+fn include_dirs(word: &str) -> Vec<&str> {
+    let Some(switches) = word.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for (at, c) in switches.char_indices() {
+        let after = switches
+            .get(at.saturating_add(c.len_utf8())..)
+            .unwrap_or("");
+        if c == 'I' && !after.is_empty() {
+            dirs.push(after);
+        }
+        if matches!(c, 'M' | 'm')
+            && let Some(listed) = after.strip_prefix("lib=")
+        {
+            dirs.extend(listed.split(',').filter(|dir| !dir.is_empty()));
+        }
+    }
+    dirs
 }
 
 /// The directory a word after [`INCLUDE`], or one with it attached, names.
@@ -676,8 +699,7 @@ impl Piece {
     fn word(word: &str, target: Option<&str>, includes: bool) -> Self {
         Self {
             paths: path_candidates(word)
-                .chain(attached_to(INCLUDE, word).filter(|_| includes))
-                .chain(perl_lib(word).filter(|_| includes).into_iter().flatten())
+                .chain(include_dirs(word).into_iter().filter(|_| includes))
                 .map(str::to_owned)
                 .collect(),
             target: target.map(str::to_owned),
@@ -2888,9 +2910,9 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
             ),
             // `ruby -Ilib` and `perl -I lib` find what they load in `lib`.
             Runs::Directory => (
-                match perl_lib(word) {
-                    Some(dirs) => dirs.map(str::to_owned).collect(),
-                    None => vec![included(word).to_owned()],
+                match include_dirs(word).as_slice() {
+                    [] => vec![included(word).to_owned()],
+                    dirs => dirs.iter().map(|dir| (*dir).to_owned()).collect(),
                 },
                 Named::Directory,
             ),
@@ -3179,13 +3201,13 @@ impl Position {
             Self::Script(how) if VALUED.contains(&word) => (Runs::No, Self::Value(how)),
             Self::Script(how) if LOADS.contains(&word) => (Runs::No, Self::Module(how)),
             Self::Script(Resolves::WithIncludes) if word == INCLUDE => (Runs::No, Self::Include),
+            // A load path a word may set is read first: what `-r` and `-M`
+            // load by a bare name is found there.
+            Self::Script(Resolves::WithIncludes) if !include_dirs(word).is_empty() => {
+                (Runs::Directory, Self::Script(Resolves::WithIncludes))
+            }
             Self::Script(how) if joined_load || attached_to(REQUIRE, word).is_some() => {
                 (Runs::Load, Self::Script(how))
-            }
-            Self::Script(Resolves::WithIncludes)
-                if attached_to(INCLUDE, word).is_some() || perl_lib(word).is_some() =>
-            {
-                (Runs::Directory, Self::Script(Resolves::WithIncludes))
             }
             Self::Script(how) if word.starts_with('-') || SUBCOMMANDS.contains(&word) => {
                 (Runs::No, Self::Script(how))
@@ -5154,6 +5176,13 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -lI. -MFoo run.pl"}]}]}}"#,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -dI. -rboot run.rb"}]}]}}"#,
             r#"{"env":{"PERL5OPT":"-Mlib=vendor,."}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -mlib=. -MFoo run.pl"}]}]}}"#,
+            r#"{"env":{"PERL5OPT":"-mlib=. -MFoo"}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -wMlib=. -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -l0I. -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -0I. -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -W2I. -rboot run.rb"}]}]}}"#,
+            r#"{"env":{"RUBYOPT":"-W2I. -rboot"}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
