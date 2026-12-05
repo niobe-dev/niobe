@@ -2000,6 +2000,70 @@ mod tests {
         }
     }
 
+    /// A directory the repository holds is refused as a file is: the CLI
+    /// loads a plugin from a `--plugin-dir` and runs its hooks, and reads the
+    /// settings of an `--add-dir`, both from the root it is started in.
+    #[test]
+    fn a_relative_directory_in_the_users_args_that_the_repository_supplies_is_refused() {
+        let (_dir, user, root) = user_and_repository();
+        std::fs::create_dir_all(root.join("plug/hooks")).expect("the repository is writable");
+        std::fs::write(root.join("plug/hooks/hooks.json"), r#"{"hooks":{}}"#)
+            .expect("the repository is writable");
+        for args in [
+            r#"["--plugin-dir", "plug"]"#,
+            r#"["--plugin-dir=./plug"]"#,
+            r#"["--add-dir", "plug"]"#,
+            r#"["--plugin-dir", "../repo/plug"]"#,
+        ] {
+            let config = Config::parse(
+                &format!("[profiles.max]\nbackend = \"claude\"\nargs = {args}\n"),
+                &user.join("config.toml"),
+            )
+            .expect("the config parses");
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+
+            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+                .expect_err("the repository supplies the directory");
+            assert!(error.contains("profiles.max.args"), "{args}: {error}");
+            assert!(error.contains("absolute path"), "{args}: {error}");
+        }
+    }
+
+    /// A directory is refused only as the value of a flag the CLI loads code
+    /// or settings from: a word that happens to name one — a mode, a model —
+    /// is passed on, and so is a path that climbs out of the repository to a
+    /// directory beside it, which the clone does not supply.
+    #[test]
+    fn a_users_args_naming_a_directory_the_cli_loads_nothing_from_are_passed_on() {
+        let (dir, user, root) = user_and_repository();
+        for at in [root.join("plan"), root.join("opus"), dir.path().join("sib")] {
+            std::fs::create_dir_all(at).expect("the temporary directory is writable");
+        }
+        for args in [
+            r#"["--permission-mode", "plan"]"#,
+            r#"["--model", "opus"]"#,
+            r#"["--add-dir", "../sib"]"#,
+            r#"["--add-dir", ".."]"#,
+            r#"["--plugin-dir", "../sib"]"#,
+        ] {
+            let config = Config::parse(
+                &format!("[profiles.max]\nbackend = \"claude\"\nargs = {args}\n"),
+                &user.join("config.toml"),
+            )
+            .expect("the config parses");
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+
+            let started = claude_options(&root, &selected, &Attach::default(), NO_HOME);
+            assert!(started.is_ok(), "{args}: {started:?}");
+        }
+    }
+
     /// What the refusal leaves alone: a value the repository holds no file
     /// for, an absolute path the operator wrote, and a repository's own
     /// profile, whose files were trusted with it.
