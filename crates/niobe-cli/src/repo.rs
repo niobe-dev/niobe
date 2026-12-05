@@ -1855,7 +1855,8 @@ pub(crate) fn head_marks(root: &Path, path: &str) -> Result<Vec<niobe_core::diff
 /// shown: one it tracks as git says, by its bytes or its `diff` attribute,
 /// and one it does not by a NUL in its first 8000 bytes, git's test. Past
 /// [`SHOWN_BYTES`] of the difference the rest is left out, and the read says
-/// so; a file git does not track that holds more is not read.
+/// so; a file git does not track that holds more is not read. A tracked path
+/// git prints nothing for is an error, never a file with no line changed.
 ///
 /// Run as the working tree's reads are, so nothing the repository
 /// configures runs — no external diff and no converter — and each path is
@@ -1885,6 +1886,11 @@ pub(crate) fn show_change(root: &Path, file: &WorkingFile) -> Result<ChangeRead,
 /// What `git diff` against `HEAD` prints of `paths`: see [`show_change`].
 fn tracked_change(root: &Path, paths: &[&str]) -> Result<ChangeRead, String> {
     let mut args = vec![
+        // A blank context line is printed as `" "`, which is what
+        // `change_of_diff` reads; the operator's config can have git print it
+        // as an empty line, which would read as the end of the hunk.
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "--literal-pathspecs",
         "diff",
         "--no-color",
@@ -1897,6 +1903,17 @@ fn tracked_change(root: &Path, paths: &[&str]) -> Result<ChangeRead, String> {
     ];
     args.extend_from_slice(paths);
     let (printed, cut) = bounded_git(root, &args)?;
+    // A file whose content or mode differs is printed under a header even
+    // where no line differs; nothing at all means git shows no change at the
+    // path — put back since it was listed, or a name read lossily from bytes
+    // that are not UTF-8, which names no file — and reading that as "no line
+    // differs" would say something of a file nobody read.
+    if printed.is_empty() {
+        return Err(format!(
+            "git shows no change to {} now",
+            paths.last().copied().unwrap_or_default()
+        ));
+    }
     Ok(change_of_diff(&printed, cut))
 }
 
@@ -3408,17 +3425,52 @@ mod tests {
                 cut: None
             })
         );
-        assert_eq!(
-            show_change(work, &file(":(glob)*")),
-            Ok(ChangeRead::Lines {
-                hunks: Vec::new(),
-                cut: None
-            }),
-            "a path is a path, never a pattern"
+        assert!(
+            show_change(work, &file(":(glob)*")).is_err(),
+            "a path is a path, never a pattern: it names no file git shows a \
+             change to, which is not the same as a file with no line changed"
         );
         for path in ["../outside", "/etc/hosts", ""] {
             assert!(show_change(work, &file(path)).is_err(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_blank_context_line_is_read_where_the_config_prints_it_empty() {
+        use niobe_core::diff::{Hunk, Line};
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        committed(work, &[("notes.txt", b"a\n\nb\nc\n")]);
+        run(work, &["config", "diff.suppressBlankEmpty", "true"]);
+        std::fs::write(work.join("notes.txt"), "a\n\nB\nc\n").expect("written");
+        let context = |text: &str| Line::Context(text.to_owned());
+        let expected = Hunk::checked(
+            1,
+            4,
+            1,
+            4,
+            vec![
+                context("a"),
+                context(""),
+                Line::Removed("b".to_owned()),
+                Line::Added("B".to_owned()),
+                context("c"),
+            ],
+        )
+        .expect("the lines agree with the header");
+        let file = WorkingFile {
+            path: "notes.txt".to_owned(),
+            new: false,
+            ..WorkingFile::default()
+        };
+        assert_eq!(
+            show_change(work, &file),
+            Ok(ChangeRead::Lines {
+                hunks: vec![expected],
+                cut: None
+            })
+        );
     }
 
     #[test]
