@@ -818,11 +818,18 @@ reviewers that encode both, for an agent working in this tree.
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
   that was shown. `manifest.rs` is a directory a repository's profile names — a plugin
-  directory `--plugin-dir` hands the CLI or a directory any variable names but the few that only
+  directory `--plugin-dir`, the hidden `--plugin-dir-no-mcp` or `CLAUDE_CODE_PLUGIN_DIRS` hands
+  the CLI, a file there refused since the CLI loads it as a zip, which Niobe does not open, or a
+  directory any variable names but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
   any other directory an argument names being one a program works in and not agreed to, each
-  directory `--add-dir` takes up to the next flag among them, since the CLI loads only skills,
-  commands and agents from one, under its own trust of the workspace — as the trust record
+  directory `--add-dir` takes up to the next flag among them, since what the CLI loads from one —
+  the skills, commands and agents under its `.claude/`, the hooks and MCP servers of those agents
+  only where the CLI trusts that folder, and from its `.claude/settings.json` and
+  `settings.local.json` at launch the `enabledPlugins`, unchecked in a `-p` session such as
+  Niobe's, and the `extraKnownMarketplaces` its own trust record allows, none of whose entries
+  may run a command — is what the repository's own `.claude/` can hand it, under the CLI's own
+  trust of the workspace — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
   not — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
@@ -841,7 +848,7 @@ reviewers that encode both, for an agent working in this tree.
   manifest looked for counted among those a config may name, read from the keys
   the CLI runs and no others — and the directories their globs list, a pull that changes any of
   them puts the trust question back; a file the CLI reads commands from that cannot be read — one
-  the CLI is handed as settings or an MCP config, file or text, or a file whose text opens as a
+  the CLI is handed as settings, managed settings, agents or an MCP config, file or text, or a file whose text opens as a
   JSON object, whatever its name, or one of the names the CLI reads commands from, by the name a
   link to it has as well as its own, since the CLI's `JSON.parse` takes a lone surrogate or deeper
   nesting serde refuses — the repository's

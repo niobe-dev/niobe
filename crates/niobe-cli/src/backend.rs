@@ -2023,10 +2023,11 @@ mod tests {
     }
 
     /// A directory the repository holds is refused as a file is: the CLI
-    /// loads a plugin from a `--plugin-dir` and runs its hooks, and the
-    /// skills, commands and agents of an `--add-dir`, both from the root it
-    /// is started in — every directory after `--add-dir`, which takes
-    /// several, up to the next flag.
+    /// loads a plugin from a `--plugin-dir` or the hidden
+    /// `--plugin-dir-no-mcp` and runs its hooks, and the skills, commands
+    /// and agents of an `--add-dir` and the plugins its settings turn on,
+    /// all from the root it is started in — every directory after
+    /// `--add-dir`, which takes several, up to the next flag.
     #[test]
     fn a_relative_directory_in_the_users_args_that_the_repository_supplies_is_refused() {
         let (_dir, user, root) = user_and_repository();
@@ -2039,6 +2040,8 @@ mod tests {
             r#"["--add-dir", "plug"]"#,
             r#"["--add-dir", "/abs/shared", "plug"]"#,
             r#"["--plugin-dir", "../repo/plug"]"#,
+            r#"["--plugin-dir-no-mcp", "plug"]"#,
+            r#"["--plugin-dir-no-mcp=plug"]"#,
         ] {
             let config = Config::parse(
                 &format!("[profiles.max]\nbackend = \"claude\"\nargs = {args}\n"),
