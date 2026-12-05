@@ -5000,6 +5000,83 @@ fn a_sigkill_to_the_sessions_whole_group_leaves_nothing_it_started_running() {
     });
 }
 
+/// A `claude` that runs a command in a session of its own, as the CLI runs
+/// every shell command and hook, writes down that command's process, and
+/// answers one turn: the command is outside the CLI's process group, so
+/// ending that group does not end it.
+const RUNS_A_COMMAND_IN_A_SESSION_OF_ITS_OWN_CLAUDE: &str = "#!/bin/sh\n\
+    perl -e 'use POSIX; setsid(); exec \"sleep\", \"77123\"' </dev/null >/dev/null 2>&1 &\n\
+    echo $! > detached.tmp && mv detached.tmp detached.pid\n\
+    read -r first\n\
+    read -r turn\n\
+    printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"replied-with-a-command-of-its-own\"}]}}'\n\
+    printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}'\n\
+    while read -r line; do :; done\n";
+
+/// SIGKILL leaves the CLI no way to end the commands it runs in sessions of
+/// their own, and the session none to ask it to, so what outlives the
+/// session ends their groups too, once a reading of the agent's processes
+/// has found them.
+#[test]
+fn a_sigkill_leaves_no_command_the_cli_ran_in_a_session_of_its_own_running() {
+    let repo = repo();
+    let home = stand_in(repo.path(), RUNS_A_COMMAND_IN_A_SESSION_OF_ITS_OWN_CLAUDE);
+    let temp = tempfile::tempdir().expect("a directory for the session's readings");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
+        .env("TMPDIR", temp.path())
+        .process_group(0)
+        .spawn()
+        .expect("the niobe binary runs");
+    terminal.shows(OPENING_FRAME);
+    terminal.typed(b"say something\r");
+    terminal.shows("replied-with-a-command-of-its-own");
+    let raw: i32 = std::fs::read_to_string(repo.path().join("detached.pid"))
+        .expect("the stand-in wrote down its command before it answered")
+        .trim()
+        .parse()
+        .expect("a pid is a number");
+    let detached = Pid::from_raw(raw).expect("a pid is positive");
+    // The groups the agent's processes lead are found by the readings of
+    // what its work takes, every two seconds; one that counts the command
+    // beside the CLI has found its group.
+    let reading = temp
+        .path()
+        .join(format!("niobe-resources-{}", shell.id()))
+        .join("reading.json");
+    let counted = || {
+        std::fs::read_to_string(&reading)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|read| read["processes"].as_u64())
+            .is_some_and(|processes| processes >= 2)
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !counted() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(counted(), "no reading counted the command beside the CLI");
+    // What reads the groups found hands them on every tenth of a second.
+    std::thread::sleep(Duration::from_secs(1));
+
+    signal(&shell, Signal::KILL);
+
+    ended(&mut shell);
+    drop(slave);
+    terminal.drained();
+    let deadline = Instant::now() + 2 * DEADLINE;
+    while rustix::process::test_kill_process(detached).is_ok() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let still_running = rustix::process::test_kill_process(detached).is_ok();
+    // Whatever this test finds, it leaves nothing of the stand-in behind.
+    let _ = rustix::process::kill_process(detached, Signal::KILL);
+    assert!(
+        !still_running,
+        "the command the CLI ran in a session of its own outlived a SIGKILL of the session"
+    );
+}
+
 /// A `claude` that starts something in its own process group that SIGTERM
 /// does not end, answers one turn, and once its standard input closes takes
 /// its time to leave, as one writing its session out does: the shell's quit
@@ -5046,8 +5123,9 @@ fn a_sigterm_while_the_quit_waits_on_the_cli_leaves_nothing_of_its_group_running
     let quitting = terminal.mark();
     terminal.typed(CTRL_Q);
     // The last line a quit prints, after which the session lets go of what it
-    // started: the CLI is given half a second to leave on its own, and what
-    // its group runs a quarter of a second more to end on SIGTERM.
+    // started: the CLI is given half a second to leave on its own, and is
+    // then sent SIGTERM, and what its group runs is given a quarter of a
+    // second more to end on SIGTERM once the CLI has gone.
     terminal.shows_since(quitting, "saved in");
     std::thread::sleep(Duration::from_millis(150));
     signal(&shell, Signal::TERM);

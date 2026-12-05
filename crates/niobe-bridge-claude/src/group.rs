@@ -68,7 +68,8 @@ impl Keeper {
 
     /// Waits until the group is settled, which is bounded by [`LEFTOVERS`]
     /// and a look from when the keeper was told the CLI had been reaped: what
-    /// a closing session does, so that nothing the CLI started outlives it.
+    /// a closing session does, so that nothing left in the CLI's group
+    /// outlives it.
     /// A keeper not told of the reap ends at once, having signalled nothing.
     pub(crate) fn wait(&mut self) {
         self.reaped = None;

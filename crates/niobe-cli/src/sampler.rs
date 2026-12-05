@@ -161,10 +161,16 @@ impl Sampler {
     ///
     /// `files` is where the wrapper's records are and the reading is
     /// published; `measured` whether the wrapper is in front of the CLI, so
-    /// that the records hold every command.
+    /// that the records hold every command. `led`, where given, is told each
+    /// process group a process descending from a backend process is first
+    /// seen leading — each shell command and hook the CLI runs leads one, in
+    /// a session of its own — for what ends those groups when the session
+    /// cannot. A group is named up to a reading after it starts, and so a
+    /// session killed in that time leaves it unnamed.
     pub fn start(
         root: PathBuf,
         leaders: Receiver<u32>,
+        led: Option<Sender<u32>>,
         files: Option<Files>,
         measured: bool,
     ) -> Self {
@@ -177,6 +183,7 @@ impl Sampler {
                 let mut reader = Reader {
                     root,
                     leaders,
+                    led,
                     files: thread_files,
                     account: Account::new(cores(), measured, machine_memory()),
                     records_read: 0,
@@ -231,6 +238,8 @@ fn cores() -> u32 {
 struct Reader {
     root: PathBuf,
     leaders: Receiver<u32>,
+    /// Told each process group the agent's processes lead, the once.
+    led: Option<Sender<u32>>,
     files: Option<Files>,
     account: Account,
     /// How far into the records file has been read.
@@ -278,6 +287,13 @@ impl Reader {
             whole: printed.as_deref().is_some_and(whole),
         });
         let (cpu, memory) = self.account.read(listed, ended, now);
+        let led = self.account.take_led();
+        if let Some(named) = &self.led {
+            for group in led {
+                // Nobody left listening is no one to tell.
+                let _ = named.send(group);
+            }
+        }
         Reading {
             cpu,
             memory,
@@ -378,6 +394,19 @@ fn agents<'a>(
     leaders: &[u32],
     groups: &mut HashSet<u32>,
 ) -> Vec<&'a Process> {
+    let mut found = descendants(listed, leaders);
+    groups.extend(found.values().map(|process| process.group));
+    for process in listed {
+        if groups.contains(&process.group) && process.group > 1 {
+            found.entry(process.pid).or_insert(process);
+        }
+    }
+    found.into_values().collect()
+}
+
+/// Each backend process in `leaders` among `listed` and everything
+/// descending from it, by parent, by pid.
+fn descendants<'a>(listed: &'a [Process], leaders: &[u32]) -> BTreeMap<u32, &'a Process> {
     let mut children: BTreeMap<u32, Vec<&Process>> = BTreeMap::new();
     for process in listed {
         children.entry(process.parent).or_default().push(process);
@@ -391,17 +420,11 @@ fn agents<'a>(
         if found.insert(process.pid, process).is_some() {
             continue;
         }
-        groups.insert(process.group);
         if let Some(under) = children.get(&process.pid) {
             waiting.extend(under.iter().copied());
         }
     }
-    for process in listed {
-        if groups.contains(&process.group) && process.group > 1 {
-            found.entry(process.pid).or_insert(process);
-        }
-    }
-    found.into_values().collect()
+    found
 }
 
 /// What the readings so far add up to.
@@ -418,6 +441,12 @@ struct Account {
     /// The process groups the agent's processes have been seen in that the
     /// last whole listing still had a process in.
     groups: HashSet<u32>,
+    /// The process groups one of the agent's processes, not a backend
+    /// process, has been seen leading that the last whole listing still had
+    /// a process in: each named once, by [`Account::take_led`].
+    led: HashSet<u32>,
+    /// Those of [`Account::led`] not yet taken.
+    newly_led: Vec<u32>,
     /// The CPU time each backend process in `leaders` was last seen with.
     leaders_seen: BTreeMap<u32, Duration>,
     /// The CPU time the backend processes that are gone were last seen
@@ -445,6 +474,8 @@ impl Account {
             measured,
             leaders: Vec::new(),
             groups: HashSet::new(),
+            led: HashSet::new(),
+            newly_led: Vec::new(),
             leaders_seen: BTreeMap::new(),
             leaders_gone: Duration::ZERO,
             ended: Duration::ZERO,
@@ -458,6 +489,32 @@ impl Account {
 
     fn lead(&mut self, leader: u32) {
         self.leaders.push(leader);
+    }
+
+    /// Notes each process group a process descending from a backend
+    /// process among `listed` leads that it has not been seen leading
+    /// before: never a backend process's own, which is named as it starts.
+    ///
+    /// Only a leader found by descent: a process found by the group it is
+    /// in may be in a group the session itself or the operator's shell
+    /// leads, which a CLI's descendant can join, and its leader is then not
+    /// the agent's.
+    fn note_led(&mut self, listed: &[Process]) {
+        for process in descendants(listed, &self.leaders).into_values() {
+            if process.pid == process.group
+                && process.group > 1
+                && !self.leaders.contains(&process.pid)
+                && self.led.insert(process.group)
+            {
+                self.newly_led.push(process.group);
+            }
+        }
+    }
+
+    /// The process groups one of the agent's processes was first seen
+    /// leading since the last call, oldest first.
+    fn take_led(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.newly_led)
     }
 
     /// One reading at `now`: the processes `listed` — `None` where they
@@ -476,6 +533,9 @@ impl Account {
         let agents = listed.map(|listed| agents(listed.processes, &self.leaders, &mut self.groups));
         if let Some(listed) = listed.filter(|listed| listed.whole) {
             self.forget_gone(listed.processes);
+        }
+        if let Some(listed) = listed {
+            self.note_led(listed.processes);
         }
         if let Some(agents) = &agents {
             self.load.seen(agents);
@@ -502,6 +562,7 @@ impl Account {
         let pids: HashSet<u32> = listed.iter().map(|process| process.pid).collect();
         let groups: HashSet<u32> = listed.iter().map(|process| process.group).collect();
         self.groups.retain(|group| groups.contains(group));
+        self.led.retain(|group| groups.contains(group));
         let (seen, gone) = (&mut self.leaders_seen, &mut self.leaders_gone);
         self.leaders.retain(|leader| {
             let listed = pids.contains(leader);
@@ -986,6 +1047,57 @@ mod tests {
             .map(|process| process.pid)
             .collect();
         assert_eq!(pids, [100, 200, 201, 300]);
+    }
+
+    /// The groups the agent's processes lead — each shell command the CLI
+    /// runs leads one, in a session of its own — are named once each, for
+    /// the reaper; never the backend's own, which is named as it starts,
+    /// nor a group one of them is in but does not lead, nor anyone else's.
+    #[test]
+    fn the_groups_the_agents_processes_lead_are_named_once_each() {
+        let start = Instant::now();
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        let listed = [
+            at(10, 1, 10, 0),     // niobe
+            at(100, 10, 100, 0),  // the CLI
+            at(200, 100, 200, 0), // a command's wrapper, leading its group
+            at(201, 200, 200, 0), // its shell
+            at(250, 100, 10, 0),  // the CLI's, in niobe's group
+            at(400, 10, 400, 0),  // the operator's `!` command
+        ];
+        account.read(whole_listing(&listed), Vec::new(), start);
+        assert_eq!(account.take_led(), [200]);
+
+        account.read(
+            whole_listing(&listed),
+            Vec::new(),
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(account.take_led(), Vec::<u32>::new());
+    }
+
+    /// A group named once is named again only after a whole listing found it
+    /// gone, as its id may then lead a new command's group.
+    #[test]
+    fn a_led_group_is_named_again_once_a_whole_listing_found_it_gone() {
+        let start = Instant::now();
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        let with_command = [at(100, 10, 100, 0), at(200, 100, 200, 0)];
+        account.read(whole_listing(&with_command), Vec::new(), start);
+        assert_eq!(account.take_led(), [200]);
+        account.read(
+            whole_listing(&[at(100, 10, 100, 0)]),
+            Vec::new(),
+            start + Duration::from_secs(2),
+        );
+        account.read(
+            whole_listing(&with_command),
+            Vec::new(),
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(account.take_led(), [200]);
     }
 
     #[test]

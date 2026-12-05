@@ -25,20 +25,29 @@
 //! CLI blocked on a pipe nobody drains. For the same reason a line past
 //! [`LINE_LIMIT`] is passed over, with a notice, rather than held whole.
 //!
-//! The CLI leads a process group of its own, and everything it starts — the
-//! shell a tool call runs in, an MCP server — is in it unless it leaves. That
-//! is what a closing session ends, rather than the CLI alone: something it
-//! started holds the pipes it inherited, so the readers would never see them
-//! close, and nobody would be left to see it end.
+//! The CLI leads a process group of its own, and what it starts with no
+//! group of its own — an MCP server, a process an older release ran a tool
+//! call in — is in it. That is what a closing session ends once the CLI has
+//! gone, rather than the CLI alone: something it started holds the pipes it
+//! inherited, so the readers would never see them close, and nobody would
+//! be left to see it end. Each shell command and hook the CLI runs is
+//! started in a session of its own, outside that group, and only the CLI
+//! ends those, on its way out; so a CLI that does not leave when its input
+//! ends is sent SIGTERM, the way out it takes mid-turn, and killed only
+//! once [`TEARDOWN`] has passed. What the binary must end when the session
+//! is not there to is named to it: see [`Session::process_group`].
 //!
 //! A CLI that something outside stops with a signal while no turn is running
 //! loses no conversation: that is in its own transcript. Where the caller
 //! asked for it with [`Options::carry_on`], that stop is a notice, and
 //! [`Session::next`] says what to start a CLI with to take the conversation
 //! up again. What it does lose is any sub-agent it was running in the
-//! background, which ends with its process group; each is reported as
-//! cancelled ahead of the notice. A stop while a turn runs takes the turn with
-//! it, and still ends the session.
+//! background, which runs inside its process and ends with it; each is
+//! reported as cancelled ahead of the notice. A command it ran in the
+//! background is said to have stopped with it where it left on the signal,
+//! which ends those, and to be perhaps still running where the signal
+//! killed it outright. A stop while a turn runs takes the turn with it, and
+//! still ends the session.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -72,6 +81,20 @@ pub const BINARY: &str = "claude";
 /// The CLI has a session of its own to write out. Long enough for that on a
 /// loaded machine, short enough that quitting the shell stays instant.
 const GOODBYE: Duration = Duration::from_millis(500);
+
+/// How long a CLI still there after [`GOODBYE`] is given to leave once it is
+/// sent SIGTERM, before it is killed.
+///
+/// The CLI starts each shell command and hook in a session of its own,
+/// outside its group, so nothing that ends the group ends those; the CLI
+/// ends them itself on its way out, and SIGTERM is the way out it takes
+/// mid-turn, where the end of its input only has it finish the turn first.
+/// A SIGKILL leaves every command it was running to run on unseen. Given a
+/// command running, `claude` 2.1.333 was gone 400 ms after the signal on an
+/// idle Mac, its command killed; the bound is a few times that, for a loaded
+/// one, and is waited on only by a closing session, which the binary closes
+/// after the shell has handed the terminal back.
+const TEARDOWN: Duration = Duration::from_secs(2);
 
 /// How much of what the CLI writes to standard error is kept: the end of it,
 /// since a CLI that fails says why last.
@@ -668,8 +691,10 @@ fn found_on_path(binary: &Path, path: Option<&String>) -> Option<PathBuf> {
 /// A running `claude` session.
 ///
 /// Dropping it closes the session: standard input is closed so the CLI can
-/// write its own transcript out, the process is killed if it has not left
-/// by then, and then so is everything it started that has not left either.
+/// write its own transcript out, the process is sent SIGTERM if it has not
+/// left by then, so that it ends the commands it started outside its group,
+/// and killed if it has not left after that either; then what is left of
+/// its group is ended.
 /// A CLI that leaves on its own has what it started ended as it is found
 /// gone, since that would otherwise hold its output open and its end unsaid.
 /// Its group is asked after and signalled on a thread of the session's own,
@@ -754,6 +779,9 @@ pub struct Session {
     /// pipe keeps it: EOF does not come while that runs, so the end is not
     /// waited for there.
     exited: Option<Instant>,
+    /// When a CLI that stayed with its output closed was sent SIGTERM, so
+    /// that it is killed only once [`TEARDOWN`] has passed since.
+    asked_to_leave: Option<Instant>,
     /// How long a write waits before it is said to be stalled: [`STALLED`],
     /// but for tests that cannot wait that long.
     stalled_after: Duration,
@@ -779,13 +807,19 @@ pub struct Session {
     /// Whether the CLI was stopped by a signal between turns, with
     /// [`Options::carry_on`]: the session goes on, in a CLI started again.
     stopped_between_turns: bool,
+    /// How the CLI was stopped between turns, where the signal killed it
+    /// outright rather than being one it left on: it ran no way out, so the
+    /// commands it started outside its group were not ended by it.
+    killed_outright: Option<String>,
     /// The sub-agents the CLI has spawned and not said have ended. A CLI
-    /// stopped between turns takes those running in the background with it.
+    /// stopped between turns takes those running in the background with it,
+    /// since they run inside its process.
     running_agents: BTreeSet<AgentId>,
     /// The calls whose shell commands the CLI moved to the background and
     /// has not said have ended, each with the command it ran where its end
-    /// said. They run in its process group too, and a CLI stopped between
-    /// turns takes them with it.
+    /// said. Each runs in a session of its own, which the CLI ends as it
+    /// leaves on a signal it handles; one killed outright leaves them
+    /// running: see [`Session::killed_outright`].
     background_commands: BTreeMap<ToolCallId, Option<String>>,
     /// The last call to end that ran a shell command, and that command: the
     /// translator says a command moved to the background right after the
@@ -1086,6 +1120,7 @@ impl Session {
             group: Keeper::start(leader),
             output_closed: None,
             exited: None,
+            asked_to_leave: None,
             stalled_after: STALLED,
             next: Options {
                 spent: Spent::default(),
@@ -1098,6 +1133,7 @@ impl Session {
             background_commands: BTreeMap::new(),
             last_command: None,
             stopped_between_turns: false,
+            killed_outright: None,
         };
         // The writer has only just been started, so the queue cannot be
         // closed yet; a CLI that has already left is reported by the next
@@ -1468,9 +1504,11 @@ impl Session {
         format!("niobe-{}", self.control_requests)
     }
 
-    /// The process group the CLI leads, which is also where everything it
-    /// starts runs unless that moves itself out. Ended with the session; the
-    /// number is for what must end it when the session is not there to.
+    /// The process group the CLI leads, where what it starts with no group of
+    /// its own runs. Ended with the session; the number is for what must end
+    /// it when the session is not there to. The shell commands and hooks the
+    /// CLI runs each lead a group of their own outside it, which only the
+    /// CLI, or whatever finds them among its descendants, can name.
     pub fn process_group(&self) -> u32 {
         self.child.id()
     }
@@ -1630,12 +1668,15 @@ impl Session {
 
     /// An exit, cancelled, for each sub-agent still running when the CLI was
     /// stopped between turns, where the session carries on, and an end for
-    /// each shell command it had in the background, after a notice that it
-    /// was stopped with the CLI: the agents and the commands ran in the
-    /// CLI's process group, which has ended, and nothing will report their
-    /// end. A command's end is told no exit code, since none was read.
-    /// Nothing where the session ends instead, since its end says for itself
-    /// that nothing it ran is running any more.
+    /// each shell command it had in the background, after a notice of what
+    /// became of it: the agents ran inside the CLI, and nothing will report
+    /// the end of either. A command was ended by the CLI where it left on
+    /// the signal, and is said to have stopped with it; where the signal
+    /// killed the CLI outright it may still be running, and is said so, its
+    /// end meaning only that nothing follows it any more. A command's end is
+    /// told no exit code, since none was read. Nothing where the session
+    /// ends instead, since its end says for itself that nothing it ran is
+    /// followed any more.
     fn background_work_ended(&mut self) -> Vec<Event> {
         if !self.stopped_between_turns {
             return Vec::new();
@@ -1646,13 +1687,16 @@ impl Session {
                 id,
                 outcome: AgentOutcome::Cancelled,
             });
+        let killed_outright = self.killed_outright.clone();
         let commands = std::mem::take(&mut self.background_commands)
             .into_iter()
-            .flat_map(|(id, command)| {
+            .flat_map(move |(id, command)| {
+                let message = match &killed_outright {
+                    Some(how) => left_running_by_the_cli(command.as_deref(), how),
+                    None => stopped_with_the_cli(command.as_deref()),
+                };
                 [
-                    Event::Notice {
-                        message: stopped_with_the_cli(command.as_deref()),
-                    },
+                    Event::Notice { message },
                     Event::BackgroundCommandEnded { id },
                 ]
             });
@@ -1709,18 +1753,19 @@ impl Session {
             // pipe, and that end is where it says why. Reported without it,
             // a CLI that wrote a lot would read as one that said nothing.
             Ok(Some(_)) if !self.heard_out() && closed.elapsed() < GOODBYE => return None,
+            // Asked to leave because it stayed with its output closed: that
+            // is what is said of it, whatever it then left with.
+            Ok(Some(_)) if self.asked_to_leave.is_some() => return Some(self.kept_running()),
             Ok(Some(status)) => status,
             Ok(None) if closed.elapsed() < GOODBYE => return None,
+            // Still there with its output closed: asked to leave with
+            // SIGTERM, on which it ends the commands it started outside its
+            // group, and killed only once [`TEARDOWN`] has passed.
+            Ok(None) if self.given_time_to_leave() => return None,
             Ok(None) => {
-                self.reported = true;
-                self.unanswered();
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                self.end_the_group();
-                return Some(Event::Error {
-                    message: kept_running(&self.said()),
-                    fatal: true,
-                });
+                return Some(self.kept_running());
             }
             Err(error) => {
                 self.reported = true;
@@ -1740,7 +1785,7 @@ impl Session {
         // holds is in the CLI's transcript, and a CLI started on it again
         // carries the conversation on, so the session is not over. The
         // background agents that ended with it are reported cancelled, and
-        // its background commands ended, ahead of this end; see
+        // its background commands no longer followed, ahead of this end; see
         // [`Session::background_work_ended`].
         if self.next.carry_on
             && !self.turn_open
@@ -1748,6 +1793,7 @@ impl Session {
             && let Some(how) = stopped_by(status)
         {
             self.stopped_between_turns = true;
+            self.killed_outright = killed_outright(status).then(|| how.clone());
             return Some(Event::Notice {
                 message: stopped_between_turns(&how, &said),
             });
@@ -1769,9 +1815,9 @@ impl Session {
                 fatal: true,
             });
         }
-        // Nor is one with work still going in the background: it ran in the
-        // CLI's group, which has gone with the CLI, and the end the CLI
-        // would have answered in a turn of its own will never be reported.
+        // Nor is one with work still going in the background: the CLI ended
+        // it on its way out, and the end the CLI would have answered in a
+        // turn of its own will never be reported.
         // Read as a clean end, the agent would show as working for good, and
         // `niobe -p`, which waits on that work, would wait for ever.
         let left_working = !self.running_agents.is_empty() || !self.background_commands.is_empty();
@@ -1790,6 +1836,34 @@ impl Session {
             (false, false) => Some(Event::Notice {
                 message: "the `claude` session ended.".to_owned(),
             }),
+        }
+    }
+
+    /// Whether the CLI, still there with its output closed past
+    /// [`GOODBYE`], is within [`TEARDOWN`] of being asked to leave with
+    /// SIGTERM, which the first call asks. One that could not be asked has
+    /// no time to be given.
+    ///
+    /// The signal is one `kill`, as the SIGKILL after it is, on the thread
+    /// that drains: nothing here waits on the CLI.
+    fn given_time_to_leave(&mut self) -> bool {
+        let asked = match self.asked_to_leave {
+            Some(asked) => asked,
+            None if ask_to_leave(&self.child) => *self.asked_to_leave.insert(Instant::now()),
+            None => return false,
+        };
+        asked.elapsed() < TEARDOWN
+    }
+
+    /// The end of a CLI that closed its output and stayed, once it has
+    /// gone: reported, the once, with what it said.
+    fn kept_running(&mut self) -> Event {
+        self.reported = true;
+        self.unanswered();
+        self.end_the_group();
+        Event::Error {
+            message: kept_running(&self.said()),
+            fatal: true,
         }
     }
 
@@ -2360,9 +2434,8 @@ fn ended_because(status: std::process::ExitStatus, said: &str) -> String {
     message
 }
 
-/// The notice for a background command that ended with the CLI's process
-/// group, named as the CLI's own end of one is, where its call said what it
-/// ran.
+/// The notice for a background command the CLI ended on its way out, named
+/// as the CLI's own end of one is, where its call said what it ran.
 fn stopped_with_the_cli(command: Option<&str>) -> String {
     match command {
         Some(command) => format!(
@@ -2370,6 +2443,38 @@ fn stopped_with_the_cli(command: Option<&str>) -> String {
             quoted_command(command)
         ),
         None => "a background command was stopped with the `claude` CLI".to_owned(),
+    }
+}
+
+/// The notice for a background command the CLI could not end, killed
+/// outright `how` it was: the command runs outside the CLI's group, so it
+/// may still be running, and nothing follows it any more.
+fn left_running_by_the_cli(command: Option<&str>, how: &str) -> String {
+    let command = match command {
+        Some(command) => format!("the background command {}", quoted_command(command)),
+        None => "a background command".to_owned(),
+    };
+    format!(
+        "the `claude` CLI {how} before it could end {command}, which may still be running; \
+         nothing will report its end"
+    )
+}
+
+/// Whether the CLI died of a signal itself rather than leaving on one it
+/// handled. The CLI handles SIGTERM, SIGINT and SIGHUP — `claude` 2.1.333
+/// left on each with the commands it ran ended — and leaves with an exit
+/// status; killed outright, by SIGKILL or a signal it does not handle such
+/// as SIGQUIT, it runs no way out, and the commands it started in sessions
+/// of their own run on.
+fn killed_outright(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(&status).is_some()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
     }
 }
 
@@ -2453,13 +2558,33 @@ fn looks_logged_out(said: &str) -> bool {
     .any(|needle| said.contains(needle))
 }
 
+/// Sends SIGTERM to the CLI alone, not to its group, and says whether it
+/// went: the CLI ends what it started itself, and its group is ended once it
+/// has gone. Its id is its own until it is reaped, which `child` has not
+/// been, so the signal reaches no one else.
+#[cfg(unix)]
+fn ask_to_leave(child: &Child) -> bool {
+    i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|cli| {
+            rustix::process::kill_process(cli, rustix::process::Signal::TERM).is_ok()
+        })
+}
+
+#[cfg(not(unix))]
+fn ask_to_leave(_child: &Child) -> bool {
+    false
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // Closing standard input is how the CLI is asked to stop: it finishes
         // the turn it is on and writes its session out. Killing it first would
         // lose that, and the CLI's own transcript is what `--resume` reads.
         // Dropping the queue closes it once what is queued has gone in; a
-        // CLI that is not reading keeps it open, and is killed below.
+        // CLI that is not reading keeps it open, and is asked to leave with
+        // SIGTERM below, then killed.
         self.stdin = None;
 
         // A CLI a drain has already reaped had its group handed to the
@@ -2477,20 +2602,13 @@ impl Drop for Session {
             return;
         }
 
-        let deadline = Instant::now() + GOODBYE;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    break;
-                }
-                Err(_) => break,
-            }
+        // A CLI still busy with a turn is asked to leave with SIGTERM, on
+        // which it ends the commands it started outside its group, and killed
+        // only where it has not: see [`TEARDOWN`].
+        if !self.left_within(GOODBYE) && !(ask_to_leave(&self.child) && self.left_within(TEARDOWN))
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
 
         self.end_the_group();
@@ -2500,6 +2618,21 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// Waits up to `bound` for the CLI to leave, and says whether it is
+    /// past waiting for: reaped, or not to be reaped at all.
+    fn left_within(&mut self, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => return false,
+            }
+        }
+    }
+
     /// Joins the threads that serve the session once each has finished,
     /// waiting up to `bound` for them, and leaves the rest.
     ///
@@ -4058,6 +4191,117 @@ mod tests {
         assert!(left.exists(), "the CLI was killed before its input ended");
     }
 
+    /// The CLI starts each shell command in a session of its own, outside
+    /// its group, and ends those itself when it is asked to leave with
+    /// SIGTERM. A CLI busy with a turn does not leave when its input ends,
+    /// so a closing session asks it that way before anything kills it: a
+    /// SIGKILL gives it no way to end what it started, and what is outside
+    /// its group nothing else ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_closing_session_asks_a_busy_cli_to_end_what_it_started_outside_its_group() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let pid = dir.path().join("detached.pid");
+        let (session, _script) = started(&format!(
+            "trap 'kill -TERM -$(cat '{pid}'); exit 143' TERM\nperl -e 'use POSIX; setsid(); exec \"sleep\", \"77121\"' &\necho $! > '{pid}'\nread -r first\nwhile :; do sleep 1; done\n",
+            pid = pid.display()
+        ));
+        let detached = written_pid(&pid);
+
+        drop(session);
+
+        let deadline = Instant::now() + PATIENCE;
+        while rustix::process::test_kill_process(detached).is_ok() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !outlived(detached),
+            "what the CLI started outside its group outlived the closed session"
+        );
+    }
+
+    /// A CLI deaf to SIGTERM as well as to the end of its input is killed
+    /// once [`TEARDOWN`] has passed, so a closing session is bounded still.
+    #[cfg(unix)]
+    #[test]
+    fn a_closing_session_kills_a_cli_that_ignores_sigterm_once_its_teardown_is_over() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let pid = dir.path().join("cli.pid");
+        let (session, _script) = started(&format!(
+            "trap '' TERM\necho $$ > '{pid}'\nread -r first\nwhile :; do sleep 1; done\n",
+            pid = pid.display()
+        ));
+        let cli = written_pid(&pid);
+
+        let closing = Instant::now();
+        drop(session);
+        let closed = closing.elapsed();
+
+        assert!(
+            !outlived(cli),
+            "the CLI that ignored SIGTERM outlived the session"
+        );
+        assert!(
+            closed >= GOODBYE + TEARDOWN,
+            "the CLI was killed {closed:?} after the close, before its teardown was over"
+        );
+    }
+
+    /// The pid a stand-in wrote to `path`, waited for.
+    #[cfg(unix)]
+    fn written_pid(path: &Path) -> rustix::process::Pid {
+        let started = Instant::now();
+        loop {
+            let written = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|written| written.trim().parse().ok())
+                .and_then(rustix::process::Pid::from_raw);
+            if let Some(pid) = written {
+                return pid;
+            }
+            assert!(
+                started.elapsed() < PATIENCE,
+                "the stand-in never wrote {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A CLI that closes its output and stays is stopped by a drain, which
+    /// asks it to leave with SIGTERM before it kills it, so that what it
+    /// started outside its group is ended by the CLI on its way out; and it
+    /// is still reported as the CLI that stayed, not as one stopped from
+    /// outside that the session carries on from.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_closes_its_output_and_stays_is_asked_to_end_what_it_started_before_it_is_killed()
+    {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let pid = dir.path().join("detached.pid");
+        let (session, events) = stand_in(&format!(
+            "trap 'kill -TERM -$(cat '{pid}'); exit 143' TERM\nperl -e 'use POSIX; setsid(); exec \"sleep\", \"77122\"' </dev/null >/dev/null 2>&1 &\necho $! > '{pid}'\nread -r first\nexec 1>&-\nwhile :; do sleep 1; done\n",
+            pid = pid.display()
+        ));
+        let detached = written_pid(&pid);
+
+        let deadline = Instant::now() + PATIENCE;
+        while rustix::process::test_kill_process(detached).is_ok() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let outlived = outlived(detached);
+        drop(session);
+        assert!(
+            !outlived,
+            "what the CLI started outside its group outlived the CLI"
+        );
+        assert!(
+            matches!(events.last(), Some(Event::Error { message, fatal: true })
+                if message.starts_with("the `claude` CLI closed its output while still running")),
+            "{events:#?}"
+        );
+    }
+
     /// Something that left the CLI's group cannot be ended with it, so its
     /// hold on the CLI's output is not waited out: the end is reported in the
     /// CLI's words, after what the CLI wrote before it, and nothing else.
@@ -5060,8 +5304,8 @@ read -r rest
     #[cfg(unix)]
     const BACKGROUND_AGENT: &str = r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"s-9","model":"claude-sonnet-5","permissionMode":"default"}' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"subagent_type":"deep-reasoner","description":"Review catalog/fetch.py","prompt":"Review catalog/fetch.py for bugs."}}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_bg","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"a1","description":"Review catalog/fetch.py"}}' '{"type":"result","subtype":"success","is_error":false,"session_id":"s-9"}'"#;
 
-    /// The CLI's process group ends with it, and a sub-agent it ran in the
-    /// background with that: it will send no word of its end, so the session
+    /// A sub-agent the CLI ran in the background runs inside it, and ends
+    /// with it: it will send no word of its end, so the session
     /// is told it was cancelled before it is told the CLI carries on.
     #[cfg(unix)]
     #[test]
@@ -5098,16 +5342,19 @@ read -r rest
     #[cfg(unix)]
     const BACKGROUND_COMMAND: &str = r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"s-9","model":"claude-sonnet-5","permissionMode":"default"}' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_cmd","name":"Bash","input":{"command":"cargo test","run_in_background":true}}]}}' '{"type":"user","message":{"content":[{"tool_use_id":"toolu_cmd","type":"tool_result","is_error":false,"content":"Command running in background with ID: b1. You will be notified when it completes."}]},"tool_use_result":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"b1"}}' '{"type":"result","subtype":"success","is_error":false,"session_id":"s-9"}'"#;
 
-    /// A shell command the CLI moved to the background ran in the CLI's
-    /// process group, which ends with it: no word of the command's end will
-    /// come, so the session is told it was stopped with the CLI, and that it
-    /// has ended, before it is told the CLI carries on. Told nothing, it
-    /// would show the command running for good.
+    /// A CLI stopped with SIGTERM between turns ends the shell commands it
+    /// moved to the background on its way out, and leaves with 143, as the
+    /// CLI does: no word of the command's end will come, so the session is
+    /// told it was stopped with the CLI, and that it has ended, before it is
+    /// told the CLI carries on. Told nothing, it would show the command
+    /// running for good.
     #[cfg(unix)]
     #[test]
     fn a_cli_stopped_between_turns_ends_the_background_commands_it_left_running() {
         let (mut session, mut events, _dir) = carried_on(
-            &format!("read -r initialize\nread -r turn\n{BACKGROUND_COMMAND}\nkill -TERM $$\n"),
+            &format!(
+                "trap 'exit 143' TERM\nread -r initialize\nread -r turn\n{BACKGROUND_COMMAND}\nkill -TERM $$\n"
+            ),
             true,
         );
         events.extend(drained_to_the_end(&mut session));
@@ -5126,7 +5373,7 @@ read -r rest
         );
         assert!(
             matches!(events.last(), Some(Event::Notice { message })
-                if message.starts_with("the `claude` CLI was stopped by SIGTERM while no turn was running.")),
+                if message.starts_with("the `claude` CLI was stopped by SIGTERM (exit status 143) while no turn was running.")),
             "{events:#?}"
         );
         assert_eq!(ended, events.len() - 2, "{events:#?}");
@@ -5135,10 +5382,46 @@ read -r rest
         assert!(session.next().is_some());
     }
 
+    /// A CLI killed outright between turns ran no way out, and the shell
+    /// commands it moved to the background run outside its group, so they
+    /// are not said to have stopped with it: the session is told one may
+    /// still be running and that nothing will report its end, and stops
+    /// showing it as at work, since nothing follows it any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_killed_outright_between_turns_says_its_background_commands_may_still_run() {
+        let (mut session, mut events, _dir) = carried_on(
+            &format!("read -r initialize\nread -r turn\n{BACKGROUND_COMMAND}\nkill -KILL $$\n"),
+            true,
+        );
+        events.extend(drained_to_the_end(&mut session));
+
+        let ended = events
+            .iter()
+            .position(|event| {
+                matches!(event, Event::BackgroundCommandEnded { id } if id.as_str() == "toolu_cmd")
+            })
+            .expect("the command is no longer followed");
+        assert!(
+            matches!(&events[ended - 1], Event::Notice { message }
+                if message == "the `claude` CLI was stopped by SIGKILL before it could end the \
+                               background command `cargo test`, which may still be running; \
+                               nothing will report its end"),
+            "{events:#?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Notice { message }
+                if message.contains("was stopped with the `claude` CLI"))),
+            "{events:#?}"
+        );
+        assert!(session.next().is_some());
+    }
+
     /// A CLI that leaves of itself, with an exit status of 0, while work it
-    /// ran in the background is still going has not ended cleanly: that work
-    /// ran in its process group, which has gone, and no word of its end can
-    /// come. Read as a clean end, the session would show it working for good
+    /// ran in the background is still going has not ended cleanly: the CLI
+    /// ended that work on its way out, and no word of its end can come. Read as a clean end, the session would show it working for good
     /// and `niobe -p` would wait on it for ever.
     #[cfg(unix)]
     #[test]

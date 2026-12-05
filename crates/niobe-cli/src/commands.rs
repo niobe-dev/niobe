@@ -84,12 +84,14 @@ pub struct Commands {
     /// How long what is still running when the session ends is given to end
     /// on SIGTERM before it is killed: [`QUIT_GRACE`], but for a test.
     grace: Duration,
-    /// The process groups the backend has led, while the reaper is told of
-    /// them. They are the bridge's to stop; they are kept here only so that
+    /// The process groups the backend has led, and those the processes
+    /// descending from it lead, while the reaper is told of them. They are
+    /// the bridge's and the CLI's to stop; they are kept here only so that
     /// the reaper is told when each is seen empty, as a command's is.
     backend: Arc<Mutex<Vec<u32>>>,
     /// Where word of each group the backend leads comes from: the one it
-    /// started in, and one for each time it is started again. Handed to the
+    /// started in, one for each time it is started again, and one for each
+    /// group a process descending from it is seen leading. Handed to the
     /// lookout once it starts.
     backend_groups: Option<Receiver<u32>>,
     /// Whether anyone is left in the group a leader leads: [`occupied`], but

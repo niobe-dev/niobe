@@ -700,12 +700,14 @@ fn desktop_for(root: &Path) -> desktop::System {
 /// running however the process ends.
 ///
 /// The backend first, as fields drop in the order they are declared: letting
-/// go of it waits for the CLI to leave and then stops the CLI's process
-/// group, and the shell has handed the terminal back by then, so a second
-/// SIGTERM or Ctrl+C in that wait ends the process outright. What ends the
-/// CLI's group then is the reaper behind the commands, told of that group, so
-/// it has to outlive the wait: let go of first, it is killed as a session
-/// ending by its own way out kills it, and the group is left running.
+/// go of it waits for the CLI to leave — asking a CLI busy with a turn to,
+/// with SIGTERM, on which it ends the commands it runs in sessions of their
+/// own — and then stops the CLI's process group, and the shell has handed
+/// the terminal back by then, so a second SIGTERM or Ctrl+C in that wait
+/// ends the process outright. What ends the CLI's group and its commands'
+/// then is the reaper behind the commands, told of those groups, so it has
+/// to outlive the wait: let go of first, it is killed as a session ending
+/// by its own way out kills it, and the groups are left running.
 struct Started {
     backend: backend::Attachment,
     commands: commands::Commands,
@@ -726,8 +728,17 @@ impl Started {
         measured: bool,
     ) -> Self {
         let commands = commands_for(root, &mut backend);
+        // The groups the agent's commands lead go where the backend's own
+        // do, to the reaper, which ends them if the session is killed
+        // outright; with no reaper nothing would read them.
+        let led = match commands.reaper() {
+            Some(_) => backend.take_led_groups(),
+            None => None,
+        };
         let resources = match backend.take_leaders() {
-            Some(leaders) => sampler::Sampler::start(root.to_path_buf(), leaders, files, measured),
+            Some(leaders) => {
+                sampler::Sampler::start(root.to_path_buf(), leaders, led, files, measured)
+            }
             None => sampler::Sampler::idle(files),
         };
         Self {

@@ -685,9 +685,14 @@ reviewers that encode both, for an agent working in this tree.
   where the CLI reads them, and their notes and the chosen answer's preview under `annotations` — and starts it as the leader of a process group of its own, which a closing
   session ends whole, and so does a CLI that leaves mid-session — the group asked to end, looked
   at and killed once the CLI is reaped by `group.rs`, on a thread of the session's own, never by a
-  drain on the draw path — so nothing the CLI started
-  outlives it or holds the quit, or the report of its end, up on its pipes — a CLI that something
+  drain on the draw path — so nothing left in that group
+  outlives it or holds the quit, or the report of its end, up on its pipes; the shell commands and
+  hooks the CLI runs each lead a session of their own outside that group, which only the CLI ends,
+  on its way out, so a closing session sends a CLI still there half a second after its input closed
+  SIGTERM — the way out it takes mid-turn — and kills it only two seconds after that — a CLI that something
   stops with a signal between turns is reported with a notice rather than as the session's end,
+  each command it ran in the background said to have stopped with it where it left on the signal
+  and to be perhaps still running where the signal killed it outright,
   and the binary's bridge starts it again on its conversation, with `--resume`, at the next
   prompt, on a thread of its own, holding what is asked of it meanwhile and saying of each held
   prompt, once the start is over, whether the new CLI read it — one it did not, stopped with Esc or
@@ -802,9 +807,13 @@ reviewers that encode both, for an agent working in this tree.
   than twenty times as long as the last walk took and given up past two million entries; it hands
   the shell each reading that differs and writes it, as JSON, to the file `NIOBE_RESOURCES` names,
   in a directory of the session's own under the system's temporary directory, readable by the
-  operator alone and taken away with the session. `resources.rs` is that JSON and what
+  operator alone and taken away with the session; and it names each process group a process
+  descending from the CLI is first seen leading — a command the CLI runs in a session of its own —
+  to the reaper, through the channel the backend's own groups are named in, never a group such a
+  process is only in. `resources.rs` is that JSON and what
   `niobe resources` prints of it. `recover.rs` keeps what the Editor held unsaved as a signal or a closed terminal ended the session — beside the user's config under `recover/`, one directory a repository named by the SHA-256 of its root, never in the repository, readable by the operator alone, each file written by the directories on the way without following a link — and hands it to the next session in that repository once, as it starts. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml`, each a regular file to a mebibyte, hands each to the TUI's `theme::file` as text, refuses two of one name, and registers them with the TUI's theme table before the arguments are read, from the user's directory only, never a repository's; and is `niobe themes` — every theme, built in and the user's with its file, and every file refused — `niobe themes show <name>`, a built-in theme's bundled file or a user's as it is on disk, to start one from, and `niobe themes check <file>`, which names the theme a file holds or fails with what is wrong at its line; `docs/themes.md` at the repository's root writes the format out for the people and agents who write themes. `desktop.rs` copies what the operator selected with `pbcopy`, or `wl-copy` where `WAYLAND_DISPLAY` is set and `xclip` or `xsel` where `DISPLAY` is, and opens a clicked link with `open` or `xdg-open`, each with no terminal, in a process group of its own and not waited on; a memory file the operator asks to edit goes to `$VISUAL` or `$EDITOR` — or `open -t` on macOS and `vi` elsewhere — on the terminal the shell lends it, waited on — the binary stopping whenever the editor stops, so that a Ctrl+Z in it is a stop the operator's job-control shell sees and an `fg` continues — and never to `open` or `xdg-open`, which run a `.command` or `.desktop` file rather than show it. `reaper.rs` is a `sh` in a process group of its own, told every group the session starts — the CLI's, each `!` command's and each `gh` asked for
-  pull requests — which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
+  pull requests — and each group `sampler.rs` finds the CLI's commands leading, up to a reading
+  after each starts, which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
   the operator is deciding on them — a file a profile names outside the repository is named where it really is and never
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text

@@ -244,6 +244,9 @@ pub struct Attachment {
     bridge: Box<dyn Bridge>,
     attached: bool,
     process_groups: Option<Receiver<u32>>,
+    /// Names more groups to whatever [`Attachment::take_process_groups`]
+    /// went to: see [`Attachment::take_led_groups`].
+    led_groups: Option<Sender<u32>>,
     leaders: Option<Receiver<u32>>,
     /// The backend's own sign-in, as the transcript names it and as it is
     /// run, where the backend has one niobe can run.
@@ -280,6 +283,17 @@ impl Attachment {
     /// whatever is to end those groups if the session cannot.
     pub fn take_process_groups(&mut self) -> Option<Receiver<u32>> {
         self.process_groups.take()
+    }
+
+    /// Where a process group that a process descending from a backend
+    /// process leads is named, into what [`Attachment::take_process_groups`]
+    /// hands out, for whatever finds those groups. The `claude` CLI runs
+    /// each shell command and hook in a session of its own, outside its
+    /// group, and a session killed outright leaves the CLI no way to end
+    /// them. Taken once, by what takes the process groups only, since
+    /// nothing else reads what it names.
+    pub fn take_led_groups(&mut self) -> Option<Sender<u32>> {
+        self.led_groups.take()
     }
 
     /// Where each backend process is named as it starts, the first there
@@ -341,6 +355,7 @@ pub fn attach(
             let session = Session::spawn(&options).map_err(describe)?;
             let (groups, process_groups) = channel();
             let (sampled, leaders) = channel();
+            let led_groups = groups.clone();
             let groups = Leaders { groups, sampled };
             groups.named(session.process_group());
             Ok(Attachment {
@@ -354,6 +369,7 @@ pub fn attach(
                 }),
                 attached: true,
                 process_groups: Some(process_groups),
+                led_groups: Some(led_groups),
                 leaders: Some(leaders),
                 sign_in: Some(sign_in),
             })
@@ -863,6 +879,7 @@ pub fn detached() -> Attachment {
         bridge: Box::new(Detached),
         attached: false,
         process_groups: None,
+        led_groups: None,
         leaders: None,
         sign_in: None,
     }

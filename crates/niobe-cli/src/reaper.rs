@@ -9,10 +9,14 @@
 //! for the pull requests. SIGKILL gives it no way out
 //! to take, and the groups it started are left running with nobody to see
 //! them end. The CLI notices its standard input closing and leaves, but not
-//! what it started, and a `!` command never notices anything.
+//! what it started — each shell command and hook it runs leads a group of
+//! its own, in a session of its own — and a `!` command never notices
+//! anything.
 //!
 //! So a `sh` of its own, in a process group of its own, is told each group
-//! the session starts and each it has seen end, and holds a pipe from the
+//! the session starts — and each group a process descending from the CLI is
+//! seen leading, up to a reading of [`crate::sampler`] after it starts —
+//! and each it has seen end, and holds a pipe from the
 //! session whose other end nothing else has. The pipe closes when the session
 //! has gone however it went; `sh` reads the end of it, kills each `!`
 //! command's own `sh` that is still running, asks every group it still knows
