@@ -689,7 +689,7 @@ reviewers that encode both, for an agent working in this tree.
   outlives it or holds the quit, or the report of its end, up on its pipes; the shell commands and
   hooks the CLI runs each lead a session of their own outside that group, which only the CLI ends,
   on its way out, so a closing session sends a CLI still there half a second after its input closed
-  SIGTERM — the way out it takes mid-turn — and kills it only two seconds after that — a CLI that something
+  SIGTERM — the way out it takes with a turn or a background command under way, neither of which the end of its input ends — and kills it only two seconds after that — a CLI that something
   stops with a signal between turns is reported with a notice rather than as the session's end,
   each command it ran in the background said to have stopped with it where it left on the signal
   and to be perhaps still running where the signal killed it outright,

@@ -76,10 +76,12 @@ use crate::translate::{ModelAnswer, Spent, Translator, quoted_command};
 pub const BINARY: &str = "claude";
 
 /// How long a closing session waits for the CLI to leave on its own once its
-/// standard input is closed, before it is killed.
+/// standard input is closed, before it is asked to leave with SIGTERM.
 ///
 /// The CLI has a session of its own to write out. Long enough for that on a
-/// loaded machine, short enough that quitting the shell stays instant.
+/// loaded machine, short enough that quitting the shell stays instant. A CLI
+/// with work under way does not leave on its closed input at all: see
+/// [`TEARDOWN`].
 const GOODBYE: Duration = Duration::from_millis(500);
 
 /// How long a CLI still there after [`GOODBYE`] is given to leave once it is
@@ -88,8 +90,13 @@ const GOODBYE: Duration = Duration::from_millis(500);
 /// The CLI starts each shell command and hook in a session of its own,
 /// outside its group, so nothing that ends the group ends those; the CLI
 /// ends them itself on its way out, and SIGTERM is the way out it takes
-/// mid-turn, where the end of its input only has it finish the turn first.
-/// A SIGKILL leaves every command it was running to run on unseen. Given a
+/// with work under way, which the end of its input does not end: `claude`
+/// 2.1.333, its input closed, finished the turn it was on, command and all,
+/// and between turns stayed for as long as a command it had put in the
+/// background ran, then answered that command's end in a turn of its own —
+/// a request to the model — and only then left; sent SIGTERM half a second
+/// after its input closed, it ended the background command and left with
+/// 143 within a second. A SIGKILL leaves every command it was running to run on unseen. Given a
 /// command running, `claude` 2.1.333 was gone 400 ms after the signal on an
 /// idle Mac, its command killed; the bound is a few times that, for a loaded
 /// one, and is waited on only by a closing session, which the binary closes
@@ -2612,9 +2619,10 @@ impl Drop for Session {
             return;
         }
 
-        // A CLI still busy with a turn is asked to leave with SIGTERM, on
-        // which it ends the commands it started outside its group, and killed
-        // only where it has not: see [`TEARDOWN`].
+        // A CLI still busy with a turn, or with a command it put in the
+        // background, is asked to leave with SIGTERM, on which it ends the
+        // commands it started outside its group, and killed only where it
+        // has not: see [`TEARDOWN`].
         if !self.left_within(GOODBYE) && !(ask_to_leave(&self.child) && self.left_within(TEARDOWN))
         {
             let _ = self.child.kill();
