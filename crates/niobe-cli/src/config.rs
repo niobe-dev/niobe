@@ -1116,7 +1116,9 @@ fn gather_plugin_directories(
                      tell: write it as an absolute path"
                 ),
             );
-            continue;
+            // One refusal leaves the config untrusted, however many entries
+            // would earn one.
+            return;
         };
         if let Some(at) = gather.add(gather.root.join(directory), profile, Named::Directory) {
             plugins.insert(at);
@@ -1375,7 +1377,10 @@ fn env_entry(
                          outside it"
                 ),
             );
-            continue;
+            // One refusal leaves the config untrusted; a refusal for each
+            // word would be a row for each of as many words as a settings
+            // document holds, none of them counted.
+            return;
         }
         // A folder of managed settings Niobe does not read as settings:
         // inside the repository, a pull would change what it runs
@@ -1390,7 +1395,7 @@ fn env_entry(
                          read: name one outside it"
                 ),
             );
-            continue;
+            return;
         }
         let named = match WORKS_IN.contains(&variable) {
             true => Named::Argument,
@@ -3962,6 +3967,34 @@ mod tests {
             own.trust_if_it_can().is_err(),
             "the CLI's own directory inside is refused"
         );
+    }
+
+    /// A variable naming the CLI's own directory inside the repository is
+    /// refused once, however many words a settings document gives it: a row
+    /// for each word would be as many rows as the settings' budget holds
+    /// words, none of them counted, all before the trust question.
+    #[test]
+    fn the_clis_directory_named_by_thousands_of_words_is_refused_once() {
+        let profiles: String = (0..3)
+            .map(|n| format!("[profiles.p{n}]\nbackend = \"claude\"\nsettings = \"s{n}.json\"\n"))
+            .collect();
+        let clone = Cloned::new(&profiles);
+        let words: Vec<String> = (0..5000).map(|n| format!("h{n}")).collect();
+        for n in 0..3 {
+            clone.write(
+                &format!("s{n}.json"),
+                &format!(r#"{{"env":{{"HOME":"{}"}}}}"#, words.join(" ")),
+            );
+        }
+
+        let untrusted = clone.load().untrusted.expect("the config is asked about");
+
+        assert!(
+            untrusted.attached.len() < 50,
+            "{} rows",
+            untrusted.attached.len()
+        );
+        assert!(record_trust(&clone.record, &untrusted).is_err());
     }
 
     /// A JSON file the CLI reads hooks or servers from, under a directory a
