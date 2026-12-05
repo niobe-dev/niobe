@@ -2855,6 +2855,10 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
     let words = shell_words(&root_spelled(command, &root.to_string_lossy()));
     let mut base: Option<PathBuf> = None;
     let mut after_cd = false;
+    // Whether the directory `after_cd` waits for follows an interpreter's
+    // `-C` or `-X`: Ruby's take a directory, Perl's take none, so that word
+    // is read as a word of the command as well.
+    let mut after_switch = false;
     // Whether the next word is what a redirection names, and whether the
     // words up to the next command are what a `tee` writes.
     let mut redirected = false;
@@ -2898,24 +2902,32 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
         if run.words > WORDS {
             return false;
         }
+        // The word after an interpreter's `-C` or `-X` is read as a word
+        // of the command too, Perl's script, without taking the script's
+        // place from the word after it, Ruby's.
+        let mut holds_place = false;
         if after_cd {
             let moved = base.as_deref().unwrap_or(root).join(word);
             if moved.as_os_str().len() <= LONGEST_CD {
                 base = Some(moved);
             }
             after_cd = false;
-            continue;
+            holds_place = std::mem::take(&mut after_switch);
+            if !holds_place {
+                continue;
+            }
         }
         // `cd`, `pushd` and `env -C` each move where the words after
         // them are read from.
         // Ruby's `-C dir` and `-X dir` change into `dir` before the script
         // is opened, as `cd` does, and so do `-Cdir`, `-Xdir` and `-xdir`.
         let interpreting = matches!(at, Position::Script(Resolves::WithIncludes));
+        after_switch = interpreting && matches!(word, "-C" | "-X");
         after_cd = matches!(
             word,
             "cd" | "pushd" | "--directory" | "--project" | "--prefix"
         ) || (word == "-C" && previous == "env")
-            || (interpreting && matches!(word, "-C" | "-X"));
+            || after_switch;
         if interpreting
             && let Some(dir) = ["-C", "-X", "-x"]
                 .iter()
@@ -2933,7 +2945,9 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
         // works.
         let read_from: Vec<&Path> = std::iter::once(root).chain(base.as_deref()).collect();
         let (runs, next) = at.read(word);
-        at = next;
+        if !holds_place {
+            at = next;
+        }
         let (candidates, named) = match runs {
             Runs::No => continue,
             Runs::Path => (
@@ -3130,7 +3144,9 @@ enum Position {
     Program,
     /// After an interpreter, where the script it runs comes, past options.
     Script(Resolves),
-    /// After an interpreter's option that takes a value, which is not code.
+    /// After an interpreter's option that takes a value in one interpreter
+    /// — Python's `-W ignore` — and none in another — Ruby's `-W run.rb` —
+    /// so the word is read as a path as well as passed over as a value.
     Value(Resolves),
     /// After an interpreter's option that loads a module first, which is.
     Module(Resolves),
@@ -5386,6 +5402,10 @@ mod tests {
             (hook("ruby -C tools ../run.rb"), vec!["tools/../run.rb"]),
             (hook("ruby -W run.rb"), vec!["run.rb"]),
             (hook("perl -W run.pl"), vec!["run.pl"]),
+            // Perl's `-X` and `-C` take no directory: the script follows.
+            (hook("perl -X run.pl"), vec!["run.pl"]),
+            (hook("perl -C run.pl"), vec!["run.pl"]),
+            (hook("perl -X -w run.pl"), vec!["run.pl"]),
             (hook("python3 -O h.py"), vec!["h.py"]),
             (
                 hook("perl \\\"-Mlib qw{vendor}\\\" -MFoo run.pl"),
