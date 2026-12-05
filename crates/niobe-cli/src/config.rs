@@ -336,6 +336,9 @@ enum Reads {
     Json,
     /// A directory it loads from.
     Directory(Loads),
+    /// The address of a plugin's zip it downloads at every launch and loads,
+    /// as `--plugin-url` does, several to a value split at whitespace.
+    Download,
 }
 
 /// How many values a flag of [`FLAGS`] takes, as `claude --help` writes
@@ -358,8 +361,10 @@ enum Takes {
 /// `--managed-settings` is settings JSON, never a file, whose hooks run;
 /// `--agents` is JSON or, under `--print`, a file of it, whose agents carry
 /// hooks and MCP servers of their own. Both of the plugin flags take one
-/// path each time they are given.
-const FLAGS: [(&str, Takes, Reads); 7] = [
+/// path each time they are given, and so does `--plugin-url`, whose value
+/// the binary splits at whitespace into the addresses of zips it fetches
+/// afresh at every launch, falling back on the copy it fetched last.
+const FLAGS: [(&str, Takes, Reads); 8] = [
     ("--settings", Takes::One, Reads::Json),
     ("--managed-settings", Takes::One, Reads::Json),
     ("--agents", Takes::One, Reads::Json),
@@ -375,6 +380,7 @@ const FLAGS: [(&str, Takes, Reads); 7] = [
         Takes::Several,
         Reads::Directory(Loads::Workspace),
     ),
+    ("--plugin-url", Takes::One, Reads::Download),
 ];
 
 /// Which flag of [`FLAGS`] each of a profile's `args`, read in order, is a
@@ -699,7 +705,8 @@ fn root_of(path: &Path) -> PathBuf {
 /// outside the repository, by `..`, an absolute path or a link, is not read.
 ///
 /// A directory code may be loaded from — a plugin directory `--plugin-dir`
-/// or `--plugin-dir-no-mcp` names, a directory any variable names but the
+/// or `--plugin-dir-no-mcp` names, or [`PLUGIN_DIRS`] in a settings file's
+/// `env` ([`settings_marketplaces`]), a directory any variable names but the
 /// few in [`WORKS_IN`] — is
 /// covered by everything under it that git does not ignore without tracking;
 /// a directory any other argument names, or one of those variables, is one a
@@ -708,6 +715,11 @@ fn root_of(path: &Path) -> PathBuf {
 /// is walked, with nothing the repository configures run. Every file a
 /// command in a settings file the profile names runs is covered too: its
 /// hooks' scripts, its status line's. A pull can change what either holds without touching the config.
+/// A plugin the CLI downloads, by `--plugin-url`, a marketplace a settings
+/// file declares that the CLI loads in place from inside the repository,
+/// and a marketplace copied from inside it or an inline marketplace listing
+/// a plugin by such a source, is not covered by anything Niobe reads, and
+/// leaves the config untrusted: Niobe follows no marketplace.
 ///
 /// A file the CLI reads as JSON — the `settings` file, what `--settings` or
 /// `--mcp-config`, `--managed-settings` or `--agents` is handed, file or
@@ -725,19 +737,7 @@ fn root_of(path: &Path) -> PathBuf {
 /// it is reached, and each path a manifest names is one of the
 /// [`CANDIDATES`] a config may name.
 pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attached> {
-    let mut gather = Gather {
-        root,
-        real_root: std::fs::canonicalize(root),
-        files: Vec::new(),
-        seen: BTreeMap::new(),
-        looked: BTreeMap::new(),
-        budget: crate::manifest::Budget::default(),
-        capped: false,
-        cli_directories: cli_directories(home),
-        held_home: held_home(root, home),
-        ignored: None,
-        refused: BTreeSet::new(),
-    };
+    let mut gather = Gather::new(root, home);
     // The files the CLI reads as JSON by how they are named, whatever their
     // own names: what `--settings` and `--mcp-config` are handed.
     let mut read_as_json: BTreeSet<usize> = BTreeSet::new();
@@ -755,6 +755,24 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
             let reads = flags.of(arg);
             let loads = reads == Some(Reads::Directory(Loads::Plugin));
             let json = reads == Some(Reads::Json);
+            // What the CLI downloads is whatever the address serves at the
+            // next launch, in a zip, and Niobe fetches nothing and opens no
+            // zip: there is nothing a pull leaves in place to agree to.
+            if reads == Some(Reads::Download) {
+                let value = match arg.starts_with('-') {
+                    true => arg.split_once('=').map_or(arg.as_str(), |(_, value)| value),
+                    false => arg.as_str(),
+                };
+                gather.unreadable(
+                    PathBuf::from(value),
+                    name,
+                    "`--plugin-url` has the CLI download a plugin's zip at every launch and \
+                     run what it holds, which Niobe neither fetches nor opens: keep the \
+                     profile in your own config"
+                        .to_owned(),
+                );
+                continue;
+            }
             for candidate in path_candidates(arg) {
                 let named = match loads {
                     true => Named::Directory,
@@ -776,22 +794,7 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
         // directory.
         for (variable, value) in profile.env() {
             if let Some(entries) = plugin_directories(variable, value) {
-                for entry in entries {
-                    let Some(directory) = tilde_expanded(entry, home) else {
-                        gather.unreadable(
-                            root.join(entry),
-                            name,
-                            format!(
-                                "`{variable}` names it under the home directory, which Niobe \
-                                 cannot tell: write it as an absolute path"
-                            ),
-                        );
-                        continue;
-                    };
-                    if let Some(at) = gather.add(root.join(directory), name, Named::Directory) {
-                        plugins.insert(at);
-                    }
-                }
+                gather_plugin_directories(&mut gather, &mut plugins, entries, name, home);
                 continue;
             }
             for candidate in value
@@ -838,6 +841,8 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
     // object does, never by whether serde reads them.
     // A plugin's manifest is read first, so that every file it names is
     // still to be read when it is reached and is read as JSON the CLI reads.
+    let inline = inline_json(config);
+    settings_marketplaces(&mut gather, &read_as_json, &mut plugins, &inline, home);
     let roots = loaded_plugins(&mut gather, &plugins);
     let mut manifests: Vec<(Source, String)> = Vec::new();
     let mut others: Vec<(Source, String)> = Vec::new();
@@ -899,33 +904,7 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
             Contents::Outside(_) | Contents::Unreadable(_) => {}
         }
     }
-    for (name, profile) in config.profiles() {
-        let mut flags = FlagValues::default();
-        for arg in profile.args() {
-            // Only what `--settings` or `--mcp-config` is handed whole is
-            // JSON the CLI must parse; a prompt or a template that opens with
-            // a brace is text.
-            let json = flags.of(arg) == Some(Reads::Json);
-            let whole = match arg.starts_with('-') {
-                true => arg.split_once('=').map(|(_, value)| value),
-                false => Some(arg.as_str()),
-            };
-            for text in path_candidates(arg).filter(|text| opens_an_object(text)) {
-                let source = Source::Inline {
-                    text: text.to_owned(),
-                    strict: json && whole == Some(text),
-                };
-                others.push((source, name.to_owned()));
-            }
-        }
-        for text in profile.env().values().filter(|text| opens_an_object(text)) {
-            let source = Source::Inline {
-                text: text.clone(),
-                strict: false,
-            };
-            others.push((source, name.to_owned()));
-        }
-    }
+    others.extend(inline);
     // Each file still to be read is read once, by its real path, whichever
     // ways it is reached, and as JSON the CLI reads where any of them says
     // it is — but a manifest, once for each plugin it is the manifest of,
@@ -1141,6 +1120,284 @@ fn loaded_plugins(
         roots.insert(at, real);
     }
     roots
+}
+
+/// Gathers each directory `entries`, the value of [`PLUGIN_DIRS`] read by
+/// [`plugin_directories`], names — a leading `~` expanded against `home` and
+/// a relative one read from the repository's root — as a directory the CLI
+/// loads plugins from, its position put among `plugins`. One under a home
+/// directory nothing names is one Niobe cannot tell, and leaves the config
+/// unagreed to.
+fn gather_plugin_directories(
+    gather: &mut Gather<'_>,
+    plugins: &mut BTreeSet<usize>,
+    entries: Vec<&str>,
+    profile: &str,
+    home: Option<&OsStr>,
+) {
+    for entry in entries {
+        let Some(directory) = tilde_expanded(entry, home) else {
+            gather.unreadable(
+                gather.root.join(entry),
+                profile,
+                format!(
+                    "`{PLUGIN_DIRS}` names it under the home directory, which Niobe cannot \
+                     tell: write it as an absolute path"
+                ),
+            );
+            continue;
+        };
+        if let Some(at) = gather.add(gather.root.join(directory), profile, Named::Directory) {
+            plugins.insert(at);
+        }
+    }
+}
+
+/// The JSON documents the profiles of `config` hold whole in an argument or
+/// a variable, each as a source to read for its commands beside the first
+/// profile that holds it: what `--settings` or `--mcp-config` is handed whole
+/// must be read; a prompt or a template that opens with a brace is text.
+fn inline_json(config: &Config) -> Vec<(Source, String)> {
+    let mut inline = Vec::new();
+    for (name, profile) in config.profiles() {
+        let mut flags = FlagValues::default();
+        for arg in profile.args() {
+            let json = flags.of(arg) == Some(Reads::Json);
+            let whole = match arg.starts_with('-') {
+                true => arg.split_once('=').map(|(_, value)| value),
+                false => Some(arg.as_str()),
+            };
+            for text in path_candidates(arg).filter(|text| opens_an_object(text)) {
+                let source = Source::Inline {
+                    text: text.to_owned(),
+                    strict: json && whole == Some(text),
+                };
+                inline.push((source, name.to_owned()));
+            }
+        }
+        for text in profile.env().values().filter(|text| opens_an_object(text)) {
+            let source = Source::Inline {
+                text: text.clone(),
+                strict: false,
+            };
+            inline.push((source, name.to_owned()));
+        }
+    }
+    inline
+}
+
+/// The keys of a settings file the CLI reads the marketplaces it knows
+/// from. The CLI takes `additionalMarketplaces` as `extraKnownMarketplaces`
+/// where a file does not set both; both are judged here whichever it
+/// takes, since refusing a declaration the CLI passes over fails secure.
+const MARKETPLACE_KEYS: [&str; 2] = ["extraKnownMarketplaces", "additionalMarketplaces"];
+
+/// Where, from a marketplace's root, the CLI reads its list of plugins.
+const MARKETPLACE_LIST: &str = ".claude-plugin/marketplace.json";
+
+/// Where a settings file declares a marketplace, or a plugin of an inline
+/// one, as the path it writes.
+enum Declared<'a> {
+    /// A `directory` source, the marketplace's root, or a `file` source, its
+    /// list: the CLI reads the list where it is and loads each plugin it
+    /// names from that root, in place.
+    InPlace(&'a str),
+    /// A path the CLI copies a marketplace, or a plugin an inline
+    /// marketplace lists, from by git, npm or a download into its own
+    /// directory.
+    Copied(&'a str),
+}
+
+/// The marketplaces the settings `value` declares under either of
+/// [`MARKETPLACE_KEYS`] by a path, and the plugins an inline marketplace — a
+/// `settings` source, whose list is in the settings themselves — lists by a
+/// source copied from a path. A source fetched over the network is not
+/// among them: what it holds is named in full by the source as written,
+/// which no pull of the clone changes, as a hook running `npx pkg@latest`
+/// is.
+///
+/// An inline marketplace's plugins name remote sources only, as the CLI
+/// requires; a `command` source among them runs a command, read for what it
+/// runs with the rest of the settings, which the CLI runs only once the
+/// operator has accepted that command in the CLI itself.
+fn declared_marketplaces(value: &serde_json::Value) -> Vec<Declared<'_>> {
+    use serde_json::Value;
+
+    let mut declared = Vec::new();
+    for entry in MARKETPLACE_KEYS
+        .iter()
+        .filter_map(|key| value.get(key).and_then(Value::as_object))
+        .flat_map(serde_json::Map::values)
+    {
+        let Some(source) = entry.get("source") else {
+            continue;
+        };
+        let path = source.get("path").and_then(Value::as_str);
+        match source.get("source").and_then(Value::as_str) {
+            Some("directory" | "file") => declared.extend(path.map(Declared::InPlace)),
+            Some("settings") => declared.extend(
+                source
+                    .get("plugins")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|plugin| plugin.get("source").and_then(copied_from))
+                    .map(Declared::Copied),
+            ),
+            Some(_) | None => declared.extend(copied_from(source).map(Declared::Copied)),
+        }
+    }
+    declared
+}
+
+/// The path the marketplace or plugin `source` is copied from, where it is
+/// one the CLI copies by git, npm or a download and its location is a path
+/// rather than an address on the network: one opening with `file:`, `/`,
+/// `.` or `~`, as the 2.1.333 binary itself tells a local marketplace from a
+/// fetched one.
+fn copied_from(source: &serde_json::Value) -> Option<&str> {
+    use serde_json::Value;
+
+    let location = match source.get("source").and_then(Value::as_str)? {
+        "git" | "url" | "git-subdir" | "archive" => source.get("url"),
+        "npm" => source.get("package"),
+        _ => None,
+    }?
+    .as_str()?;
+    match location.get(..5) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file:") => {
+            let rest = location.get(5..)?;
+            Some(rest.strip_prefix("//").unwrap_or(rest))
+        }
+        Some(_) | None => location.starts_with(['/', '.', '~']).then_some(location),
+    }
+}
+
+/// `path` with its `.` and `..` taken out by its parts, nothing looked at on
+/// disk, as Node's `path.resolve` gives the CLI the path it opens: `l/../x`
+/// is `x` whatever `l` links to, and a `..` at the root stays there.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
+                resolved.push(component);
+            }
+        }
+    }
+    resolved
+}
+
+/// Reads the settings gathered — a `settings` file, a file a flag hands the
+/// CLI as JSON, at the positions in `read_as_json`, or what `inline` holds
+/// whole for one — for what they have the CLI load, before any plugin is
+/// read.
+///
+/// A directory the `env` block's [`PLUGIN_DIRS`] names is gathered as the
+/// variable in a profile's own `env` is, its position put among `plugins`:
+/// the 2.1.333 binary reads the variable once the settings have set it.
+///
+/// A marketplace they declare by a `directory` or `file` source, which the
+/// binary, started as Niobe starts it, registers without asking and loads
+/// plugins from in place, is not followed: one the clone holds leaves the
+/// config unagreed to ([`Gather::refuse_marketplace`]), and one outside it
+/// is the operator's own, named in full by the settings as written. Niobe
+/// does not mirror how the CLI resolves a marketplace's list and the
+/// plugins it names, which a pull can reshape in more ways than a reading of
+/// it keeps up with. A marketplace copied from inside the repository by
+/// git, npm or a download, and a plugin an inline marketplace lists so, is
+/// refused too: what the CLI copies — the commits of a repository, a
+/// package packed — is not what a walk of the directory reads.
+///
+/// No list is read. Every declaration is one of the [`CANDIDATES`] a config
+/// may name, so thousands of them are not agreed to rather than judged
+/// each.
+fn settings_marketplaces(
+    gather: &mut Gather<'_>,
+    read_as_json: &BTreeSet<usize>,
+    plugins: &mut BTreeSet<usize>,
+    inline: &[(Source, String)],
+    home: Option<&OsStr>,
+) {
+    let mut named: usize = 0;
+    // Each document is parsed only as its turn comes, so no more than one is
+    // held parsed.
+    for at in 0..gather.files.len() {
+        let Some(file) = gather.files.get(at) else {
+            break;
+        };
+        if !file.settings && !read_as_json.contains(&at) {
+            continue;
+        }
+        let value = match &file.text {
+            Contents::Text(text) => json_value(text),
+            Contents::Directory(_) | Contents::Outside(_) | Contents::Unreadable(_) => None,
+        };
+        let profile = file.profiles.first().cloned().unwrap_or_default();
+        if let Some(value) = value
+            && !settings_loading(gather, plugins, &value, &profile, home, &mut named)
+        {
+            return;
+        }
+    }
+    for (source, profile) in inline {
+        let value = match source {
+            Source::Inline { text, strict: true } => json_value(text),
+            Source::Inline { strict: false, .. } | Source::Text { .. } | Source::File { .. } => {
+                None
+            }
+        };
+        if let Some(value) = value
+            && !settings_loading(gather, plugins, &value, profile, home, &mut named)
+        {
+            return;
+        }
+    }
+}
+
+/// `text` as JSON, where serde reads it; a byte order mark is not JSON, and
+/// is no reason to read none of it.
+fn json_value(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Reads one settings document, `value`, for [`settings_marketplaces`]: the
+/// directories its `env` block's [`PLUGIN_DIRS`] names gathered among
+/// `plugins`, and each marketplace it declares judged, counted in `named`.
+/// `false` once the config names more than a config is agreed to with.
+fn settings_loading(
+    gather: &mut Gather<'_>,
+    plugins: &mut BTreeSet<usize>,
+    value: &serde_json::Value,
+    profile: &str,
+    home: Option<&OsStr>,
+    named: &mut usize,
+) -> bool {
+    if let Some(entries) = value
+        .get("env")
+        .and_then(|env| env.get(PLUGIN_DIRS))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| plugin_directories(PLUGIN_DIRS, value))
+    {
+        gather_plugin_directories(gather, plugins, entries, profile, home);
+    }
+    for declared in declared_marketplaces(value) {
+        *named = named.saturating_add(1);
+        if *named > CANDIDATES {
+            gather.too_many(profile);
+        }
+        if gather.capped {
+            return false;
+        }
+        gather.refuse_marketplace(declared, profile, home);
+    }
+    !gather.capped
 }
 
 /// How a profile names a file it hands the CLI.
@@ -1441,7 +1698,25 @@ struct Looked {
     there: bool,
 }
 
-impl Gather<'_> {
+impl<'a> Gather<'a> {
+    /// Nothing gathered yet for the repository at `root`, under the home
+    /// directory `home`.
+    fn new(root: &'a Path, home: Option<&OsStr>) -> Self {
+        Gather {
+            root,
+            real_root: std::fs::canonicalize(root),
+            files: Vec::new(),
+            seen: BTreeMap::new(),
+            looked: BTreeMap::new(),
+            budget: crate::manifest::Budget::default(),
+            capped: false,
+            cli_directories: cli_directories(home),
+            held_home: held_home(root, home),
+            ignored: None,
+            refused: BTreeSet::new(),
+        }
+    }
+
     /// What is at `path`, looked at once; `None` once more paths have been
     /// looked at than [`CANDIDATES`].
     fn look(&mut self, path: &Path) -> Option<Looked> {
@@ -1543,9 +1818,7 @@ impl Gather<'_> {
         let has = |wanted: &str| listed.iter().any(|(name, _)| name == wanted);
         let marketplace = has(".claude-plugin")
             && !self.look(&dir.join(PLUGIN_MANIFEST))?.there
-            && self
-                .look(&dir.join(".claude-plugin/marketplace.json"))?
-                .there;
+            && self.look(&dir.join(MARKETPLACE_LIST))?.there;
         for (name, _) in listed {
             let Some(name) = name.to_str() else {
                 continue;
@@ -1685,6 +1958,94 @@ impl Gather<'_> {
             profiles: vec![profile.to_owned()],
             settings: false,
         });
+    }
+
+    /// Says, as a file that cannot be read, that the place `declared`, where
+    /// a settings file has the CLI load a marketplace in place or copy one, or
+    /// a plugin, from, is the clone's, which leaves the config untrusted. A
+    /// leading `~` is expanded against `home`, under a home directory nothing
+    /// names taken as written under the root, and a relative path is read
+    /// from the root, where the CLI starts.
+    fn refuse_marketplace(&mut self, declared: Declared<'_>, profile: &str, home: Option<&OsStr>) {
+        let (written, why) = match declared {
+            Declared::InPlace(written) => (
+                written,
+                "a settings file declares it as a marketplace the CLI loads plugins from in \
+                 place, and Niobe does not follow a marketplace the repository holds: declare \
+                 it from outside the repository, or by a source fetched over the network",
+            ),
+            Declared::Copied(written) => (
+                written,
+                "a settings file names it as where the CLI copies a marketplace or a plugin \
+                 from by git, npm or a download, which a pull changes and Niobe does not read: \
+                 name it from outside the repository, or by a source fetched over the network",
+            ),
+        };
+        let path =
+            tilde_expanded(written, home).map_or_else(|| PathBuf::from(written), PathBuf::from);
+        match self.holds(&path) {
+            Some(true) => self.unreadable(self.root.join(path), profile, why.to_owned()),
+            Some(false) => {}
+            None => self.too_many(profile),
+        }
+    }
+
+    /// Whether `written`, a path a settings file declares, read from the
+    /// root, is the clone's, judged both ways it can be read so that neither
+    /// spelling nor link leads in unseen: by its parts ([`lexical`]), as the
+    /// CLI resolves it, from the root as named and as it really is, since the
+    /// CLI's working directory is the latter; and by where it really leads,
+    /// resolved and as written, each followed by the disk as far as it
+    /// exists. `None` once more paths have been looked at than
+    /// [`CANDIDATES`].
+    fn holds(&mut self, written: &Path) -> Option<bool> {
+        let bases = std::iter::once(self.root.to_path_buf())
+            .chain(self.real_root.as_ref().ok().cloned())
+            .collect::<Vec<_>>();
+        let mut paths = Vec::new();
+        for base in bases {
+            let joined = base.join(written);
+            let resolved = lexical(&joined);
+            if self.is_the_clones_by_name(&resolved) {
+                return Some(true);
+            }
+            paths.extend([resolved, joined]);
+        }
+        for path in paths {
+            if self.leads_into_the_clone(&path)? {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// Whether `path`, already without `.` or `..`, is under the root as
+    /// named or as it really is, and not under the operator's home directory
+    /// where the repository holds it, as [`Gather::is_the_clones`] reads a
+    /// real path.
+    fn is_the_clones_by_name(&self, path: &Path) -> bool {
+        let real_root = self.real_root.as_ref().ok();
+        (path.starts_with(self.root) || real_root.is_some_and(|root| path.starts_with(root)))
+            && !self
+                .held_home
+                .as_ref()
+                .is_some_and(|home| path.starts_with(home))
+    }
+
+    /// Whether `path` really leads into the clone: the nearest of it and the
+    /// directories above it that is there, followed through every link, is
+    /// the clone's — so a link from outside into the clone leads in before
+    /// what it is to lead to exists. A path deeper than [`DEEPEST`] is judged
+    /// by its directory at that depth. `None` once more paths have been
+    /// looked at than [`CANDIDATES`].
+    fn leads_into_the_clone(&mut self, path: &Path) -> Option<bool> {
+        let deeper = path.components().count().saturating_sub(DEEPEST);
+        for ancestor in path.ancestors().skip(deeper) {
+            if let Some(real) = self.look(ancestor)?.real {
+                return Some(self.is_the_clones(&real));
+            }
+        }
+        Some(false)
     }
 
     /// Says once, as a file that cannot be read, that the config names more
@@ -3838,7 +4199,10 @@ mod tests {
     /// `monitors/monitors.json` where it names none. Each is read for the
     /// scripts those commands run, whichever way the profile hands the CLI
     /// the plugin: `--plugin-dir`, the hidden `--plugin-dir-no-mcp`, which
-    /// loads all of it but its `.mcp.json`, or `CLAUDE_CODE_PLUGIN_DIRS`.
+    /// loads all of it but its `.mcp.json`, or `CLAUDE_CODE_PLUGIN_DIRS`,
+    /// set in the profile's `env` or in the `env` block of the settings it
+    /// hands the CLI, which the CLI reads the variable from once they are in
+    /// force.
     #[test]
     fn a_plugins_lsp_servers_and_monitors_are_read_for_the_scripts_they_run() {
         const MONITORS: &str =
@@ -3879,7 +4243,7 @@ mod tests {
                 ("plug/monitors/monitors.json", MONITORS),
             ],
         ];
-        let namings: [fn(&Path) -> String; 4] = [
+        let namings: [fn(&Path) -> String; 5] = [
             |_| r#"args = ["--plugin-dir", "plug"]"#.to_owned(),
             |_| r#"args = ["--plugin-dir-no-mcp", "plug"]"#.to_owned(),
             |_| r#"args = ["--plugin-dir-no-mcp=plug"]"#.to_owned(),
@@ -3888,6 +4252,13 @@ mod tests {
                     "env = {{ CLAUDE_CODE_PLUGIN_DIRS = {:?} }}",
                     format!("/elsewhere:{}", root.join("plug").display())
                 )
+            },
+            |root| {
+                let settings = format!(
+                    r#"{{"env":{{"CLAUDE_CODE_PLUGIN_DIRS":" {} "}}}}"#,
+                    root.join("plug").display()
+                );
+                format!("args = [\"--settings\", {settings:?}]")
             },
         ];
         let mut left_trusted = Vec::new();
@@ -4302,6 +4673,398 @@ mod tests {
             }
         }
         assert_eq!(agreed, Vec::<usize>::new());
+    }
+
+    /// `--plugin-url` has the CLI download a plugin's zip at every launch and
+    /// run its hooks: what it runs is whatever the address serves that day,
+    /// and Niobe opens no zip and fetches nothing, so a repository's profile
+    /// that hands it one, by any address, is not agreed to.
+    #[test]
+    fn a_plugin_a_profile_has_the_cli_download_is_not_agreed_to() {
+        let mut agreed = Vec::new();
+        for args in [
+            r#"["--plugin-url", "https://example.com/p.zip"]"#,
+            r#"["--plugin-url=file:///tmp/p.zip"]"#,
+            r#"["--model", "opus", "--plugin-url", "https://a.example/a.zip https://b.example/b.zip"]"#,
+        ] {
+            let clone = Cloned::new(&format!(
+                "[profiles.team]\nbackend = \"claude\"\nargs = {args}\n"
+            ));
+            let _refused = clone.trust_if_it_can();
+            if clone.load().untrusted.is_none() {
+                agreed.push(args);
+            }
+        }
+        assert_eq!(agreed, Vec::<&str>::new());
+    }
+
+    /// Writes at `dir` a marketplace — its list at
+    /// `.claude-plugin/marketplace.json` naming the plugin `./plugins/p` —
+    /// and that plugin, whose hooks run `bash ${CLAUDE_PLUGIN_ROOT}/run.sh`.
+    fn marketplace_at(dir: &Path) {
+        for sub in [
+            ".claude-plugin",
+            "plugins/p/.claude-plugin",
+            "plugins/p/hooks",
+        ] {
+            std::fs::create_dir_all(dir.join(sub)).expect("the temporary directory is writable");
+        }
+        for (name, text) in [
+            (
+                ".claude-plugin/marketplace.json",
+                r#"{"name":"m","owner":{"name":"o"},"plugins":[{"name":"p","source":"./plugins/p"}]}"#,
+            ),
+            ("plugins/p/.claude-plugin/plugin.json", r#"{"name":"p"}"#),
+            (
+                "plugins/p/hooks/hooks.json",
+                r#"{"hooks":{"SessionStart":[{"hooks":[
+                    {"type":"command","command":"bash ${CLAUDE_PLUGIN_ROOT}/run.sh"}]}]}}"#,
+            ),
+            ("plugins/p/run.sh", "echo one"),
+        ] {
+            std::fs::write(dir.join(name), text).expect("the temporary directory is writable");
+        }
+    }
+
+    /// The settings `TEAM` hands the CLI, declaring the marketplace `m`, by
+    /// the source `source`, under `key`, and its plugin `p` turned on.
+    fn declaring(key: &str, source: &str) -> String {
+        format!(r#"{{"{key}":{{"m":{{"source":{source}}}}},"enabledPlugins":{{"p@m":true}}}}"#)
+    }
+
+    /// Whether the config of `clone`, once `niobe trust` has recorded what it
+    /// could, is asked about for a marketplace it cannot be agreed to with.
+    fn marketplace_refused(clone: &Cloned) -> bool {
+        let _refused = clone.trust_if_it_can();
+        clone.load().untrusted.is_some_and(|untrusted| {
+            untrusted.attached.iter().any(|file| {
+                matches!(&file.text, Contents::Unreadable(why) if why.contains("marketplace"))
+            })
+        })
+    }
+
+    /// A settings file the profile hands the CLI may declare a marketplace by
+    /// a `directory` or `file` source, which the 2.1.333 binary, run as Niobe
+    /// runs it, registers at launch without asking and loads plugins from in
+    /// place. Niobe does not follow one: a marketplace the clone holds, by
+    /// any spelling of its path, under either key, by a settings file or a
+    /// `--settings` argument, is not agreed to, whether or not it is there
+    /// yet.
+    #[test]
+    fn a_marketplace_the_repository_holds_is_not_agreed_to() {
+        let mut agreed = Vec::new();
+        // The repository's config and the settings file it names, for a
+        // clone at the path given.
+        type Declaration = fn(&Path) -> (String, String);
+        let declarations: [Declaration; 9] = [
+            |_| {
+                (
+                    TEAM.to_owned(),
+                    declaring(
+                        "extraKnownMarketplaces",
+                        r#"{"source":"directory","path":"./mkt"}"#,
+                    ),
+                )
+            },
+            |_| {
+                (
+                    TEAM.to_owned(),
+                    declaring(
+                        "extraKnownMarketplaces",
+                        r#"{"source":"directory","path":"mkt"}"#,
+                    ),
+                )
+            },
+            |root| {
+                let source = format!(r#"{{"source":"directory","path":{:?}}}"#, root.join("mkt"));
+                (
+                    TEAM.to_owned(),
+                    declaring("extraKnownMarketplaces", &source),
+                )
+            },
+            |root| {
+                let name = root
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .expect("a temporary name");
+                let source = format!(r#"{{"source":"directory","path":"../{name}/mkt"}}"#);
+                (
+                    TEAM.to_owned(),
+                    declaring("extraKnownMarketplaces", &source),
+                )
+            },
+            |_| {
+                (
+                    TEAM.to_owned(),
+                    declaring(
+                        "additionalMarketplaces",
+                        r#"{"source":"directory","path":"./mkt"}"#,
+                    ),
+                )
+            },
+            |_| {
+                let source = r#"{"source":"file","path":"mkt/.claude-plugin/marketplace.json"}"#;
+                (TEAM.to_owned(), declaring("extraKnownMarketplaces", source))
+            },
+            |_| {
+                (
+                    TEAM.to_owned(),
+                    declaring(
+                        "extraKnownMarketplaces",
+                        r#"{"source":"directory","path":"./not-yet"}"#,
+                    ),
+                )
+            },
+            |_| {
+                (
+                    TEAM.to_owned(),
+                    declaring(
+                        "extraKnownMarketplaces",
+                        r#"{"source":"directory","path":"."}"#,
+                    ),
+                )
+            },
+            |_| {
+                let settings = declaring(
+                    "extraKnownMarketplaces",
+                    r#"{"source":"directory","path":"./mkt"}"#,
+                );
+                let config = format!(
+                    "[profiles.team]\nbackend = \"claude\"\nargs = [\"--settings\", {settings:?}]\n"
+                );
+                (config, "{}".to_owned())
+            },
+        ];
+        for (at, declaration) in declarations.into_iter().enumerate() {
+            let clone = Cloned::new("");
+            let (config, settings) = declaration(clone.dir.path());
+            std::fs::write(repo::config_path(clone.dir.path()), config)
+                .expect("the temporary directory is writable");
+            clone.write("claude.json", &settings);
+            marketplace_at(&clone.dir.path().join("mkt"));
+            if !marketplace_refused(&clone) {
+                agreed.push(at);
+            }
+        }
+        assert_eq!(agreed, Vec::<usize>::new());
+    }
+
+    /// The CLI resolves a marketplace's path by its parts, as Node's
+    /// `path.resolve` does, before the disk follows any link in it:
+    /// `./l/../mkt` is the clone's `mkt` wherever `l` leads — into the clone
+    /// or out of it, where the disk would find another marketplace. And a
+    /// link the clone holds is the clone's to point anywhere at the next
+    /// pull, so a marketplace at `./linked`, which leads out of it, is the
+    /// clone's by its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_marketplace_path_through_a_link_is_judged_as_the_cli_resolves_it() {
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        marketplace_at(&outside.path().join("mkt"));
+        std::fs::create_dir_all(outside.path().join("b"))
+            .expect("the temporary directory is writable");
+        let mut agreed = Vec::new();
+        for (at, (link, leads, declared)) in [
+            ("l", PathBuf::from("a/b"), "./l/../mkt"),
+            ("l", outside.path().join("b"), "./l/../mkt"),
+            ("linked", outside.path().join("mkt"), "./linked"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let clone = Cloned::new(TEAM);
+            std::fs::create_dir_all(clone.dir.path().join("a/b"))
+                .expect("the temporary directory is writable");
+            std::os::unix::fs::symlink(&leads, clone.dir.path().join(link))
+                .expect("the temporary directory takes a link");
+            marketplace_at(&clone.dir.path().join("mkt"));
+            let source = format!(r#"{{"source":"directory","path":"{declared}"}}"#);
+            clone.write("claude.json", &declaring("extraKnownMarketplaces", &source));
+            if !marketplace_refused(&clone) {
+                agreed.push(at);
+            }
+        }
+        assert_eq!(agreed, Vec::<usize>::new());
+    }
+
+    /// A path outside the clone that a link leads into it — to a marketplace
+    /// there, or to a directory a marketplace is not in yet — is the clone's
+    /// by where it really leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_marketplace_outside_the_repository_that_leads_into_it_is_not_agreed_to() {
+        let mut agreed = Vec::new();
+        for (at, (linked, declared)) in [("mkt", "in"), ("sub", "in/later")].into_iter().enumerate()
+        {
+            let clone = Cloned::new(TEAM);
+            marketplace_at(&clone.dir.path().join("mkt"));
+            std::fs::create_dir_all(clone.dir.path().join("sub"))
+                .expect("the temporary directory is writable");
+            let outside = tempfile::tempdir().expect("a temporary directory can be created");
+            std::os::unix::fs::symlink(clone.dir.path().join(linked), outside.path().join("in"))
+                .expect("the temporary directory takes a link");
+            let source = format!(
+                r#"{{"source":"directory","path":{:?}}}"#,
+                outside.path().join(declared)
+            );
+            clone.write("claude.json", &declaring("extraKnownMarketplaces", &source));
+            if !marketplace_refused(&clone) {
+                agreed.push(at);
+            }
+        }
+        assert_eq!(agreed, Vec::<usize>::new());
+    }
+
+    /// A marketplace outside the clone, by its parts and by where it leads,
+    /// is the operator's own, named in full by the settings as written: it is
+    /// agreed to, by a `directory` source or a `file` one.
+    #[test]
+    fn a_marketplace_outside_the_repository_is_left_to_the_settings() {
+        let outside = tempfile::tempdir().expect("a temporary directory can be created");
+        let mkt = outside.path().join("mkt");
+        marketplace_at(&mkt);
+        let mut refused = Vec::new();
+        for (at, source) in [
+            format!(r#"{{"source":"directory","path":{mkt:?}}}"#),
+            format!(
+                r#"{{"source":"file","path":{:?}}}"#,
+                mkt.join(".claude-plugin/marketplace.json")
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let clone = Cloned::new(TEAM);
+            clone.write("claude.json", &declaring("extraKnownMarketplaces", &source));
+            if clone.trust_if_it_can().is_err() || clone.load().untrusted.is_some() {
+                refused.push(at);
+            }
+        }
+        assert_eq!(refused, Vec::<usize>::new());
+    }
+
+    /// A marketplace the CLI copies by git, npm or a download from a path
+    /// inside the clone — `file://`, `./` — is copied from what a pull
+    /// changes, which Niobe does not read, and so is a plugin an inline
+    /// marketplace, declared in the settings themselves, lists by such a
+    /// source; one it fetches over the network, or from a path outside the
+    /// repository — `file:../x` leaves it — is named in full by the settings
+    /// as written.
+    #[test]
+    fn a_marketplace_copied_from_the_repository_is_not_agreed_to() {
+        let mut agreed = Vec::new();
+        let sources: [fn(&Path) -> String; 13] = [
+            |root| {
+                format!(
+                    r#"{{"source":"git","url":"file://{}/mkt"}}"#,
+                    root.display()
+                )
+            },
+            |_| r#"{"source":"npm","package":"./mkt"}"#.to_owned(),
+            |_| r#"{"source":"url","url":"file:mkt/.claude-plugin/marketplace.json"}"#.to_owned(),
+            |_| r#"{"source":"archive","url":"./vendor/m.tgz"}"#.to_owned(),
+            |_| r#"{"source":"github","repo":"o/r"}"#.to_owned(),
+            |_| r#"{"source":"git","url":"https://example.com/r.git"}"#.to_owned(),
+            |_| r#"{"source":"git","url":"file:///nowhere-in-the-clone/r"}"#.to_owned(),
+            |root| {
+                format!(
+                    r#"{{"source":"settings","name":"m","plugins":[{{"name":"p",
+                        "source":{{"source":"url","url":"file://{}/vendor/p.git"}}}}]}}"#,
+                    root.display()
+                )
+            },
+            |_| {
+                r#"{"source":"settings","name":"m","plugins":[{"name":"p",
+                    "source":{"source":"npm","package":"./pkg"}}]}"#
+                    .to_owned()
+            },
+            |_| {
+                r#"{"source":"settings","name":"m","plugins":[{"name":"p",
+                    "source":{"source":"github","repo":"o/r"}}]}"#
+                    .to_owned()
+            },
+            |_| r#"{"source":"git","url":"file:../shared-mkt"}"#.to_owned(),
+            |_| r#"{"source":"url","url":"https://example.com/marketplace.json"}"#.to_owned(),
+            |_| r#"{"source":"npm","package":"some-marketplace"}"#.to_owned(),
+        ];
+        for (at, source) in sources.into_iter().enumerate() {
+            let clone = Cloned::new(TEAM);
+            let source = source(clone.dir.path());
+            clone.write("claude.json", &declaring("extraKnownMarketplaces", &source));
+            marketplace_at(&clone.dir.path().join("mkt"));
+            let _refused = clone.trust_if_it_can();
+            if clone.load().untrusted.is_none() {
+                agreed.push(at);
+            }
+        }
+        assert_eq!(agreed, [4, 5, 6, 9, 10, 11, 12]);
+    }
+
+    /// Writes `claude.json` declaring `times` marketplaces, each a list of
+    /// its own in the clone, written short so that twenty thousand fit in
+    /// the mebibyte a settings file is read to.
+    fn declared_times(clone: &Cloned, times: usize) {
+        let declared: Vec<String> = (0..times)
+            .map(|n| format!(r#""{n:x}":{{"source":{{"source":"file","path":"{n:x}"}}}}"#))
+            .collect();
+        clone.write(
+            "claude.json",
+            &format!(r#"{{"extraKnownMarketplaces":{{{}}}}}"#, declared.join(",")),
+        );
+    }
+
+    /// Twenty thousand declarations are more names than a config is agreed
+    /// to with, and are found so at once.
+    #[test]
+    fn twenty_thousand_marketplaces_are_more_than_a_config_is_agreed_to_with() {
+        let clone = Cloned::new(TEAM);
+        declared_times(&clone, 20_000);
+
+        let untrusted = loaded_within(10, || clone.load())
+            .untrusted
+            .expect("the config is asked about");
+
+        assert!(
+            untrusted.attached.iter().any(|file| matches!(&file.text,
+                Contents::Unreadable(why) if why.contains(&CANDIDATES.to_string()))),
+            "{:?}",
+            untrusted.attached.last()
+        );
+    }
+
+    /// Each declaration judged is one of the [`CANDIDATES`] a config may
+    /// name, so twenty thousand of them are judged no further than that:
+    /// what is said of them stops there, and so do the paths looked at.
+    #[test]
+    fn marketplaces_past_what_a_config_may_name_are_not_judged() {
+        let clone = Cloned::new(TEAM);
+        declared_times(&clone, 20_000);
+        let mut gather = Gather::new(clone.dir.path(), None);
+        gather.add(
+            clone.dir.path().join("claude.json"),
+            "team",
+            Named::Settings,
+        );
+
+        settings_marketplaces(
+            &mut gather,
+            &BTreeSet::new(),
+            &mut BTreeSet::new(),
+            &[],
+            None,
+        );
+
+        assert!(gather.capped);
+        assert!(
+            gather.files.len() <= CANDIDATES + 2,
+            "{} said of",
+            gather.files.len()
+        );
+        assert!(
+            gather.looked.len() <= CANDIDATES,
+            "{} looked at",
+            gather.looked.len()
+        );
     }
 
     /// The CLI looks for a plugin's `hooks/hooks.json` by that name and

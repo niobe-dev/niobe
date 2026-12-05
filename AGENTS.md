@@ -819,7 +819,8 @@ reviewers that encode both, for an agent working in this tree.
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
   that was shown. `manifest.rs` is a directory a repository's profile names — a plugin
   directory `--plugin-dir`, the hidden `--plugin-dir-no-mcp` or `CLAUDE_CODE_PLUGIN_DIRS` hands
-  the CLI, a file there refused since the CLI loads it as a zip, which Niobe does not open, or a
+  the CLI — the variable set in the profile's `env` or in the `env` block of the settings it hands
+  the CLI — a file there refused since the CLI loads it as a zip, which Niobe does not open, or a
   directory any variable names but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
   any other directory an argument names being one a program works in and not agreed to, each
@@ -854,7 +855,21 @@ reviewers that encode both, for an agent working in this tree.
   nesting serde refuses — the repository's
   root itself named as such a directory, or the CLI's own directory, where it keeps its sign-in,
   pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
-  plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches. A
+  plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches, a
+  plugin's zip `--plugin-url` has the CLI download at every launch, a marketplace the settings
+  a repository's profile hands the CLI — its `settings` file, or a file or JSON given to
+  `--settings`, `--managed-settings` or another flag the CLI reads JSON from — declare in
+  `extraKnownMarketplaces` or `additionalMarketplaces` by a `directory` or `file` source the
+  clone holds, which the CLI registers without asking and loads plugins from in place, and a
+  marketplace or a plugin the CLI copies from inside the repository by git, npm or a download —
+  an inline `settings` marketplace's plugins among them — by a location that is a path, a `file:`
+  address or one opening with `/`, `.` or `~`. Niobe follows no marketplace and reads no list:
+  such a path is the clone's where, read from the root the CLI starts in with a leading `~`
+  expanded, it lies inside the repository by its parts — `.` and `..` taken out before anything
+  is looked at, as Node's `path.resolve` gives the CLI it — or where it really leads there, links
+  followed as far as the path exists, either way refusing it; one outside the repository both
+  ways is the operator's own, and one fetched over the network is named in full by the settings
+  as written. Every declaration is one of the paths a config may name. A
   file such a script reads or runs in turn is not covered. `backend.rs` is the only module
   that names a bridge, so it is also where the `claude` CLI's own sessions are found and read in,
   and where the words a terse conversation, one asked for its decisions, and one told it can read
