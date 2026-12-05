@@ -2888,8 +2888,15 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
             _ if std::mem::take(&mut redirected) || teeing => continue,
             _ => {}
         }
-        if word.is_empty() || (after_cd && word.starts_with('-')) {
+        if word.is_empty() || (after_cd && !after_switch && word.starts_with('-')) {
             continue;
+        }
+        // A switch after an interpreter's `-C` or `-X` is no directory —
+        // Perl's take none — and is read as the switch it is: `perl -X
+        // -Ilib -MFoo run.pl` loads `lib/Foo.pm`.
+        if after_switch && word.starts_with('-') {
+            after_cd = false;
+            after_switch = false;
         }
         if let Some(dir) = word.strip_prefix("--chdir=") {
             let moved = base.as_deref().unwrap_or(root).join(dir);
@@ -3283,6 +3290,8 @@ impl Position {
             // An option's value is read as a path too: an option one
             // interpreter gives a value, `python -W ignore`, another takes
             // none, `ruby -W run.rb`, and the script is then this word.
+            // A switch is no value: `perl -W -Ilib`, `python3 -O -m pkg`.
+            Self::Value(how) if word.starts_with('-') => Self::Script(how).read(word),
             Self::Value(how) => (Runs::Path, Self::Script(how)),
             Self::Module(how) => (Runs::Load, Self::Script(how)),
             Self::Include => (Runs::Directory, Self::Script(Resolves::WithIncludes)),
@@ -5406,6 +5415,24 @@ mod tests {
             (hook("perl -X run.pl"), vec!["run.pl"]),
             (hook("perl -C run.pl"), vec!["run.pl"]),
             (hook("perl -X -w run.pl"), vec!["run.pl"]),
+            // A switch after `-X`, `-C`, `-W` or `-O` is read as one.
+            (
+                hook("perl -X -Ilib -MFoo run.pl"),
+                vec!["lib/Foo.pm", "run.pl"],
+            ),
+            (
+                hook("perl -C -Mlib=lib -MFoo run.pl"),
+                vec!["lib/Foo.pm", "run.pl"],
+            ),
+            (
+                hook("perl -W -Ilib -MFoo run.pl"),
+                vec!["lib/Foo.pm", "run.pl"],
+            ),
+            (
+                hook("ruby -W -r./tools/boot run.rb"),
+                vec!["tools/boot.rb", "run.rb"],
+            ),
+            (hook("python3 -O -m hooks.stop"), vec!["hooks/stop.py"]),
             (hook("python3 -O h.py"), vec!["h.py"]),
             (
                 hook("perl \\\"-Mlib qw{vendor}\\\" -MFoo run.pl"),
