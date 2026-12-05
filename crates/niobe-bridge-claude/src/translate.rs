@@ -5824,10 +5824,7 @@ fn overage(status: &str, reason: &str) -> Overage {
 fn plan_limits(limits: wire::PlanLimits) -> Option<Event> {
     let window = |window: Option<wire::PlanWindow>| {
         let window = window?;
-        let utilization = window
-            .utilization
-            .filter(|percent| percent.is_finite() && *percent >= 0.0)?
-            / 100.0;
+        let utilization = measured_level(window.utilization)? / 100.0;
         let resets_at = window
             .resets_at
             .as_deref()
@@ -5863,14 +5860,24 @@ fn plan_limits(limits: wire::PlanLimits) -> Option<Event> {
         .then_some(Event::UsageWindows(windows))
 }
 
-/// One window, kept only where the CLI measured it: a level that is not a
-/// finite number is not a measurement, and could not be stored as one.
+/// One window, kept only where the CLI measured it, as
+/// [`measured_level`] reads that.
 fn read_window(window: Option<wire::Window>) -> Option<UsageWindow> {
     let window = window?;
     Some(UsageWindow {
-        utilization: window.utilization.filter(|level| level.is_finite())?,
+        utilization: measured_level(window.utilization)?,
         resets_at: window.resets_at,
     })
+}
+
+/// How much of a plan's window the CLI said is used, where that is a
+/// measurement: a level that is not a finite number could not be stored as
+/// one, and one below nothing is no share of anything — the figure
+/// `niobe -p --json` publishes is held to at least zero. A `rate_limit_event`
+/// and the answer to `get_usage` are read by this one rule, whatever scale
+/// each writes its level in.
+fn measured_level(level: Option<f64>) -> Option<f64> {
+    level.filter(|level| level.is_finite() && *level >= 0.0)
 }
 
 #[cfg(test)]
@@ -7644,6 +7651,20 @@ mod tests {
             };
             assert_eq!(read_window(Some(window)), None, "{level}");
         }
+    }
+
+    /// A share of a window used is never below nothing, and the answer to
+    /// `get_usage` is held to that already: a `rate_limit_event` is too, or
+    /// `niobe -p --json` prints a level its schema refuses.
+    #[test]
+    fn a_rate_limit_event_with_a_level_below_nothing_reports_no_level() {
+        let mut translator = translator();
+
+        let events = translator.line(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":-1,"resetsAt":1789779600},"seven_day":{"utilization":-0.5}}}}"#,
+        );
+
+        assert_eq!(events, []);
     }
 
     #[test]
