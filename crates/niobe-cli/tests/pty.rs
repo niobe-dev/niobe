@@ -5001,12 +5001,16 @@ fn a_sigkill_to_the_sessions_whole_group_leaves_nothing_it_started_running() {
 }
 
 /// A `claude` that runs a command in a session of its own, as the CLI runs
-/// every shell command and hook, writes down that command's process, and
-/// answers one turn: the command is outside the CLI's process group, so
-/// ending that group does not end it.
+/// every shell command and hook, and answers one turn: the command is
+/// outside the CLI's process group, so ending that group does not end it.
+///
+/// The command writes its process down itself, once it leads its group, and
+/// starts a second process in that group first, so that a reading counting
+/// three of the agent's processes is one taken after the command left the
+/// CLI's group. A process counted before it calls `setsid` leads nothing yet,
+/// and the reading that counted it named no group.
 const RUNS_A_COMMAND_IN_A_SESSION_OF_ITS_OWN_CLAUDE: &str = "#!/bin/sh\n\
-    perl -e 'use POSIX; setsid(); exec \"sleep\", \"77123\"' </dev/null >/dev/null 2>&1 &\n\
-    echo $! > detached.tmp && mv detached.tmp detached.pid\n\
+    perl -e 'use POSIX; setsid(); my $kid = fork; defined $kid or die; $kid or exec \"sleep\", \"77123\"; open(my $f, \">\", \"detached.tmp\") or die; print $f \"$$\\n\"; close $f; rename \"detached.tmp\", \"detached.pid\"; exec \"sleep\", \"77123\"' </dev/null >/dev/null 2>&1 &\n\
     read -r first\n\
     read -r turn\n\
     printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"replied-with-a-command-of-its-own\"}]}}'\n\
@@ -5031,15 +5035,24 @@ fn a_sigkill_leaves_no_command_the_cli_ran_in_a_session_of_its_own_running() {
     terminal.shows(OPENING_FRAME);
     terminal.typed(b"say something\r");
     terminal.shows("replied-with-a-command-of-its-own");
-    let raw: i32 = std::fs::read_to_string(repo.path().join("detached.pid"))
-        .expect("the stand-in wrote down its command before it answered")
+    let written = repo.path().join("detached.pid");
+    let deadline = Instant::now() + PATIENCE;
+    while !written.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let raw: i32 = std::fs::read_to_string(&written)
+        .expect("the stand-in's command wrote itself down once it led its group")
         .trim()
         .parse()
         .expect("a pid is a number");
     let detached = Pid::from_raw(raw).expect("a pid is positive");
     // The groups the agent's processes lead are found by the readings of
-    // what its work takes, every two seconds; one that counts the command
-    // beside the CLI has found its group.
+    // what its work takes, every two seconds, and named by the reading that
+    // first finds each. One that counts the CLI and both of the command's
+    // processes was taken after the command led its group, so it named it;
+    // one that counts two may have listed the command before it left the
+    // CLI's group, and the SIGKILL would then come before any reading named
+    // it.
     let reading = temp
         .path()
         .join(format!("niobe-resources-{}", shell.id()))
@@ -5049,13 +5062,16 @@ fn a_sigkill_leaves_no_command_the_cli_ran_in_a_session_of_its_own_running() {
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .and_then(|read| read["processes"].as_u64())
-            .is_some_and(|processes| processes >= 2)
+            .is_some_and(|processes| processes >= 3)
     };
     let deadline = Instant::now() + PATIENCE;
     while !counted() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(counted(), "no reading counted the command beside the CLI");
+    assert!(
+        counted(),
+        "no reading counted the command's group beside the CLI"
+    );
     // What reads the groups found hands them on every tenth of a second.
     std::thread::sleep(Duration::from_secs(1));
 
@@ -5065,12 +5081,12 @@ fn a_sigkill_leaves_no_command_the_cli_ran_in_a_session_of_its_own_running() {
     drop(slave);
     terminal.drained();
     let deadline = Instant::now() + 2 * DEADLINE;
-    while rustix::process::test_kill_process(detached).is_ok() && Instant::now() < deadline {
+    while rustix::process::test_kill_process_group(detached).is_ok() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let still_running = rustix::process::test_kill_process(detached).is_ok();
+    let still_running = rustix::process::test_kill_process_group(detached).is_ok();
     // Whatever this test finds, it leaves nothing of the stand-in behind.
-    let _ = rustix::process::kill_process(detached, Signal::KILL);
+    let _ = rustix::process::kill_process_group(detached, Signal::KILL);
     assert!(
         !still_running,
         "the command the CLI ran in a session of its own outlived a SIGKILL of the session"
