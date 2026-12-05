@@ -59,7 +59,7 @@ pub(crate) mod grep;
 pub(crate) mod marks;
 pub(crate) mod quick;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -734,7 +734,8 @@ impl Editor {
                 Recovered::NotHeld => {
                     self.said = Some(format!(
                         "{path}: the unsaved edits the last session ended with are not text \
-                         the Editor opens — they are kept for the next session"
+                         the Editor opens — they are kept for the next session, unless this \
+                         session ends with edits to it unsaved, which are kept instead"
                     ));
                     self.unheld.push(kept);
                 }
@@ -1325,8 +1326,15 @@ impl Editor {
     /// session before kept that it does not hold, whose file was not read
     /// yet or which are not text it opens, since they were taken from where
     /// they were kept and are nowhere else.
+    ///
+    /// A file has one entry at most: what is kept is named by its path, so
+    /// a second entry would replace the first. Where the operator holds
+    /// edits to a file unsaved, those are its entry and what the session
+    /// before kept of it is left out — they were made after it was handed
+    /// in, over the file as it reads now.
     pub(crate) fn unsaved_texts(&self) -> Vec<crate::files::Unsaved> {
-        self.buffers
+        let mut unsaved: Vec<crate::files::Unsaved> = self
+            .buffers
             .iter()
             .filter(|buffer| buffer.is_dirty())
             .filter_map(|buffer| {
@@ -1339,9 +1347,16 @@ impl Editor {
                     base: buffer.version.clone(),
                 })
             })
-            .chain(self.recovering.values().cloned())
-            .chain(self.unheld.iter().cloned())
-            .collect()
+            .collect();
+        let held: HashSet<String> = unsaved.iter().map(|held| held.path.clone()).collect();
+        unsaved.extend(
+            self.recovering
+                .values()
+                .chain(&self.unheld)
+                .filter(|kept| !held.contains(&kept.path))
+                .cloned(),
+        );
+        unsaved
     }
 
     /// Ctrl+K: the lines selected in the file shown, or the cursor's line,
@@ -2213,7 +2228,51 @@ mod tests {
         assert!(
             editor
                 .take_said()
-                .is_some_and(|said| said.contains("kept for the next session")),
+                .is_some_and(|said| said.contains("kept for the next session")
+                    && said.contains("edits to it unsaved, which are kept instead")),
+            "and that edits left unsaved here take their place"
+        );
+    }
+
+    #[test]
+    fn edits_left_unsaved_over_kept_edits_that_were_not_text_are_kept_in_their_place() {
+        let mut editor = recovered_over(kept(b"a\0b"), Content::of("a.rs", b"theirs\n".to_vec()));
+        assert!(editor.on_key(key(KeyCode::Char('e'))), "e was taken");
+        typed(&mut editor, "mine");
+        assert_eq!(
+            editor.unsaved_texts(),
+            [crate::files::Unsaved {
+                path: "a.rs".to_owned(),
+                bytes: b"minetheirs\n".to_vec(),
+                base: None,
+            }],
+            "the session after keeps one entry per path, the last written: the bytes the \
+             Editor could not hold must not replace the edits made over the file since"
+        );
+        editor.on_key(ctrl('z'));
+        assert!(
+            editor.unsaved().is_empty(),
+            "one word typed is one step undone"
+        );
+        assert_eq!(
+            editor.unsaved_texts(),
+            [kept(b"a\0b")],
+            "with nothing of the operator's unsaved, the kept bytes are all there is"
+        );
+    }
+
+    #[test]
+    fn edits_kept_for_a_file_already_open_with_edits_do_not_replace_them() {
+        let mut editor = editing("theirs\n");
+        typed(&mut editor, "mine ");
+        editor.recover(vec![kept(b"older\n")]);
+        assert_eq!(
+            editor.unsaved_texts(),
+            [crate::files::Unsaved {
+                path: "a.rs".to_owned(),
+                bytes: b"mine theirs\n".to_vec(),
+                base: Some(Version::new("v1".to_owned())),
+            }]
         );
     }
 
