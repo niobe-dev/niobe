@@ -2692,7 +2692,8 @@ struct Laid {
     detail: Detail,
     /// The sub-agents' headings and the one agent narrowed to, as one number.
     arranged: u64,
-    theme: Theme,
+    /// The theme's colours and lines, as one number: see [`colours_key`].
+    colours: u64,
     /// The commands a prompt is drawn naming, as one number.
     named: u64,
 }
@@ -2829,12 +2830,13 @@ impl DrawnEntries {
         arranged: Arrangement<'_>,
         theme: &Theme,
     ) {
+        let colours = colours_key(theme);
         let laid = Laid {
             revision: entries.revision(),
             width,
             detail,
             arranged: arrangement_key(arranged),
-            theme: *theme,
+            colours,
             named: commands_key(commands),
         };
         // Walking every entry to find each one's lines still current cost
@@ -2887,23 +2889,23 @@ impl DrawnEntries {
                     let packed = entries.get(index).is_some_and(is_row) && next_is_row;
                     let key = entries
                         .get(index)
-                        .map_or(0, |entry| drawn_from(entry, width, detail, theme, named))
+                        .map_or(0, |entry| drawn_from(entry, width, detail, colours, named))
                         ^ u64::from(packed);
                     (key, index, false)
                 }
                 Slot::Heading { first, calls } => {
                     let heading = heading_of(entries, first, headings);
                     (
-                        heading_key(&heading, calls, width, detail, theme),
+                        heading_key(&heading, calls, width, detail, colours),
                         first,
                         true,
                     )
                 }
                 Slot::Hidden { first, count, .. } => {
-                    (hidden_key(count, width, theme), first, false)
+                    (hidden_key(count, width, colours), first, false)
                 }
                 Slot::Summary { first, last } => (
-                    summary_key(&summary_of(entries, first, last), width, theme),
+                    summary_key(&summary_of(entries, first, last), width, colours),
                     first,
                     false,
                 ),
@@ -3458,10 +3460,10 @@ fn summary_of(entries: &[Entry], first: usize, last: usize) -> String {
 }
 
 /// What a summary line is drawn from, as one number.
-fn summary_key(sentence: &str, width: usize, theme: &Theme) -> u64 {
+fn summary_key(sentence: &str, width: usize, colours: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (sentence, width, theme).hash(&mut hasher);
+    (sentence, width, colours).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -3597,7 +3599,7 @@ fn heading_key(
     calls: usize,
     width: usize,
     detail: Detail,
-    theme: &Theme,
+    colours: u64,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -3606,7 +3608,7 @@ fn heading_key(
     calls.hash(&mut hasher);
     width.hash(&mut hasher);
     detail.columns.hash(&mut hasher);
-    theme.hash(&mut hasher);
+    colours.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -3628,13 +3630,13 @@ fn hidden(count: usize, width: usize, theme: &Theme) -> Vec<Line<'static>> {
 }
 
 /// What a [`hidden`] row is drawn from, as one number.
-fn hidden_key(count: usize, width: usize, theme: &Theme) -> u64 {
+fn hidden_key(count: usize, width: usize, colours: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "hidden".hash(&mut hasher);
     count.hash(&mut hasher);
     width.hash(&mut hasher);
-    theme.hash(&mut hasher);
+    colours.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -3708,7 +3710,7 @@ fn is_row(entry: &Entry) -> bool {
 /// changes with it ([`Entry::body`]), so its length stands in for it: this is
 /// asked on every frame, and reading a reply of twenty megabytes to answer it
 /// is what an idle shell holding one would otherwise spend its time on.
-fn drawn_from(entry: &Entry, width: usize, detail: Detail, theme: &Theme, named: u64) -> u64 {
+fn drawn_from(entry: &Entry, width: usize, detail: Detail, colours: u64, named: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let Entry {
@@ -3735,12 +3737,32 @@ fn drawn_from(entry: &Entry, width: usize, detail: Detail, theme: &Theme, named:
         detail.diffs_open.hash(&mut hasher);
     }
     testing_for(entry, detail.now).hash(&mut hasher);
-    theme.hash(&mut hasher);
+    colours.hash(&mut hasher);
     // Only a prompt is drawn naming commands, so a new list lays out only
     // the prompts again.
     if matches!(entry.kind, EntryKind::User) {
         named.hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// What of `theme` the transcript's lines are drawn in, as one number: every
+/// colour and line, and not its scene, which the session pane shows only
+/// before anything has happened in it.
+///
+/// Worked out once a frame and hashed into each entry's key as that number:
+/// for a reply streaming at the end of a long session, hashing the theme
+/// itself into the key of each of thousands of entries took most of a frame
+/// in a built-in theme, and a second in a user's carrying a flipbook of
+/// 64 KiB as its scene.
+fn colours_key(theme: &Theme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    Theme {
+        scene: crate::theme::Scene::None,
+        ..*theme
+    }
+    .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -13179,7 +13201,7 @@ mod tests {
             };
             app.entries()
                 .iter()
-                .map(|entry| drawn_from(entry, 120, detail, &Theme::default(), 0))
+                .map(|entry| drawn_from(entry, 120, detail, colours_key(&Theme::default()), 0))
                 .collect()
         };
 
@@ -13191,6 +13213,24 @@ mod tests {
     }
 
     #[test]
+    fn a_themes_scene_is_no_part_of_what_the_transcript_is_laid_out_from() {
+        use crate::theme::Scene;
+        let skyline = crate::cyber();
+        let raining = Theme {
+            scene: Scene::Rain,
+            ..skyline
+        };
+        let recoloured = Theme {
+            fg: ratatui::style::Color::Rgb(1, 2, 3),
+            ..raining
+        };
+
+        assert_ne!(skyline.scene, raining.scene, "the two scenes differ");
+        assert_eq!(colours_key(&skyline), colours_key(&raining));
+        assert_ne!(colours_key(&raining), colours_key(&recoloured));
+    }
+
+    #[test]
     fn opening_the_diffs_lays_out_again_only_the_entries_that_hold_a_cut_one() {
         let mut app = App::new(crate::app::Repo::default());
         edited(&mut app, "short", 3);
@@ -13198,7 +13238,7 @@ mod tests {
         let keys = |detail: Detail| -> Vec<u64> {
             app.entries()
                 .iter()
-                .map(|entry| drawn_from(entry, 120, detail, &Theme::default(), 0))
+                .map(|entry| drawn_from(entry, 120, detail, colours_key(&Theme::default()), 0))
                 .collect()
         };
 

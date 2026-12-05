@@ -540,7 +540,21 @@ fn a_very_long_session_redraws_unchanged_in_a_fraction_of_a_frame() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut app = running_session();
+    let mut app = a_long_day(running_session());
+    let _ = screen(&mut app, 200, 60);
+
+    let median = median_frame(&mut app, &[(200, 60)]);
+
+    assert!(
+        median <= UNCHANGED_BUDGET,
+        "the median unchanged frame of {LONG_DAY_TURNS} turns at 200x60 took {median:?}, over \
+         the {UNCHANGED_BUDGET:?} budget"
+    );
+}
+
+/// `app` after [`LONG_DAY_TURNS`] turns, each a prompt, two shell calls
+/// and a reply.
+fn a_long_day(mut app: App) -> App {
     for turn in 0..LONG_DAY_TURNS {
         app.apply(&Event::UserMessage {
             text: format!("Look at module {turn} and fix what fails."),
@@ -577,15 +591,71 @@ fn a_very_long_session_redraws_unchanged_in_a_fraction_of_a_frame() {
             agent: None,
         });
     }
-    let _ = screen(&mut app, 200, 60);
+    app
+}
 
-    let median = median_frame(&mut app, &[(200, 60)]);
+/// A user's theme whose scene is a flipbook as large as a theme file may
+/// hold: 64 frames of 100 rows, 64,000 bytes between them, under the
+/// 64 KiB a flipbook is held to.
+fn maximal_flipbook_theme() -> niobe_tui::theme::Theme {
+    let frame = format!("'''\n{}'''", "#########\n".repeat(100));
+    let frames = vec![frame; 64].join(",\n");
+    let text =
+        format!("name = \"flipbook\"\n[scene]\ninterval_ms = 500\nframes = [\n{frames}\n]\n");
+    let palettes = niobe_tui::theme::file::read(&text, "flipbook").expect("the theme file reads");
+    // The binary registers the user's themes once; no other test here does.
+    let _ = niobe_tui::theme::register_user(vec![palettes]);
+    niobe_tui::theme::Theme::by_name("flipbook").expect("the user's theme is registered")
+}
 
-    assert!(
-        median <= UNCHANGED_BUDGET,
-        "the median unchanged frame of {LONG_DAY_TURNS} turns at 200x60 took {median:?}, over \
-         the {UNCHANGED_BUDGET:?} budget"
-    );
+/// A reply streaming at the end of a day's work, in a theme of the user's
+/// whose scene is the largest flipbook a file may hold, and in a built-in
+/// theme beside it: a fragment folded before each frame works out every
+/// entry's key again, and the scene is drawn in none of them, so it can
+/// cost them nothing. With the whole theme hashed into each key, the frame
+/// took 0.8 to 1.1 s here in that theme and 21 to 25 ms in `cyber`, on an
+/// M2 Pro under a load average of 25; with its colours hashed once a frame,
+/// 5 to 7 ms in either.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_reply_streaming_after_a_long_day_redraws_inside_a_frame_budget_in_a_flipbook_theme() {
+    let flipbook = maximal_flipbook_theme();
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut medians = Vec::new();
+    for theme in [builtins()[0], flipbook] {
+        let mut app = a_long_day(
+            running_session()
+                .with_depth(Depth::TrueColour)
+                .with_theme(theme),
+        );
+        app.apply(&Event::UserMessage {
+            text: "And the last module?".to_owned(),
+        });
+        let _ = screen(&mut app, 200, 60);
+        let mut frames: Vec<Duration> = (0..FRAMES)
+            .map(|_| {
+                app.apply(&Event::AssistantDelta {
+                    text: "a word ".to_owned(),
+                });
+                let started = Instant::now();
+                let _ = screen(&mut app, 200, 60);
+                started.elapsed()
+            })
+            .collect();
+        frames.sort_unstable();
+        medians.push((theme.name, frames[FRAMES / 2]));
+    }
+
+    for (name, median) in &medians {
+        assert!(
+            *median <= FRAME_BUDGET,
+            "{name}: the median frame of a reply streaming after {LONG_DAY_TURNS} turns, a \
+             fragment folded before each, took {median:?}, over the {FRAME_BUDGET:?} budget \
+             (each theme: {medians:?})"
+        );
+    }
 }
 
 /// A running session with [`LONG_SESSION_DIFFS`] edits in it, each drawn

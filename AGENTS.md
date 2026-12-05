@@ -1185,7 +1185,9 @@ Where tests live:
     snapshot files before accepting it. The session both draw is in `tests/common/mod.rs`.
   - `niobe-tui/tests/frame_budget.rs` times a 200×60 resize, a resize of a reply quoted thousands
     deep, a resize of a paragraph of thousands of links, a resize of linked images nested thousands deep, and the steady redraw of a long session of markdown replies, and the scene an empty session pane shows in every theme, played and resized to a new size each frame, against a 16 ms budget, and a
-    frame of a 2,000-turn session in which nothing changed against 2 ms, and a long line typed or pasted into
+    frame of a 2,000-turn session in which nothing changed against 2 ms, and a reply streaming at
+    its end, a fragment folded before each frame, in a built-in theme and in a user's whose scene
+    is the largest flipbook a theme file holds, against 16 ms, and a long line typed or pasted into
     the composer: a paste as long as the composer holds against 50 ms, a key typed into it
     against 16 ms, and keys read together against a linear ratio — and a
     100,000-line file written from scratch, applied and drawn against 50 ms, and the question for a
