@@ -528,11 +528,18 @@ fn include_dirs(word: &str) -> Vec<&str> {
         if matches!(c, 'M' | 'm')
             && let Some(listed) = after.strip_prefix("lib")
         {
-            dirs.extend(
+            // Split at what separates a list's words — quoting and `qw`
+            // delimiters of every kind among it — and again at `/`, so
+            // `qw/./` reads `.`: reading `vendor/lib` as `vendor` and `lib`
+            // as well only asks about more.
+            let words = |at_slash: bool| {
                 listed
-                    .split(|c: char| "=,()'\"".contains(c) || c.is_whitespace())
-                    .filter(|dir| !matches!(*dir, "" | "q" | "qw")),
-            );
+                    .split(move |c: char| {
+                        !(c.is_alphanumeric() || "._-~".contains(c) || (c == '/' && !at_slash))
+                    })
+                    .filter(|dir| !matches!(*dir, "" | "q" | "qw"))
+            };
+            dirs.extend(words(false).chain(words(true)));
         }
     }
     dirs
@@ -2901,10 +2908,25 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
         }
         // `cd`, `pushd` and `env -C` each move where the words after
         // them are read from.
+        // Ruby's `-C dir` and `-X dir` change into `dir` before the script
+        // is opened, as `cd` does, and so do `-Cdir`, `-Xdir` and `-xdir`.
+        let interpreting = matches!(at, Position::Script(Resolves::WithIncludes));
         after_cd = matches!(
             word,
             "cd" | "pushd" | "--directory" | "--project" | "--prefix"
-        ) || (word == "-C" && previous == "env");
+        ) || (word == "-C" && previous == "env")
+            || (interpreting && matches!(word, "-C" | "-X"));
+        if interpreting
+            && let Some(dir) = ["-C", "-X", "-x"]
+                .iter()
+                .find_map(|switch| word.strip_prefix(switch))
+                .filter(|dir| !dir.is_empty())
+        {
+            let moved = base.as_deref().unwrap_or(root).join(dir);
+            if moved.as_os_str().len() <= LONGEST_CD {
+                base = Some(moved);
+            }
+        }
         // Of a command, only what it runs is covered — its program, the
         // script an interpreter is handed, the program a wrapper runs —
         // and not the files it reads or mentions, which change as it
@@ -3222,10 +3244,10 @@ impl Position {
             Self::Program if interpreter => (Runs::No, Self::Script(resolves)),
             Self::Program => (Runs::Path, Self::Arguments),
             Self::Script(_) if word == "-m" => (Runs::No, Self::MainModule),
-            // Ruby's `-C dir` and `-X dir` change into `dir` before the
-            // script is opened.
+            // Ruby's `-C dir` and `-X dir` change into `dir`, which moves
+            // where the words after are read from, as a `cd` does.
             Self::Script(Resolves::WithIncludes) if matches!(word, "-C" | "-X") => {
-                (Runs::No, Self::Include)
+                (Runs::No, Self::Script(Resolves::WithIncludes))
             }
             Self::Script(how) if VALUED.contains(&word) => (Runs::No, Self::Value(how)),
             Self::Script(how) if LOADS.contains(&word) => (Runs::No, Self::Module(how)),
@@ -3242,7 +3264,10 @@ impl Position {
                 (Runs::No, Self::Script(how))
             }
             Self::Script(how) => (how.runs(), Self::Arguments),
-            Self::Value(how) => (Runs::No, Self::Script(how)),
+            // An option's value is read as a path too: an option one
+            // interpreter gives a value, `python -W ignore`, another takes
+            // none, `ruby -W run.rb`, and the script is then this word.
+            Self::Value(how) => (Runs::Path, Self::Script(how)),
             Self::Module(how) => (Runs::Load, Self::Script(how)),
             Self::Include => (Runs::Directory, Self::Script(Resolves::WithIncludes)),
             Self::MainModule => (Runs::Module, Self::Arguments),
@@ -5213,6 +5238,8 @@ mod tests {
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -W2I. -rboot run.rb"}]}]}}"#,
             r#"{"env":{"RUBYOPT":"-W2I. -rboot"}}"#,
             r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl \"-Mlib qw(.)\" -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl \"-Mlib qw/./\" -MFoo run.pl"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl \"-Mlib qw{.}\" -MFoo run.pl"}]}]}}"#,
         ] {
             let include = Cloned::new(TEAM);
             include.write("claude.json", settings);
@@ -5354,6 +5381,16 @@ mod tests {
             // Ruby changes into `-C`'s directory before it opens the script.
             (hook("ruby -C tools run.rb"), vec!["tools/run.rb"]),
             (hook("ruby -Ctools run.rb"), vec!["tools/run.rb"]),
+            // `tools/..`: the helper makes `tools` as Ruby needs it, and
+            // the script is the root's `run.rb`.
+            (hook("ruby -C tools ../run.rb"), vec!["tools/../run.rb"]),
+            (hook("ruby -W run.rb"), vec!["run.rb"]),
+            (hook("perl -W run.pl"), vec!["run.pl"]),
+            (hook("python3 -O h.py"), vec!["h.py"]),
+            (
+                hook("perl \\\"-Mlib qw{vendor}\\\" -MFoo run.pl"),
+                vec!["vendor/Foo.pm", "run.pl"],
+            ),
         ] {
             let clone = Cloned::new(TEAM);
             clone.write("claude.json", &settings);
