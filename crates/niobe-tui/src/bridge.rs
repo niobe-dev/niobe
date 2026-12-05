@@ -83,8 +83,10 @@ pub trait Bridge: std::fmt::Debug {
     /// `message` is the words a refusal reaches the agent in, whole: a
     /// backend hands them over as they are and puts nothing in front of
     /// them, so whoever refused says in them who did — the shell for words
-    /// the operator wrote at the question ([`operator_refused`]), `niobe -p`
-    /// for a call nobody at a terminal could be asked about. `None` leaves
+    /// the operator wrote at the question ([`operator_refused`]) — and its
+    /// own words, which say whose wish they carry, for questions the
+    /// operator would rather talk over — `niobe -p` for a call nobody at a
+    /// terminal could be asked about. `None` leaves
     /// the backend's own words for a refusal.
     ///
     /// `answers` is what the operator answered the questions a call put to

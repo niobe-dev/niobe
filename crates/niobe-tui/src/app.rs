@@ -2358,6 +2358,12 @@ pub struct App {
     /// What the operator answered of the questions the front prompt puts to
     /// them, in order: the question on screen is the one after these.
     ask_answers: Vec<niobe_core::Answered>,
+    /// The calls refused with words the operator wrote in place of an
+    /// answer, until the loop hands the refusal on: the agent is told who
+    /// wrote them. A refusal in Niobe's own words — questions the operator
+    /// would rather talk over — is not among them, and the record keeps
+    /// either as it was produced.
+    refused_in_own_words: BTreeSet<ToolCallId>,
     /// The answers ticked on the question on screen, where it takes several.
     ask_ticked: BTreeSet<usize>,
     /// Since when the front prompt has waited on a quiet keyboard: when it
@@ -3013,6 +3019,7 @@ impl App {
             ask_draft: Written::default(),
             ask_notes: Written::default(),
             ask_answers: Vec::new(),
+            refused_in_own_words: BTreeSet::new(),
             ask_ticked: BTreeSet::new(),
             allowed: Allowlist::new(),
             learned: Vec::new(),
@@ -5449,6 +5456,7 @@ impl App {
             return;
         }
         let id = ask.id.clone();
+        self.refused_in_own_words.insert(id.clone());
         self.produce(Event::PermissionResponse {
             id,
             decision: PermissionDecision::Deny,
@@ -5456,6 +5464,20 @@ impl App {
             answers: Vec::new(),
         });
         self.scroll_to_tail();
+    }
+
+    /// The words a backend hands the agent for the refusal `message` the
+    /// shell produced for call `id`, as the loop hands that answer on: words
+    /// the operator wrote in place of an answer behind who wrote them
+    /// ([`crate::bridge::operator_refused`]), and Niobe's own as they are,
+    /// since the operator did not write them.
+    pub fn refusal_for_agent(&mut self, id: &ToolCallId, message: Option<&str>) -> Option<String> {
+        let operator_wrote = self.refused_in_own_words.remove(id);
+        let message = message?;
+        Some(match operator_wrote {
+            true => crate::bridge::operator_refused(message),
+            false => message.to_owned(),
+        })
     }
 
     /// Whether an answer to the question on screen is refused because no

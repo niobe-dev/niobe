@@ -923,9 +923,10 @@ fn send_produced(
                 message,
                 answers,
             } => {
-                // The record keeps the words as the operator wrote them; the
-                // agent is told, with them, that the operator wrote them.
-                let refused = message.as_deref().map(crate::bridge::operator_refused);
+                // The record keeps the words as they were produced; the agent
+                // is told, with words the operator wrote, that the operator
+                // wrote them, and nothing of the kind with Niobe's own.
+                let refused = app.refusal_for_agent(id, message.as_deref());
                 if let Err(error) = backend.answer(id, *decision, refused.as_deref(), answers) {
                     app.not_answered(&error.to_string());
                 }
@@ -3217,6 +3218,55 @@ mod tests {
                 answers: Vec::new(),
             }],
             "the record holds what the operator wrote, and nothing put in front of it"
+        );
+    }
+
+    /// "Chat about this" refuses a question in Niobe's words, which are not
+    /// the operator's and are not said to be.
+    #[test]
+    fn questions_talked_over_reach_the_agent_in_niobes_words_and_not_as_the_operators() {
+        let mut app = App::new(Repo::default()).attached();
+        app.apply(&SessionEvent::PermissionRequest {
+            id: "q1".into(),
+            tool: "AskUserQuestion".to_owned(),
+            input: r#"{"questions":[]}"#.to_owned(),
+            target: None,
+            proposal: Some(niobe_core::Proposal::new(
+                niobe_core::Action::Questions {
+                    questions: vec![niobe_core::Question {
+                        header: None,
+                        text: "Cut a release?".to_owned(),
+                        options: vec![niobe_core::Choice {
+                            label: "Push only".to_owned(),
+                            description: None,
+                            preview: None,
+                        }],
+                        multiple: false,
+                    }],
+                },
+                ["questions"],
+            )),
+            reason: None,
+            agent: None,
+        });
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+
+        app.answer(Answer::No);
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        let [Some(said)] = backend.said.as_slice() else {
+            panic!("one refusal with words: {:?}", backend.said);
+        };
+        assert!(said.starts_with("The operator wants to talk"), "{said:?}");
+        assert!(!said.contains("answered instead"), "{said:?}");
+        assert!(
+            matches!(
+                journal.events.as_slice(),
+                [SessionEvent::PermissionResponse { message: Some(kept), .. }] if kept == said
+            ),
+            "the record keeps the same words: {:?}",
+            journal.events
         );
     }
 
