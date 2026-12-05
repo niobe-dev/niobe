@@ -139,10 +139,24 @@ pub struct Manifest {
     pub text: String,
     /// How many regular files are under it.
     pub files: usize,
-    /// The JSON files under it, or a link under it reaches, by their real
-    /// paths: what a plugin's hooks or the CLI's own settings say they run
-    /// is read from them.
-    pub json: Vec<PathBuf>,
+    /// The JSON files under it, or a link under it reaches, each by its
+    /// real path and the path the walk reached it by: what a plugin's hooks
+    /// or the CLI's own settings say they run is read from them.
+    pub json: Vec<Json>,
+}
+
+/// A JSON file a manifest's directory holds.
+///
+/// The CLI looks for a file by name — a plugin's `hooks/hooks.json` — and
+/// follows a link of that name to whatever it leads to, so a file is JSON,
+/// and one the CLI reads, by the name it is reached by as well as the one it
+/// has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Json {
+    /// Where it really is, by which it is read once.
+    pub real: PathBuf,
+    /// The path the walk reached it by, a link's own where a link did.
+    pub walked: PathBuf,
 }
 
 /// The manifest of the directory at `dir`, in the repository whose root is
@@ -233,7 +247,7 @@ impl Walk<'_> {
                 self.line(&["directory", &shown]);
                 self.directory(&path, &format!("{shown}/"), depth + 1)?;
             } else if kind.is_file() {
-                self.file(&path, &shown)?;
+                self.file(&path, &path, &shown)?;
             } else {
                 self.line(&["other", &shown]);
             }
@@ -266,24 +280,27 @@ impl Walk<'_> {
                     "{shown} leads into the operator's own, a CLI's directory or the home directory, and is not read"
                 ));
             }
-            self.file(&real, shown)?;
+            self.file(&real, path, shown)?;
         }
         Ok(())
     }
 
-    /// The regular file at `path`, by its digest.
-    fn file(&mut self, path: &Path, shown: &str) -> Result<(), String> {
+    /// The regular file at `path`, reached by the walk at `walked`, by its
+    /// digest.
+    fn file(&mut self, path: &Path, walked: &Path, shown: &str) -> Result<(), String> {
         let digest = niobe_config::read::digest(path, self.budget.bytes)
             .map_err(|error| format!("{shown}: {error}"))?;
         let size = std::fs::symlink_metadata(path).map_or(0, |m| m.len());
         self.budget.bytes = self.budget.bytes.saturating_sub(size);
         self.manifest.files = self.manifest.files.saturating_add(1);
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "json")
+        let is_json = |at: &Path| at.extension().is_some_and(|extension| extension == "json");
+        if (is_json(path) || is_json(walked))
             && let Ok(real) = std::fs::canonicalize(path)
         {
-            self.manifest.json.push(real);
+            self.manifest.json.push(Json {
+                real,
+                walked: walked.to_path_buf(),
+            });
         }
         self.line(&["file", shown, &digest]);
         Ok(())

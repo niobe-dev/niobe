@@ -820,7 +820,9 @@ reviewers that encode both, for an agent working in this tree.
   that was shown. `manifest.rs` is a directory a repository's profile names — a plugin
   directory `--plugin-dir` hands the CLI or a directory any variable names but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
-  any other directory an argument names being one a program works in and not agreed to — as the trust record
+  any other directory an argument names being one a program works in and not agreed to, each
+  directory `--add-dir` takes up to the next flag among them, since the CLI loads only skills,
+  commands and agents from one, under its own trust of the workspace — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
   not — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
@@ -828,13 +830,16 @@ reviewers that encode both, for an agent working in this tree.
   nothing is left out, within one budget for everything a
   config names, past which it is not agreed to; with the
   files the commands of every JSON file a profile names or such a directory holds run — a settings
-  file's hooks, an MCP config's servers, a plugin's hooks, in a file the `.claude-plugin/plugin.json`
-  at the plugin directory's root names whatever it is called, each file read once however often it
+  file's hooks, an MCP config's servers, a plugin's hooks, MCP and LSP servers and monitors, in a
+  file the `.claude-plugin/plugin.json` at the plugin directory's root names whatever it is called,
+  under a key or its `experimental`, and in the file of each the CLI loads at that root where it
+  is there (`hooks/hooks.json`, `.mcp.json`, `.lsp.json`, `monitors/monitors.json`), each file read once however often it
   is named and each path a manifest names counted among those a config may name, read from the keys
   the CLI runs and no others — and the directories their globs list, a pull that changes any of
   them puts the trust question back; a file the CLI reads commands from that cannot be read — one
   the CLI is handed as settings or an MCP config, file or text, or a file whose text opens as a
-  JSON object, whatever its name, since the CLI's `JSON.parse` takes a lone surrogate or deeper
+  JSON object, whatever its name, or one of the names the CLI reads commands from, by the name a
+  link to it has as well as its own, since the CLI's `JSON.parse` takes a lone surrogate or deeper
   nesting serde refuses — the repository's
   root itself named as such a directory, or the CLI's own directory, where it keeps its sign-in,
   pointed inside the repository, leaves the config untrusted. A file such a script reads or
