@@ -646,10 +646,10 @@ impl Piece {
     /// A word, read for a path as [`path_candidates`] reads it and for the
     /// directory attached to [`INCLUDE`] — `-Ilib` — beside the module it
     /// names.
-    fn word(word: &str, target: Option<&str>) -> Self {
+    fn word(word: &str, target: Option<&str>, includes: bool) -> Self {
         Self {
             paths: path_candidates(word)
-                .chain(attached_to(INCLUDE, word).filter(|dir| !matches!(*dir, "." | "./")))
+                .chain(attached_to(INCLUDE, word).filter(|_| includes))
                 .map(str::to_owned)
                 .collect(),
             target: target.map(str::to_owned),
@@ -706,12 +706,20 @@ impl Piece {
 ///
 /// Each piece is read with the spellings of the root in it written as
 /// `project` ([`Piece::rooted`]); a `-r` with its value attached, as Ruby
-/// takes it, names a module, and a `-I` with its value attached, as Ruby
-/// and Perl take it, a path.
-fn value_pieces<'a>(value: &'a str, project: &'a str) -> impl Iterator<Item = Piece> + 'a {
-    let blank = value_words(blank_pieces(value)).map(|(word, target)| Piece::word(word, target));
-    let node = node_words(value).scan(String::new(), |previous, word| {
-        let piece = Piece::word(&word, target_after(previous, &word, verbatim));
+/// takes it, names a module, and where `includes` says the value is an
+/// interpreter's options ([`interpreter_options`]), a `-I` with its value
+/// attached, as Ruby and Perl take it, a path — `-I.` among them, the
+/// repository's root, which cannot be agreed to: what `-r` and `-M` then
+/// load from it by a bare name has no bound.
+fn value_pieces<'a>(
+    value: &'a str,
+    project: &'a str,
+    includes: bool,
+) -> impl Iterator<Item = Piece> + 'a {
+    let blank = value_words(blank_pieces(value))
+        .map(move |(word, target)| Piece::word(word, target, includes));
+    let node = node_words(value).scan(String::new(), move |previous, word| {
+        let piece = Piece::word(&word, target_after(previous, &word, verbatim), includes);
         *previous = word;
         Some(piece)
     });
@@ -1714,7 +1722,7 @@ fn env_entry(
     // time, and a value is as many words as a settings document holds.
     let mut read: BTreeSet<String> = BTreeSet::new();
     let mut loaded: BTreeSet<String> = BTreeSet::new();
-    for Piece { paths, target } in value_pieces(value, &project) {
+    for Piece { paths, target } in value_pieces(value, &project, interpreter_options(variable)) {
         if !gather.read_word(name) {
             return;
         }
@@ -1739,6 +1747,14 @@ fn env_entry(
             }
         }
     }
+}
+
+/// Whether `variable` is one an interpreter reads its own options from —
+/// `RUBYOPT`, `PERL5OPT` — where `-Ilib` puts a directory on its load path.
+/// In any other variable, `CFLAGS = "-I. -O2"`, an attached `-I` is a word
+/// of the value like any other.
+fn interpreter_options(variable: &str) -> bool {
+    matches!(variable, "RUBYOPT" | "PERL5OPT")
 }
 
 /// How a path a variable's value names is agreed to, and the package
@@ -1890,15 +1906,6 @@ enum Named {
     /// [`Directory`](Self::Directory) is — but one holding nothing git would
     /// deliver, an `npm install`'s, names nothing, as no package there did.
     Package,
-    /// As a directory an interpreter's `-I` names on a command line —
-    /// `perl -Ilib run.pl` — agreed to as a [`Directory`](Self::Directory)
-    /// is; but the repository's root named so, `perl -I. run.pl`, names
-    /// nothing, as `cd .` does: the script it runs is read for itself, and a
-    /// module the script loads in turn is not read. A variable's value
-    /// naming the root is a [`Directory`](Self::Directory), refused: `PATH`,
-    /// `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` and the library paths have
-    /// the program itself, not a script, load code from where they name.
-    Within,
 }
 
 /// Where the text of a JSON file whose commands are read comes from, and
@@ -2376,14 +2383,11 @@ impl<'a> Gather<'a> {
         // in full by the config the operator agrees to, as written.
         let kind = match named {
             Named::Settings | Named::Command | Named::Argument => looked.file,
-            Named::Directory | Named::Package | Named::Within => {
-                looked.file || (looked.directory && inside)
-            }
+            Named::Directory | Named::Package => looked.file || (looked.directory && inside),
         };
         // The repository's root named as a directory the CLI loads from is
         // everything a pull changes, and cannot be agreed to as it stands; a
-        // command's word naming it, as `cd .` does, names no file it runs,
-        // and neither does an interpreter's `-I .` ([`Named::Within`]).
+        // command's word naming it, as `cd .` does, names no file it runs.
         // A path into, or a directory holding, a CLI's own directory names
         // its sign-in: it is not read, and the config is not agreed to.
         if inside
@@ -2400,9 +2404,6 @@ impl<'a> Gather<'a> {
                  CLI needs outside it"
                     .to_owned(),
             );
-            return None;
-        }
-        if root && looked.directory && matches!(named, Named::Within) {
             return None;
         }
         if root && looked.directory && matches!(named, Named::Directory | Named::Package) {
@@ -2841,7 +2842,7 @@ fn command_run(command: &str, root: &Path, source: usize, run: &mut Run) -> bool
                 Named::Command,
             ),
             // `ruby -Ilib` and `perl -I lib` find what they load in `lib`.
-            Runs::Directory => (vec![included(word).to_owned()], Named::Within),
+            Runs::Directory => (vec![included(word).to_owned()], Named::Directory),
             // `python -m pkg.tool` runs `pkg/tool.py`, or the
             // `__main__.py` of the package `pkg/tool`.
             Runs::Module => {
@@ -2888,7 +2889,11 @@ fn value_run((variable, value): (&str, &str), root: &Path, source: usize, run: &
     let from = [root];
     let (file, package) = value_named(variable);
     let mut loaded: BTreeSet<String> = BTreeSet::new();
-    for Piece { mut paths, target } in value_pieces(value, &root.to_string_lossy()) {
+    for Piece { mut paths, target } in value_pieces(
+        value,
+        &root.to_string_lossy(),
+        interpreter_options(variable),
+    ) {
         run.words = run.words.saturating_add(1);
         if run.words > WORDS {
             return false;
@@ -3342,9 +3347,6 @@ struct Run {
     /// one code is loaded from, agreed to by everything under it
     /// ([`Named::Directory`]), and the first file naming it.
     directories: BTreeMap<PathBuf, usize>,
-    /// Each directory an interpreter's `-I` names on a command line
-    /// ([`Named::Within`]), and the first file naming it.
-    within: BTreeMap<PathBuf, usize>,
     /// Each package directory a module they load first by a bare name is
     /// loaded from ([`Module::Package`]), and the first file naming it.
     packages: BTreeMap<PathBuf, usize>,
@@ -3363,7 +3365,6 @@ impl Run {
         self.paths
             .len()
             .saturating_add(self.directories.len())
-            .saturating_add(self.within.len())
             .saturating_add(self.packages.len())
     }
 
@@ -3374,7 +3375,6 @@ impl Run {
         let full = self.named() >= CANDIDATES;
         let paths = match named {
             Named::Directory => &mut self.directories,
-            Named::Within => &mut self.within,
             Named::Package => &mut self.packages,
             Named::Settings | Named::Argument | Named::Command => &mut self.paths,
         };
@@ -3391,12 +3391,10 @@ impl Run {
     fn take(&mut self) -> Vec<(PathBuf, usize, Named)> {
         let paths = std::mem::take(&mut self.paths).into_iter();
         let directories = std::mem::take(&mut self.directories).into_iter();
-        let within = std::mem::take(&mut self.within).into_iter();
         let packages = std::mem::take(&mut self.packages).into_iter();
         paths
             .map(|(path, at)| (path, at, Named::Command))
             .chain(directories.map(|(path, at)| (path, at, Named::Directory)))
-            .chain(within.map(|(path, at)| (path, at, Named::Within)))
             .chain(packages.map(|(path, at)| (path, at, Named::Package)))
             .collect()
     }
@@ -5073,14 +5071,16 @@ mod tests {
         }
     }
 
-    /// An interpreter's `-I.`, in a variable's flags or on a command line,
-    /// names nothing, as `cd .` does: the config is agreed to, and the
-    /// script the command runs is still read for itself. A variable whose
-    /// value names the root as a directory a program itself loads code from
-    /// — `PATH`, `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` — in a profile's
-    /// `env` or an MCP server's, cannot be agreed to.
+    /// The repository's root named as a directory code is loaded from
+    /// cannot be agreed to: an interpreter's `-I.`, on a command line or in
+    /// the options `RUBYOPT` and `PERL5OPT` hold, from which `-r` and `-M`
+    /// then load a module by a bare name, and a variable whose value names
+    /// the root as a directory a program itself loads code from — `PATH`,
+    /// `PYTHONPATH`, `ZDOTDIR`, `GIT_EXEC_PATH` — in a profile's `env` or an
+    /// MCP server's. An attached `-I.` in any other variable's value,
+    /// `CFLAGS`, is a word like any other.
     #[test]
-    fn the_repository_root_a_value_or_an_include_names_names_nothing() {
+    fn the_repository_root_named_as_where_code_is_loaded_from_is_not_agreed_to() {
         let flags = Cloned::new(
             "[profiles.team]\nbackend = \"claude\"\nsettings = \"claude.json\"\n\
              env = { CFLAGS = \"-I. -O2\" }\n",
@@ -5088,12 +5088,16 @@ mod tests {
         flags.write("claude.json", "{}");
         assert!(flags.trust_if_it_can().is_ok(), "-I. in a variable");
 
-        let perl = Cloned::new(TEAM);
-        perl.write(
-            "claude.json",
-            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -I. run.pl"}]}]}}"#,
-        );
-        each_change_is_asked_about(&perl, &["run.pl"], "perl -I. run.pl");
+        for settings in [
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ruby -I. -rboot run.rb"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"perl -I. -MFoo run.pl"}]}]}}"#,
+            r#"{"env":{"RUBYOPT":"-I. -rboot"}}"#,
+            r#"{"env":{"PERL5OPT":"-I. -MFoo"}}"#,
+        ] {
+            let include = Cloned::new(TEAM);
+            include.write("claude.json", settings);
+            assert!(include.trust_if_it_can().is_err(), "{settings}");
+        }
 
         let server = Cloned::new(
             "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"mcp.json\"]\n",
