@@ -821,9 +821,8 @@ reviewers that encode both, for an agent working in this tree.
   directory `--plugin-dir`, the hidden `--plugin-dir-no-mcp` or `CLAUDE_CODE_PLUGIN_DIRS` hands
   the CLI — the variable set in the profile's `env` or in the `env` block of the settings it hands
   the CLI — a file there refused since the CLI loads it as a zip, which Niobe does not open, or a
-  directory any variable in the profile's `env` names — or, in a settings `env` block, which the
-  CLI sets in its environment as it starts, one of its plugin seed, cache and bundle directories
-  names — but the few that only
+  directory any variable names — in the profile's `env` or in a settings `env` block, which the
+  CLI sets in its environment as it starts and its hooks inherit — but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
   any other directory an argument names being one a program works in and not agreed to, each
   directory `--add-dir` takes up to the next flag among them, since what the CLI loads from one —
