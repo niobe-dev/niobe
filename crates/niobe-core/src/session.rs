@@ -205,8 +205,9 @@ impl Owed {
     ///
     /// A record of no tokens and no cost is how a backend says a cost it
     /// could not count is missing — the Claude bridge owes one after each
-    /// settlement of a resumed session whose earlier spend it could not read
-    /// — so pricing the tokens owed for leaves that money out, and a total
+    /// settlement of a resumed session whose earlier spend it could not read,
+    /// and one for each guess at the next prompt until a bill covers it —
+    /// so pricing the tokens owed for leaves that money out, and a total
     /// that adds them up is a floor, not an estimate.
     pub fn unmeasured(&self) -> bool {
         self.records.iter().any(|record| record.tokens() == 0)

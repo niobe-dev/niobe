@@ -1850,6 +1850,10 @@ guess after turn 3 is in no `result` the recording holds. The last
 warning, that the session offers `run hello.py` after its three turns, and that
 its totals are the last cumulative `modelUsage` whole — 522, 575, 201,858,
 20,443 and $0.1087518 — the guess after turn 2 included and the one after turn
-3 in none of them; `tests/conformance.rs` lists the shape. Since no `result`
-follows that last guess, the translator's unit test folds the recording to its
-end and finds the session's figure a floor once the output has ended.
+3 in none of them; `tests/conformance.rs` lists the shape. Each guess is owed
+for from the line that brings it until a `result` settles it, so the
+translator's unit test folds the recording line by line, nothing read after
+its end — as a shell that quits reads nothing more — and finds the session's
+figure a floor after each guess and whole after each `result`, and the last
+guess, which no `result` follows, owed under `claude-sonnet-5-5`, the id the
+bills name.

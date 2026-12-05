@@ -675,8 +675,9 @@ reviewers that encode both, for an agent working in this tree.
   where the config leaves `suggestions` on and a shell will offer them, for `promptSuggestions`,
   which it answers after each turn but the first with a `prompt_suggestion` line, read as a
   `PromptSuggested` where it is some words on one line with no control character, and a request
-  it bills into its running totals, which the next turn's `result` reports, one no `result`
-  reports — the CLI gone or a `/clear` first — leaving the session's figure a floor — and the only place the models the signed-in account can run are
+  it bills into its running totals, which the next turn's `result` reports, owed for from the
+  line that brings it until then, so the session's figure is a floor between the two and stays
+  one where no `result` comes — the shell quit or a `/clear` first — and the only place the models the signed-in account can run are
   listed, which the model picker offers, with the effort beside them that ←→ move — keeps its
   standard input open for the life of the session and writes it from a queue on a thread of its
   own, so a CLI that is not reading never holds up the screen, answers the permission prompts the CLI

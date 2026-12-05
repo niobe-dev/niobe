@@ -681,12 +681,6 @@ pub struct Translator {
     /// record no cost covers, so the session's figure stays a floor until a
     /// `/clear` starts the conversation over.
     short: BTreeSet<String>,
-    /// The model the CLI last guessed the operator's next prompt on, where
-    /// no bill has come since. The guess is a request of its own, which the
-    /// CLI bills into the running totals the next `result` reports; with
-    /// none to come — the output ended, or a `/clear` started the totals
-    /// over — what it cost is in no figure, which is then said to be short.
-    unbilled_guess: Option<String>,
     /// The call each permission prompt the CLI has asked is about, by the
     /// id the CLI asked it under, so that a prompt it withdraws is known.
     open_requests: BTreeMap<String, ToolCallId>,
@@ -876,7 +870,6 @@ impl Translator {
             restored_unknown: false,
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
-            unbilled_guess: None,
             open_requests: BTreeMap::new(),
             cut: false,
             turn_follows: None,
@@ -1410,16 +1403,13 @@ impl Translator {
     /// A message in flight was a request the account was billed for, and
     /// with the output ended no `message_delta` or `result` will count it, so
     /// it is counted here from the snapshot its last `assistant` line
-    /// carried, as one cut off mid-turn is. A guess at the next prompt no
-    /// bill has reported since will not be either, and has no snapshot to
-    /// count from, so the session's figure is said to be short by it.
+    /// carried, as one cut off mid-turn is.
     pub(crate) fn finish(&mut self) -> Vec<Event> {
         let mut out = self.take_aside();
         out.extend(self.take_failure());
         for (stream, message) in std::mem::take(&mut self.in_flight) {
             self.cut_off(&stream, message, CarriedOn::No, &mut out);
         }
-        out.extend(self.unbilled_guess.take().map(short_by_unknown));
         out
     }
 
@@ -1532,8 +1522,14 @@ impl Translator {
             wire::Message::ToolProgress(_) => {}
             wire::Message::CommandLifecycle(lifecycle) => self.lifecycle(lifecycle, &mut out),
             wire::Message::PromptSuggestion(suggestion) => {
-                // Billed whether or not it is one the shell may offer.
-                self.unbilled_guess = Some(self.model.clone().unwrap_or_default());
+                // The guess was a request of its own, billed whether or not
+                // it is one the shell may offer, into the running totals only
+                // the next `result` reports. It is owed for from here: that
+                // `result` settles it with the rest of the model's records,
+                // and where none comes — the shell quit without reading the
+                // output again, or a `/clear` started the totals over — the
+                // figure stays a floor, live and in the store alike.
+                out.push(short_by_unknown(self.model.clone().unwrap_or_default()));
                 out.extend(suggested(suggestion));
             }
             // Only the line a message arrived on says what type it was, so
@@ -2384,9 +2380,6 @@ impl Translator {
     /// is counted again: the CLI's totals from here on hold nothing from
     /// before.
     fn reset(&mut self, out: &mut Vec<Event>) {
-        // The totals a guess since the last bill went into restart without
-        // being reported, so the conversation the clear ends is short by it.
-        out.extend(self.unbilled_guess.take().map(short_by_unknown));
         // The CLI drops a goal with the conversation it was set in.
         self.goal = None;
         self.reported.clear();
@@ -3789,9 +3782,6 @@ impl Translator {
     /// models that never produced a message of their own, such as the small
     /// model it summarises with — and those are reported here or nowhere.
     fn report_cost(&mut self, outcome: &wire::Outcome, out: &mut Vec<Event>) {
-        if !outcome.model_usage.is_empty() || outcome.total_cost_usd.is_some() {
-            self.unbilled_guess = None;
-        }
         if std::mem::take(&mut self.restored_unknown) {
             self.take_as_reported(outcome, out);
             return;
@@ -4199,14 +4189,16 @@ fn covered_elsewhere(model: String) -> Event {
 }
 
 /// A record of nothing under `model` that no cost covers, put after each
-/// settlement of a model whose first resumed bill went uncounted, and where
-/// a guess at the next prompt was billed into running totals no `result`
-/// will report.
+/// settlement of a model whose first resumed bill went uncounted, and as each
+/// guess at the next prompt arrives, whose cost only the next `result`
+/// reports.
 ///
 /// A settlement covers every record of its model folded before it, the
 /// uncounted turn's among them, and would leave the session's figure reading
 /// as whole while it is short by that turn. Owing for one empty record keeps
-/// it a floor until the next settlement, which this follows again.
+/// it a floor until the next settlement, which this follows again. A guess
+/// is owed for the other way round: the next settlement does cover it, and
+/// until one does — or where none ever does — the figure is a floor.
 fn short_by_unknown(model: String) -> Event {
     Event::Usage(Usage {
         input: 0,
@@ -9899,7 +9891,9 @@ mod tests {
     }
 
     /// The line as Claude Code 2.1.333 sent it, a second after a turn's
-    /// `result`, with `promptSuggestions` asked for in `initialize`.
+    /// `result`, with `promptSuggestions` asked for in `initialize`, and the
+    /// request it was made with owed for under the session's model until the
+    /// next `result` bills it.
     #[test]
     fn the_prompt_the_cli_guesses_comes_next_is_a_suggestion() {
         let mut translator = translator();
@@ -9910,33 +9904,65 @@ mod tests {
 
         assert_eq!(
             events,
-            [Event::PromptSuggested {
-                text: "run hello.py".to_owned()
-            }]
+            [
+                short_by_unknown("opus-5".to_owned()),
+                Event::PromptSuggested {
+                    text: "run hello.py".to_owned()
+                }
+            ]
         );
     }
 
     /// The CLI bills a guess into the running totals the next `result`
-    /// reports, and the recording's last guess, after its last turn, is in
-    /// none: with the output ended, the session's figure is a floor.
+    /// reports, so the session's figure is short by it from the line that
+    /// brings it until that bill. A shell that quits takes nothing more from
+    /// the CLI's output once it leaves, so the recording's last guess, after
+    /// its last turn, is owed for as it arrives, with nothing read after it.
     #[test]
-    fn a_guess_no_result_billed_before_the_output_ended_leaves_the_figure_a_floor() {
+    fn a_guess_leaves_the_figure_a_floor_from_its_line_until_a_bill_covers_it() {
         let mut translator = Translator::new("max");
-        let mut events: Vec<Event> = include_str!("../tests/fixtures/prompt-suggestion.jsonl")
+        let mut events = Vec::new();
+        let mut whole_after = Vec::new();
+        for line in include_str!("../tests/fixtures/prompt-suggestion.jsonl")
             .lines()
             .filter(|line| !line.trim().is_empty())
-            .flat_map(|line| translator.line(line))
-            .collect();
-        let whole = niobe_core::session::SessionState::replay(&events)
-            .totals()
-            .cost_fully_reported();
-        events.extend(translator.finish());
+        {
+            events.extend(translator.line(line));
+            let read: serde_json::Value =
+                serde_json::from_str(line).expect("every line of the recording is JSON");
+            let kind = read["type"].as_str().unwrap_or_default().to_owned();
+            if kind == "result" || kind == "prompt_suggestion" {
+                let state = niobe_core::session::SessionState::replay(&events);
+                whole_after.push((kind, state.totals().cost_fully_reported()));
+            }
+        }
 
         let totals = niobe_core::session::SessionState::replay(&events)
             .totals()
             .clone();
-        assert!(whole, "the third result billed the guess after the second");
-        assert!(!totals.cost_fully_reported(), "{:?}", totals.unsettled);
+        let seen: Vec<(&str, bool)> = whole_after
+            .iter()
+            .map(|(kind, whole)| (kind.as_str(), *whole))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("result", true),
+                ("result", true),
+                ("prompt_suggestion", false),
+                ("result", true),
+                ("prompt_suggestion", false),
+            ]
+        );
+        assert_eq!(
+            totals.unsettled.keys().collect::<Vec<_>>(),
+            ["claude-sonnet-5-5"],
+            "owed under the id the bills name"
+        );
+        assert_eq!(
+            totals.tokens_by_model.keys().collect::<Vec<_>>(),
+            ["claude-sonnet-5-5"]
+        );
         assert_eq!(
             (
                 totals.input,
@@ -9989,13 +10015,15 @@ mod tests {
     }
 
     /// The CLI keeps its own guesses to a short line, so one that is not is
-    /// nothing the shell should offer to send in the operator's name.
+    /// nothing the shell should offer to send in the operator's name — though
+    /// the request that made it is billed all the same, and owed for.
     #[test]
     fn a_suggestion_that_is_blank_long_or_holds_a_control_character_is_passed_over() {
         let mut translator = translator();
         let line = |text: &str| {
             serde_json::json!({ "type": "prompt_suggestion", "suggestion": text }).to_string()
         };
+        let owed = short_by_unknown("opus-5".to_owned());
 
         for text in [
             "",
@@ -10005,18 +10033,20 @@ mod tests {
             &"run it ".repeat(40),
         ] {
             let events = translator.line(&line(text));
-            assert!(events.is_empty(), "{text:?} gave {events:?}");
+            assert_eq!(events, std::slice::from_ref(&owed), "{text:?}");
         }
-        assert!(
-            translator
-                .line(r#"{"type":"prompt_suggestion"}"#)
-                .is_empty()
+        assert_eq!(
+            translator.line(r#"{"type":"prompt_suggestion"}"#),
+            std::slice::from_ref(&owed)
         );
         assert_eq!(
             translator.line(&line("  commit this  ")),
-            [Event::PromptSuggested {
-                text: "commit this".to_owned()
-            }]
+            [
+                owed,
+                Event::PromptSuggested {
+                    text: "commit this".to_owned()
+                }
+            ]
         );
     }
 
