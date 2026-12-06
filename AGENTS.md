@@ -836,7 +836,9 @@ reviewers that encode both, for an agent working in this tree.
   `niobe resources` prints of it. `recover.rs` keeps what the Editor held unsaved as a signal or a closed terminal ended the session — beside the user's config under `recover/`, one directory a repository named by the SHA-256 of its root, never in the repository, readable by the operator alone, each file written by the directories on the way without following a link — and hands it to the next session in that repository once, as it starts. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml`, each a regular file to a mebibyte, hands each to the TUI's `theme::file` as text, refuses two of one name, and registers them with the TUI's theme table before the arguments are read, from the user's directory only, never a repository's; and is `niobe themes` — every theme, built in and the user's with its file, and every file refused — `niobe themes show <name>`, a built-in theme's bundled file or a user's as it is on disk, to start one from, and `niobe themes check <file>`, which names the theme a file holds or fails with what is wrong at its line; `docs/themes.md` at the repository's root writes the format out for the people and agents who write themes. `desktop.rs` copies what the operator selected with `pbcopy`, or `wl-copy` where `WAYLAND_DISPLAY` is set and `xclip` or `xsel` where `DISPLAY` is, and opens a clicked link with `open` or `xdg-open`, each with no terminal, in a process group of its own and not waited on; a memory file the operator asks to edit goes to `$VISUAL` or `$EDITOR` — or `open -t` on macOS and `vi` elsewhere — on the terminal the shell lends it, waited on — the binary stopping whenever the editor stops, so that a Ctrl+Z in it is a stop the operator's job-control shell sees and an `fg` continues — and never to `open` or `xdg-open`, which run a `.command` or `.desktop` file rather than show it. `reaper.rs` is a `sh` in a process group of its own, told every group the session starts — the CLI's, each `!` command's and each `gh` asked for
   pull requests — and each group `sampler.rs` finds the CLI's commands leading, up to a reading
   after each starts, which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
-  the operator is deciding on them — and from the `claude` CLI's own settings in the repository,
+  the operator is deciding on them — a file an argument hands the CLI as settings, MCP servers or
+  agents, and such a document an argument holds whole, shown key by key as a profile's `settings`
+  file is, every hook, server and variable in it — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
   with the files their commands run, and, where the user's own config lets the CLI schedule or a
   settings file a repository hands it names `CLAUDE_CODE_DISABLE_CRON` in its `env`, the
@@ -852,7 +854,15 @@ reviewers that encode both, for an agent working in this tree.
   CLI's own directory, any declaring no server and any holding exactly what the root's own holds,
   as a Claude Code worktree under `.claude/worktrees/` finds, passed over; nothing outside the
   repository read for one but the file itself, and the CLI's own files gathered before any
-  profile's, a config naming too many paths withholding them all the same — asked about with the config or, where there is no config,
+  profile's, a config naming too many paths withholding them all the same; one of the CLI's own
+  files in the repository that really is outside it — a submodule's linked to its superproject's
+  — never agreed to, since whatever keeps that tree changes it while the link stays as it is, nor
+  one whose link leads nowhere, which the CLI may find something at, one in a CLI's own directory
+  or the home directory the repository holds passed over as the operator's; and any path gathered
+  that runs, as written or through a link on the way, through a place that is the reading
+  process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin` — refused wherever it
+  is gathered, since it leads the CLI, run in the root, and Niobe, wherever it was started, to two
+  files — asked about with the config or, where there is no config,
   alone, under the repository's name — a file a profile names outside the repository is named where it really is and never
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
@@ -871,7 +881,7 @@ reviewers that encode both, for an agent working in this tree.
   under its `.claude/` being no more than the repository's own `.claude/` hands the CLI — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
-  not — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
+  not, and one through the reading process's own places leaving no manifest — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
   lists it once with nothing the repository configures run and five seconds to answer, past which
   nothing is left out, within one budget for everything a
   config names, past which it is not agreed to; with the

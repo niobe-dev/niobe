@@ -60,6 +60,17 @@ nothing and asks nothing; so does the home directory's own, and any in a CLI's o
 which are yours; and so does one holding exactly what the repository's own `.mcp.json` holds — a
 worktree Claude Code checks out under `.claude/worktrees/` finds the repository's above it —
 since the CLI starts nothing from it that the repository's own, asked about as usual, does not.
+The CLI's own files in the repository are never agreed to where they really are outside it
+either — a submodule's `.claude/settings.json` committed as a link to its superproject's: the link stays as
+it is through every pull of the superproject, which changes the hooks, servers and environment
+the CLI loads, and Niobe reads no file of the CLI's own outside the repository to agree to it. That
+holds for a link of your own too, such as a git worktree's `.claude/settings.local.json` linked to
+the main checkout's: its project settings stay left out whatever you answer, so copy the file
+instead. A link at one of them that leads nowhere is not taken for absent, since the CLI may find something
+there, and is refused the same way. Either keeps the CLI's project settings left out, and the
+session and `niobe trust` name the file and why; one that leads into a CLI's own directory, or
+into the home directory a repository at it holds, or a link that stands in either, is yours and
+asks nothing.
 Niobe runs the CLI non-interactively, and in that
 mode the CLI runs a repository's hooks and MCP servers, its credential helpers and its
 environment — an `ANTHROPIC_BASE_URL` among them — without the trust question interactive Claude
@@ -120,14 +131,26 @@ schedule again as it changes, so a task a `git pull`, a checkout or the agent it
 `.claude/scheduled_tasks.json` mid-session fires without being asked about.
 
 The file is trusted as the exact bytes you were shown, by SHA-256, and again when it changes.
-A settings file or a file an argument names is trusted with it, at the contents you were shown,
-and so are the CLI's own settings in the repository and above it, and every script their
-commands run from inside the repository. No file outside the repository is read for a `.mcp.json`
+A settings file, a file an argument hands the CLI as settings, MCP servers or agents
+(`--settings`, `--mcp-config`, `--agents`, the settings of a directory `--add-dir` names), and
+such a document an argument holds whole are shown key by key — every hook with its command,
+every server, every variable with its value — and trusted with it at the contents you were shown,
+and so are the CLI's own settings in the repository and above it. Any other file in the
+repository an argument names, and every script their commands run from inside it, is listed by
+its path and trusted with it by its contents, so a change to it asks again; one outside the
+repository is listed where it really is and not read.
+A path that runs, as written or through a link on the way, through a place that is the reading
+process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin` — leads the CLI, which
+runs in the repository's root, and Niobe, wherever you started it, to two different files, so
+it is never agreed to, wherever it is found: one of the CLI's own files, a file a profile names,
+a link under a directory one names, or a marketplace's path, which is taken for the
+repository's. No file outside the repository is read for a `.mcp.json`
 above it but that `.mcp.json` itself, and the repository's own `.mcp.json` it is compared with,
 which is never taken for the repository's where it leads outside it. A config
 whose profiles name more paths than one is agreed to with leaves the CLI's own settings left out
 too, since the files it was not read for may have been among them. One of the CLI's own settings
-that cannot be agreed to as it stands — a file Niobe cannot read, a `.mcp.json` above the
+that cannot be agreed to as it stands — a file Niobe cannot read, one outside the repository or
+whose link leads nowhere or through the reading process's own places, a `.mcp.json` above the
 repository that declares a server, or a command that puts the repository's root, which a pull
 changes whole, on a path — is never trusted: the CLI starts without the repository's settings,
 and the session and `niobe trust` say which file and why. Trusting the config beside it records

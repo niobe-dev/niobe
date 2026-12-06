@@ -40,7 +40,10 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// CLI with it — its `env` with values, each hook's command with its event and
 /// matcher, and every other key it sets, with its value — and under its `args` a row for each
 /// file they name, but one of the CLI's own settings, whose rows go under its
-/// own name alone. Then, under the name of each of the `claude` CLI's own
+/// own name alone; a file they hand the CLI as settings, MCP servers or agents
+/// ([`Attached::json`]) with a settings file's rows beside it, each opening
+/// with its path, and a document they hand it whole with those rows opening
+/// with `inline`, since the CLI starts under either as under its `settings`. Then, under the name of each of the `claude` CLI's own
 /// settings files in the repository ([`config::PROJECT_FILES`]), and under
 /// the path the CLI opens each `.mcp.json` above it by, which it reads too
 /// ([`config::project_names`]), what it sets as a settings file's rows say
@@ -112,7 +115,7 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
                 .iter()
                 .filter(|a| a.settings && a.profiles.contains(name) && !a.is_project())
             {
-                rows.extend(settings_rows(name, "settings ", file));
+                rows.extend(settings_rows(name, "settings ", &file.text));
             }
         }
         for file in attached
@@ -120,6 +123,15 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             .filter(|a| !a.settings && a.profiles.contains(name) && !a.is_project())
         {
             rows.push(row(name, named_file(file)));
+            // What could not be read is said by the row above.
+            if file.json && matches!(file.text, Contents::Text(_)) {
+                let lead = format!("{} ", file.path.display());
+                rows.extend(settings_rows(name, &lead, &file.text));
+            }
+        }
+        for document in config::documents_handed(profile.args()) {
+            let text = Contents::Text(document.to_owned());
+            rows.extend(settings_rows(name, "inline ", &text));
         }
         if let Some(command) = profile.auth_refresh() {
             rows.push(row(name, format!("auth_refresh {command}")));
@@ -133,11 +145,12 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             .iter()
             .filter(|a| a.project.as_deref() == Some(name))
         {
-            match (file.settings, Prompts::named(name)) {
-                // A schedule another of the CLI's files links to is read as
-                // that file and fired as a schedule: both are shown.
+            match (file.settings || file.json, Prompts::named(name)) {
+                // A schedule another of the CLI's files links to, or a
+                // profile hands the CLI as settings, is read as such and
+                // fired as a schedule: both are shown.
                 (true, _) => {
-                    rows.extend(settings_rows(name, "", file));
+                    rows.extend(settings_rows(name, "", &file.text));
                     if let Some(prompts) = file.prompt() {
                         rows.extend(prompt_rows(name, prompts, file));
                     }
@@ -177,10 +190,11 @@ fn named_file(file: &Attached) -> String {
 ///
 /// What the CLI is started under is what the file says, so a file shown only
 /// by name would be agreed to unread. Each row's value opens with `lead`:
-/// `settings ` under a profile, which names the file in a row of its own, and
-/// nothing under a file's own name.
-fn settings_rows(profile: &str, lead: &str, file: &Attached) -> Vec<(String, String)> {
-    let text = match &file.text {
+/// `settings ` under a profile, which names the file in a row of its own, the
+/// path of a file an argument hands the CLI, `inline ` for a document one
+/// holds whole, and nothing under a file's own name.
+fn settings_rows(profile: &str, lead: &str, contents: &Contents) -> Vec<(String, String)> {
+    let text = match contents {
         Contents::Text(text) => text,
         Contents::Outside(real) => {
             return vec![row(
@@ -960,6 +974,7 @@ backend = "claude"
                     text: Contents::Text(r#"{"mcpServers":{"x":{"command":"./srv.sh"}}}"#.to_owned()),
                     profiles: vec![".mcp.json".to_owned()],
                     settings: true,
+                    json: false,
                     project: Some(".mcp.json".to_owned()),
                 },
                 Attached {
@@ -967,6 +982,7 @@ backend = "claude"
                     text: Contents::Text("serve".to_owned()),
                     profiles: vec![".mcp.json".to_owned()],
                     settings: false,
+                    json: false,
                     project: Some(".mcp.json".to_owned()),
                 },
                 Attached {
@@ -977,6 +993,7 @@ backend = "claude"
                     ),
                     profiles: vec![".claude/settings.json".to_owned()],
                     settings: true,
+                    json: false,
                     project: Some(".claude/settings.json".to_owned()),
                 },
             ],
@@ -1004,6 +1021,7 @@ backend = "claude"
             text: Contents::Text(text.to_owned()),
             profiles: vec![name.to_owned()],
             settings: false,
+            json: false,
             project: Some(name.to_owned()),
         }
     }
@@ -1156,6 +1174,7 @@ backend = "claude"
                     ),
                     profiles: vec!["/s/.mcp.json".to_owned()],
                     settings: true,
+                    json: false,
                     project: Some("/s/.mcp.json".to_owned()),
                 },
                 Attached {
@@ -1163,6 +1182,7 @@ backend = "claude"
                     text: Contents::Outside(PathBuf::from("/s/srv.sh")),
                     profiles: vec!["/s/.mcp.json".to_owned()],
                     settings: false,
+                    json: false,
                     project: Some("/s/.mcp.json".to_owned()),
                 },
             ],
@@ -1197,6 +1217,7 @@ backend = "claude"
                 text: Contents::Text(r#"{"mcpServers":{}}"#.to_owned()),
                 profiles: vec!["/s/.mcp.json".to_owned(), "team".to_owned()],
                 settings: true,
+                json: false,
                 project: Some("/s/.mcp.json".to_owned()),
             }],
             written: true,
@@ -1221,6 +1242,7 @@ backend = "claude"
             text,
             profiles: vec!["work".to_owned()],
             settings: true,
+            json: false,
             project: None,
         }];
         untrusted

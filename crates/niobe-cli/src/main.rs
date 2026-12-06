@@ -3416,6 +3416,7 @@ mod tests {
                     text: config::Contents::Text("{\"model\":\"opus\"}".to_owned()),
                     profiles: vec![".claude/settings.json".to_owned()],
                     settings: true,
+                    json: false,
                     project: Some(".claude/settings.json".to_owned()),
                 }],
                 written: false,
@@ -3474,6 +3475,7 @@ mod tests {
                 profiles: vec![".claude/settings.json".to_owned()],
                 settings: true,
                 project: Some(".claude/settings.json".to_owned()),
+                json: false,
             }],
             written: false,
             own: None,
@@ -3534,6 +3536,7 @@ mod tests {
                 text: config::Contents::Unreadable("it is the repository's root".to_owned()),
                 profiles: vec![".mcp.json".to_owned()],
                 settings: false,
+                json: false,
                 project: Some(".mcp.json".to_owned()),
             }],
         };

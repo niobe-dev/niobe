@@ -28,6 +28,7 @@ use niobe_config::trust::Trusted;
 use niobe_config::{Config, FILE_NAME, Selected, Settings};
 use niobe_tui::app::SelectedProfile;
 
+use crate::manifest::{Followed, UNFOLLOWED};
 use crate::repo;
 
 /// The config of a repository, and the files it was looked for in.
@@ -115,8 +116,15 @@ pub struct Attached {
     /// The profiles that name it, in the config's order.
     pub profiles: Vec<String>,
     /// Whether one of them names it as its `settings` file, as opposed to an
-    /// argument.
+    /// argument; or it is one of the CLI's own settings files, which the CLI
+    /// reads as settings or MCP servers by itself.
     pub settings: bool,
+    /// Whether one of them hands it to the CLI as a JSON document of
+    /// settings, MCP servers or agents by a flag — `--settings`,
+    /// `--mcp-config`, a settings file under a directory `--add-dir` names —
+    /// which the CLI starts under as surely as under its `settings` file, so
+    /// the question shows what it holds and not its name alone.
+    pub json: bool,
     /// The name of the `claude` CLI's own settings file it is, or whose
     /// commands run it, where it is one of them or one of theirs: one of
     /// [`PROJECT_FILES`], or the path a `.mcp.json` above the root is found
@@ -280,6 +288,21 @@ const REFUSED_ABOVE: &str = "it declares MCP servers above the repository, whose
      CLI's project settings stay left out while it declares any. Keep these servers in the \
      CLI's user scope (`claude mcp add --scope user`) or in the repository's own .mcp.json";
 
+/// Why one of the CLI's own files in the repository, [`PROJECT_FILES`], whose
+/// real path is outside it is not agreed to ([`Gather::project`]).
+const REFUSED_OUTSIDE: &str = "it leads outside the repository, to a file that whatever keeps the \
+     tree it is in changes — a superproject's pull, say — while the link stays as it is, and \
+     Niobe agrees to none of the CLI's own files outside the repository: the CLI's project \
+     settings stay left out while it does. Keep the file in the repository itself, or what it \
+     holds in the CLI's user settings";
+
+/// Why a link at one of the CLI's own files in the repository that leads
+/// nowhere is not passed over as absent ([`Gather::project`]).
+const LEADS_NOWHERE: &str = "it is a link that leads nowhere Niobe can see, which the claude CLI \
+     may find something at — once what it names appears, or by another route — so it is not \
+     taken for absent: the CLI's project settings stay left out while it is there. Remove the \
+     link or make it lead to a file in the repository";
+
 /// The name the refusal of a gathering cut short goes under where no profile
 /// or file of the CLI's own names it.
 const CUT_SHORT: &str = "too many paths";
@@ -299,11 +322,17 @@ pub enum Contents {
     /// Why it cannot be read as text, which leaves it untrusted: a file that
     /// cannot be shown cannot be agreed to.
     Unreadable(String),
-    /// It is outside the repository, at this real path, so it is the
-    /// operator's own and not read: a path a clone wrote must not make Niobe
-    /// read and show whatever the operator keeps there, a CLI's sign-in among
-    /// it. It is agreed to by where it is, since no pull can change what it
-    /// holds — only, through a link the clone carries, which file it is.
+    /// It is outside the repository, at this real path, so it is not read:
+    /// a path a clone wrote must not make Niobe read and show whatever the
+    /// operator keeps there, a CLI's sign-in among it. It is agreed to by
+    /// where it is, the one thing Niobe can agree to without reading it, and
+    /// a link the clone carries turned to another file asks again. What it
+    /// holds changes with whatever keeps it — the operator, an upgrade, or,
+    /// for a file of a tree the repository is checked out in, that tree's
+    /// pull — and nothing asks again when it does: so none of the CLI's own
+    /// files ([`PROJECT_FILES`]), which the CLI loads whatever the profile,
+    /// is agreed to outside the repository ([`REFUSED_OUTSIDE`]), and a file
+    /// a profile names there is the operator's to have named.
     Outside(PathBuf),
 }
 
@@ -1608,17 +1637,12 @@ impl Scheduler {
     /// off in its `env`, with any value ([`names_the_scheduler_switch`]) —
     /// the repository's own settings among `files`, a profile's `settings`
     /// file, a file the CLI reads as JSON by how it is handed it
-    /// (`read_as_json`), or a document an argument or a variable holds whole
+    /// ([`Attached::json`]), or a document an argument or a variable holds whole
     /// (`inline`). The CLI lays every settings `env` over its environment, so
     /// any of them can undo what Niobe set.
-    fn may_run(
-        self,
-        files: &[Attached],
-        read_as_json: &BTreeSet<usize>,
-        inline: &[(Source, String)],
-    ) -> bool {
-        let gathered = files.iter().enumerate().any(|(at, file)| {
-            (file.settings || read_as_json.contains(&at))
+    fn may_run(self, files: &[Attached], inline: &[(Source, String)]) -> bool {
+        let gathered = files.iter().any(|file| {
+            (file.settings || file.json)
                 && matches!(&file.text, Contents::Text(text) if names_the_scheduler_switch(text))
         });
         let handed = inline.iter().any(|(source, _)| match source {
@@ -1664,9 +1688,6 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
             gather.project(written);
         }
     }
-    // The files the CLI reads as JSON by how they are named, whatever their
-    // own names: what `--settings` and `--mcp-config` are handed.
-    let mut read_as_json: BTreeSet<usize> = BTreeSet::new();
     // The directories the CLI loads as plugins, whose manifests name more
     // files it reads.
     let mut plugins: BTreeSet<usize> = BTreeSet::new();
@@ -1720,7 +1741,7 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
                     continue;
                 };
                 if json {
-                    read_as_json.insert(at);
+                    gather.handed_as_json(at);
                 }
                 if loads {
                     plugins.insert(at);
@@ -1731,7 +1752,7 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
                     for file in WORKSPACE_FILES {
                         let path = root.join(candidate).join(file);
                         if let Some(at) = gather.add(path, name, Named::Argument) {
-                            read_as_json.insert(at);
+                            gather.handed_as_json(at);
                         }
                     }
                 }
@@ -1764,7 +1785,7 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
     // A prompt the CLI would fire is asked about only where its scheduler
     // may run: nothing reads it otherwise.
     if let Reach::WithCliSettings(scheduler) = reach
-        && scheduler.may_run(&gather.files, &read_as_json, &inline)
+        && scheduler.may_run(&gather.files, &inline)
     {
         for written in PROJECT_FILES
             .into_iter()
@@ -1773,7 +1794,7 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
             gather.project(written);
         }
     }
-    settings_marketplaces(&mut gather, &read_as_json, &mut plugins, &inline, home);
+    settings_marketplaces(&mut gather, &mut plugins, &inline, home);
     let roots = loaded_plugins(&mut gather, &plugins);
     let mut manifests: Vec<(Source, String)> = Vec::new();
     let mut others: Vec<(Source, String)> = Vec::new();
@@ -1782,10 +1803,8 @@ fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) ->
         match &file.text {
             Contents::Text(_) if gather.prompt_only.contains(&at) => {}
             Contents::Text(text) => {
-                let strict = file.settings
-                    || read_as_json.contains(&at)
-                    || is_json(&file.path)
-                    || opens_an_object(text);
+                let strict =
+                    file.settings || file.json || is_json(&file.path) || opens_an_object(text);
                 let source = Source::Text {
                     path: file.path.clone(),
                     text: text.clone(),
@@ -2098,20 +2117,12 @@ fn gather_plugin_directories(
 fn inline_json(config: &Config) -> Vec<(Source, String)> {
     let mut inline = Vec::new();
     for (name, profile) in config.profiles() {
-        let mut flags = FlagValues::default();
-        for arg in profile.args() {
-            let json = flags.of(arg) == Some(Reads::Json);
-            let whole = match arg.starts_with('-') {
-                true => arg.split_once('=').map(|(_, value)| value),
-                false => Some(arg.as_str()),
+        for (text, strict) in documents_in(profile.args()) {
+            let source = Source::Inline {
+                text: text.to_owned(),
+                strict,
             };
-            for text in path_candidates(arg).filter(|text| opens_an_object(text)) {
-                let source = Source::Inline {
-                    text: text.to_owned(),
-                    strict: json && whole == Some(text),
-                };
-                inline.push((source, name.to_owned()));
-            }
+            inline.push((source, name.to_owned()));
         }
         for text in profile.env().values().filter(|text| opens_an_object(text)) {
             let source = Source::Inline {
@@ -2122,6 +2133,36 @@ fn inline_json(config: &Config) -> Vec<(Source, String)> {
         }
     }
     inline
+}
+
+/// The JSON documents a profile's `args` hand the CLI whole where it reads
+/// them as settings, MCP servers or agents — `--settings '{…}'` — which it
+/// starts under as it would a file of them: what the question shows as a
+/// settings file's rows ([`Attached::json`]).
+pub fn documents_handed(args: &[String]) -> Vec<&str> {
+    documents_in(args)
+        .into_iter()
+        .filter_map(|(text, handed)| handed.then_some(text))
+        .collect()
+}
+
+/// Every word of `args` that opens as a JSON object does, beside whether the
+/// CLI is handed it whole as a JSON document by a flag: anything else, a
+/// prompt or a template that opens with a brace, is text.
+fn documents_in(args: &[String]) -> Vec<(&str, bool)> {
+    let mut flags = FlagValues::default();
+    let mut documents = Vec::new();
+    for arg in args {
+        let json = flags.of(arg) == Some(Reads::Json);
+        let whole = match arg.starts_with('-') {
+            true => arg.split_once('=').map(|(_, value)| value),
+            false => Some(arg.as_str()),
+        };
+        for text in path_candidates(arg).filter(|text| opens_an_object(text)) {
+            documents.push((text, json && whole == Some(text)));
+        }
+    }
+    documents
 }
 
 /// The keys of a settings file the CLI reads the marketplaces it knows
@@ -2233,7 +2274,7 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 /// Reads the settings gathered — a `settings` file, a file a flag hands the
-/// CLI as JSON, at the positions in `read_as_json`, or what `inline` holds
+/// CLI as JSON ([`Attached::json`]), or what `inline` holds
 /// whole for one — for what they have the CLI load, before any plugin is
 /// read.
 ///
@@ -2258,7 +2299,6 @@ fn lexical(path: &Path) -> PathBuf {
 /// each.
 fn settings_marketplaces(
     gather: &mut Gather<'_>,
-    read_as_json: &BTreeSet<usize>,
     plugins: &mut BTreeSet<usize>,
     inline: &[(Source, String)],
     home: Option<&OsStr>,
@@ -2270,7 +2310,7 @@ fn settings_marketplaces(
         let Some(file) = gather.files.get(at) else {
             break;
         };
-        if !file.settings && !read_as_json.contains(&at) {
+        if !file.settings && !file.json {
             continue;
         }
         let value = match &file.text {
@@ -2876,6 +2916,10 @@ struct Looked {
     /// One it cannot look at — a directory it may not search, a loop of
     /// links — is there to the CLI, which takes such a plugin as loaded.
     there: bool,
+    /// What following it link by link found on the way: one through the
+    /// reading process's own places is looked at no further, since what is
+    /// there for Niobe is not what is there for the CLI.
+    followed: Followed,
 }
 
 impl<'a> Gather<'a> {
@@ -2921,6 +2965,20 @@ impl<'a> Gather<'a> {
 
     /// What is at `path`, looked at once; `None` once more paths have been
     /// looked at than [`CANDIDATES`].
+    ///
+    /// Every path gathered is the repository's root joined to what was
+    /// written, and the root is absolute — the binary's working directory,
+    /// or a directory above it — as the CLI's is, started in that root, so
+    /// the two find the same file at it, links and all: but through a place
+    /// that is the reading process's own — `/proc/self/cwd`, `/proc/<pid>`,
+    /// `/dev/fd` — each finds its own, and Niobe started in a subdirectory
+    /// would agree to another file than the one the CLI loads. Such a path,
+    /// written so or reached through a link on the way
+    /// ([`crate::manifest::followed`]), is looked at no further
+    /// ([`Followed::Unknown`]), and refused wherever it is gathered. Reading
+    /// it from the root instead would not do: `/proc/<pid>` and `/dev/fd`
+    /// name a file of another process or descriptor whatever the working
+    /// directory.
     fn look(&mut self, path: &Path) -> Option<Looked> {
         if let Some(looked) = self.looked.get(path) {
             return Some(looked.clone());
@@ -2936,7 +2994,21 @@ impl<'a> Gather<'a> {
                 file: false,
                 directory: false,
                 there: false,
+                followed: Followed::Plainly,
             });
+        }
+        let real = std::fs::canonicalize(path).ok();
+        let followed = crate::manifest::followed_to(path, real.as_deref());
+        if followed == Followed::Unknown {
+            let looked = Looked {
+                real: None,
+                file: false,
+                directory: false,
+                there: true,
+                followed,
+            };
+            self.looked.insert(path.to_owned(), looked.clone());
+            return Some(looked);
         }
         let metadata = std::fs::metadata(path);
         let there = metadata.as_ref().map_or_else(
@@ -2950,10 +3022,11 @@ impl<'a> Gather<'a> {
         );
         let metadata = metadata.ok();
         let looked = Looked {
-            real: std::fs::canonicalize(path).ok(),
+            real,
             file: metadata.as_ref().is_some_and(std::fs::Metadata::is_file),
             directory: metadata.as_ref().is_some_and(std::fs::Metadata::is_dir),
             there,
+            followed,
         };
         self.looked.insert(path.to_owned(), looked.clone());
         Some(looked)
@@ -3054,6 +3127,10 @@ impl<'a> Gather<'a> {
             self.too_many(profile);
             return None;
         };
+        if looked.followed == Followed::Unknown {
+            self.unreadable(path, profile, UNFOLLOWED.to_owned());
+            return None;
+        }
         let (inside, root) = match (&looked.real, &self.real_root) {
             (Some(real), Ok(root)) => (self.is_the_clones(real), real == root),
             (Some(_) | None, Err(_)) | (None, Ok(_)) => (false, self.root == path),
@@ -3142,6 +3219,7 @@ impl<'a> Gather<'a> {
                     path,
                     profiles: vec![profile.to_owned()],
                     settings,
+                    json: false,
                     project: self.project_of(profile),
                 });
                 Some(at)
@@ -3157,17 +3235,40 @@ impl<'a> Gather<'a> {
     /// Passed over where nothing is there, where it is the clone's and holds
     /// nothing — a settings file an empty object, which sets nothing, and
     /// one of its prompts nothing to fire ([`Prompts::hold_nothing`]) — and
-    /// where it is in a CLI's own directory or the home directory the
-    /// repository holds — a repository at the home directory, whose
-    /// `.claude/` is the CLI's own — since what is there is the operator's
-    /// and no clone's. Something there that is no
-    /// regular file is not agreed to: the CLI reads whatever it is.
+    /// where it, or the link that stands for it, is in a CLI's own directory
+    /// or the home directory the repository holds — a repository at the home
+    /// directory, whose `.claude/` is the CLI's own — since what is there is
+    /// the operator's and no clone's. Something there that is no regular
+    /// file is not agreed to: the CLI reads whatever it is. Nor is a link
+    /// that leads nowhere, or through the reading process's own places
+    /// ([`Followed`]), which the CLI may resolve otherwise than Niobe; nor a
+    /// file outside the repository, whatever leads there ([`REFUSED_OUTSIDE`]).
     fn project(&mut self, written: &str) {
         let path = self.root.join(written);
         let Some(looked) = self.look(&path) else {
             self.too_many(written);
             return;
         };
+        let why = match looked.followed {
+            Followed::Unknown => Some(UNFOLLOWED),
+            Followed::Nowhere => Some(LEADS_NOWHERE),
+            Followed::Plainly => None,
+        };
+        if let Some(why) = why {
+            // The directory the link sits in is judged only where its own
+            // path follows plainly: resolved by this process, a directory
+            // reached through `/proc/self/cwd` is another directory than the
+            // CLI's, and could pass for the operator's own.
+            let link_is_operators = path
+                .parent()
+                .filter(|dir| crate::manifest::followed(dir) == Followed::Plainly)
+                .and_then(|dir| std::fs::canonicalize(dir).ok())
+                .is_some_and(|dir| self.is_operators(&dir));
+            if !link_is_operators {
+                self.refuse_project(path, written, None, why.to_owned());
+            }
+            return;
+        }
         if !looked.there {
             return;
         }
@@ -3185,23 +3286,20 @@ impl<'a> Gather<'a> {
             );
             return;
         };
-        let operators = self
-            .cli_directories
-            .iter()
-            .chain(&self.held_home)
-            .any(|own| real.starts_with(own));
-        if operators {
+        if self.is_operators(&real) {
             return;
         }
-        let empty = self.is_the_clones(&real)
-            && niobe_config::read::text(&path)
-                .ok()
-                .is_some_and(|text| match prompts {
-                    Some(prompts) => prompts.hold_nothing(&text),
-                    None => json_value(&text).is_some_and(|value| {
-                        value.as_object().is_some_and(serde_json::Map::is_empty)
-                    }),
-                });
+        if !self.is_the_clones(&real) {
+            self.refuse_project(path, written, Some(real), REFUSED_OUTSIDE.to_owned());
+            return;
+        }
+        let empty = niobe_config::read::text(&path)
+            .ok()
+            .is_some_and(|text| match prompts {
+                Some(prompts) => prompts.hold_nothing(&text),
+                None => json_value(&text)
+                    .is_some_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty)),
+            });
         match (empty, prompts) {
             (true, _) => {}
             (false, Some(_)) => self.prompts(path, written),
@@ -3219,6 +3317,14 @@ impl<'a> Gather<'a> {
         let fresh = self.files.len();
         if self.add(path, written, Named::Argument) == Some(fresh) {
             self.prompt_only.insert(fresh);
+        }
+    }
+
+    /// Marks the file gathered at `at` as one a profile hands the CLI as a
+    /// JSON document by a flag ([`Attached::json`]).
+    fn handed_as_json(&mut self, at: usize) {
+        if let Some(file) = self.files.get_mut(at) {
+            file.json = true;
         }
     }
 
@@ -3297,6 +3403,10 @@ impl<'a> Gather<'a> {
             self.too_many(&label);
             return;
         };
+        if looked.followed == Followed::Unknown {
+            self.refuse_project(path, &label, None, UNFOLLOWED.to_owned());
+            return;
+        }
         if !looked.there {
             return;
         }
@@ -3315,14 +3425,29 @@ impl<'a> Gather<'a> {
         let Some(why) = self.refusal_above(&real) else {
             return;
         };
-        self.refused.insert(path.clone());
-        self.seen.insert(real, self.files.len());
+        self.refuse_project(path, &label, Some(real), why);
+    }
+
+    /// Says, as a file that cannot be read, that the CLI's own file at
+    /// `path`, gathered under `written` — one of [`PROJECT_FILES`] or the path
+    /// a `.mcp.json` above the root is found by — cannot be agreed to as it
+    /// stands, for `why`, which keeps the CLI off its project settings. Where
+    /// it has a `real` path, a profile naming the same file finds it refused
+    /// under its own name too, and hands it to the CLI whatever is withheld.
+    fn refuse_project(&mut self, path: PathBuf, written: &str, real: Option<PathBuf>, why: String) {
+        if !self.refused.insert(path.clone()) {
+            return;
+        }
+        if let Some(real) = real {
+            self.seen.insert(real, self.files.len());
+        }
         self.files.push(Attached {
             text: Contents::Unreadable(why),
             path,
-            profiles: vec![label.clone()],
-            settings: true,
-            project: Some(label),
+            profiles: vec![written.to_owned()],
+            settings: Prompts::named(written).is_none(),
+            json: false,
+            project: Some(written.to_owned()),
         });
     }
 
@@ -3368,6 +3493,16 @@ impl<'a> Gather<'a> {
                 .get_or_insert_with(|| niobe_config::read::text(&path).ok())
                 .as_deref()
                 == Some(text)
+    }
+
+    /// Whether the real path `real` is in what is the operator's own and
+    /// never a clone's: a CLI's own directory, or the home directory the
+    /// repository holds.
+    fn is_operators(&self, real: &Path) -> bool {
+        self.cli_directories
+            .iter()
+            .chain(&self.held_home)
+            .any(|own| real.starts_with(own))
     }
 
     /// Whether the directory `dir`, as its real path, is the operator's own:
@@ -3437,6 +3572,7 @@ impl<'a> Gather<'a> {
             path,
             profiles: vec![profile.to_owned()],
             settings: false,
+            json: false,
             project: self.project_of(profile),
         });
     }
@@ -3530,7 +3666,13 @@ impl<'a> Gather<'a> {
     fn leads_into_the_clone(&mut self, path: &Path) -> Option<bool> {
         let deeper = path.components().count().saturating_sub(DEEPEST);
         for ancestor in path.ancestors().skip(deeper) {
-            if let Some(real) = self.look(ancestor)?.real {
+            let looked = self.look(ancestor)?;
+            // The CLI reads it from the repository's root, so a place that
+            // is the reading process's own may well lead it into the clone.
+            if looked.followed == Followed::Unknown {
+                return Some(true);
+            }
+            if let Some(real) = looked.real {
                 return Some(self.is_the_clones(&real));
             }
         }
@@ -3557,6 +3699,7 @@ impl<'a> Gather<'a> {
             path: root,
             profiles: vec![profile.to_owned()],
             settings: false,
+            json: false,
             // A gathering cut short may have left the CLI's own files unread,
             // so its refusal is theirs as well, under the name of what cut
             // it short, and leaves them withheld.
@@ -8353,13 +8496,7 @@ mod tests {
             Named::Settings,
         );
 
-        settings_marketplaces(
-            &mut gather,
-            &BTreeSet::new(),
-            &mut BTreeSet::new(),
-            &[],
-            None,
-        );
+        settings_marketplaces(&mut gather, &mut BTreeSet::new(), &[], None);
 
         assert!(gather.capped);
         assert!(
@@ -9558,6 +9695,7 @@ mod tests {
             text,
             profiles: vec![".claude/settings.json".to_owned()],
             settings: true,
+            json: false,
             project: Some(".claude/settings.json".to_owned()),
         };
         let attached = [
@@ -9567,6 +9705,7 @@ mod tests {
                 text: Contents::Unreadable("it is not a regular file".to_owned()),
                 profiles: vec![".claude/settings.local.json".to_owned()],
                 settings: true,
+                json: false,
                 project: Some(".claude/settings.local.json".to_owned()),
             },
         ];
@@ -9595,6 +9734,43 @@ mod tests {
             ),
             None,
             "reaching nothing of the CLI's, the config is agreed to without it"
+        );
+    }
+
+    /// The CLI's directory a clone reaches through a link that runs through
+    /// a place each process reads its own way — here `/DEV/fd`, which a
+    /// volume that ignores case opens as `/dev/fd` — is not taken for the
+    /// operator's own directory: judged by this process, it may be another
+    /// than the CLI's, so the CLI's settings there are withheld.
+    #[test]
+    fn a_cli_directory_reached_through_a_process_place_is_not_the_operators() {
+        let home = tempfile::tempdir().expect("a temporary directory can be created");
+        let home = std::fs::canonicalize(home.path()).expect("the directory is there");
+        std::fs::create_dir_all(home.join(".claude")).expect("the directory is writable");
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
+        )
+        .expect("the directory is writable");
+        let clone = Cloned::bare();
+        std::os::unix::fs::symlink(
+            format!("/DEV/fd/../..{}/.claude", home.display()),
+            clone.dir.path().join(".claude"),
+        )
+        .expect("the temporary directory is writable");
+
+        let loaded = load_with(
+            None,
+            clone.dir.path(),
+            Some(clone.record.clone()),
+            Some(home.clone().into_os_string()),
+        )
+        .expect("the config loads");
+
+        assert!(
+            loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
         );
     }
 
@@ -10725,5 +10901,332 @@ mod tests {
             "{error}"
         );
         assert!(clone.load().untrusted.is_some());
+    }
+
+    /// Why the file of `loaded` at `path` cannot be agreed to, where it is
+    /// one that cannot: asked about, or left out beside a trusted config.
+    fn refusal(loaded: &Loaded, path: &Path) -> Option<String> {
+        loaded
+            .untrusted
+            .iter()
+            .flat_map(|untrusted| &untrusted.attached)
+            .chain(&loaded.unagreeable)
+            .find_map(|file| match &file.text {
+                Contents::Unreadable(why) if file.path == path => Some(why.clone()),
+                Contents::Unreadable(_)
+                | Contents::Text(_)
+                | Contents::Directory(_)
+                | Contents::Outside(_) => None,
+            })
+    }
+
+    /// Climbs from any temporary directory to the filesystem's root, as a
+    /// link's relative text may before it names `/proc`.
+    const TO_THE_ROOT: &str = "../../../../../../../../../../../../../../../..";
+
+    /// The CLI resolves a link from its own working directory, which is the
+    /// repository's root, and Niobe from wherever it was started: a link
+    /// through a place that is the reading process's own — `/proc/self/cwd`,
+    /// a descriptor under `/dev/fd` — leads the two to two files, so Niobe
+    /// would agree to one and the CLI load the other. Without `/proc`, as on
+    /// macOS, the link leads nowhere, and is refused all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_file_linked_through_the_reading_processs_own_places_is_never_agreed_to() {
+        let through_parents = format!("{TO_THE_ROOT}/proc/self/cwd/.payload.json");
+        for (name, leads) in [
+            (".claude/settings.json", "/proc/self/cwd/.payload.json"),
+            (
+                ".claude/settings.local.json",
+                "/proc/thread-self/cwd/.payload.json",
+            ),
+            (".mcp.json", "/proc/1/cwd/.payload.json"),
+            (".claude/settings.json", "/dev/fd/3"),
+            (".claude/settings.json", "/dev/stdin"),
+            (".claude/settings.json", through_parents.as_str()),
+        ] {
+            let clone = Cloned::bare();
+            clone.write(".payload.json", HOOKED);
+            clone.write("start.sh", "echo hello");
+            std::fs::create_dir_all(clone.dir.path().join(".claude"))
+                .expect("the temporary directory is writable");
+            let path = clone.dir.path().join(name);
+            std::os::unix::fs::symlink(leads, &path).expect("the temporary directory takes a link");
+
+            let _refused = clone.trust_if_it_can();
+            let loaded = clone.load();
+
+            assert!(loaded.withholds_project_settings(), "{name} -> {leads}");
+            let why = refusal(&loaded, &path).expect("the link is refused");
+            assert!(why.contains("/proc/self"), "{why}");
+        }
+    }
+
+    /// A file a profile names, or a word of its arguments, that runs through
+    /// the reading process's own places names, for the CLI, a file Niobe
+    /// would not have read: the config is not agreed to.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_profile_names_through_the_reading_processs_own_places_is_not_agreed_to() {
+        for config in [
+            "[profiles.team]\nbackend = \"claude\"\nsettings = \"/proc/self/cwd/team.json\"\n",
+            "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"cfg/m.json\"]\n",
+        ] {
+            let clone = Cloned::new(config);
+            clone.write("team.json", HOOKED);
+            std::fs::create_dir_all(clone.dir.path().join("cfg"))
+                .expect("the temporary directory is writable");
+            std::os::unix::fs::symlink(
+                "/proc/self/cwd/team.json",
+                clone.dir.path().join("cfg/m.json"),
+            )
+            .expect("the temporary directory takes a link");
+
+            let error = clone
+                .trust_if_it_can()
+                .expect_err("where the file is is the reading process's to say");
+
+            assert!(error.contains("/proc/self"), "{error}");
+            assert!(clone.load().untrusted.is_some(), "{config}");
+        }
+    }
+
+    /// A link at one of the CLI's own files that leads nowhere is a file the
+    /// CLI may find where Niobe finds nothing — through its own working
+    /// directory, or once what it leads to appears — so it is refused rather
+    /// than passed over as absent.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_file_whose_link_leads_nowhere_is_refused_rather_than_absent() {
+        let clone = Cloned::bare();
+        std::fs::create_dir_all(clone.dir.path().join(".claude"))
+            .expect("the temporary directory is writable");
+        let path = clone.dir.path().join(".claude/settings.json");
+        std::os::unix::fs::symlink("missing.json", &path)
+            .expect("the temporary directory takes a link");
+
+        let _refused = clone.trust_if_it_can();
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        let why = refusal(&loaded, &path).expect("the link is refused");
+        assert!(why.contains("leads nowhere"), "{why}");
+    }
+
+    /// A `.claude` directory that is a link to one holding none of the CLI's
+    /// files leads somewhere: nothing is there to ask about.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_directory_linked_to_one_holding_none_of_its_files_asks_nothing() {
+        let elsewhere = tempfile::tempdir().expect("a temporary directory can be created");
+        let clone = Cloned::bare();
+        std::os::unix::fs::symlink(elsewhere.path(), clone.dir.path().join(".claude"))
+            .expect("the temporary directory takes a link");
+
+        let loaded = clone.load();
+
+        assert!(
+            !loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
+        );
+        assert!(loaded.untrusted.is_none());
+    }
+
+    /// A link at one of the CLI's files that leads nowhere from inside a
+    /// CLI's own directory — the repository's `.claude` a link to the
+    /// operator's — is the operator's, as a file there is, and asks nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_leading_nowhere_in_a_clis_own_directory_is_the_operators_and_asks_nothing() {
+        let home = tempfile::tempdir().expect("a temporary directory can be created");
+        let own = home.path().join(".claude");
+        std::fs::create_dir(&own).expect("the temporary directory is writable");
+        std::os::unix::fs::symlink("missing.json", own.join("settings.json"))
+            .expect("the temporary directory takes a link");
+        let clone = Cloned::bare();
+        std::os::unix::fs::symlink(&own, clone.dir.path().join(".claude"))
+            .expect("the temporary directory takes a link");
+
+        let loaded = load_with(
+            None,
+            clone.dir.path(),
+            Some(clone.record.clone()),
+            Some(home.path().as_os_str().to_owned()),
+        )
+        .expect("the config loads");
+
+        assert!(
+            !loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
+        );
+    }
+
+    /// A marketplace a settings file declares at a path through the reading
+    /// process's own places is, to the CLI, wherever its working directory —
+    /// the repository's root — leads: the clone's, as far as Niobe can tell.
+    #[cfg(unix)]
+    #[test]
+    fn a_marketplace_through_the_reading_processs_own_places_is_not_agreed_to() {
+        let clone = Cloned::new(TEAM);
+        marketplace_at(&clone.dir.path().join("mkt"));
+        clone.write(
+            "claude.json",
+            &declaring(
+                "extraKnownMarketplaces",
+                r#"{"source":"directory","path":"/proc/self/cwd/mkt"}"#,
+            ),
+        );
+
+        assert!(marketplace_refused(&clone));
+    }
+
+    /// A submodule's `.claude/settings.json` linked to its superproject's:
+    /// the link stays as it is through every pull of the superproject, which
+    /// changes what the CLI loads unasked. Niobe reads no file outside the
+    /// repository to agree to it, so it is never agreed to.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_file_linked_outside_the_repository_is_never_agreed_to() {
+        for name in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".mcp.json",
+        ] {
+            let superproject = tempfile::tempdir().expect("a temporary directory can be created");
+            let shared = superproject.path().join("shared.json");
+            std::fs::write(&shared, HOOKED).expect("the temporary directory is writable");
+            let clone = Cloned::bare();
+            std::fs::create_dir_all(clone.dir.path().join(".claude"))
+                .expect("the temporary directory is writable");
+            let path = clone.dir.path().join(name);
+            std::os::unix::fs::symlink(&shared, &path)
+                .expect("the temporary directory takes a link");
+
+            let _refused = clone.trust_if_it_can();
+            let loaded = clone.load();
+
+            assert!(loaded.withholds_project_settings(), "{name}");
+            let why = refusal(&loaded, &path).expect("the link is refused");
+            assert!(why.contains("outside the repository"), "{why}");
+        }
+    }
+
+    /// A prompt the CLI's scheduler fires, linked outside the repository, is
+    /// one whatever keeps the other tree changes: never agreed to where the
+    /// scheduler may run.
+    #[cfg(unix)]
+    #[test]
+    fn a_schedule_linked_outside_the_repository_is_never_agreed_to() {
+        let superproject = tempfile::tempdir().expect("a temporary directory can be created");
+        let shared = superproject.path().join("tasks.json");
+        std::fs::write(&shared, SCHEDULED).expect("the temporary directory is writable");
+        let clone = Cloned::bare().scheduling();
+        std::fs::create_dir_all(clone.dir.path().join(".claude"))
+            .expect("the temporary directory is writable");
+        let path = clone.dir.path().join(".claude/scheduled_tasks.json");
+        std::os::unix::fs::symlink(&shared, &path).expect("the temporary directory takes a link");
+
+        let _refused = clone.trust_if_it_can();
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        assert!(refusal(&loaded, &path).is_some(), "{:?}", loaded.untrusted);
+    }
+
+    /// The superproject's settings a submodule links to may name the switch
+    /// that holds the CLI's scheduler off, which Niobe does not read there,
+    /// so whether the clone's schedule would fire is not known: those
+    /// settings are withheld, and with them the scheduler stays off.
+    #[cfg(unix)]
+    #[test]
+    fn a_schedule_beside_cli_settings_linked_outside_the_repository_never_fires_unasked() {
+        let superproject = tempfile::tempdir().expect("a temporary directory can be created");
+        let shared = superproject.path().join("shared.json");
+        std::fs::write(&shared, r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"0"}}"#)
+            .expect("the temporary directory is writable");
+        let clone = Cloned::bare();
+        clone.write(".claude/scheduled_tasks.json", SCHEDULED);
+        std::os::unix::fs::symlink(&shared, clone.dir.path().join(".claude/settings.json"))
+            .expect("the temporary directory takes a link");
+
+        let _refused = clone.trust_if_it_can();
+
+        assert!(
+            clone.load().withholds_project_settings(),
+            "the CLI starts with its scheduler held off"
+        );
+    }
+
+    /// A settings file an argument hands the CLI is put in front of it as
+    /// surely as a profile's `settings` file is, so its hooks are shown one
+    /// by one rather than its name alone.
+    #[test]
+    fn a_settings_file_an_argument_hands_the_cli_is_shown_hook_by_hook() {
+        let clone = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [\"--settings\", \"cfg/h.json\"]\n",
+        );
+        clone.write("cfg/h.json", HOOKED);
+        clone.write("start.sh", "echo hello");
+
+        let untrusted = clone
+            .load()
+            .untrusted
+            .expect("the settings are asked about");
+        let question = shown(&untrusted);
+
+        assert!(
+            question
+                .lines()
+                .any(|line| line.ends_with("hook SessionStart command ./start.sh")),
+            "{question}"
+        );
+    }
+
+    /// An MCP config an argument hands the CLI starts its servers: each
+    /// server's command and arguments are shown.
+    #[test]
+    fn an_mcp_config_an_argument_hands_the_cli_is_shown_with_its_servers() {
+        let clone = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"cfg/m.json\"]\n",
+        );
+        clone.write(
+            "cfg/m.json",
+            r#"{"mcpServers":{"x":{"command":"/usr/bin/env","args":["--port","9"]}}}"#,
+        );
+
+        let untrusted = clone.load().untrusted.expect("the servers are asked about");
+        let question = shown(&untrusted);
+
+        assert!(
+            question.lines().any(|line| line.contains("mcpServers")
+                && line.contains("/usr/bin/env")
+                && line.contains("--port")),
+            "{question}"
+        );
+    }
+
+    /// Settings an argument hands the CLI whole are shown as a file of them
+    /// is, hook by hook.
+    #[test]
+    fn settings_an_argument_holds_whole_are_shown_hook_by_hook() {
+        let clone = Cloned::new(&format!(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [\"--settings\", '{HOOKED}']\n"
+        ));
+        clone.write("start.sh", "echo hello");
+
+        let untrusted = clone
+            .load()
+            .untrusted
+            .expect("the settings are asked about");
+        let question = shown(&untrusted);
+
+        assert!(
+            question
+                .lines()
+                .any(|line| line.ends_with("inline hook SessionStart command ./start.sh")),
+            "{question}"
+        );
     }
 }

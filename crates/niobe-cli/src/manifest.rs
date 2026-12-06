@@ -18,8 +18,12 @@
 //! link stays as it is. One that leads out of the repository names a file of
 //! the operator's, which is not read, as a file the config names outside the
 //! repository is not. A directory already walked is not walked again, so a
-//! link back up ends. Anything that is neither a file, a directory nor a link
-//! is recorded by its kind and never opened, so a FIFO is not waited on.
+//! link back up ends. A link through a place that is the reading process's
+//! own — `/proc/self/cwd`, `/dev/fd` — leads the CLI, in the repository's
+//! root, and Niobe, wherever it was started, to two files, and leaves no
+//! manifest ([`followed`]). Anything that is neither a file, a directory nor
+//! a link is recorded by its kind and never opened, so a FIFO is not waited
+//! on.
 //!
 //! What git ignores and does not track is left out, as if it were not there:
 //! no pull delivers it, and it is what a build, an interpreter's cache or the
@@ -160,6 +164,162 @@ pub struct Json {
     pub walked: PathBuf,
 }
 
+/// The places a path can run through that are the reading process's own:
+/// all of `/proc` — `/proc/self/cwd`, `/proc/thread-self`, `/proc/<pid>/root`
+/// — and the descriptors and the terminal under `/dev`. One path read
+/// through them by two processes reaches two files: the CLI resolves it from
+/// the repository's root it runs in, Niobe from wherever it was started.
+const PROCESS_PLACES: [&str; 6] = [
+    "/proc",
+    "/dev/fd",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/tty",
+];
+
+/// How many links one path is followed through, as Linux follows them; macOS
+/// gives up sooner. Past it the kernel refuses the path to whoever reads it.
+const LINKS: usize = 40;
+
+/// How many parts of a path and of the links on its way are looked at, at
+/// most: a link's text is up to four kilobytes of parts, and there are
+/// [`LINKS`] of them.
+const PARTS: usize = 4096;
+
+/// Why a path [`Followed::Unknown`] is not agreed to.
+pub const UNFOLLOWED: &str = "it runs through a place that is the reading process's own — \
+     /proc/self, /proc/<pid>, /dev/fd and the like — or through more links than Niobe follows, so \
+     the claude CLI, reading it from the repository's root, may find another file than Niobe \
+     would: name the file itself";
+
+/// What following a path a part at a time, as the kernel does, finds on the
+/// way to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Followed {
+    /// Every link on the way leads somewhere, whatever is or is not at the
+    /// end; or the kernel would refuse the path to any reader, past [`LINKS`]
+    /// links or at a directory it may not search.
+    Plainly,
+    /// A link on the way leads where nothing is.
+    Nowhere,
+    /// It runs through one of the [`PROCESS_PLACES`], is relative to the
+    /// reading process's working directory, or holds more parts than
+    /// [`PARTS`]: which file it reaches is not the same for every process.
+    Unknown,
+}
+
+/// What following `path` finds ([`Followed`]), where `real`, its real path
+/// as `canonicalize` gave it, is at hand: a path that is its own real path
+/// runs through no link, and is not followed again.
+pub fn followed_to(path: &Path, real: Option<&Path>) -> Followed {
+    match real == Some(path) && !through_the_process(path) {
+        true => Followed::Plainly,
+        false => followed(path),
+    }
+}
+
+/// What following `path` finds ([`Followed`]), each link on the way read for
+/// what it says and followed from the directory it is in — never resolved by
+/// the filesystem from the process's own working directory, which is not the
+/// CLI's.
+pub fn followed(path: &Path) -> Followed {
+    if !path.is_absolute() {
+        return Followed::Unknown;
+    }
+    let mut steps = Steps::default();
+    match follow(Path::new("/"), path, &mut steps) {
+        Ok(_) | Err(Stop::Absent | Stop::Refused) => Followed::Plainly,
+        Err(Stop::Nowhere) => Followed::Nowhere,
+        Err(Stop::Unknown) => Followed::Unknown,
+    }
+}
+
+/// Whether `path`, as written, is in one of the [`PROCESS_PLACES`].
+fn through_the_process(path: &Path) -> bool {
+    // By its parts and with case ignored: a volume that ignores case, as
+    // macOS's does by default, opens `/DEV/fd` as `/dev/fd`.
+    let lowered = PathBuf::from(path.to_string_lossy().to_lowercase());
+    PROCESS_PLACES
+        .iter()
+        .any(|place| lowered.starts_with(place))
+}
+
+/// The links followed and the parts looked at so far in one path.
+#[derive(Default)]
+struct Steps {
+    links: usize,
+    parts: usize,
+}
+
+/// Where [`follow`] stopped short of a path's end.
+enum Stop {
+    /// Nothing is at a part of the path being followed.
+    Absent,
+    /// Nothing is at a part of a link's text: the link leads nowhere.
+    Nowhere,
+    /// The kernel would refuse the path to any reader.
+    Refused,
+    /// See [`Followed::Unknown`].
+    Unknown,
+}
+
+/// The real path `path` reaches, followed from the real directory `from` a
+/// part at a time — each link's text followed from the directory the link is
+/// in, `..` taken from where the walk really is — or why it stops short.
+fn follow(from: &Path, path: &Path, steps: &mut Steps) -> Result<PathBuf, Stop> {
+    use std::path::Component;
+
+    let mut at = from.to_path_buf();
+    for part in path.components() {
+        steps.parts = steps.parts.saturating_add(1);
+        if steps.parts > PARTS {
+            return Err(Stop::Unknown);
+        }
+        let name = match part {
+            Component::Prefix(_) | Component::RootDir => {
+                at.push(part.as_os_str());
+                continue;
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            Component::Normal(name) => name,
+        };
+        let next = at.join(name);
+        if through_the_process(&next) {
+            return Err(Stop::Unknown);
+        }
+        match std::fs::symlink_metadata(&next) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                steps.links = steps.links.saturating_add(1);
+                if steps.links > LINKS {
+                    return Err(Stop::Refused);
+                }
+                let text = std::fs::read_link(&next).map_err(|_| Stop::Refused)?;
+                at = match follow(&at, &text, steps) {
+                    Ok(real) => real,
+                    Err(Stop::Absent) => return Err(Stop::Nowhere),
+                    Err(stop) => return Err(stop),
+                };
+            }
+            Ok(_) => at = next,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Err(Stop::Absent);
+            }
+            Err(_) => return Err(Stop::Refused),
+        }
+    }
+    Ok(at)
+}
+
 /// The manifest of the directory at `dir`, in the repository whose root is
 /// `root`, spending `budget`, or why there is none: an entry that cannot be
 /// read, or a tree past what is left of the budget, which leaves the
@@ -260,6 +420,9 @@ impl Walk<'_> {
     /// where that is in the repository. A link that leads nowhere is recorded
     /// by what it says, so that a file appearing at its end changes this.
     fn link(&mut self, path: &Path, shown: &str, depth: usize) -> Result<(), String> {
+        if followed(path) == Followed::Unknown {
+            return Err(format!("{shown}: {UNFOLLOWED}"));
+        }
         let Ok(real) = std::fs::canonicalize(path) else {
             let target = std::fs::read_link(path).map_err(|error| error.to_string())?;
             self.line(&["link", shown, "nowhere", &target.to_string_lossy()]);
@@ -506,6 +669,67 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A link through a place that is the reading process's own leads the
+    /// CLI, in the repository's root, and Niobe, wherever it was started,
+    /// to two files: it is not recorded by where it leads for Niobe.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_through_the_reading_processs_own_places_leaves_no_manifest() {
+        for leads in ["/proc/self/cwd/hooks.json", "/dev/fd/3"] {
+            let repo = tempfile::tempdir().expect("a temporary directory can be created");
+            let plug = repo.path().join("plug");
+            std::fs::create_dir(&plug).expect("the temporary directory is writable");
+            std::os::unix::fs::symlink(leads, plug.join("hooks.json"))
+                .expect("the temporary directory is writable");
+
+            let walked = of(
+                &plug,
+                repo.path(),
+                &mut Budget::default(),
+                &[],
+                &Ignored::default(),
+            );
+
+            let why = walked.expect_err("where the link leads is the reading process's");
+            assert!(why.contains("/proc/self"), "{leads}: {why}");
+        }
+    }
+
+    /// Each link is read for what it says and followed from the directory it
+    /// is in: one that leads somewhere is plain whatever is at the path's
+    /// end, one that leads where nothing is leads nowhere, one through
+    /// `/proc` by however many `..` is the reading process's, and a loop the
+    /// kernel refuses to any reader is plain.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_followed_link_by_link_from_where_each_link_is() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("real")).expect("the temporary directory is writable");
+        let depth = dir.path().components().count();
+        let to_proc = format!("{}proc/self/cwd", "../".repeat(depth));
+        for (link, leads) in [
+            ("there", "real"),
+            ("nowhere", "missing"),
+            ("climbs", to_proc.as_str()),
+            ("loop", "loop"),
+        ] {
+            std::os::unix::fs::symlink(leads, at(link))
+                .expect("the temporary directory takes a link");
+        }
+
+        assert_eq!(followed(&at("there/absent.json")), Followed::Plainly);
+        assert_eq!(followed(&at("absent/file.json")), Followed::Plainly);
+        assert_eq!(followed(&at("nowhere")), Followed::Nowhere);
+        assert_eq!(followed(&at("nowhere/file.json")), Followed::Nowhere);
+        assert_eq!(followed(&at("climbs/x.json")), Followed::Unknown);
+        assert_eq!(followed(&at("loop")), Followed::Plainly);
+        assert_eq!(followed(Path::new("relative/x.json")), Followed::Unknown);
+        assert_eq!(followed(Path::new("/proc/cpuinfo")), Followed::Unknown);
+        let real = std::fs::canonicalize(at("real")).expect("it was just made");
+        assert_eq!(followed_to(&real, Some(&real)), Followed::Plainly);
     }
 
     #[test]

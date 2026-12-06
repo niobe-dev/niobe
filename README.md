@@ -303,13 +303,18 @@ for you.
 
 A repository can commit its own `.niobe/config.toml`. What it may put in front of a backend —
 an environment, arguments, a settings file, a login command, permission rules — stays out of
-force until you have read it with `niobe trust` and agreed. So do the `claude` CLI's own settings
-a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — whose hooks
-and MCP servers the CLI would otherwise run unasked: until then it starts without them, on the
-setting sources your profile names less the repository's two. One of them that cannot be agreed
-to as it stands — a hook or server that puts the repository's root, which a pull changes whole, on
-a path — keeps the CLI off them however you answer, and the session and `niobe trust` say which
-and why; the repository's config is trusted without it, unless its own profiles reach it too or
+force until you have read it with `niobe trust` and agreed, and a settings or MCP file it hands
+the CLI — as `settings`, or through `--settings` or `--mcp-config` — is shown there with every
+hook and server it starts. The `claude` CLI's own settings a clone commits — `.claude/settings.json`,
+`.claude/settings.local.json`, `.mcp.json` — whose hooks and MCP servers the CLI would otherwise
+run unasked, stay out of force too: until then it starts without them, on the setting sources
+your profile names less the repository's two. One of them that cannot be agreed to as it
+stands — a hook or server that puts the repository's root, which a pull changes whole, on a
+path; a link to a file outside the repository, as a submodule's to its superproject's settings,
+which that tree's pull changes unasked; a link that leads nowhere, which the CLI may find
+something at; a link through `/proc/self` or `/dev/fd`, which leads the CLI and Niobe to
+different files — keeps the CLI off them however you answer, and the session and `niobe trust`
+say which and why; the repository's config is trusted without it, unless its own profiles reach it too or
 hand the CLI or reach one of those files themselves, or a schedule the CLI may fire cannot be
 read or is one of those files too. The CLI also loads the `.mcp.json`
 of every directory above the repository, and Niobe agrees to none that declares a server — but
