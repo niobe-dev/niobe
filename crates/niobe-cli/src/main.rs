@@ -1915,10 +1915,10 @@ fn since_the_start(began: &Began, now: Result<config::Loaded, String>) -> backen
 
 /// Why nothing is started on the config a session began under, once what
 /// its profile names changed.
-const CONFIG_CHANGED: &str = "this repository's config, or a file its profiles name — a \
-settings file, a plugin, an MCP config — is not what was trusted when the session began: a \
-pull, a checkout or an edit has changed it since. A new session asks about it as it stands now, \
-and `niobe trust` shows it; this session starts no claude CLI on it again";
+const CONFIG_CHANGED: &str = "a file this session's profile runs on — a settings file, a \
+plugin, an MCP config — is not what was trusted when the session began: a pull, a checkout or \
+an edit has changed it since. This session starts no claude CLI on it while it differs; a new \
+session asks about it as it stands now where it needs asking, and `niobe trust` shows it";
 
 /// What is said where the `claude` CLI is started again mid-session without
 /// the repository's own settings that the session began on, before what
