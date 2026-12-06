@@ -79,7 +79,16 @@ commands run from inside the repository. No file outside the repository is read 
 above it but that `.mcp.json` itself, and the repository's own `.mcp.json` it is compared with,
 which is never taken for the repository's where it leads outside it. A config
 whose profiles name more paths than one is agreed to with leaves the CLI's own settings left out
-too, since the files it was not read for may have been among them. A profile that names `--project-config-root`, which moves where the CLI reads the
+too, since the files it was not read for may have been among them. One of the CLI's own settings
+that cannot be agreed to as it stands — a file Niobe cannot read, a `.mcp.json` above the
+repository that declares a server, or a command that puts the repository's root, which a pull
+changes whole, on a path — is never trusted: the CLI starts without the repository's settings,
+and the session and `niobe trust` say which file and why. Trusting the config beside it records
+none of the CLI's own files, so none of them is asked about again until that file can be agreed
+to or is gone, and then all of them are, before the CLI loads them. The config beside it is trusted all the same, unless its own profiles reach the same
+thing, which Niobe judges from what they name gathered on their own, or one of them names one of
+those settings files itself — an `--mcp-config` handing the CLI the `.mcp.json` of a directory
+above — which the CLI then runs whatever is withheld. A profile that names `--project-config-root`, which moves where the CLI reads the
 project's settings from, is never trusted in a repository's file, and is refused in yours where
 the directory it names is inside the repository.
 The record is kept beside your own config, the one directory a repository cannot write to.

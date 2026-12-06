@@ -916,7 +916,12 @@ reviewers that encode both, for an agent working in this tree.
   config files, layers them under the trust record — the CLI's own settings in the repository
   (`PROJECT_FILES`) gated with the repository's config, any of them that sets anything, and every
   script its commands run, asked about whether or not there is a config, one holding an empty
-  object, or none there, asking nothing — and names the selected profile to the shell;
+  object, or none there, asking nothing; one of those files, or what it names, that cannot be
+  agreed to as it stands — the repository's root on a server's path — keeps the CLI off them
+  however the operator answers, each with why (`Loaded::unagreeable`), and the config is trusted
+  without it, judged by what its own profiles reach gathered apart, so that a refusal they reach
+  too is never excused, and never where a profile names one of those files itself, such as the
+  `.mcp.json` above handed to `--mcp-config` — and names the selected profile to the shell;
   `repo.rs` is where the session runs — the repository's root, name and branch, the store under
   `.niobe/`, kept to the operator alone and refused where a link would write it elsewhere, and
   the trim directory beside it kept out of git's reach — excluded whole where a clone's ignore

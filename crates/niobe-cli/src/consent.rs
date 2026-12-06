@@ -398,15 +398,32 @@ fn one_word(value: &str) -> String {
 
 /// Records the config of `untrusted`, and each file it names that the CLI
 /// reads, as read by the operator, at the contents they were shown, so that what
-/// it sets is in force from the next time it is loaded.
+/// it sets is in force from the next time it is loaded; hands back the files
+/// of the CLI's own settings that cannot be agreed to, which it was recorded
+/// without ([`config::record_trust`]).
 ///
 /// What is trusted is what the operator could read and agree to: a file that
 /// is not a config says nothing of the kind, and is refused.
-pub fn record(untrusted: &Untrusted) -> Result<(), String> {
+pub fn record(untrusted: &Untrusted) -> Result<Vec<&Attached>, String> {
     let path = &untrusted.path;
     Config::parse(&untrusted.text, path)
         .map_err(|error| format!("{} is not trusted: {error}", path.display()))?;
     config::record_trust(&record_path()?, untrusted)
+}
+
+/// What is said of `files`, which could not be agreed to, one line each: the
+/// name they were asked about under, where each is and why, as its row in
+/// the question says it, every control shown so that none acts on the
+/// terminal it is printed on.
+pub fn left_out<'a>(files: impl IntoIterator<Item = &'a Attached>) -> Vec<String> {
+    files
+        .into_iter()
+        .map(|file| {
+            let name = file.profiles.first().map_or("", String::as_str);
+            let (name, value) = row(name, named_file(file));
+            format!("{name}: {value}")
+        })
+        .collect()
 }
 
 /// Where the record of what this machine has trusted is kept.
@@ -450,6 +467,7 @@ backend = "claude"
             replaces: replaces.iter().map(|name| (*name).to_owned()).collect(),
             attached: Vec::new(),
             written: true,
+            own: None,
         }
     }
 
@@ -530,6 +548,7 @@ backend = "claude"
             replaces: Vec::new(),
             attached: Vec::new(),
             written: true,
+            own: None,
         };
 
         assert_eq!(
@@ -549,6 +568,7 @@ backend = "claude"
             replaces: Vec::new(),
             attached: Vec::new(),
             written: true,
+            own: None,
         };
 
         assert_eq!(
@@ -578,6 +598,7 @@ backend = "claude"
             replaces: Vec::new(),
             attached: Vec::new(),
             written: true,
+            own: None,
         };
 
         assert!(question(&untrusted).grants.is_empty());
@@ -749,6 +770,7 @@ backend = "claude"
             replaces: Vec::new(),
             attached: Vec::new(),
             written: true,
+            own: None,
         }
     }
 
@@ -884,6 +906,7 @@ backend = "claude"
                 },
             ],
             written: false,
+            own: None,
         };
 
         assert_eq!(
@@ -929,6 +952,7 @@ backend = "claude"
                 },
             ],
             written: false,
+            own: None,
         };
 
         assert_eq!(
@@ -961,6 +985,7 @@ backend = "claude"
                 project: Some("/s/.mcp.json".to_owned()),
             }],
             written: true,
+            own: None,
         };
 
         assert_eq!(

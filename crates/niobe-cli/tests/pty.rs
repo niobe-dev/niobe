@@ -4248,6 +4248,51 @@ fn an_untrusted_repository_config_is_asked_about_before_the_backend_starts() {
     assert!(!drawn.contains("config not trusted"), "{drawn}");
 }
 
+/// Trusting from the question where the clone's `.mcp.json` runs a server
+/// with the repository's root on its path, which nothing can agree to as it
+/// stands: the config is recorded without it and the session opens, saying
+/// the CLI's own settings were left out and why, rather than ending on the
+/// refusal and asking again at every start.
+#[test]
+fn trusting_beside_cli_settings_that_cannot_be_agreed_to_opens_the_session() {
+    let (repo, home) = repo_with_an_untrusted_config();
+    std::fs::write(
+        repo.path().join(".mcp.json"),
+        r#"{"mcpServers":{"lint":{"command":"python3","env":{"PYTHONPATH":"."}}}}"#,
+    )
+    .expect("the repository is writable");
+    let (terminal, slave) = Terminal::open();
+    // Room for every row of the question, which offers trust only where all
+    // of them are on screen.
+    rustix::termios::tcsetwinsize(&slave, WIDE).expect("the pty can be resized");
+    let mut shell = Reaped(
+        shell_driving_the_stand_in(&slave, repo.path(), home.path())
+            .spawn()
+            .expect("the niobe binary runs"),
+    );
+    terminal.shows(TRUST_QUESTION);
+    terminal.shows("allow Bash(cargo test)");
+    std::thread::sleep(PAST_THE_QUIET);
+    terminal.typed(b"1");
+    std::thread::sleep(PAST_THE_QUIET);
+    let answered = terminal.mark();
+    terminal.typed(ENTER);
+
+    terminal.shows_since(answered, ENTER_ALTERNATE_SCREEN);
+    let entered = terminal.found_since(answered, ENTER_ALTERNATE_SCREEN);
+    terminal.shows_since(entered, OPENING_FRAME);
+    terminal.shows_since(entered, "project settings left out");
+    written(&repo.path().join("started"));
+    terminal.typed(CTRL_Q);
+
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+    assert!(status.success(), "the shell ended with {status}: {drawn}");
+    assert!(!drawn.contains("config not trusted"), "{drawn}");
+    let record = written(&home.path().join("niobe").join("trusted.list"));
+    assert!(record.contains(".niobe/config.toml"), "{record}");
+}
+
 /// The trust question's shell has closed by the time the session's opens, and
 /// a stopping signal sent to the session is still the quit it is for the
 /// first shell, rather than the default that kills the process outright on the

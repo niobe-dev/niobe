@@ -2099,6 +2099,43 @@ fn trusting_a_repository_config_puts_its_environment_in_force() {
     );
 }
 
+/// The MCP servers a Python project commits for plain Claude Code, run with
+/// the repository's root on their path, which no question can agree to as
+/// it stands.
+const MCP_JSON_WITH_THE_ROOT_ON_THE_PATH: &str =
+    r#"{"mcpServers":{"lint":{"command":"python3","env":{"PYTHONPATH":"."}}}}"#;
+
+/// The `.mcp.json` beside the config is the clone's, and not the operator's
+/// to move: `niobe trust` trusts the config without it, says which file it
+/// left out and why, and fails, since the CLI starts without its settings.
+#[test]
+fn trusting_a_config_beside_cli_settings_that_cannot_be_agreed_to_trusts_the_config_alone() {
+    let setup = Configured::new(USER_CONFIG, REPO_CONFIG_WITH_AN_ENVIRONMENT);
+    std::fs::write(
+        setup.repo.path().join(".mcp.json"),
+        MCP_JSON_WITH_THE_ROOT_ON_THE_PATH,
+    )
+    .expect("the repository is writable");
+
+    for _ in 0..2 {
+        let trusted = setup.run(&["trust", "--yes"]);
+
+        assert!(!trusted.status.success(), "{}", stdout(&trusted));
+        let said = stdout(&trusted);
+        assert!(said.contains("trusted "), "{said}");
+        assert!(said.contains("not trusted: .mcp.json: "), "{said}");
+        assert!(said.contains("repository's root"), "{said}");
+        let err = stderr(&trusted);
+        assert!(
+            err.contains("starts without this repository's own settings"),
+            "{err}"
+        );
+        let out = stdout(&setup.run(&["profiles"]));
+        assert!(!out.contains("not trusted"), "{out}");
+        assert!(out.contains("ANTHROPIC_BASE_URL"), "{out}");
+    }
+}
+
 /// `niobe trust` run where nobody can answer shows what the file would put in
 /// force, values included, and records nothing: what it trusts is what the
 /// operator read and agreed to.

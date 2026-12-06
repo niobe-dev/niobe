@@ -281,7 +281,11 @@ an environment, arguments, a settings file, a login command, permission rules �
 force until you have read it with `niobe trust` and agreed. So do the `claude` CLI's own settings
 a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — whose hooks
 and MCP servers the CLI would otherwise run unasked: until then it starts without them, on the
-setting sources your profile names less the repository's two. The CLI also loads the `.mcp.json`
+setting sources your profile names less the repository's two. One of them that cannot be agreed
+to as it stands — a hook or server that puts the repository's root, which a pull changes whole, on
+a path — keeps the CLI off them however you answer, and the session and `niobe trust` say which
+and why; the repository's config is trusted without it, unless its own profiles reach it too or
+hand the CLI that file themselves. The CLI also loads the `.mcp.json`
 of every directory above the repository, and Niobe agrees to none that declares a server — but
 your home directory's own, and a copy of the repository's own, as a worktree checked out inside
 it finds: while one does, the repository's settings stay left out however you answer. If you keep MCP servers in

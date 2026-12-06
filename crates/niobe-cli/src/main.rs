@@ -499,7 +499,7 @@ enum Opening {
 /// than hidden behind the help.
 fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Option<Target>, String> {
     let root = repo::root(&cwd()?);
-    let Some(loaded) = consented(&root, asked)? else {
+    let Some((loaded, refused)) = consented(&root, asked)? else {
         return Ok(None);
     };
     let selected = loaded.select(profile)?;
@@ -520,6 +520,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 .with_theme(chosen_theme(asked, &loaded, &root)?),
         ),
         &loaded,
+        refused.as_deref(),
     );
     let app = match &selected {
         Some(selected) => app.with_profile(config::named(*selected)),
@@ -826,7 +827,7 @@ fn resume(
     asked: &Asked,
 ) -> Result<Option<Target>, String> {
     let root = repo::root(&cwd()?);
-    let Some(loaded) = consented(&root, asked)? else {
+    let Some((loaded, refused)) = consented(&root, asked)? else {
         return Ok(None);
     };
     let selected = loaded.select(profile)?;
@@ -894,6 +895,7 @@ fn resume(
                 .with_theme(theme),
         ),
         &loaded,
+        refused.as_deref(),
     );
     if let Some(selected) = &selected {
         app = app.with_profile(config::named(*selected));
@@ -1118,7 +1120,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     if let Some(carried) = carried_conversation(&root, session) {
         return resume(carried, profile, asked);
     }
-    let Some(loaded) = consented(&root, asked)? else {
+    let Some((loaded, refused)) = consented(&root, asked)? else {
         return Ok(None);
     };
     let selected = loaded.select(profile)?;
@@ -1165,6 +1167,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                 .with_theme(theme),
         ),
         &loaded,
+        refused.as_deref(),
     );
     if let Some(selected) = &selected {
         app = app.with_profile(config::named(*selected));
@@ -1362,7 +1365,7 @@ fn print_turn(
         );
     }
     if loaded.withholds_project_settings() {
-        note(PROJECT_WITHHELD);
+        note(&withheld(&loaded));
     }
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
     let terse = asked.terse.unwrap_or(loaded.config.terse());
@@ -1905,20 +1908,42 @@ fn places(loaded: &config::Loaded) -> Places {
     }
 }
 
-/// The shell, saying so when this repository's config has not been trusted,
-/// and what the CLI was started without where that is its own settings too.
-fn say_untrusted(app: App, loaded: &config::Loaded) -> App {
-    let Some(untrusted) = &loaded.untrusted else {
-        return app;
+/// The shell, saying so when this repository's config has not been trusted —
+/// and why trusting it recorded nothing, where the operator asked to and it
+/// could not be, `refused` — and what the CLI was started without where that
+/// is its own settings too.
+fn say_untrusted(app: App, loaded: &config::Loaded, refused: Option<&str>) -> App {
+    let app = match &loaded.untrusted {
+        Some(untrusted) => app.with_notice(
+            "config not trusted",
+            &untrusted.shown().display().to_string(),
+            &match refused {
+                Some(refused) => format!("Trusting it recorded nothing: {refused}. {UNTRUSTED}"),
+                None => UNTRUSTED.to_owned(),
+            },
+        ),
+        None => app,
     };
-    let app = app.with_notice(
-        "config not trusted",
-        &untrusted.shown().display().to_string(),
-        UNTRUSTED,
-    );
     match loaded.withholds_project_settings() {
-        true => app.with_notice("project settings left out", "", PROJECT_WITHHELD),
+        true => app.with_notice("project settings left out", "", &withheld(loaded)),
         false => app,
+    }
+}
+
+/// What is said where the CLI is started without the repository's own
+/// settings ([`PROJECT_WITHHELD`]), and, where some of them cannot be agreed
+/// to as they stand, which and why: no question about them comes again
+/// until they can be agreed to or are gone, so this is where the operator
+/// learns it.
+fn withheld(loaded: &config::Loaded) -> String {
+    let left_out = consent::left_out(&loaded.unagreeable);
+    match left_out.is_empty() {
+        true => PROJECT_WITHHELD.to_owned(),
+        false => format!(
+            "{PROJECT_WITHHELD} Some of them cannot be agreed to as they stand, and none of \
+             them is asked about again until those can be agreed to or are gone: {}",
+            left_out.join("; ")
+        ),
     }
 }
 
@@ -1949,10 +1974,20 @@ fn profile_changed(recorded: Option<&str>, selected: Option<&str>) -> Option<Str
 /// Asked again where the file changed between being read and being trusted:
 /// what is recorded is the text the question showed, so a file changed since
 /// is one nobody has read.
-fn consented(root: &Path, asked: &Asked) -> Result<Option<config::Loaded>, String> {
+///
+/// A trust that cannot be recorded — the file names something nobody could
+/// be shown — opens the session as declining does, with why beside the
+/// config: the operator asked for a session, and the file is withheld either
+/// way. Where only the CLI's own settings cannot be agreed to, the config is
+/// recorded without them and the session opens under it, the CLI kept off
+/// them ([`config::Loaded::unagreeable`]).
+fn consented(
+    root: &Path,
+    asked: &Asked,
+) -> Result<Option<(config::Loaded, Option<String>)>, String> {
     let mut loaded = config::load(root)?;
     if !std::io::stdout().is_terminal() || keys_can_be_read().is_err() {
-        return Ok(Some(loaded));
+        return Ok(Some((loaded, None)));
     }
     while let Some(untrusted) = &loaded.untrusted {
         let behind = App::new(repo::describe(root))
@@ -1964,12 +1999,14 @@ fn consented(root: &Path, asked: &Asked) -> Result<Option<config::Loaded>, Strin
             None => return Ok(None),
             Some(niobe_tui::trust::Answer::NotNow) => break,
             Some(niobe_tui::trust::Answer::Trust) => {
-                consent::record(untrusted)?;
+                if let Err(refused) = consent::record(untrusted).map(|_| ()) {
+                    return Ok(Some((loaded, Some(refused))));
+                }
                 loaded = config::load(root)?;
             }
         }
     }
-    Ok(Some(loaded))
+    Ok(Some((loaded, None)))
 }
 
 /// Shows what this repository's config would put in force, values included,
@@ -2016,15 +2053,28 @@ fn trust(yes: bool) -> Result<(), String> {
         say!("{} is not trusted; nothing was recorded", path.display());
         return Ok(());
     }
-    consent::record(&untrusted)?;
+    let left_out = consent::left_out(consent::record(&untrusted)?);
 
-    say!("trusted {}", path.display());
+    if written || left_out.is_empty() {
+        say!("trusted {}", path.display());
+    }
     if written {
         say!(
             "the profiles it defines are in force here as it defines them, env, args, \
              settings, auth_refresh and billing included, and so are its default_profile, its \
              permissions, its titles and its hand_commands; `niobe profiles` lists them, and \
              editing the file asks again"
+        );
+    }
+    if !left_out.is_empty() {
+        for line in &left_out {
+            say!("not trusted: {line}");
+        }
+        return Err(
+            "the claude CLI starts without this repository's own settings: what is listed as \
+             not trusted cannot be agreed to as it stands, and a session asks about none of the \
+             CLI's own settings until it can be agreed to or is gone"
+                .to_owned(),
         );
     }
     if untrusted.attached.iter().any(config::Attached::is_project) {
@@ -3256,11 +3306,13 @@ mod tests {
                 replaces: Vec::new(),
                 attached: Vec::new(),
                 written: true,
+                own: None,
             }),
             implied: false,
+            unagreeable: Vec::new(),
         };
 
-        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded);
+        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
 
         let entry = app
             .entries()
@@ -3298,11 +3350,13 @@ mod tests {
                     project: Some(".claude/settings.json".to_owned()),
                 }],
                 written: false,
+                own: None,
             }),
             implied: true,
+            unagreeable: Vec::new(),
         };
 
-        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded);
+        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
 
         let [config, project] = app.entries() else {
             panic!("two notices: {:?}", app.entries());
@@ -3327,6 +3381,75 @@ mod tests {
         );
     }
 
+    /// Trusted as far as it could be, the config asks nothing more, and the
+    /// one place the operator learns which of the CLI's settings were left
+    /// out, and why, is the line the session opens on.
+    #[test]
+    fn a_shell_whose_cli_settings_cannot_be_agreed_to_names_the_file_and_why() {
+        let loaded = config::Loaded {
+            config: niobe_config::Config::default(),
+            searched: Vec::new(),
+            untrusted: None,
+            implied: false,
+            unagreeable: vec![config::Attached {
+                path: PathBuf::from("/r"),
+                text: config::Contents::Unreadable("it is the repository's root".to_owned()),
+                profiles: vec![".mcp.json".to_owned()],
+                settings: false,
+                project: Some(".mcp.json".to_owned()),
+            }],
+        };
+
+        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
+
+        let [project] = app.entries() else {
+            panic!("one notice: {:?}", app.entries());
+        };
+        assert!(
+            project
+                .body
+                .contains(".mcp.json: file /r cannot be read: it is the repository's root"),
+            "{}",
+            project.body
+        );
+        assert!(loaded.withholds_project_settings());
+    }
+
+    /// A trust the record refused opens the session as declining does, and
+    /// says why beside the config rather than ending the process on it.
+    #[test]
+    fn a_shell_whose_trust_was_refused_says_why_beside_the_config() {
+        let path = PathBuf::from("/r/.niobe/config.toml");
+        let loaded = config::Loaded {
+            config: niobe_config::Config::default(),
+            searched: vec![path.clone()],
+            untrusted: Some(config::Untrusted {
+                path,
+                text: String::new(),
+                config: niobe_config::Config::default(),
+                replaces: Vec::new(),
+                attached: Vec::new(),
+                written: true,
+                own: None,
+            }),
+            implied: false,
+            unagreeable: Vec::new(),
+        };
+
+        let app = say_untrusted(
+            App::new(niobe_tui::app::Repo::default()),
+            &loaded,
+            Some("the files it names would take more than 256 KiB"),
+        );
+
+        let [config] = app.entries() else {
+            panic!("one notice: {:?}", app.entries());
+        };
+        assert!(config.body.contains("recorded nothing"), "{}", config.body);
+        assert!(config.body.contains("256 KiB"), "{}", config.body);
+        assert!(config.body.contains("asks again"), "{}", config.body);
+    }
+
     #[test]
     fn a_shell_whose_config_needs_no_trust_opens_on_nothing() {
         let loaded = config::Loaded {
@@ -3334,9 +3457,10 @@ mod tests {
             searched: Vec::new(),
             untrusted: None,
             implied: false,
+            unagreeable: Vec::new(),
         };
 
-        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded);
+        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
 
         assert!(app.entries().is_empty());
     }

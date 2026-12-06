@@ -42,6 +42,13 @@ pub struct Loaded {
     /// names no default — so that the profile in `config` is the one
     /// [`Config::implied`] gives and not one anybody wrote.
     pub implied: bool,
+    /// The files of the CLI's own settings, or what they name, that cannot
+    /// be agreed to as they stand, each with why, where the repository's
+    /// config is otherwise trusted as it stands: a clone's `.mcp.json` whose
+    /// server runs with the repository's root on its path, say. Nothing asks
+    /// about them again until they change, and the CLI is started without
+    /// its project settings while any is here.
+    pub unagreeable: Vec<Attached>,
 }
 
 /// A repository's config that sets what only a trusted file may, as it was
@@ -71,6 +78,12 @@ pub struct Untrusted {
     /// and trusting them records the absent file as empty, so that a config
     /// committed later is asked about in turn.
     pub written: bool,
+    /// What the config's own profiles reach, gathered apart from the CLI's
+    /// own settings, where `attached` holds a file that cannot be agreed to:
+    /// what decides whether the config can be trusted without the CLI's
+    /// settings ([`record_trust`]). `None` where it was not gathered, and
+    /// then a file that cannot be agreed to leaves the config untrusted too.
+    pub own: Option<Vec<Attached>>,
 }
 
 impl Untrusted {
@@ -214,11 +227,14 @@ impl Loaded {
     ///
     /// The repository's files are trusted together, so one changed puts all
     /// of them back to the question, and the CLI's settings are withheld
-    /// until it is answered.
+    /// until it is answered. A file of them that cannot be agreed to as it
+    /// stands ([`Loaded::unagreeable`]) withholds them whatever is trusted.
     pub fn withholds_project_settings(&self) -> bool {
-        self.untrusted
-            .as_ref()
-            .is_some_and(|untrusted| untrusted.attached.iter().any(Attached::is_project))
+        !self.unagreeable.is_empty()
+            || self
+                .untrusted
+                .as_ref()
+                .is_some_and(|untrusted| untrusted.attached.iter().any(Attached::is_project))
     }
 }
 
@@ -1162,6 +1178,7 @@ fn load_with(
         .is_some_and(|path| std::fs::symlink_metadata(path).is_ok());
     let mut config = user_config(user.as_deref())?;
     let mut untrusted = None;
+    let unagreeable;
     let mut implied = !user_present;
     repo::inside(root, &repo)?;
     if let Some(layer) = repository(&repo, root, &config, record.as_deref(), home.as_deref())? {
@@ -1186,14 +1203,17 @@ fn load_with(
                 config: layer.whole,
                 attached: layer.attached,
                 written: true,
+                own: layer.own,
             });
         }
+        unagreeable = layer.unagreeable;
         config = config.overlay(layer.config);
     } else {
         if implied {
             config = Config::implied();
         }
-        untrusted = project_settings(&repo, root, record.as_deref(), home.as_deref())?;
+        (untrusted, unagreeable) =
+            project_settings(&repo, root, record.as_deref(), home.as_deref())?;
     }
 
     Ok(Loaded {
@@ -1201,32 +1221,44 @@ fn load_with(
         searched,
         untrusted,
         implied,
+        unagreeable,
     })
 }
 
 /// The CLI's own settings in the repository rooted at `root`, whose config
 /// file `path` is not there, as a question about them alone where they set
 /// something and have not been trusted as they stand: the absent config read
-/// as empty, so that trusting them records it so.
+/// as empty, so that trusting them records it so. Beside it, where they were
+/// trusted as far as they could be, the files of them that cannot be agreed
+/// to ([`Loaded::unagreeable`]).
 fn project_settings(
     path: &Path,
     root: &Path,
     record: Option<&Path>,
     home: Option<&OsStr>,
-) -> Result<Option<Untrusted>, String> {
+) -> Result<(Option<Untrusted>, Vec<Attached>), String> {
     let config = Config::default();
     let attached = attached(&config, root, home);
-    if attached.is_empty() || trusted(record, path, "", &attached, &[])? {
-        return Ok(None);
+    if attached.is_empty() {
+        return Ok((None, Vec::new()));
     }
-    Ok(Some(Untrusted {
-        path: path.to_owned(),
-        text: String::new(),
-        config,
-        replaces: Vec::new(),
-        attached,
-        written: false,
-    }))
+    let own = alone_where_needed(&config, root, home, &attached);
+    match agreement(record, path, "", &config, &attached, own.as_deref(), &[])? {
+        Agreed::Whole => Ok((None, Vec::new())),
+        Agreed::WithoutCliSettings => Ok((None, unagreeable(&attached).cloned().collect())),
+        Agreed::Not => Ok((
+            Some(Untrusted {
+                path: path.to_owned(),
+                text: String::new(),
+                config,
+                replaces: Vec::new(),
+                attached,
+                written: false,
+                own,
+            }),
+            Vec::new(),
+        )),
+    }
 }
 
 /// The repository's config at `path`, holding `text`, read whole whether or
@@ -1248,10 +1280,13 @@ pub fn as_written(path: &Path, text: String, written: bool) -> Result<Untrusted,
         .as_deref(),
     )?;
     let home = std::env::var_os("HOME");
+    let root = root_of(path);
+    let attached = attached(&config, &root, home.as_deref());
     Ok(Untrusted {
         path: path.to_owned(),
         replaces: replaced(&user, &config),
-        attached: attached(&config, &root_of(path), home.as_deref()),
+        own: alone_where_needed(&config, &root, home.as_deref(), &attached),
+        attached,
         text,
         config,
         written,
@@ -1288,9 +1323,15 @@ struct Layer {
     text: String,
     /// The files `whole` names that the CLI reads, as they are now.
     attached: Vec<Attached>,
+    /// What its profiles reach on their own, where `attached` holds a file
+    /// that cannot be agreed to ([`Untrusted::own`]).
+    own: Option<Vec<Attached>>,
     /// Whether the file has not been trusted as it stands, so that `config` is
     /// what [`Config::untrusted`] leaves of it.
     gated: bool,
+    /// The files of the CLI's own settings that cannot be agreed to, where
+    /// the file is trusted without them ([`Loaded::unagreeable`]).
+    unagreeable: Vec<Attached>,
     /// Whether the file, read whole, sets something that takes effect only
     /// once it has been trusted.
     needs_trust: bool,
@@ -1315,24 +1356,34 @@ fn repository(
     let config = Config::parse(&text, path).map_err(|e| e.to_string())?;
     let needs_trust = config.needs_trust();
     let attached = attached(&config, root, home);
+    let own = alone_where_needed(&config, root, home, &attached);
     let replaces = replaced(user, &config);
-    if trusted(record, path, &text, &attached, &replaces)? {
-        return Ok(Some(Layer {
-            whole: config.clone(),
-            config,
-            text,
-            attached,
-            gated: false,
-            needs_trust,
-        }));
-    }
+    let agreed = agreement(
+        record,
+        path,
+        &text,
+        &config,
+        &attached,
+        own.as_deref(),
+        &replaces,
+    )?;
+    let unagreeable = match agreed {
+        Agreed::WithoutCliSettings => unagreeable(&attached).cloned().collect(),
+        Agreed::Whole | Agreed::Not => Vec::new(),
+    };
+    let gated = agreed == Agreed::Not;
     Ok(Some(Layer {
         whole: config.clone(),
-        config: config.untrusted(),
+        config: match gated {
+            true => config.untrusted(),
+            false => config,
+        },
         text,
         attached,
-        gated: true,
+        own,
+        gated,
         needs_trust,
+        unagreeable,
     }))
 }
 
@@ -1388,14 +1439,45 @@ fn root_of(path: &Path) -> PathBuf {
 /// it is reached, and each path a manifest names is one of the
 /// [`CANDIDATES`] a config may name.
 pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attached> {
+    gathered(config, root, home, Reach::WithCliSettings)
+}
+
+/// What the profiles of `config` reach, gathered as [`attached`] gathers it
+/// but as though the repository, and the directories above it, held none of
+/// the CLI's own settings: what the config is agreed to by on its own
+/// ([`own_refusal`]).
+///
+/// Gathered apart rather than picked out of what [`attached`] gathers,
+/// since that lists a file, and a place refused, under the first source
+/// that leads to it: a refusal the CLI's settings reach first would hide one
+/// a profile reaches too.
+fn attached_alone(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attached> {
+    gathered(config, root, home, Reach::ProfilesAlone)
+}
+
+/// Whether a gathering takes in the CLI's own settings ([`PROJECT_FILES`],
+/// [`MCP_JSON`]) beside what the profiles name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Everything the CLI reads when it starts: what [`attached`] gathers.
+    WithCliSettings,
+    /// What the profiles name alone: what [`attached_alone`] gathers.
+    ProfilesAlone,
+}
+
+/// The files `config` names that the CLI reads, as [`attached`] says, with
+/// the CLI's own settings where `reach` takes them in.
+fn gathered(config: &Config, root: &Path, home: Option<&OsStr>, reach: Reach) -> Vec<Attached> {
     let mut gather = Gather::new(root, home);
     // The CLI's own files first: a profile naming one finds it read by what
     // it holds rather than gathers it as a file outside the repository,
     // which is agreed to by where it is, and a profile naming more paths
     // than a config may cuts the gathering short after them, never before.
-    gather.above();
-    for written in PROJECT_FILES {
-        gather.project(written);
+    if reach == Reach::WithCliSettings {
+        gather.above();
+        for written in PROJECT_FILES {
+            gather.project(written);
+        }
     }
     // The files the CLI reads as JSON by how they are named, whatever their
     // own names: what `--settings` and `--mcp-config` are handed.
@@ -2800,13 +2882,20 @@ impl<'a> Gather<'a> {
             return None;
         }
         if root && looked.directory && matches!(named, Named::Directory | Named::Package) {
-            self.unreadable(
-                path,
-                profile,
-                "it is the repository's root, which a pull changes whole: name the directory \
-                 the CLI needs, or keep the profile in your own config"
-                    .to_owned(),
-            );
+            let why = match self.project_of(profile).is_some() {
+                // Committed for whoever runs the CLI there, and not the
+                // operator's to move: the CLI starts without them instead.
+                true => {
+                    "it is the repository's root, which a pull changes whole, so the claude \
+                     CLI's own settings that name it cannot be agreed to as they stand, and the \
+                     CLI starts without them"
+                }
+                false => {
+                    "it is the repository's root, which a pull changes whole: name the directory \
+                     the CLI needs, or keep the profile in your own config"
+                }
+            };
+            self.unreadable(path, profile, why.to_owned());
             return None;
         }
         if !kind || root {
@@ -3104,7 +3193,8 @@ impl<'a> Gather<'a> {
     }
 
     /// Says, as a file that cannot be read, that `path` names commands
-    /// nobody looked at, which leaves the config untrusted.
+    /// nobody looked at, which leaves the config untrusted where its own
+    /// profiles reach it, and the CLI off its own settings ([`own_refusal`]).
     fn unreadable(&mut self, path: PathBuf, profile: &str, why: String) {
         if !self.refused.insert(path.clone()) {
             return;
@@ -3223,10 +3313,13 @@ impl<'a> Gather<'a> {
         }
         let root = self.root.to_path_buf();
         self.refused.insert(root.clone());
+        let named = match self.project_of(profile).is_some() {
+            true => "the claude CLI's own settings and the profiles name",
+            false => "the profiles name",
+        };
         self.files.push(Attached {
             text: Contents::Unreadable(format!(
-                "the profiles name more than {CANDIDATES} paths, more than a config is agreed \
-                 to with"
+                "{named} more than {CANDIDATES} paths, more than a config is agreed to with"
             )),
             path: root,
             profiles: vec![profile.to_owned()],
@@ -4444,27 +4537,33 @@ fn matches_glob(pattern: &[char], glob: &str, name: &str) -> bool {
         .all(|c| *c == '*')
 }
 
-/// Whether the repository config at `path`, holding `text`, and the files it
-/// names that the CLI reads, `attached`, have been trusted as they now stand.
+/// How far the repository config at `path`, holding `text` and read as
+/// `config`, and the files the CLI reads with it, `attached`, have been
+/// trusted as they now stand.
 ///
 /// A machine that says where nothing of the operator's lives has nowhere to
 /// keep the decision, so it has not been made: a repository is gated rather
 /// than ungated by an environment that says nothing. A file that cannot be
-/// read as text is not trusted, because nobody could have been shown it.
+/// read as text is not trusted, because nobody could have been shown it —
+/// but where only the CLI's own settings reach it ([`own_refusal`]) it keeps
+/// the CLI off those settings and not the config, which the operator agreed
+/// to by every file that could be shown.
 ///
 /// The profiles the file replaces of the user's, `replaces`, are part of what
 /// was agreed to: a profile the operator adds to their own config afterwards
 /// under a name the file defines is a replacement nobody was asked about.
 /// A record from before the names were kept stands for none.
-fn trusted(
+fn agreement(
     record: Option<&Path>,
     path: &Path,
     text: &str,
+    config: &Config,
     attached: &[Attached],
+    own: Option<&[Attached]>,
     replaces: &[String],
-) -> Result<bool, String> {
+) -> Result<Agreed, String> {
     let Some(record) = record else {
-        return Ok(false);
+        return Ok(Agreed::Not);
     };
     let record = Trusted::read(record).map_err(|e| e.to_string())?;
     let names = replaces_key(path);
@@ -4472,18 +4571,170 @@ fn trusted(
         true => record.trusts(&names, &replaces.join("\n")),
         false => replaces.is_empty(),
     };
-    Ok(record.trusts(path, text)
+    let agreed_to = |file: &&Attached| {
+        shown(file).is_none_or(|text| record.trusts(&attached_key(&file.path), &text))
+    };
+    let profiles_agreed = attached
+        .iter()
+        .filter(|file| !file.is_project())
+        .all(|file| agreed_to(&file));
+    let cli_agreed = attached
+        .iter()
+        .filter(|file| file.is_project())
+        .all(|file| agreed_to(&file));
+    let agreed = record.trusts(path, text)
         && names_agreed
-        && attached.iter().all(|file| match &file.text {
-            Contents::Text(text) => record.trusts(&attached_key(&file.path), text),
-            Contents::Directory(manifest) => {
-                record.trusts(&attached_key(&file.path), &manifest.text)
-            }
-            Contents::Outside(real) => {
-                record.trusts(&attached_key(&file.path), &real.to_string_lossy())
-            }
-            Contents::Unreadable(_) => false,
-        }))
+        && profiles_agreed
+        && own_refusal(path, config, attached, own).is_none();
+    // The CLI's own files are recorded only by a trust that took them in
+    // whole ([`record_trust`]), so once the one that could not be agreed to
+    // goes, the rest are asked about before the CLI loads them.
+    Ok(match (agreed, unagreeable(attached).next()) {
+        (false, _) => Agreed::Not,
+        (true, None) if cli_agreed => Agreed::Whole,
+        (true, None) => Agreed::Not,
+        (true, Some(_)) => Agreed::WithoutCliSettings,
+    })
+}
+
+/// How far a repository's config and the files the CLI reads with it are
+/// trusted ([`agreement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Agreed {
+    /// All of it, as it stands.
+    Whole,
+    /// The config and every file that could be shown, as they stand, beside
+    /// some of the CLI's own settings that cannot be agreed to
+    /// ([`unagreeable`]): the config is in force, and the CLI starts without
+    /// its project settings.
+    WithoutCliSettings,
+    /// Not as it stands.
+    Not,
+}
+
+/// What the record holds for `file` once it is trusted: its text, what is
+/// under it, or where it really is; `None` where it could not be shown.
+fn shown(file: &Attached) -> Option<std::borrow::Cow<'_, str>> {
+    match &file.text {
+        Contents::Text(text) => Some(text.as_str().into()),
+        Contents::Directory(manifest) => Some(manifest.text.as_str().into()),
+        Contents::Outside(real) => Some(real.to_string_lossy()),
+        Contents::Unreadable(_) => None,
+    }
+}
+
+/// The files of `attached` that cannot be agreed to as they stand, each with
+/// why.
+pub fn unagreeable(attached: &[Attached]) -> impl Iterator<Item = &Attached> {
+    attached
+        .iter()
+        .filter(|file| matches!(file.text, Contents::Unreadable(_)))
+}
+
+/// What the config's own profiles reach ([`attached_alone`]), where what the
+/// CLI reads with it, `attached`, holds something that cannot be agreed to
+/// beside some of the CLI's own settings, and so whether the config can be
+/// trusted without those is to be decided; `None` otherwise — everything
+/// can be agreed to, or the CLI's settings are not there to blame — and
+/// nothing is gathered twice.
+fn alone_where_needed(
+    config: &Config,
+    root: &Path,
+    home: Option<&OsStr>,
+    attached: &[Attached],
+) -> Option<Vec<Attached>> {
+    let blamed =
+        unagreeable(attached).next().is_some() && attached.iter().any(Attached::is_project);
+    blamed.then(|| attached_alone(config, root, home))
+}
+
+/// Why the repository config at `path`, read as `config`, cannot be trusted
+/// by what it names, `attached` gathered with the CLI's own settings and
+/// `own` without them ([`attached_alone`]); `None` where it can be.
+///
+/// Where everything in `attached` can be shown, the config is trusted with
+/// it whole. Where something cannot, it is excused only where no profile
+/// names one of the CLI's own settings itself, the profiles alone reach
+/// nothing that cannot be shown, and nothing that `attached` does not show
+/// beside the CLI's settings: what cannot be agreed to then is the CLI's
+/// own, and keeps the CLI off its settings rather than the config out of
+/// force. Without `own`, nothing is excused.
+///
+/// A profile naming one of the CLI's settings files — `--mcp-config` with
+/// the superproject's `.mcp.json` — hands it to the CLI whatever is
+/// withheld, and the gathering without the CLI's settings may not read it
+/// as they are read, an `.mcp.json` outside the repository being agreed to
+/// there by where it is: so what cannot be agreed to is then the profile's
+/// too, whichever file it was listed under.
+fn own_refusal(
+    path: &Path,
+    config: &Config,
+    attached: &[Attached],
+    own: Option<&[Attached]>,
+) -> Option<String> {
+    let (first, why) = attached.iter().find_map(|file| match &file.text {
+        Contents::Unreadable(why) => Some((file, why)),
+        Contents::Text(_) | Contents::Directory(_) | Contents::Outside(_) => None,
+    })?;
+    if let Some((handed, profile)) = handed_by_a_profile(config, attached) {
+        return Some(format!(
+            "{} is not trusted: its profile `{profile}` hands the CLI {}, one of the claude \
+             CLI's own settings, and {} cannot be read: {why}",
+            path.display(),
+            handed.path.display(),
+            first.path.display()
+        ));
+    }
+    let Some(own) = own else {
+        return Some(cannot_be_read(path, &first.path, why));
+    };
+    let shown_beside: BTreeSet<&Path> = attached
+        .iter()
+        .filter(|beside| shown(beside).is_some())
+        .map(|beside| beside.path.as_path())
+        .collect();
+    own.iter().find_map(|file| match &file.text {
+        Contents::Unreadable(why) => Some(cannot_be_read(path, &file.path, why)),
+        Contents::Text(_) | Contents::Directory(_) | Contents::Outside(_)
+            if !shown_beside.contains(file.path.as_path()) =>
+        {
+            Some(format!(
+                "{} is not trusted: {} could not be read beside the claude CLI's own settings in \
+                 the repository, which took what a config's files may hold between them",
+                path.display(),
+                file.path.display()
+            ))
+        }
+        Contents::Text(_) | Contents::Directory(_) | Contents::Outside(_) => None,
+    })
+}
+
+/// The first of the CLI's own settings in `attached` that a profile of
+/// `config` names as well, beside that profile's name.
+fn handed_by_a_profile<'a>(
+    config: &'a Config,
+    attached: &'a [Attached],
+) -> Option<(&'a Attached, &'a str)> {
+    attached
+        .iter()
+        .filter(|file| file.is_project())
+        .find_map(|file| {
+            let profile = file
+                .profiles
+                .iter()
+                .find(|name| config.profiles().contains_key(name.as_str()))?;
+            Some((file, profile.as_str()))
+        })
+}
+
+/// What is said where the config at `path` is not trusted because the file
+/// at `file` cannot be shown, for `why`.
+fn cannot_be_read(path: &Path, file: &Path, why: &str) -> String {
+    format!(
+        "{} is not trusted: {} cannot be read: {why}",
+        path.display(),
+        file.display()
+    )
 }
 
 /// How much of the trust record one config's files may take, in bytes. The
@@ -4499,28 +4750,37 @@ const ENTRY: usize = 66;
 /// Records `untrusted` in the record at `record` as read by the operator: the
 /// config at the text they were shown, the names of the user's profiles it
 /// replaces, and each file it names that the CLI reads, at the contents shown.
+/// Hands back the files that could not be shown, which only the CLI's own
+/// settings reach: the config is trusted without them and without any of the
+/// CLI's own files, and the CLI is kept off its settings while they are
+/// there and asks about them once they are gone.
 ///
-/// A file the operator could not be shown is not agreed to, and nothing is
-/// recorded.
-pub fn record_trust(record: &Path, untrusted: &Untrusted) -> Result<(), String> {
+/// A file of the config's own the operator could not be shown is not agreed
+/// to, and nothing is recorded ([`own_refusal`]).
+pub fn record_trust<'a>(
+    record: &Path,
+    untrusted: &'a Untrusted,
+) -> Result<Vec<&'a Attached>, String> {
     let path = &untrusted.path;
-    let mut files = Vec::new();
-    for file in &untrusted.attached {
-        match &file.text {
-            Contents::Text(text) => files.push((&file.path, text.clone())),
-            Contents::Directory(manifest) => files.push((&file.path, manifest.text.clone())),
-            Contents::Outside(real) => {
-                files.push((&file.path, real.to_string_lossy().into_owned()));
-            }
-            Contents::Unreadable(error) => {
-                return Err(format!(
-                    "{} is not trusted: {} cannot be read: {error}",
-                    path.display(),
-                    file.path.display()
-                ));
-            }
-        }
+    if let Some(refused) = own_refusal(
+        path,
+        &untrusted.config,
+        &untrusted.attached,
+        untrusted.own.as_deref(),
+    ) {
+        return Err(refused);
     }
+    // Beside one of the CLI's own settings that cannot be agreed to, the
+    // operator agrees to the config and what its profiles name, and none of
+    // the CLI's files: recorded now, they would go into force unasked once
+    // that one goes.
+    let whole = unagreeable(&untrusted.attached).next().is_none();
+    let files: Vec<(&PathBuf, String)> = untrusted
+        .attached
+        .iter()
+        .filter(|file| whole || !file.is_project())
+        .filter_map(|file| Some((&file.path, shown(file)?.into_owned())))
+        .collect();
     let share: usize = files
         .iter()
         .map(|(file, _)| attached_key(file).as_os_str().len().saturating_add(ENTRY))
@@ -4541,7 +4801,8 @@ pub fn record_trust(record: &Path, untrusted: &Untrusted) -> Result<(), String> 
         }
         Ok(())
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(unagreeable(&untrusted.attached).collect())
 }
 
 /// Where the record keeps the names of the user's profiles a trusted config
@@ -4954,15 +5215,18 @@ mod tests {
             let written = std::fs::read_to_string(&path).ok();
             let text = written.clone().unwrap_or_default();
             let config = Config::parse(&text, &path).expect("the text in this test is valid");
+            let home = os("/home/me");
+            let attached = attached(&config, self.dir.path(), home.as_deref());
             let untrusted = Untrusted {
-                attached: attached(&config, self.dir.path(), os("/home/me").as_deref()),
+                own: alone_where_needed(&config, self.dir.path(), home.as_deref(), &attached),
+                attached,
                 path,
                 text,
                 config,
                 replaces: Vec::new(),
                 written: written.is_some(),
             };
-            record_trust(&self.record, &untrusted)
+            record_trust(&self.record, &untrusted).map(|_| ())
         }
     }
 
@@ -8891,10 +9155,19 @@ mod tests {
             let question = shown(&untrusted);
             assert!(question.contains(&nested.above().display().to_string()));
             assert!(!question.contains("/bin/sh"), "{question}");
+            let left_out =
+                record_trust(&nested.record, &untrusted).expect("the rest is recorded without it");
             assert!(
-                record_trust(&nested.record, &untrusted).is_err(),
-                "{marker:?}"
+                left_out.iter().any(|file| file.path == nested.above()),
+                "{marker:?}: {left_out:?}"
             );
+            let loaded = nested.load();
+            assert!(
+                loaded.untrusted.is_none(),
+                "{marker:?}: asked about no more"
+            );
+            assert!(loaded.withholds_project_settings(), "{marker:?}");
+            std::fs::remove_file(&nested.record).expect("the record was written");
         }
     }
 
@@ -8916,7 +9189,13 @@ mod tests {
             loaded.untrusted
         );
         let untrusted = loaded.untrusted.expect("the server above is asked about");
-        assert!(record_trust(&nested.record, &untrusted).is_err());
+        let left_out =
+            record_trust(&nested.record, &untrusted).expect("the rest is recorded without it");
+        assert!(
+            left_out.iter().any(|file| file.is_project()),
+            "{left_out:?}"
+        );
+        assert!(nested.load().withholds_project_settings());
     }
 
     /// What serde cannot read, or a `mcpServers` that is no object, may
@@ -9049,8 +9328,16 @@ mod tests {
         let untrusted = loaded.untrusted.expect("the link above is asked about");
         let question = shown(&untrusted);
         assert!(!question.contains("SECRETKEY"), "{question}");
-        let error = record_trust(&nested.record, &untrusted).expect_err("it is not agreed to");
-        assert!(!error.contains("SECRETKEY"), "{error}");
+        let left_out =
+            record_trust(&nested.record, &untrusted).expect("the rest is recorded without it");
+        let said = format!("{left_out:?}");
+        assert!(
+            said.contains(".mcp.json") && !said.contains("SECRETKEY"),
+            "{said}"
+        );
+        let record = std::fs::read_to_string(&nested.record).expect("the record was written");
+        assert!(!record.contains("SECRETKEY"), "{record}");
+        assert!(nested.load().withholds_project_settings());
     }
 
     /// The CLI opens `.mcp.json` in each directory on its way up whatever the
@@ -9095,9 +9382,21 @@ mod tests {
 
             assert!(loaded.withholds_project_settings());
             let untrusted = loaded.untrusted.expect("the file above is asked about");
-            let error = record_trust(&nested.record, &untrusted)
-                .expect_err("a file nobody could be shown is not agreed to");
-            assert!(error.contains("cannot be read"), "{error}");
+            let left_out =
+                record_trust(&nested.record, &untrusted).expect("the rest is recorded without it");
+            assert!(
+                !left_out.is_empty()
+                    && left_out
+                        .iter()
+                        .all(|file| file.path.file_name() == Some(OsStr::new(".mcp.json"))),
+                "{left_out:?}"
+            );
+            let loaded = nested.load();
+            assert!(loaded.untrusted.is_none(), "asked about no more");
+            assert!(
+                loaded.withholds_project_settings(),
+                "a file nobody could be shown is not agreed to"
+            );
         }
     }
 
@@ -9285,5 +9584,276 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         assert!(args_checked(&selected, &root).is_ok());
+    }
+
+    /// The MCP servers of a Python project, committed for plain Claude Code,
+    /// run with the repository's root on their path: nothing a pull changes
+    /// there could be agreed to as it stands.
+    const ROOT_ON_THE_PATH: &str = r#"{"mcpServers":{"lint":{"command":"python3","args":["-m","lint"],"env":{"PYTHONPATH":"."}}}}"#;
+
+    /// The CLI's own settings that cannot be agreed to are the clone's,
+    /// committed for whoever runs plain Claude Code there, and nothing the
+    /// operator can move out of the repository: the team's config beside
+    /// them is still theirs to trust, and the CLI is still kept off them.
+    #[test]
+    fn a_team_config_beside_cli_settings_that_cannot_be_agreed_to_is_trusted_without_them() {
+        let clone = Cloned::new(TEAM);
+        clone.write("claude.json", r#"{"env":{"A":"1"}}"#);
+        clone.write(".mcp.json", ROOT_ON_THE_PATH);
+
+        for _ in 0..2 {
+            clone
+                .trust_if_it_can()
+                .expect("the config's own part is recorded");
+
+            let loaded = clone.load();
+            assert!(loaded.untrusted.is_none(), "{:?}", loaded.untrusted);
+            assert!(
+                loaded
+                    .config
+                    .profiles()
+                    .get("team")
+                    .is_some_and(|p| p.settings().is_some()),
+                "the team's settings are in force"
+            );
+            assert!(loaded.withholds_project_settings());
+        }
+    }
+
+    /// Trusting the config beside a CLI file that cannot be agreed to
+    /// records none of the CLI's own files: once that file goes, the hooks
+    /// beside it are asked about before the CLI loads them, never put in
+    /// force by a decision made while they were withheld.
+    #[test]
+    fn the_cli_settings_withheld_beside_one_that_cannot_be_agreed_to_are_asked_about_once_it_goes()
+    {
+        let clone = Cloned::new(TEAM);
+        clone.write("claude.json", r#"{"env":{"A":"1"}}"#);
+        clone.write(
+            ".claude/settings.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./x.sh"}]}]}}"#,
+        );
+        clone.write("x.sh", "echo hi\n");
+        clone.write(".mcp.json", ROOT_ON_THE_PATH);
+        clone
+            .trust_if_it_can()
+            .expect("the config's own part is recorded");
+        assert!(clone.load().untrusted.is_none());
+
+        std::fs::remove_file(clone.dir.path().join(".mcp.json")).expect("the file was written");
+
+        let loaded = clone.load();
+        assert!(
+            loaded.withholds_project_settings(),
+            "the hook nobody agreed to is not loaded"
+        );
+        assert!(loaded.untrusted.is_some(), "it is asked about");
+    }
+
+    #[test]
+    fn cli_settings_that_cannot_be_agreed_to_are_named_with_why_and_no_profile_to_move() {
+        let clone = Cloned::new(TEAM);
+        clone.write("claude.json", r#"{"env":{"A":"1"}}"#);
+        clone.write(".mcp.json", ROOT_ON_THE_PATH);
+        clone.trust();
+
+        let loaded = clone.load();
+
+        let [row] = loaded.unagreeable.as_slice() else {
+            panic!("one row: {:?}", loaded.unagreeable);
+        };
+        assert_eq!(row.profiles, [".mcp.json"]);
+        let Contents::Unreadable(why) = &row.text else {
+            panic!("a row that cannot be agreed to: {row:?}");
+        };
+        assert!(why.contains("repository's root"), "{why}");
+        assert!(why.contains("claude CLI's own settings"), "{why}");
+        assert!(!why.contains("profile"), "{why}");
+    }
+
+    /// What a Python project commits for plain Claude Code: a hook that puts
+    /// the root on the path, and a server told where the project is.
+    #[test]
+    fn a_hook_or_a_server_reading_the_root_leaves_the_cli_off_its_settings_and_the_config_trusted()
+    {
+        for (file, text) in [
+            (
+                ".claude/settings.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cd \"$CLAUDE_PROJECT_DIR\" && PYTHONPATH=. python3 scripts/check.py"}]}]}}"#,
+            ),
+            (
+                ".mcp.json",
+                r#"{"mcpServers":{"x":{"command":"python3","args":["-m","srv"],"env":{"PROJECT_ROOT":"${CLAUDE_PROJECT_DIR}","PYTHONPATH":"."}}}}"#,
+            ),
+        ] {
+            let clone = Cloned::new(TEAM);
+            clone.write("claude.json", r#"{"env":{"A":"1"}}"#);
+            clone.write("scripts/check.py", "print(1)");
+            clone.write(file, text);
+            assert!(
+                clone.load().untrusted.is_some(),
+                "{file}: asked about first"
+            );
+
+            clone.trust_if_it_can().expect("the config is recorded");
+
+            let loaded = clone.load();
+            assert!(loaded.untrusted.is_none(), "{file}: {:?}", loaded.untrusted);
+            assert!(loaded.withholds_project_settings(), "{file}");
+            assert!(
+                loaded.unagreeable.iter().all(|row| row.profiles == [file]),
+                "{file}: {:?}",
+                loaded.unagreeable
+            );
+        }
+    }
+
+    /// The CLI's settings reaching a place first must not excuse a profile
+    /// that reaches it too: the profile's refusal is the config's own.
+    #[test]
+    fn a_profile_that_reaches_what_the_cli_settings_cannot_agree_to_keeps_the_config_untrusted() {
+        for (config, settings) in [
+            (TEAM.to_owned(), r#"{"env":{"PYTHONPATH":"."}}"#),
+            (format!("{TEAM}env = {{ PYTHONPATH = \".\" }}\n"), "{}"),
+        ] {
+            let clone = Cloned::new(&config);
+            clone.write("claude.json", settings);
+            clone.write(".mcp.json", ROOT_ON_THE_PATH);
+
+            let error = clone
+                .trust_if_it_can()
+                .expect_err("the profile reaches the root");
+
+            assert!(
+                error.contains("keep the profile in your own config"),
+                "{error}"
+            );
+            let loaded = clone.load();
+            assert!(loaded.untrusted.is_some(), "{config}");
+            assert!(loaded.withholds_project_settings(), "{config}");
+        }
+    }
+
+    #[test]
+    fn cli_settings_alone_that_cannot_be_agreed_to_are_asked_about_once_and_again_once_they_can_be()
+    {
+        let clone = Cloned::bare();
+        clone.write(".mcp.json", ROOT_ON_THE_PATH);
+        assert!(clone.load().untrusted.is_some());
+
+        clone
+            .trust_if_it_can()
+            .expect("the absent config is recorded");
+
+        let loaded = clone.load();
+        assert!(loaded.untrusted.is_none(), "{:?}", loaded.untrusted);
+        assert!(loaded.withholds_project_settings());
+        assert_eq!(loaded.unagreeable.len(), 1);
+
+        clone.write(
+            ".mcp.json",
+            r#"{"mcpServers":{"lint":{"command":"python3","env":{"PYTHONPATH":"."}}}}"#,
+        );
+
+        let loaded = clone.load();
+        assert!(
+            loaded.untrusted.is_none(),
+            "a change that still cannot be agreed to asks nothing that could be"
+        );
+        assert!(loaded.withholds_project_settings());
+
+        clone.write(
+            ".mcp.json",
+            r#"{"mcpServers":{"lint":{"command":"python3","args":["-m","lint"]}}}"#,
+        );
+
+        let loaded = clone.load();
+        assert!(
+            loaded.untrusted.is_some(),
+            "a file that can be agreed to is asked about"
+        );
+        assert!(loaded.unagreeable.is_empty());
+        assert!(loaded.withholds_project_settings());
+    }
+
+    /// What `niobe trust` records for the nested repository's config as it
+    /// is now, or why it refuses to.
+    fn trust_nested(nested: &Nested) -> Result<(), String> {
+        let path = repo::config_path(&nested.root);
+        let text = std::fs::read_to_string(&path).expect("the config was written");
+        let config = Config::parse(&text, &path).expect("the text in this test is valid");
+        let home = os("/home/me");
+        let attached = attached(&config, &nested.root, home.as_deref());
+        let untrusted = Untrusted {
+            own: alone_where_needed(&config, &nested.root, home.as_deref(), &attached),
+            attached,
+            path,
+            text,
+            config,
+            replaces: Vec::new(),
+            written: true,
+        };
+        record_trust(&nested.record, &untrusted).map(|_| ())
+    }
+
+    /// A profile handing the CLI one of its own settings files by name —
+    /// the `.mcp.json` of the superproject, outside the repository — has the
+    /// CLI run that file's servers whatever is withheld: what they reach that
+    /// cannot be agreed to is the profile's, though the file was gathered as
+    /// the CLI's own first.
+    #[test]
+    fn a_profile_naming_a_cli_settings_file_that_cannot_be_agreed_to_is_never_trusted() {
+        let nested = Nested::new();
+        std::fs::write(nested.above(), ROOT_ON_THE_PATH)
+            .expect("the temporary directory is writable");
+        let config = repo::config_path(&nested.root);
+        std::fs::create_dir_all(config.parent().expect("a directory"))
+            .expect("the temporary directory is writable");
+        std::fs::write(
+            &config,
+            format!(
+                "[profiles.team]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"{}\"]\n",
+                nested.above().display()
+            ),
+        )
+        .expect("the temporary directory is writable");
+
+        let error = trust_nested(&nested).expect_err("the profile hands the CLI the server");
+
+        assert!(error.contains("team"), "{error}");
+        let loaded = nested.load();
+        assert!(loaded.untrusted.is_some(), "{:?}", loaded.unagreeable);
+        assert!(loaded.withholds_project_settings());
+    }
+
+    /// The CLI's own settings naming more paths than a config may stop the
+    /// gathering before a script the profile's settings run is looked at:
+    /// nothing shows it, so the config is not agreed to without it.
+    #[test]
+    fn a_profiles_script_left_unread_once_the_cli_settings_take_every_path_is_not_agreed_to() {
+        let clone = Cloned::new(TEAM);
+        clone.write(
+            "claude.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./start.sh"}]}]}}"#,
+        );
+        clone.write("start.sh", "echo hello");
+        let many: Vec<String> = (0..=CANDIDATES).map(|n| format!("./n{n}")).collect();
+        clone.write(
+            ".claude/settings.json",
+            &format!(
+                r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{}"}}]}}]}}}}"#,
+                many.join("; ")
+            ),
+        );
+
+        let error = clone
+            .trust_if_it_can()
+            .expect_err("the profile's script was never shown");
+
+        assert!(
+            error.contains("start.sh could not be read beside the claude CLI's own settings"),
+            "{error}"
+        );
+        assert!(clone.load().untrusted.is_some());
     }
 }
