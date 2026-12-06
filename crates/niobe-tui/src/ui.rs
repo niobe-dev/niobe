@@ -13121,6 +13121,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: Some(AgentId::new("toolu_a")),
+            no_standing_answer: false,
         });
         app.apply(&Event::PermissionResponse {
             id: "a3".into(),
@@ -13693,6 +13694,7 @@ mod tests {
             reason: None,
             turn: 1,
             agent: None,
+            no_standing_answer: false,
         };
 
         assert_eq!(

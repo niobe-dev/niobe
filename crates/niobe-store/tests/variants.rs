@@ -161,6 +161,7 @@ fn one_of_each() -> Vec<Event> {
             )),
             reason: Some(text("outside the project")),
             agent: agent(),
+            no_standing_answer: false,
         },
         Event::PermissionResponse {
             id: ToolCallId::new("t2"),

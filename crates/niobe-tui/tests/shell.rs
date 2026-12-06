@@ -72,6 +72,7 @@ pub fn session_waiting_on_a_prompt() -> App {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -104,6 +105,7 @@ fn a_question_about_a_skill_says_which_skill_and_what_it_is_for() {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let frame = screen(&mut app, 120, 40);
     for words in [
@@ -839,6 +841,7 @@ fn a_sub_agents_question_and_its_refusal_say_which_agent_asked() {
         proposal: ran(command),
         reason: None,
         agent: Some(AgentId::new(agent)),
+        no_standing_answer: false,
     };
     app.apply(&asked("f3", "curl -sI localhost:8080", "toolu_fetch"));
     app.apply(&Event::PermissionResponse {
@@ -884,6 +887,7 @@ fn a_sub_agents_questions_say_at_the_right_who_asks_and_what_waits() {
         )),
         reason: None,
         agent: Some(AgentId::new("toolu_cache")),
+        no_standing_answer: false,
     });
     app.apply(&Event::PermissionRequest {
         id: "c3".into(),
@@ -893,6 +897,7 @@ fn a_sub_agents_questions_say_at_the_right_who_asks_and_what_waits() {
         proposal: ran("python3 probe.py"),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
 
     let frame = screen(&mut app, 120, 30);
@@ -928,6 +933,7 @@ fn a_lone_question_filed_under_nothing_is_titled_by_who_asks() {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
 
     let frame = screen(&mut app, 100, 30);
@@ -958,6 +964,7 @@ fn a_question_says_why_the_backend_asked() {
                 .to_owned(),
         ),
         agent: None,
+        no_standing_answer: false,
     });
 
     let frame = screen(&mut app, 100, 30);
@@ -988,6 +995,7 @@ fn a_targeted_question_draws_its_target_once_and_every_space_of_its_arguments() 
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
 
     let frame = screen(&mut app, 120, 40);
@@ -1023,6 +1031,7 @@ fn a_denied_command_of_several_lines_keeps_its_lines_apart_on_its_row() {
         proposal: ran(command),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app.apply(&Event::PermissionResponse {
         id: "multi".into(),
@@ -1740,6 +1749,7 @@ fn session_waiting_on_a_long_command() -> App {
         target: Some(command),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -1838,6 +1848,7 @@ fn a_call_shown_in_part_is_answered_without_being_read_whole() {
             target: target.map(str::to_owned),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         app
     };
@@ -1946,6 +1957,7 @@ fn a_call_that_reuses_an_earlier_calls_id_is_asked_about_as_itself() {
         target: Some(target.to_owned()),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     };
 
     // One after the other: the first answered, then the second asked.
@@ -2109,6 +2121,7 @@ fn session_asking_questions() -> App {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -2256,6 +2269,7 @@ fn session_asking_in_markdown() -> App {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -2496,6 +2510,7 @@ fn a_preview_and_a_meaning_keep_the_lines_the_agent_wrote() {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let mut app = app.attached();
     app.tick(std::time::Instant::now(), None);
@@ -2556,6 +2571,7 @@ fn a_long_preview_gives_way_to_the_answers_on_a_short_pane() {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let mut app = app.attached();
     let shown = Instant::now();
@@ -2666,6 +2682,7 @@ fn session_asked(tool: &str, input: serde_json::Value, proposal: Proposal) -> Ap
         proposal: Some(proposal),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -2844,6 +2861,7 @@ fn a_standing_answer_too_long_for_its_column_is_said_whole_under_ctrl_t() {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let frame = screen(&mut app, 120, 30);
     let rows = question_rows(&frame);
@@ -2975,6 +2993,7 @@ fn session_asked_to_create_a_page() -> App {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -3122,6 +3141,7 @@ fn a_long_mcp_tool_name_keeps_the_questions_border_and_reads_whole() {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         let frame = screen(&mut app, width, height);
         assert_the_question_box_holds(&frame);
@@ -3161,6 +3181,7 @@ fn a_control_character_in_a_question_does_not_move_its_border() {
             target,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         assert_the_question_box_holds(&screen(&mut app, 100, 40));
     }
@@ -3178,6 +3199,7 @@ fn a_long_request_wraps_inside_the_question() {
         proposal: ran(command.trim()),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let frame = screen(&mut app, 200, 60);
 
@@ -3211,6 +3233,7 @@ fn session_waiting_on_a_spaced_command() -> App {
         proposal: ran(command),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app
 }
@@ -3296,6 +3319,7 @@ fn under_ctrl_t_a_short_standing_answer_with_a_tab_in_it_is_repeated_as_it_is_ke
         proposal: ran("ls\t-l"),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app.on_key(ratatui::crossterm::event::KeyEvent::new(
         ratatui::crossterm::event::KeyCode::Char('t'),
@@ -3378,6 +3402,7 @@ fn a_question_arriving_while_scrolled_back_does_not_move_the_view() {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let after = screen(&mut app, 120, 30);
 
@@ -3449,6 +3474,7 @@ fn a_question_mid_turn_says_the_turn_is_waiting_on_the_operator() {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     assert_eq!(
         app.entries().last().map(|entry| entry.attention),

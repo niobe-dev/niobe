@@ -3574,6 +3574,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         assert_eq!(state.pending_permissions().len(), 1);
 
@@ -3597,6 +3598,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         }
     }
 
@@ -3670,6 +3672,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         state.apply(&Event::Error {
             message: "retrying".to_owned(),

@@ -2352,6 +2352,7 @@ impl Translator {
             proposal: None,
             reason,
             agent,
+            no_standing_answer: false,
         });
         out.push(Event::PermissionResponse {
             id,
@@ -3367,6 +3368,7 @@ impl Translator {
             proposal,
             reason,
             agent,
+            no_standing_answer: body.suppress_always_allow_rule == Some(true),
         });
     }
 
@@ -3414,6 +3416,7 @@ impl Translator {
                     .to_owned(),
             ),
             agent,
+            no_standing_answer: false,
         });
         out.push(Event::PermissionResponse {
             id,
@@ -3577,6 +3580,7 @@ impl Translator {
                 proposal: None,
                 reason: None,
                 agent,
+                no_standing_answer: false,
             });
             out.push(Event::PermissionResponse {
                 id,
@@ -8621,6 +8625,32 @@ mod tests {
                 about: None,
             }
         );
+    }
+
+    /// Asked about a skill whose hooks would run commands for the rest of
+    /// the session, Claude Code 2.1.333 says it offers no answer to keep
+    /// (`suppress_always_allow_rule`): the prompt says no standing answer
+    /// may answer it. One that does not say so leaves standing answers to
+    /// the rules.
+    #[test]
+    fn a_prompt_the_cli_offers_no_lasting_answer_for_is_one_no_standing_answer_answers() {
+        let no_standing = |line: &str| {
+            translator()
+                .line(line)
+                .iter()
+                .find_map(|event| match event {
+                    Event::PermissionRequest {
+                        no_standing_answer, ..
+                    } => Some(*no_standing_answer),
+                    _ => None,
+                })
+        };
+        let hooked = r#"{"type":"control_request","request_id":"c1","request":{"subtype":"can_use_tool","tool_name":"Skill","display_name":"Skill","input":{"skill":"probeskill"},"description":"A probe.","decision_reason":"This skill has hooks that can run commands for the rest of the session.","suppress_always_allow_rule":true,"tool_use_id":"toolu_1"}}"#;
+        assert_eq!(no_standing(hooked), Some(true));
+        let plain = r#"{"type":"control_request","request_id":"c2","request":{"subtype":"can_use_tool","tool_name":"Skill","input":{"skill":"review"},"tool_use_id":"toolu_2"}}"#;
+        assert_eq!(no_standing(plain), Some(false));
+        let said_false = r#"{"type":"control_request","request_id":"c3","request":{"subtype":"can_use_tool","tool_name":"Skill","input":{"skill":"review"},"suppress_always_allow_rule":false,"tool_use_id":"toolu_3"}}"#;
+        assert_eq!(no_standing(said_false), Some(false));
     }
 
     #[test]

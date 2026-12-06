@@ -248,6 +248,7 @@ fn session_events() -> Vec<Event> {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         },
         Event::PermissionResponse {
             id: "t2".into(),

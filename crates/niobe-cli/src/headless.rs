@@ -98,8 +98,9 @@ pub const OWED_TURN_GRACE: Duration = Duration::from_secs(120);
 /// five.
 pub const BACKGROUND_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// What a prompt no rule allows is refused with. The backend hands it to the
-/// agent, which can then say what it could not do rather than retry it.
+/// What a prompt no rule allows is refused with — and one the backend lets
+/// no rule allow, whichever names it. The backend hands it to the agent,
+/// which can then say what it could not do rather than retry it.
 pub const NO_OPERATOR: &str = "Refused: niobe -p runs with no one at the terminal, and no \
                                [permissions] rule allows this call. Say what you needed it for \
                                instead of trying it again.";
@@ -326,6 +327,7 @@ fn run_waiting(
                     tool,
                     target,
                     proposal,
+                    no_standing_answer,
                     ..
                 } if outcome.is_none() && !refused_by_backend(&events[at + 1..], id) => answered(
                     bridge,
@@ -334,9 +336,12 @@ fn run_waiting(
                     allowed,
                     id,
                     (tool, target.as_deref()),
-                    proposal
-                        .as_ref()
-                        .is_some_and(niobe_core::Proposal::asks_the_operator),
+                    Asked {
+                        the_operator: proposal
+                            .as_ref()
+                            .is_some_and(niobe_core::Proposal::asks_the_operator),
+                        no_standing_answer: *no_standing_answer,
+                    },
                 ),
                 Event::Error {
                     message,
@@ -512,6 +517,16 @@ fn refused_by_backend(after: &[Event], id: &niobe_core::event::ToolCallId) -> bo
     )
 }
 
+/// What a prompt asks of whoever answers it, beyond leave for its call.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    /// It puts questions to the operator rather than asking leave to act.
+    the_operator: bool,
+    /// The backend lets no standing answer allow it: only the operator,
+    /// who is not at a `-p` run.
+    no_standing_answer: bool,
+}
+
 /// Answers the prompt about call `id` by `allowed`, and records the answer.
 /// `Some` where the answer could not be given, which fails the turn: the
 /// call would wait on it for ever.
@@ -522,13 +537,16 @@ fn answered(
     allowed: &Allowlist,
     id: &niobe_core::event::ToolCallId,
     (tool, target): (&str, Option<&str>),
-    asks_the_operator: bool,
+    asked: Asked,
 ) -> Option<Outcome> {
-    let answer = match asks_the_operator {
+    let asks_the_operator = asked.the_operator;
+    let answer = match (asks_the_operator, asked.no_standing_answer) {
         // A question is the operator's to answer, and there is none: leave
         // from a rule would reach the agent as questions nobody answered.
-        true => PermissionDecision::Deny,
-        false => answer(allowed, tool, target),
+        // Nor is a call the backend lets only the operator allow answered
+        // by a rule, whichever names it.
+        (true, _) | (false, true) => PermissionDecision::Deny,
+        (false, false) => answer(allowed, tool, target),
     };
     let message = match (answer.allowed(), asks_the_operator) {
         (true, _) => None,
@@ -1211,6 +1229,7 @@ mod tests {
                 proposal: None,
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             },
             Event::PermissionResponse {
                 id,
@@ -1259,6 +1278,7 @@ mod tests {
             )),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         };
         let (turn, bridge, _) = ran(vec![vec![asked], ended_turn("went on")], &allowed, None);
 
@@ -1285,6 +1305,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         };
         let (turn, bridge, journal) = ran(
             vec![

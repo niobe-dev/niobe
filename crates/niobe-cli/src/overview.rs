@@ -1399,6 +1399,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         let lines = left_open(&[folded(4, &events)], Some(&[]));
         assert_eq!(
@@ -1445,6 +1446,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         }
     }
 

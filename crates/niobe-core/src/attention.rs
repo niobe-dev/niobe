@@ -135,6 +135,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         };
         assert_eq!(Attention::of(&asked), Attention::NeedsYou);
         let failed = Event::Error {

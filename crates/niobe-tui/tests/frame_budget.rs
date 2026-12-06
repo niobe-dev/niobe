@@ -803,6 +803,7 @@ fn a_question_for_a_hundred_thousand_line_write_redraws_inside_the_write_budget(
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let first = screen(&mut app, 200, 60);
     assert!(
@@ -874,6 +875,7 @@ fn one_line_write_inside_the_budget(content: &str) {
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let first = screen(&mut app, 200, 60);
     assert!(
@@ -1099,6 +1101,7 @@ fn ask(
         proposal,
         reason: reason.map(str::to_owned),
         agent: None,
+        no_standing_answer: false,
     }
 }
 
@@ -1127,6 +1130,7 @@ fn a_question_for_a_hundred_thousand_line_command_redraws_inside_the_write_budge
         )),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     let first = screen(&mut app, 200, 60);
     assert!(

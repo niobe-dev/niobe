@@ -2619,6 +2619,7 @@ mod tests {
                 proposal: None,
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             },
             second(100),
         );

@@ -688,6 +688,9 @@ pub struct Ask {
     /// Who asked is said on the question and nowhere in the answer: a
     /// standing answer is about the tool and its target, whoever asked.
     pub agent: Option<AgentId>,
+    /// Whether the backend lets no standing answer answer the call: no rule
+    /// kept answers it, and none is offered to keep.
+    pub no_standing_answer: bool,
 }
 
 /// What the operator has already been called back for: the questions waiting
@@ -702,17 +705,26 @@ impl Ask {
     /// Whether this prompt can be given `answer`. A standing answer about the
     /// target needs a target to be about, and a standing answer is offered
     /// only where its rule can be written into a config and read back — and
-    /// never to a plan, which it would let go ahead unread every time after.
+    /// never to a plan, which it would let go ahead unread every time after,
+    /// nor to a call the backend lets no standing answer allow.
     pub fn offers(&self, answer: Answer) -> bool {
         let plan = self.proposed.as_ref().is_some_and(Proposed::is_plan);
         let asks = self.asks_the_operator();
+        let standing = !plan && self.a_rule_may_answer();
         match answer {
             Answer::No => true,
             Answer::Once => !asks,
-            Answer::AlwaysTool => !plan && !asks && self.tool_rule().is_some(),
-            Answer::AlwaysTarget => !plan && !asks && self.target_rule().is_some(),
+            Answer::AlwaysTool => standing && self.tool_rule().is_some(),
+            Answer::AlwaysTarget => standing && self.target_rule().is_some(),
             Answer::Choose(_) => asks,
         }
+    }
+
+    /// Whether a standing rule may answer the call: it asks leave to act
+    /// rather than asking the operator something, and the backend did not
+    /// say that no standing answer may allow it.
+    pub fn a_rule_may_answer(&self) -> bool {
+        !self.asks_the_operator() && !self.no_standing_answer
     }
 
     /// The questions the call puts to the operator, where it puts some
@@ -3368,12 +3380,14 @@ impl App {
                 tool,
                 target,
                 proposal,
+                no_standing_answer,
                 ..
             } => {
-                let asks = proposal
-                    .as_ref()
-                    .is_some_and(niobe_core::Proposal::asks_the_operator);
-                match self.a_rule_answers(tool, target.as_deref(), asks) {
+                let may = !no_standing_answer
+                    && !proposal
+                        .as_ref()
+                        .is_some_and(niobe_core::Proposal::asks_the_operator);
+                match self.a_rule_answers(tool, target.as_deref(), may) {
                     true => None,
                     false => self.tool_entries.get(id).map(|&(at, _)| at),
                 }
@@ -4256,6 +4270,7 @@ impl App {
                 proposal,
                 reason,
                 agent,
+                no_standing_answer,
             } => {
                 // An Esc pressed before the question came up made the next
                 // digit an F-key for the shell, and that digit is now an
@@ -4285,6 +4300,7 @@ impl App {
                         false => 0,
                     },
                     agent: agent.clone(),
+                    no_standing_answer: *no_standing_answer,
                 });
             }
 
@@ -5313,11 +5329,12 @@ impl App {
     }
 
     /// Whether a standing rule answers a call of `tool` on `target`: one
-    /// names it, and it is not a question put to the operator, which only
-    /// they answer. The one test the rules, the call back and the
-    /// transcript's attention share.
-    fn a_rule_answers(&self, tool: &str, target: Option<&str>, asks_the_operator: bool) -> bool {
-        !asks_the_operator && self.allowed.allows(tool, target)
+    /// names it, and one `may` — the call is not a question put to the
+    /// operator, which only they answer, nor one the backend lets no
+    /// standing answer allow ([`Ask::a_rule_may_answer`]). The one test the
+    /// rules, the call back and the transcript's attention share.
+    fn a_rule_answers(&self, tool: &str, target: Option<&str>, may: bool) -> bool {
+        may && self.allowed.allows(tool, target)
     }
 
     /// Answers every waiting prompt a standing rule already covers.
@@ -5341,7 +5358,7 @@ impl App {
             .asks
             .iter()
             .filter(|ask| {
-                self.a_rule_answers(&ask.tool, ask.target.as_deref(), ask.asks_the_operator())
+                self.a_rule_answers(&ask.tool, ask.target.as_deref(), ask.a_rule_may_answer())
             })
             .map(|ask| ask.id.clone())
             .collect();
@@ -5381,6 +5398,14 @@ impl App {
                 // Leave alone answers no question: the agent would be told
                 // that nobody answered.
                 Answer::Once | Answer::AlwaysTool | Answer::AlwaysTarget => return,
+            }
+        }
+        // A rule kept from this answer would allow what the backend lets no
+        // standing answer allow.
+        if ask.no_standing_answer {
+            match answer {
+                Answer::AlwaysTool | Answer::AlwaysTarget => return,
+                Answer::Once | Answer::No | Answer::Choose(_) => {}
             }
         }
 
@@ -8183,7 +8208,7 @@ impl App {
     pub fn take_alert(&mut self) -> Option<Alert> {
         let new_ask = self.asks.iter().any(|ask| {
             !self.called.asks.contains(&ask.id)
-                && !self.a_rule_answers(&ask.tool, ask.target.as_deref(), ask.asks_the_operator())
+                && !self.a_rule_answers(&ask.tool, ask.target.as_deref(), ask.a_rule_may_answer())
         });
         // Only the questions still waiting are remembered, so the set is as
         // long as the queue and a call id the backend reuses later is rung for.
@@ -16756,6 +16781,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         app.apply(&Event::PermissionResponse {
             id: "t1".into(),
@@ -16911,6 +16937,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         }
     }
 
@@ -16955,6 +16982,7 @@ mod tests {
             )),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         }
     }
 
@@ -17001,6 +17029,64 @@ mod tests {
             app.ask_options(),
             [Answer::Choose(0), Answer::Choose(1), Answer::No]
         );
+    }
+
+    /// A skill whose hooks would run commands for the rest of the session
+    /// is one the backend lets no standing answer allow: a rule naming the
+    /// skill, or every skill, answers it nothing, it waits on the operator
+    /// and calls them back, and it offers no answer to keep.
+    #[test]
+    fn no_standing_rule_answers_a_call_the_backend_lets_only_the_operator_allow() {
+        let mut allowed = Allowlist::new();
+        allowed.insert(Rule::targeted("Skill", "probeskill"));
+        allowed.insert(Rule::tool("Skill"));
+        let mut app = sent(app().attached().with_rules(allowed), "go");
+        app.take_produced();
+        assert_eq!(app.take_alert(), None);
+        app.apply(&Event::PermissionRequest {
+            id: "s1".into(),
+            tool: "Skill".to_owned(),
+            input: r#"{"skill":"probeskill"}"#.to_owned(),
+            target: Some("probeskill".to_owned()),
+            proposal: Some(niobe_core::Proposal::new(
+                niobe_core::Action::Skill {
+                    name: "probeskill".to_owned(),
+                    asked: String::new(),
+                    about: None,
+                },
+                ["skill"],
+            )),
+            reason: Some(
+                "This skill has hooks that can run commands for the rest of the session."
+                    .to_owned(),
+            ),
+            agent: None,
+            no_standing_answer: true,
+        });
+
+        app.settle_rules();
+
+        assert!(app.take_produced().is_empty(), "no rule answered it");
+        assert!(app.asking().is_some(), "it waits on the operator");
+        assert_eq!(app.take_alert(), Some(Alert::NeedsYou));
+        assert_eq!(app.ask_options(), [Answer::Once, Answer::No]);
+
+        app.answer(Answer::AlwaysTool);
+        assert!(
+            app.take_produced().is_empty(),
+            "an answer it does not offer is not taken"
+        );
+        app.answer(Answer::Once);
+        assert_eq!(
+            app.take_produced(),
+            [Event::PermissionResponse {
+                id: "s1".into(),
+                decision: PermissionDecision::Allow,
+                message: None,
+                answers: Vec::new(),
+            }]
+        );
+        assert_eq!(app.allowed().rules().len(), 2, "no rule was kept");
     }
 
     #[test]
@@ -17472,6 +17558,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         app.on_key(key(KeyCode::Esc));
         assert_eq!(app.ask_focus(), AskFocus::Deferred);
@@ -17703,6 +17790,7 @@ mod tests {
             )),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         assert_eq!(app.ask_options(), [Answer::Once, Answer::No]);
@@ -17727,6 +17815,7 @@ mod tests {
             )),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         assert_eq!(app.ask_options(), [Answer::Once, Answer::No]);
@@ -17929,6 +18018,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         assert_eq!(app.asks_waiting(), 1);
@@ -18471,6 +18561,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: Some("a1".into()),
+            no_standing_answer: false,
         });
         app.apply(&prompt(Some("rm -rf build")));
         app.apply(&Event::TurnEnded);
@@ -18783,6 +18874,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: agent.map(AgentId::new),
+            no_standing_answer: false,
         }
     }
 
@@ -18871,6 +18963,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         app.settle_rules();
@@ -18916,6 +19009,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: Some(AgentId::new("toolu_a")),
+            no_standing_answer: false,
         });
 
         app.settle_rules();
@@ -18947,6 +19041,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         app.settle_rules();
@@ -20979,6 +21074,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         };
         app.apply(&ask("t1"));
         app.apply(&ask("t2"));
@@ -21217,6 +21313,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         assert_eq!(
             app.activity().map(|a| a.doing).as_deref(),
@@ -21252,6 +21349,7 @@ mod tests {
                 proposal: None,
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             });
         }
         app
@@ -22529,6 +22627,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         app.apply(&Event::PermissionResponse {
             id: "t1".into(),
@@ -23194,6 +23293,7 @@ mod tests {
                 proposal: None,
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             },
             millis(1_100),
         );
@@ -23815,6 +23915,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         queued.on_key(key(KeyCode::Tab));
         typed(&mut queued, "no, use rg");

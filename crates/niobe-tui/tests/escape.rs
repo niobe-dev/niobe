@@ -240,6 +240,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             proposal: None,
             reason: Some(format!("why {p}")),
             agent: None,
+            no_standing_answer: false,
         }])
     }));
     /// What a proposal does, built around a payload.
@@ -297,6 +298,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
                 proposal: Some(Proposal::new(action(p), ["file_path"])),
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             }])
         }));
     }
@@ -758,6 +760,7 @@ fn refused_answer(p: &str) -> App {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         },
         Event::PermissionResponse {
             id: "q1".into(),
@@ -852,6 +855,7 @@ fn proposal_open(action: fn(&str) -> Action, p: &str) -> App {
         proposal: Some(Proposal::new(action(p), ["file_path"])),
         reason: None,
         agent: None,
+        no_standing_answer: false,
     }]);
     app.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
     app
@@ -1376,5 +1380,6 @@ fn ask(
         proposal,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     }])
 }

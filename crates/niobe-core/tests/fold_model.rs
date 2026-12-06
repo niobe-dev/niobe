@@ -209,6 +209,7 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             proposal: None,
             reason: None,
             agent: agent(rng),
+            no_standing_answer: false,
         },
         23 => match rng.below(3) {
             0 => Event::PermissionWithdrawn { id: call },

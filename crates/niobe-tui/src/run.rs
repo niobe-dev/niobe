@@ -1826,6 +1826,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         app
     }
@@ -3310,6 +3311,7 @@ mod tests {
             )),
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
         let mut journal = Kept::default();
         let mut backend = Attached::default();
@@ -3438,6 +3440,7 @@ mod tests {
                 proposal: None,
                 reason: None,
                 agent: None,
+                no_standing_answer: false,
             }],
             ..Attached::default()
         };
@@ -3473,6 +3476,7 @@ mod tests {
             proposal: None,
             reason: None,
             agent: None,
+            no_standing_answer: false,
         });
 
         assert!(app.take_produced().is_empty());

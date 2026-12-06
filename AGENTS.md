@@ -501,7 +501,8 @@ reviewers that encode both, for an agent working in this tree.
   `Plan · ` and the heading it opens with where the border holds that whole, the body then leaving
   the heading out, and `Plan` otherwise, with no standing answer offered and its refusal named
   "keep planning", a skill as `to use skill <name>` with the first line the CLI describes it
-  with and what it is handed, its standing answers that skill and every skill — and the
+  with and what it is handed, its standing answers that skill and every skill, none where the
+  backend lets no standing answer allow it — and the
   arguments that reading does not cover by key; the questions a call
   puts to the operator are drawn in the question's frame instead of the tool, one at a time, as the
   agent's markdown, the frame titled by the word each is filed under and how far through them it
@@ -642,7 +643,10 @@ reviewers that encode both, for an agent working in this tree.
   `Write`, `Bash` or `ExitPlanMode` permission prompt's arguments as what the call would do, and
   an `AskUserQuestion` prompt's as the questions it puts to the operator, and a `Skill`
   prompt's as the skill it would use, beside the `description` the CLI gives it, with the
-  skill's name as its target, as the CLI's own suggested rule `Skill(<name>)` names it, and the MCP
+  skill's name as its target, as the CLI's own suggested rule `Skill(<name>)` names it, and a
+  prompt the CLI offers no answer to keep for (`suppress_always_allow_rule`) — a skill whose hooks
+  would run commands for the rest of the session among them — as one no standing answer answers
+  (`no_standing_answer`), which no rule kept allows and for which none is offered, and the MCP
   servers every `init` lists, each with the tools of the session's that are its own, and the
   CLI's answer to `mcp_status` — why a server failed, its scope, its transport and command or
   address (never its arguments, environment or headers) — which it keeps for every later
@@ -961,8 +965,9 @@ reviewers that encode both, for an agent working in this tree.
   each warning the CLI gives meanwhile, as it does retrying the turn's request — whose
   reply is the one printed — each permission prompt answered by the standing rules — the config's, and those
   `--allow` gave for that run alone, which nothing writes down — and every other refused with
-  words that tell the agent no one is there, a question the agent puts to the operator among
-  them whatever rule names its tool, and an outcome — finished, failed, or stopped on the
+  words that tell the agent no one is there, a question the agent puts to the operator and a
+  call the backend lets no standing answer allow among them whatever rule names its tool, and
+  an outcome — finished, failed, or stopped on the
   budget, read off the figures rather than the backend's wording — that the binary exits 0, 1 or
   3 on, and a turn stopped by SIGTERM or SIGINT, which `signals.rs` catches, asked to stop and
   given three seconds to close, saved and reported as failed before the run ends by that signal, with `--json` in the shape `schema/print.schema.json` publishes, where the plan's windows

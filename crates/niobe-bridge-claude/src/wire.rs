@@ -1028,6 +1028,11 @@ pub(crate) struct ControlBody {
     /// What the call's subject is, where the CLI says: for a skill, the
     /// skill's own description. Recorded on Claude Code 2.1.327.
     pub(crate) description: Option<String>,
+    /// Whether the CLI offers no answer to keep for this ask: one would
+    /// allow more than the ask, as for a skill whose hooks run commands for
+    /// the rest of the session, or the ask comes from a run a plugin
+    /// started. Recorded on Claude Code 2.1.333; absent is not said.
+    pub(crate) suppress_always_allow_rule: Option<bool>,
 }
 
 /// A `control_response`: the CLI answering a request Niobe made.

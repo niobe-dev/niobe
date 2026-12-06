@@ -236,6 +236,7 @@ fn a_rule_covers_the_target_it_names_and_nothing_else() {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app.settle_rules();
 
@@ -276,6 +277,7 @@ fn always_this_tool_answers_every_call_to_it() {
         proposal: None,
         reason: None,
         agent: None,
+        no_standing_answer: false,
     });
     app.settle_rules();
 

@@ -1171,6 +1171,15 @@ pub enum Event {
         /// about the tool and its target, whichever agent asked.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentId>,
+        /// Whether the backend lets no standing answer answer this call:
+        /// only the operator, for this call alone. No rule already kept
+        /// allows it, and none is offered to keep — the backend refuses to
+        /// keep one itself here, as for a skill whose hooks would run
+        /// commands for the rest of the session, which a rule would let a
+        /// changed skill bring in unasked. `false` is that the backend said
+        /// nothing of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_standing_answer: bool,
     },
 
     /// The operator answered a permission request.
@@ -1983,12 +1992,37 @@ mod tests {
             proposal: None,
             reason: None,
             agent,
+            no_standing_answer: false,
         };
         for agent in [Some(AgentId::new("toolu_a")), None] {
             let line = serde_json::to_string(&asked(agent.clone())).expect("a prompt record");
             let read: Event = serde_json::from_str(&line).expect("what was written reads back");
             assert_eq!(read, asked(agent.clone()));
             assert_eq!(line.contains("agent"), agent.is_some(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_no_standing_answer_may_answer_survives_the_round_trip_and_the_rest_write_nothing() {
+        let asked = |no_standing_answer| Event::PermissionRequest {
+            id: ToolCallId::new("t"),
+            tool: "Skill".to_owned(),
+            input: "{}".to_owned(),
+            target: Some("probeskill".to_owned()),
+            proposal: None,
+            reason: None,
+            agent: None,
+            no_standing_answer,
+        };
+        for no_standing_answer in [true, false] {
+            let line = serde_json::to_string(&asked(no_standing_answer)).expect("a prompt record");
+            let read: Event = serde_json::from_str(&line).expect("what was written reads back");
+            assert_eq!(read, asked(no_standing_answer));
+            assert_eq!(
+                line.contains("no_standing_answer"),
+                no_standing_answer,
+                "{line}"
+            );
         }
     }
 

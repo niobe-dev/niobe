@@ -676,15 +676,20 @@ fn a_call_the_cli_refused_by_itself_is_not_answered_and_the_turn_still_finishes(
 }
 
 /// A `claude` that asks to call an MCP tool with arguments nested past the
-/// 127 levels serde_json reads, as a model may after a prompt injection,
-/// writes down the answer it gets and ends the turn — or, never answered,
-/// ends itself after twenty seconds, so that a run left waiting fails
-/// rather than hang the test.
+/// 127 levels serde_json reads, as a model may after a prompt injection: see
+/// [`asks_once_claude`].
 fn asks_too_deep_claude() -> String {
     let deep = format!("{}{}", "[".repeat(130), "]".repeat(130));
-    let request = format!(
+    asks_once_claude(&format!(
         r#"{{"type":"control_request","request_id":"req_1","request":{{"subtype":"can_use_tool","tool_name":"mcp__x__y","input":{{"a":{deep}}},"tool_use_id":"toolu_1"}}}}"#
-    );
+    ))
+}
+
+/// A `claude` that, once the turn reaches it, sends `request` — addressed
+/// `req_1` — writes down the answer it gets and ends the turn — or, never
+/// answered, ends itself after twenty seconds, so that a run left waiting
+/// fails rather than hang the test.
+fn asks_once_claude(request: &str) -> String {
     format!(
         "#!/bin/sh\n\
          (sleep 20; kill $$) </dev/null >/dev/null 2>&1 &\n\
@@ -719,6 +724,37 @@ fn a_prompt_nested_too_deep_to_read_is_refused_whatever_rule_names_its_tool() {
         .as_str()
         .expect("a refusal carries its words");
     assert!(said.contains("nest"), "{said}");
+}
+
+/// Claude Code 2.1.333 asks about a skill whose hooks would run commands for
+/// the rest of the session with no answer to keep on offer: so no rule
+/// answers it, `--allow` naming the skill among them, and with nobody at the
+/// terminal it is refused as a call no rule allows is.
+#[test]
+fn a_skill_the_cli_lets_no_standing_answer_allow_is_refused_whatever_rule_names_it() {
+    let setup = Setup::new(
+        &asks_once_claude(
+            r#"{"type":"control_request","request_id":"req_1","request":{"subtype":"can_use_tool","tool_name":"Skill","display_name":"Skill","input":{"skill":"probeskill"},"description":"A probe.","decision_reason":"This skill has hooks that can run commands for the rest of the session.","suppress_always_allow_rule":true,"tool_use_id":"toolu_1"}}"#,
+        ),
+        METERED,
+    );
+    let output = setup.run(&["-p", "use it", "--allow", "Skill(probeskill)"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let answer = std::fs::read_to_string(setup.repo().join("answer.json"))
+        .expect("the stand-in was answered rather than left waiting");
+    let answer: Value = serde_json::from_str(&answer).expect("the answer is one JSON line");
+    assert_eq!(
+        answer["response"]["response"]["behavior"], "deny",
+        "{answer}"
+    );
+    let said = answer["response"]["response"]["message"]
+        .as_str()
+        .expect("a refusal carries its words");
+    assert!(
+        said.starts_with("Refused: niobe -p runs with no one at the terminal"),
+        "{said}"
+    );
 }
 
 /// A `claude` that, once the turn reaches it, starts a process that outlives
