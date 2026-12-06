@@ -77,6 +77,7 @@ impl File<'_> {
                 "keys" => config.keys = self.keys(value, &at)?,
                 "notify" => config.notify = self.notify(value, &at)?,
                 "changes" => config.pull_requests = self.changes(value, &at)?,
+                "claude" => config.scheduled_tasks = self.claude(value, &at)?,
                 "profiles" => config.profiles.extend(self.profiles(value, &at)?),
                 _ => {
                     return Err(self.invalid(
@@ -84,7 +85,8 @@ impl File<'_> {
                         &at,
                         "unknown key; expected `default_profile`, `theme`, `titles`, `terse`, \
                          `decisions`, `resources`, `hand_commands`, `hand_edits`, `suggestions`, \
-                         `trim`, `profiles`, `permissions`, `keys`, `notify` or `changes`",
+                         `trim`, `profiles`, `permissions`, `keys`, `notify`, `changes` or \
+                         `claude`",
                     ));
                 }
             }
@@ -210,6 +212,26 @@ impl File<'_> {
             }
         }
         Ok(pull_requests)
+    }
+
+    /// The switches for what the `claude` CLI may do by itself: whether it
+    /// runs its scheduler, where the table says.
+    fn claude(&self, value: &Spanned<DeValue<'_>>, at: &Key) -> Result<Option<bool>, ConfigError> {
+        let mut scheduled_tasks = None;
+        for (key, value) in in_file_order(self.table(value, at)?) {
+            let at = at.child(key.get_ref());
+            match key.get_ref().as_ref() {
+                "scheduled_tasks" => scheduled_tasks = Some(self.boolean(value, &at)?),
+                _ => {
+                    return Err(self.invalid(
+                        &key.span(),
+                        &at,
+                        "unknown key; expected `scheduled_tasks`",
+                    ));
+                }
+            }
+        }
+        Ok(scheduled_tasks)
     }
 
     /// The switches for calling the operator back.

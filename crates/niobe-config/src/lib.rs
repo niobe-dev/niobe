@@ -135,6 +135,17 @@
 //! pull_requests = true
 //! ```
 //!
+//! and whether the `claude` CLI may run its scheduler — the tasks a
+//! repository keeps in `.claude/scheduled_tasks.json`, which the CLI fires as
+//! turns nobody typed and rereads while a session goes on, its `CronCreate`
+//! tool and `/loop` — off unless the user's own file turns it on; a file
+//! laid over that one may turn it off and never on, trusted or not:
+//!
+//! ```toml
+//! [claude]
+//! scheduled_tasks = true
+//! ```
+//!
 //! The theme, model and effort the operator last picked in the shell are not
 //! config: [`preferences`] keeps them in a file of Niobe's own beside the
 //! user's config, which a new shell reads over what the config says.
@@ -500,6 +511,7 @@ pub struct Config {
     suggestions: Option<bool>,
     trim: Option<bool>,
     pull_requests: Option<bool>,
+    scheduled_tasks: Option<bool>,
     keys: Keymap,
     notify: Notify,
     allowed: Allowlist,
@@ -653,7 +665,8 @@ impl Config {
     ///
     /// The first file read is the base the rest are laid over, as the user's
     /// is, rather than laid over nothing: what only the user's file may turn
-    /// on ([`Config::pull_requests`]) is turned on by it.
+    /// on ([`Config::pull_requests`], [`Config::scheduled_tasks`]) is turned
+    /// on by it.
     pub fn load(paths: &[&Path]) -> Result<Self, ConfigError> {
         let mut config: Option<Self> = None;
         for path in paths {
@@ -735,6 +748,11 @@ impl Config {
         // other is laid over; a file laid over it may only take it back.
         if over.pull_requests == Some(false) {
             self.pull_requests = Some(false);
+        }
+        // So are turns nobody typed, which a file in the clone would
+        // otherwise choose: a file laid over the user's may only take it back.
+        if over.scheduled_tasks == Some(false) {
+            self.scheduled_tasks = Some(false);
         }
         // A file that rebinds keys says what every rebound key is: bindings
         // laid together could put one key on two actions, so the later file's
@@ -1017,6 +1035,19 @@ impl Config {
     /// otherwise choose when Niobe goes on the network.
     pub fn pull_requests(&self) -> bool {
         self.pull_requests.unwrap_or(false)
+    }
+
+    /// Whether the `claude` CLI may run its scheduler: off unless the user's
+    /// own file says `scheduled_tasks = true` under `[claude]`.
+    ///
+    /// The scheduler fires each task in the repository's
+    /// `.claude/scheduled_tasks.json` as a turn nobody typed, and rereads that
+    /// file while it runs, so a task a pull or a checkout brings in mid-session
+    /// would fire unasked. A file laid over the user's — a repository's,
+    /// whether or not it is trusted — can turn it off and cannot turn it on
+    /// ([`Config::overlay`]).
+    pub fn scheduled_tasks(&self) -> bool {
+        self.scheduled_tasks.unwrap_or(false)
     }
 
     /// Whether the agent reads a cargo command's output trimmed, which is off
@@ -1931,6 +1962,55 @@ backend = "codex"
         );
     }
 
+    /// The `claude` CLI's scheduler fires the tasks in a repository's
+    /// `.claude/scheduled_tasks.json` as turns nobody typed, and rereads the
+    /// file as a session goes on: only the user's own file turns it on, and a
+    /// file laid over it — a repository's, trusted or not — may turn it off
+    /// and never on.
+    #[test]
+    fn only_the_users_own_file_turns_the_clis_scheduled_tasks_on() {
+        assert!(
+            !parsed("").scheduled_tasks(),
+            "off until a file turns it on"
+        );
+        let user = parsed("[claude]\nscheduled_tasks = true\n");
+        assert!(user.scheduled_tasks());
+
+        let repo = |text: &str| Config::parse(text, &path("repo")).expect("the config is valid");
+        let on = "[claude]\nscheduled_tasks = true\n";
+        assert!(!Config::default().overlay(repo(on)).scheduled_tasks());
+        assert!(
+            !Config::default()
+                .overlay(repo(on).untrusted())
+                .scheduled_tasks(),
+            "an untrusted file turned it on"
+        );
+        assert!(
+            !user
+                .clone()
+                .overlay(repo("[claude]\nscheduled_tasks = false\n"))
+                .scheduled_tasks(),
+            "a file laid over the user's may turn it off"
+        );
+        assert!(user.clone().overlay(repo("")).scheduled_tasks());
+        assert!(
+            !repo(on).untrusted().needs_trust(),
+            "trust cannot turn it on"
+        );
+    }
+
+    #[test]
+    fn a_claude_switch_that_is_not_a_boolean_or_not_a_switch_is_refused_at_its_line() {
+        assert_eq!(
+            invalid("[claude]\nscheduled_tasks = 1\n"),
+            "/configs/user/config.toml:2: claude.scheduled_tasks: expected a boolean, found an integer"
+        );
+        assert_eq!(
+            invalid("[claude]\nloop = true\n"),
+            "/configs/user/config.toml:2: claude.loop: unknown key; expected `scheduled_tasks`"
+        );
+    }
+
     #[test]
     fn a_changes_switch_that_is_not_a_boolean_or_not_a_switch_is_refused_at_its_line() {
         assert_eq!(
@@ -2175,7 +2255,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 34] = [
+    const ONE_SETTING: [(&str, &str); 36] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -2200,6 +2280,8 @@ backend = "codex"
         ("notify", "[notify]\nbell = false\nnotification = false\n"),
         ("changes", "[changes]\npull_requests = true\n"),
         ("changes", "[changes]\npull_requests = false\n"),
+        ("claude", "[claude]\nscheduled_tasks = true\n"),
+        ("claude", "[claude]\nscheduled_tasks = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (
@@ -2369,7 +2451,7 @@ backend = "codex"
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
              `resources`, `hand_commands`, `hand_edits`, `suggestions`, `trim`, `profiles`, \
-             `permissions`, `keys`, `notify` or `changes`"
+             `permissions`, `keys`, `notify`, `changes` or `claude`"
         );
     }
 

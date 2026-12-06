@@ -231,6 +231,30 @@ is on `github.com`, once its upstream is known and again after each commit and p
 minutes otherwise. This is the one network call Niobe makes that is not a backend's, so it is off
 by default, and a repository's config can turn it off but never on, even once trusted.
 
+```toml
+[claude]
+scheduled_tasks = true
+```
+
+in your own config lets the `claude` CLI run its scheduler: the tasks in a repository's
+`.claude/scheduled_tasks.json`, `/loop` and the model's `CronCreate` tool. It is off by default,
+and every `claude` Niobe starts gets `CLAUDE_CODE_DISABLE_CRON=1`: the CLI fires each task in that
+file as a turn nobody typed and reads the file again whenever it changes, so a branch checked out
+or pulled mid-session could otherwise run what it likes, unasked, every minute. While it is off,
+`/loop` and scheduled tasks do nothing in Niobe, and the model is not offered `CronCreate`, so an
+agent asked to schedule something has no tool to do it with. A repository's config can turn it
+off but never on, even once trusted. With it on, the schedule and `.claude/loop.md` join the trust
+question, and the CLI still starts with the scheduler off until they and the rest of the
+repository's settings are trusted — but a task a pull or a checkout writes into the schedule
+mid-session fires without being asked about, since the CLI rereads the file while it runs. The
+variable is all that keeps the scheduler off, and a settings file the CLI loads can set it back
+through its `env`: your own `~/.claude/settings.json`, managed settings, a profile's `settings`
+or `--settings`, and, once you have trusted them, the repository's `.claude/settings.json` or
+`.claude/settings.local.json`, whose `env` row in the question shows it. Where a settings file a
+repository hands the CLI names the variable, with any value, the schedule and the loop prompt are
+shown in the question beside it whatever this switch says. Once such a file turns the scheduler
+back on, it runs whatever this switch says, and the same mid-session gap applies.
+
 `trim = true` at the top of a config has the agent read a cargo command's output without cargo's
 build progress and the tests that passed. Every failure, panic, compiler error and `test result:`
 line is kept, and the whole output is written to `.niobe/trim/` and named under what the agent
@@ -290,7 +314,12 @@ of every directory above the repository, and Niobe agrees to none that declares 
 your home directory's own, and a copy of the repository's own, as a worktree checked out inside
 it finds: while one does, the repository's settings stay left out however you answer. If you keep MCP servers in
 a `.mcp.json` above your repositories, move them to the CLI's user scope
-(`claude mcp add --scope user`) or into the repository.
+(`claude mcp add --scope user`) or into the repository. Where your own config lets the CLI
+schedule (`[claude] scheduled_tasks`, below), or a settings file the repository hands it names
+`CLAUDE_CODE_DISABLE_CRON`, the same question covers the prompts it fires turns
+with by itself — the scheduled tasks in `.claude/scheduled_tasks.json` and the loop prompt in
+`.claude/loop.md`, which it reads whatever its setting sources — shown whole. The CLI rewrites the
+schedule as tasks are kept, fire or are deleted, and the next session asks again.
 
 ## Building
 

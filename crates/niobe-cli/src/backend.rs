@@ -16,6 +16,12 @@ use std::time::SystemTime;
 
 use niobe_bridge_claude::transcript::{self, TranscriptError};
 use niobe_bridge_claude::{Effort, Options, Session, SpawnError, Spent};
+
+/// The variable that holds the `claude` CLI's scheduler off, which every CLI
+/// is started with but where the operator lets it schedule: named here, the
+/// one module that names a bridge, for the config to look for in the
+/// settings a repository hands the CLI ([`crate::config::Scheduler`]).
+pub use niobe_bridge_claude::NO_SCHEDULER;
 use niobe_config::Selected;
 use niobe_core::event::{Backend, Event, Mode, PermissionDecision, ToolCallId};
 use niobe_core::image::Image;
@@ -85,8 +91,18 @@ pub struct Attach {
     /// allows: see [`crate::config::Loaded::withholds_project_settings`].
     /// Off, the default, starts it on the profile's setting sources less the
     /// repository's two, since a `-p` CLI runs a clone's hooks and servers
-    /// without asking.
+    /// without asking, and with its scheduler off whatever
+    /// [`Attach::scheduled_tasks`] says, since it fires the tasks a clone
+    /// keeps in `.claude/scheduled_tasks.json` whatever those sources.
     pub project_settings: bool,
+    /// Whether the CLI may run its scheduler, which only the user's own
+    /// config turns on ([`niobe_config::Config::scheduled_tasks`]), and then
+    /// only while [`Attach::project_settings`] holds too
+    /// ([`Options::schedules`]). Off, the default, starts the CLI with
+    /// `CLAUDE_CODE_DISABLE_CRON=1`, since it rereads the repository's
+    /// `.claude/scheduled_tasks.json` while it runs and fires what a pull or
+    /// a checkout brings in.
+    pub scheduled_tasks: bool,
 }
 
 /// What a session's CLI is started with so that each shell command the agent
@@ -846,6 +862,7 @@ fn claude_options(
     options.ask_title = with.title && with.resume.is_none();
     options.suggest_prompts = with.suggestions;
     options.project_settings = with.project_settings;
+    options.scheduled_tasks = with.scheduled_tasks;
     Ok(options)
 }
 
@@ -1474,6 +1491,7 @@ mod tests {
                 suggestions: false,
                 measure: None,
                 project_settings: false,
+                scheduled_tasks: false,
             },
             Some(claude.path().as_os_str().to_owned()),
             NO_HOME,
@@ -1651,6 +1669,36 @@ mod tests {
             project_settings: true,
             ..Attach::default()
         }
+    }
+
+    /// The CLI rereads its schedule while it runs, so only the operator's
+    /// own config lets it schedule, and then only on settings agreed to.
+    #[test]
+    fn a_cli_schedules_only_where_the_operator_let_it_and_the_repositorys_settings_were_agreed_to()
+    {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let schedules = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+                .expect("the profile names no settings file to be missing")
+                .schedules()
+        };
+        let let_schedule = |agreed: bool| Attach {
+            scheduled_tasks: true,
+            project_settings: agreed,
+            ..Attach::default()
+        };
+
+        assert!(!schedules(&Attach::default()));
+        assert!(!schedules(&agreed()), "the operator did not let it");
+        assert!(
+            !schedules(&let_schedule(false)),
+            "the settings are withheld"
+        );
+        assert!(schedules(&let_schedule(true)));
     }
 
     #[test]
@@ -2629,6 +2677,7 @@ mod tests {
                 suggestions: false,
                 measure: None,
                 project_settings: false,
+                scheduled_tasks: false,
             },
             NO_HOME,
         )

@@ -257,6 +257,7 @@ fn asked_of_a_new_conversation(loaded: &config::Loaded, asked: &Asked) -> backen
         decisions: loaded.config.decisions(),
         suggestions: loaded.config.suggestions(),
         project_settings: !loaded.withholds_project_settings(),
+        scheduled_tasks: loaded.config.scheduled_tasks(),
         ..backend::Attach::default()
     }
 }
@@ -1389,6 +1390,7 @@ fn print_turn(
             // start it again: its end is the run's.
             one_turn: true,
             project_settings: !loaded.withholds_project_settings(),
+            scheduled_tasks: loaded.config.scheduled_tasks(),
             ..backend::Attach::default()
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1803,7 +1805,10 @@ The claude CLI was started without this repository's \
 .claude/settings.json, .claude/settings.local.json and .mcp.json, or the .mcp.json of \
 any directory above it: none of their \
 hooks, MCP servers, environment or permission rules are in force, and nor are the \
-project's CLAUDE.md, skills, agents and commands, which the CLI loads with them.";
+project's CLAUDE.md, skills, agents and commands, which the CLI loads with them. It was \
+started with CLAUDE_CODE_DISABLE_CRON=1 too, whatever your config says, which turns off \
+the scheduler that fires the tasks in .claude/scheduled_tasks.json unless a settings file \
+it loads sets the variable back.";
 
 /// The backend `attempt` opened, or, where the profile is the implied one and
 /// the backend would not start, no backend and a line in the shell saying why.
@@ -2028,11 +2033,16 @@ fn trust(yes: bool) -> Result<(), String> {
     let written = text.is_some();
     let untrusted = config::as_written(&path, text.unwrap_or_default(), written)?;
     if !written && untrusted.attached.is_empty() {
+        let (prompts, settings): (Vec<&str>, Vec<&str>) = config::PROJECT_FILES
+            .into_iter()
+            .partition(|name| config::Prompts::named(name).is_some());
         return Err(format!(
             "no config to trust: {} does not exist, and neither the repository nor a \
-             directory above it holds any of the claude CLI's own settings ({})",
+             directory above it holds any of the claude CLI's own settings ({}), or, where \
+             the CLI's scheduler may run, the prompts it fires by itself ({})",
             path.display(),
-            config::PROJECT_FILES.join(", ")
+            settings.join(", "),
+            prompts.join(", ")
         ));
     }
     let path = untrusted.shown();
@@ -2750,6 +2760,19 @@ TRUST:
     the profile's --setting-sources less project and local (user where it
     names none), which leaves out the project's CLAUDE.md, skills, agents,
     commands and permission rules too.
+    Every claude niobe starts has its scheduler off
+    (CLAUDE_CODE_DISABLE_CRON=1), so scheduled tasks, /loop and the
+    model's CronCreate tool do nothing, unless your own config says
+    scheduled_tasks = true under [claude], which a repository's cannot.
+    With it on, the tasks in .claude/scheduled_tasks.json and the loop
+    prompt in .claude/loop.md, which the CLI reads whatever its setting
+    sources, are asked about with the settings, shown whole, and the
+    scheduler stays off until they are trusted; the CLI rewrites the
+    schedule as tasks are kept, fire or are deleted, which asks again. A
+    settings file's env can set CLAUDE_CODE_DISABLE_CRON back: where one the
+    repository hands the CLI names it, with any value, the schedule and the
+    loop prompt are asked about too, whatever your config says. Wherever the
+    scheduler runs, a task a pull brings in mid-session fires unasked.
     Answering \"always\" in the shell adds a rule to the repository's config.
     That write is niobe's own and can add no env, no args, no settings and no
     auth_refresh, so a file you had trusted stays trusted across it.
@@ -3379,6 +3402,35 @@ mod tests {
             !attach.project_settings,
             "the backend would load them anyway"
         );
+    }
+
+    /// The shell's CLI may schedule where the user's own config lets it,
+    /// and not otherwise.
+    #[test]
+    fn a_shell_lets_its_cli_schedule_only_where_the_config_does() {
+        let attach = |text: &str| {
+            let loaded = config::Loaded {
+                config: niobe_config::Config::parse(text, Path::new("/u/config.toml"))
+                    .expect("the config is valid"),
+                searched: Vec::new(),
+                untrusted: None,
+                implied: false,
+                unagreeable: Vec::new(),
+            };
+            asked_of_a_new_conversation(
+                &loaded,
+                &Asked {
+                    budget: None,
+                    theme: None,
+                    terse: None,
+                    depth: Depth::Sixteen,
+                    notification: None,
+                },
+            )
+        };
+
+        assert!(!attach("").scheduled_tasks);
+        assert!(attach("[claude]\nscheduled_tasks = true\n").scheduled_tasks);
     }
 
     /// Trusted as far as it could be, the config asks nothing more, and the

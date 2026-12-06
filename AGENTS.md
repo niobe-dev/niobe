@@ -169,7 +169,10 @@ reviewers that encode both, for an agent working in this tree.
   desktop notification when it calls the operator back (`[notify]`), and whether the Changes
   pane lists the branch's pull requests (`[changes] pull_requests`), off unless the user's
   own file turns it on — a file laid over it may turn it off and never on, trusted or not,
-  since it is a network call. `parse.rs` walks the spanned TOML document by hand so that an
+  since it is a network call — and whether the `claude` CLI may run its scheduler
+  (`[claude] scheduled_tasks`), on the same terms, since it fires the tasks a repository's
+  `.claude/scheduled_tasks.json` holds, read again as it changes, as turns nobody typed.
+  `parse.rs` walks the spanned TOML document by hand so that an
   invalid file is reported as its key and line; `write.rs` splices one rule into the `allow`
   array at the byte range the parser gives it, so the operator's comments and ordering survive,
   under a lock on the file's directory so two sessions adding rules at once both keep theirs;
@@ -657,7 +660,11 @@ reviewers that encode both, for an agent working in this tree.
   binary — with the profile's own `--setting-sources` less `project` and `local`, `user` where it
   names none, in place of its flag where the caller withholds the repository's settings
   (`project_settings`), read once by `sources.rs`, which the memory lookup is handed too, so the
-  files listed as the agent's memory are those the sources it was started on bring — stops a
+  files listed as the agent's memory are those the sources it was started on bring, and with
+  `CLAUDE_CODE_DISABLE_CRON=1` over the profile's `env` unless the caller lets it schedule
+  (`scheduled_tasks`) and the repository's settings are not withheld (`schedules`), since the
+  CLI fires the tasks of the repository's `.claude/scheduled_tasks.json` whatever its setting
+  sources and reads the file again as it changes — stops a
   turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
@@ -827,7 +834,12 @@ reviewers that encode both, for an agent working in this tree.
   after each starts, which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
   the operator is deciding on them — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
-  with the files their commands run, and the `.mcp.json` of every directory above the repository
+  with the files their commands run, and, where the user's own config lets the CLI schedule or a
+  settings file a repository hands it names `CLAUDE_CODE_DISABLE_CRON` in its `env`, the
+  prompts it fires turns with by itself, `.claude/scheduled_tasks.json` — each task with its
+  schedule, its prompt and every other key — and `.claude/loop.md` as written, read for no
+  command, a blank one or a schedule with no task asking nothing, and the `.mcp.json` of every
+  directory above the repository
   but the filesystem's root, which the CLI reads and merges too, each under the path the CLI opens
   it by and marked as the CLI's own as it is gathered, and never agreed to where it declares a
   server, wherever it is, since whatever changes the tree it is in changes the code its servers
@@ -1098,7 +1110,19 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    trusts — but the home directory's own, one in a CLI's own directory, and a copy of what the
    repository's own `.mcp.json`, itself the clone's, holds, as a worktree checked out under its
    repository finds: the CLI starts on the profile's setting sources less `project` and `local`
-   until then.
+   until then. Nor does Niobe let a task in `.claude/scheduled_tasks.json`, or the loop prompt
+   in `.claude/loop.md`, which the CLI reads whatever its setting sources, rereads while it runs
+   and fires as turns nobody typed, fire unless the user's own config turns the CLI's scheduler
+   on (`[claude] scheduled_tasks`), which a repository's file, trusted or not, cannot: every CLI
+   starts with `CLAUDE_CODE_DISABLE_CRON=1` in its environment, over whatever the profile's `env`
+   sets, but where that switch is on and the repository's settings, the schedule and the loop
+   prompt among them, are trusted as they stand. The variable is all that holds the scheduler
+   off, and the `env` of a settings file the CLI loads can set it back — the user's own, managed
+   settings, a profile's `settings` or `--settings`, and the repository's own once trusted, whose
+   `env` row the question shows, with the schedule and the loop prompt beside it wherever a
+   settings file a repository hands the CLI names the variable, with any value, whatever the
+   user's config says; wherever the scheduler runs, a task a pull brings in mid-session fires
+   unasked, which the docs say.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
    requests on `github.com`, only where the user's own config turns `[changes] pull_requests`

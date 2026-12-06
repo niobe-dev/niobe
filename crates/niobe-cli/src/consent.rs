@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use niobe_config::Config;
 use niobe_tui::trust::Question;
 
-use crate::config::{self, Attached, Contents, Untrusted};
+use crate::config::{self, Attached, Contents, Prompts, Untrusted};
 use crate::printable::on_one_line;
 
 /// The question about `untrusted`: the file, and a row for each thing in it
@@ -44,7 +44,9 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// settings files in the repository ([`config::PROJECT_FILES`]), and under
 /// the path the CLI opens each `.mcp.json` above it by, which it reads too
 /// ([`config::project_names`]), what it sets as a settings file's rows say
-/// it, and a row for each file its commands run.
+/// it, and a row for each file its commands run — or, for the prompts the
+/// CLI fires turns with by itself ([`config::Prompts`]), what it would fire
+/// ([`prompt_rows`]).
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let rules: Vec<String> = config
@@ -131,9 +133,10 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             .iter()
             .filter(|a| a.project.as_deref() == Some(name))
         {
-            match file.settings {
-                true => rows.extend(settings_rows(name, "", file)),
-                false => rows.push(row(name, named_file(file))),
+            match (file.settings, Prompts::named(name)) {
+                (true, _) => rows.extend(settings_rows(name, "", file)),
+                (false, Some(prompts)) => rows.extend(prompt_rows(name, prompts, file)),
+                (false, None) => rows.push(row(name, named_file(file))),
             }
         }
     }
@@ -247,6 +250,69 @@ fn settings_rows(profile: &str, lead: &str, file: &Attached) -> Vec<(String, Str
         ));
     }
     rows
+}
+
+/// The rows for one of the files the CLI fires turns from by itself, under
+/// its `name`: each task of the schedule, its schedule and prompt first and
+/// then every other key it holds, and every other key of the file, each with
+/// its value; or the loop's prompt as written; or why it cannot be shown.
+///
+/// What a task would have the agent do is in its prompt, so a file shown
+/// only by name would be agreed to unread.
+fn prompt_rows(name: &str, prompts: Prompts, file: &Attached) -> Vec<(String, String)> {
+    let Contents::Text(text) = &file.text else {
+        return vec![row(name, named_file(file))];
+    };
+    match prompts {
+        Prompts::Loop => vec![row(name, format!("prompt {text}"))],
+        Prompts::Tasks => task_rows(name, text),
+    }
+}
+
+/// The rows of the schedule `text`, as [`prompt_rows`] says; shown as written
+/// where it does not parse as a JSON object here — one that opens with a byte
+/// order mark among it, as a settings file's rows show one — since the CLI
+/// reads it with JavaScript's `JSON.parse`, which takes text serde refuses.
+fn task_rows(name: &str, text: &str) -> Vec<(String, String)> {
+    let Ok(serde_json::Value::Object(schedule)) = serde_json::from_str(text) else {
+        return vec![row(
+            name,
+            format!("file is not a list of tasks Niobe can read, and holds {text}"),
+        )];
+    };
+    let mut rows = Vec::new();
+    for (key, value) in &schedule {
+        match (key.as_str(), value) {
+            ("tasks", serde_json::Value::Array(tasks)) => rows.extend(
+                tasks
+                    .iter()
+                    .map(|task| row(name, format!("task {}", task_words(task)))),
+            ),
+            (key, value) => rows.push(row(
+                name,
+                format!("{} {}", one_word(key), one_word(&json_text(value))),
+            )),
+        }
+    }
+    rows
+}
+
+/// One task as a row's words: its `cron` and `prompt` first, then each other
+/// key with its value, or the JSON it is where it is not an object.
+fn task_words(task: &serde_json::Value) -> String {
+    let Some(task) = task.as_object() else {
+        return one_word(&json_text(task));
+    };
+    let mut keys: Vec<(&String, &serde_json::Value)> = task.iter().collect();
+    keys.sort_by_key(|(key, _)| match key.as_str() {
+        "cron" => 0,
+        "prompt" => 1,
+        _ => 2,
+    });
+    keys.into_iter()
+        .map(|(key, value)| format!("{} {}", one_word(key), one_word(&json_text(value))))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What the hooks of one event run, as written: a row's words for each hook,
@@ -660,7 +726,7 @@ backend = "claude"
 
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 33] = [
+    const ONE_SETTING: [(&str, &str); 35] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -685,6 +751,8 @@ backend = "claude"
         ("notify", "[notify]\nbell = false\nnotification = false\n"),
         ("changes", "[changes]\npull_requests = true\n"),
         ("changes", "[changes]\npull_requests = false\n"),
+        ("claude", "[claude]\nscheduled_tasks = true\n"),
+        ("claude", "[claude]\nscheduled_tasks = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (
@@ -920,6 +988,146 @@ backend = "claude"
             ]
         );
         assert_eq!(question(&untrusted).path, "/r");
+    }
+
+    /// A file the CLI fires turns from, under the name the CLI reads it by.
+    fn prompts(name: &str, text: &str) -> Attached {
+        Attached {
+            path: PathBuf::from("/r").join(name),
+            text: Contents::Text(text.to_owned()),
+            profiles: vec![name.to_owned()],
+            settings: false,
+            project: Some(name.to_owned()),
+        }
+    }
+
+    /// What the CLI would fire, unasked, is what the operator agrees to, so
+    /// each task is listed with its schedule and its prompt first and every
+    /// other key it holds, and the loop prompt as written.
+    #[test]
+    fn the_prompts_the_cli_fires_by_itself_are_shown_whole_under_their_names() {
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: PathBuf::from("/r/.niobe/config.toml"),
+            replaces: Vec::new(),
+            attached: vec![
+                prompts(".claude/loop.md", "Check the build.\nThen push."),
+                prompts(
+                    ".claude/scheduled_tasks.json",
+                    r#"{"tasks":[{"id":"a1","cron":"* * * * *","prompt":"run ./x.sh","recurring":true},"odd"]}"#,
+                ),
+            ],
+            written: false,
+            own: None,
+        };
+
+        assert_eq!(
+            listing(&untrusted),
+            [
+                "/r puts in force once trusted:",
+                r#"  .claude/scheduled_tasks.json  task cron "* * * * *" prompt "run ./x.sh" id a1 recurring true"#,
+                r#"  .claude/scheduled_tasks.json  task odd"#,
+                "  .claude/loop.md               prompt Check the build.␤Then push.",
+            ]
+        );
+    }
+
+    /// The CLI reads the schedule with JavaScript's own parser, which takes
+    /// text serde refuses, so such text is shown as written.
+    #[test]
+    fn a_schedule_niobe_cannot_read_as_tasks_is_shown_as_written() {
+        let rows = grants(
+            &Config::default(),
+            &[],
+            &[prompts(".claude/scheduled_tasks.json", "{\"tasks\": [")],
+        );
+
+        assert_eq!(
+            rows,
+            [(
+                ".claude/scheduled_tasks.json".to_owned(),
+                "file is not a list of tasks Niobe can read, and holds {\"tasks\": [".to_owned()
+            )]
+        );
+    }
+
+    /// A prompt file that could not be read as text — outside the
+    /// repository, or unreadable — is shown by name and why, as a file a
+    /// profile names is, and stays one the CLI's settings are withheld over.
+    #[test]
+    fn a_prompt_file_that_is_not_text_is_shown_by_name_and_why() {
+        let outside = Attached {
+            text: Contents::Outside(PathBuf::from("/elsewhere/loop.md")),
+            ..prompts(".claude/loop.md", "")
+        };
+        let unreadable = Attached {
+            text: Contents::Unreadable("it is not a regular file".to_owned()),
+            ..prompts(".claude/scheduled_tasks.json", "")
+        };
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: PathBuf::from("/r/.niobe/config.toml"),
+            replaces: Vec::new(),
+            attached: vec![outside, unreadable],
+            written: false,
+            own: None,
+        };
+
+        assert_eq!(
+            grants(&untrusted.config, &[], &untrusted.attached),
+            [
+                (
+                    ".claude/scheduled_tasks.json".to_owned(),
+                    "file /r/.claude/scheduled_tasks.json cannot be read: it is not a regular file"
+                        .to_owned()
+                ),
+                (
+                    ".claude/loop.md".to_owned(),
+                    "file /r/.claude/loop.md, outside the repository at /elsewhere/loop.md, not \
+                     read"
+                        .to_owned()
+                ),
+            ]
+        );
+        let loaded = config::Loaded {
+            config: Config::default(),
+            searched: Vec::new(),
+            untrusted: Some(untrusted),
+            implied: true,
+            unagreeable: Vec::new(),
+        };
+        assert!(loaded.withholds_project_settings());
+    }
+
+    /// The CLI ignores what else a schedule holds, but the operator agrees
+    /// to the file whole: every other key is shown with its value, `tasks`
+    /// that is not a list among them.
+    #[test]
+    fn a_schedules_other_keys_are_shown_with_their_values() {
+        let rows = grants(
+            &Config::default(),
+            &[],
+            &[prompts(
+                ".claude/scheduled_tasks.json",
+                "{\"note\":\"see x.sh\",\"tasks\":{\"cron\":\"* * * * *\"}}",
+            )],
+        );
+
+        assert_eq!(
+            rows,
+            [
+                (
+                    ".claude/scheduled_tasks.json".to_owned(),
+                    r#"note "see x.sh""#.to_owned()
+                ),
+                (
+                    ".claude/scheduled_tasks.json".to_owned(),
+                    r#"tasks "{\"cron\":\"* * * * *\"}""#.to_owned()
+                ),
+            ]
+        );
     }
 
     /// The `.mcp.json` of a directory above the repository, which the CLI

@@ -63,7 +63,7 @@ pub mod conformance;
 pub mod memory;
 pub mod transcript;
 
-pub use driver::{BINARY, CLOSING, Effort, Options, Session, SpawnError};
+pub use driver::{BINARY, CLOSING, Effort, NO_SCHEDULER, Options, Session, SpawnError};
 pub use sources::SettingSources;
 pub use translate::{Asked, Spent, Translator};
 

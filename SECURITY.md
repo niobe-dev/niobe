@@ -72,6 +72,53 @@ your own apply only where your profile loads them. That also leaves out the proj
 session says so, and the Memory view lists none of those files. A repository with none of these
 files, or with one holding an empty object, asks nothing more.
 
+Nor can the prompts the CLI fires turns with by itself, with nothing typed: the tasks in
+`.claude/scheduled_tasks.json`, each a cron schedule and a prompt, and the prompt a loop fires
+with in `.claude/loop.md`. Run as Niobe runs it, the CLI starts a scheduler that fires every task
+in that file — whoever wrote it — reads it whatever `--setting-sources` says, and, once the
+scheduler runs, watches the file and reads it again whenever it changes. So a clone, or a branch
+the agent checks out or a pull brings in mid-session, could otherwise have the agent run what it
+likes every minute, on your account. Niobe therefore starts every `claude` with
+`CLAUDE_CODE_DISABLE_CRON=1` in its environment, over whatever your profile's `env` sets, which
+turns the CLI's scheduler off: no scheduled task fires, and the CLI does not offer the model its
+`CronCreate` tool, so an agent asked to schedule something has no tool to do it with — `/loop`
+and scheduled tasks do nothing in Niobe. Niobe leaves the variable unset only where your own
+config says
+
+```toml
+[claude]
+scheduled_tasks = true
+```
+
+in `~/.config/niobe/config.toml` and the repository's settings are trusted as they stand; a
+repository's config can turn that switch off but never on, even once trusted. With it on, the
+schedule and the loop prompt are also part of the question, every task shown with its schedule,
+its prompt and every other key it holds, and the loop prompt as written, and the variable is set
+for as long as they, or any of the repository's settings, are untrusted. With it off they are
+asked about only where a settings file a repository hands the CLI — its `.claude/settings.json` or
+`.claude/settings.local.json`, a profile's `settings` file or `--settings`, file or inline JSON —
+names `CLAUDE_CODE_DISABLE_CRON` in its `env`, whatever the value, since trusting that file could
+turn the scheduler back on; otherwise nothing reads them. A blank file, and a schedule holding no task, ask nothing.
+The CLI rewrites the schedule itself when a session keeps a task in it, or a task fires or is
+deleted, so wherever it is asked about the next session asks again: the price of agreeing to it
+by what it holds.
+
+The variable is the only thing that keeps the scheduler off, and the CLI applies the `env` of
+every settings file it loads over its environment as it starts. So a settings file that sets
+`CLAUDE_CODE_DISABLE_CRON` to anything but a true value turns the scheduler back on, whatever
+Niobe set: your own `~/.claude/settings.json`, managed settings an administrator installs, a
+`settings` file or `--settings` a profile hands the CLI — a repository's profile among them once
+you have trusted its config — and, once you have trusted them, the repository's own
+`.claude/settings.json` and `.claude/settings.local.json`. A repository's file that sets it is
+shown in the question as one `env` row with its value, like any other variable, and is agreed to
+with the rest — and with the schedule and the loop prompt beside it, shown whole, whatever your
+own config says. Your own `~/.claude/settings.json` and managed settings are not looked in: they
+are yours or your administrator's, and a scheduler they turn back on runs whatever the repository
+holds, unasked. What the question cannot cover is the session already running: wherever the
+scheduler runs — your switch on, or a settings file that turned it back on — the CLI reads the
+schedule again as it changes, so a task a `git pull`, a checkout or the agent itself writes into
+`.claude/scheduled_tasks.json` mid-session fires without being asked about.
+
 The file is trusted as the exact bytes you were shown, by SHA-256, and again when it changes.
 A settings file or a file an argument names is trusted with it, at the contents you were shown,
 and so are the CLI's own settings in the repository and above it, and every script their

