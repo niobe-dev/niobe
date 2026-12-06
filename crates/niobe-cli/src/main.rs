@@ -3295,6 +3295,7 @@ mod tests {
                     text: config::Contents::Text("{\"model\":\"opus\"}".to_owned()),
                     profiles: vec![".claude/settings.json".to_owned()],
                     settings: true,
+                    project: Some(".claude/settings.json".to_owned()),
                 }],
                 written: false,
             }),

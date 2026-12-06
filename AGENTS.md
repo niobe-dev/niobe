@@ -828,10 +828,15 @@ reviewers that encode both, for an agent working in this tree.
   the operator is deciding on them — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
   with the files their commands run, and the `.mcp.json` of every directory above the repository
-  but the filesystem's root, which the CLI reads and merges too, each under its real path — the
-  home directory's own and any in a CLI's own directory passed over as the operator's, a script its
-  servers run from under its own directory agreed to by what it holds, as one of the clone's is,
-  unless that directory holds the home directory, and a directory they load code from there never — asked about with the config or, where there is no config,
+  but the filesystem's root, which the CLI reads and merges too, each under the path the CLI opens
+  it by and marked as the CLI's own as it is gathered, and never agreed to where it declares a
+  server, wherever it is, since whatever changes the tree it is in changes the code its servers
+  run — its text read only to decide that, a file serde cannot read as one with no servers taken
+  to declare some, and shown never, nor its commands read — the home directory's own, any in a
+  CLI's own directory, any declaring no server and any holding exactly what the root's own holds,
+  as a Claude Code worktree under `.claude/worktrees/` finds, passed over; nothing outside the
+  repository read for one but the file itself, and the CLI's own files gathered before any
+  profile's, a config naming too many paths withholding them all the same — asked about with the config or, where there is no config,
   alone, under the repository's name — a file a profile names outside the repository is named where it really is and never
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
@@ -1084,7 +1089,11 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    `.claude/settings.local.json`, `.mcp.json`, and the `.mcp.json` of every directory above the
    repository, whose hooks, servers, helpers and environment a
    `-p` CLI runs and sets without asking — loaded until the operator has trusted them as they
-   stand: the CLI starts on the profile's setting sources less `project` and `local` until then.
+   stand, and never while a `.mcp.json` above the repository declares a server, which nothing
+   trusts — but the home directory's own, one in a CLI's own directory, and a copy of what the
+   repository's own `.mcp.json`, itself the clone's, holds, as a worktree checked out under its
+   repository finds: the CLI starts on the profile's setting sources less `project` and `local`
+   until then.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
    requests on `github.com`, only where the user's own config turns `[changes] pull_requests`

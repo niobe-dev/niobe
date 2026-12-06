@@ -42,7 +42,7 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// file they name, but one of the CLI's own settings, whose rows go under its
 /// own name alone. Then, under the name of each of the `claude` CLI's own
 /// settings files in the repository ([`config::PROJECT_FILES`]), and under
-/// the real path of each `.mcp.json` above it that the CLI reads too
+/// the path the CLI opens each `.mcp.json` above it by, which it reads too
 /// ([`config::project_names`]), what it sets as a settings file's rows say
 /// it, and a row for each file its commands run.
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
@@ -129,7 +129,7 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
     for name in config::project_names(attached) {
         for file in attached
             .iter()
-            .filter(|a| a.profiles.iter().any(|profile| profile == name))
+            .filter(|a| a.project.as_deref() == Some(name))
         {
             match file.settings {
                 true => rows.extend(settings_rows(name, "", file)),
@@ -863,12 +863,14 @@ backend = "claude"
                     text: Contents::Text(r#"{"mcpServers":{"x":{"command":"./srv.sh"}}}"#.to_owned()),
                     profiles: vec![".mcp.json".to_owned()],
                     settings: true,
+                    project: Some(".mcp.json".to_owned()),
                 },
                 Attached {
                     path: PathBuf::from("/r/srv.sh"),
                     text: Contents::Text("serve".to_owned()),
                     profiles: vec![".mcp.json".to_owned()],
                     settings: false,
+                    project: Some(".mcp.json".to_owned()),
                 },
                 Attached {
                     path: PathBuf::from("/r/.claude/settings.json"),
@@ -878,6 +880,7 @@ backend = "claude"
                     ),
                     profiles: vec![".claude/settings.json".to_owned()],
                     settings: true,
+                    project: Some(".claude/settings.json".to_owned()),
                 },
             ],
             written: false,
@@ -897,10 +900,11 @@ backend = "claude"
     }
 
     /// The `.mcp.json` of a directory above the repository, which the CLI
-    /// reads as well as the root's, is listed under its real path, with the
-    /// server it runs, so the operator sees where it is and what it starts.
+    /// reads as well as the root's, is listed under the path the CLI finds
+    /// it by, with the server it runs, so the operator sees where it is and
+    /// what it starts.
     #[test]
-    fn an_mcp_json_above_the_repository_is_shown_under_its_real_path() {
+    fn an_mcp_json_above_the_repository_is_shown_under_the_path_the_cli_finds_it_by() {
         let untrusted = Untrusted {
             config: Config::default(),
             text: String::new(),
@@ -914,12 +918,14 @@ backend = "claude"
                     ),
                     profiles: vec!["/s/.mcp.json".to_owned()],
                     settings: true,
+                    project: Some("/s/.mcp.json".to_owned()),
                 },
                 Attached {
                     path: PathBuf::from("/s/srv.sh"),
                     text: Contents::Outside(PathBuf::from("/s/srv.sh")),
                     profiles: vec!["/s/.mcp.json".to_owned()],
                     settings: false,
+                    project: Some("/s/.mcp.json".to_owned()),
                 },
             ],
             written: false,
@@ -952,6 +958,7 @@ backend = "claude"
                 text: Contents::Text(r#"{"mcpServers":{}}"#.to_owned()),
                 profiles: vec!["/s/.mcp.json".to_owned(), "team".to_owned()],
                 settings: true,
+                project: Some("/s/.mcp.json".to_owned()),
             }],
             written: true,
         };
@@ -974,6 +981,7 @@ backend = "claude"
             text,
             profiles: vec!["work".to_owned()],
             settings: true,
+            project: None,
         }];
         untrusted
     }

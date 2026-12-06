@@ -279,10 +279,14 @@ for you.
 A repository can commit its own `.niobe/config.toml`. What it may put in front of a backend —
 an environment, arguments, a settings file, a login command, permission rules — stays out of
 force until you have read it with `niobe trust` and agreed. So do the `claude` CLI's own settings
-a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — and the
-`.mcp.json` of every directory above the repository, which the CLI reads as well, whose hooks
+a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — whose hooks
 and MCP servers the CLI would otherwise run unasked: until then it starts without them, on the
-setting sources your profile names less the repository's two.
+setting sources your profile names less the repository's two. The CLI also loads the `.mcp.json`
+of every directory above the repository, and Niobe agrees to none that declares a server — but
+your home directory's own, and a copy of the repository's own, as a worktree checked out inside
+it finds: while one does, the repository's settings stay left out however you answer. If you keep MCP servers in
+a `.mcp.json` above your repositories, move them to the CLI's user scope
+(`claude mcp add --scope user`) or into the repository.
 
 ## Building
 
