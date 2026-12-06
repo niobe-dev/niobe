@@ -1378,9 +1378,10 @@ impl Editor {
             return;
         }
         if buffer.is_dirty() {
+            // The key first: the bar cuts what does not fit at its end.
             self.said = Some(format!(
-                "{} has unsaved edits, and the agent reads the lines named from disk: \
-                 Ctrl+S saves it first",
+                "Ctrl+S first: {} has unsaved edits, and the agent reads the lines named \
+                 from disk",
                 buffer.path
             ));
             return;
