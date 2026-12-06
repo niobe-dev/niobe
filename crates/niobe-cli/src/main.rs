@@ -256,6 +256,7 @@ fn asked_of_a_new_conversation(loaded: &config::Loaded, asked: &Asked) -> backen
         terse: asked.terse.unwrap_or(loaded.config.terse()),
         decisions: loaded.config.decisions(),
         suggestions: loaded.config.suggestions(),
+        project_settings: !loaded.withholds_project_settings(),
         ..backend::Attach::default()
     }
 }
@@ -1357,6 +1358,9 @@ fn print_turn(
              left out; `niobe trust` shows it",
         );
     }
+    if loaded.withholds_project_settings() {
+        note(PROJECT_WITHHELD);
+    }
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
     let terse = asked.terse.unwrap_or(loaded.config.terse());
     let backend = backend::attach(
@@ -1378,6 +1382,7 @@ fn print_turn(
             // background takes that work with it, and no prompt follows to
             // start it again: its end is the run's.
             one_turn: true,
+            project_settings: !loaded.withholds_project_settings(),
             ..backend::Attach::default()
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1783,6 +1788,16 @@ const UNTRUSTED: &str = "\
 Opened without what it sets that needs your trust. The next session asks \
 again, and `niobe trust` shows what it sets, values included, and asks too.";
 
+/// What is said where the `claude` CLI was started without the settings the
+/// repository holds for it, since nobody trusted them: what goes with them
+/// is more than their hooks, and a session missing the project's
+/// instructions has no other explanation on screen.
+const PROJECT_WITHHELD: &str = "\
+The claude CLI was started on your own settings alone, without this repository's \
+.claude/settings.json, .claude/settings.local.json and .mcp.json: none of their \
+hooks, MCP servers, environment or permission rules are in force, and nor are the \
+project's CLAUDE.md, skills, agents and commands, which the CLI loads with them.";
+
 /// The backend `attempt` opened, or, where the profile is the implied one and
 /// the backend would not start, no backend and a line in the shell saying why.
 ///
@@ -1886,15 +1901,20 @@ fn places(loaded: &config::Loaded) -> Places {
     }
 }
 
-/// The shell, saying so when this repository's config has not been trusted.
+/// The shell, saying so when this repository's config has not been trusted,
+/// and what the CLI was started without where that is its own settings too.
 fn say_untrusted(app: App, loaded: &config::Loaded) -> App {
-    match &loaded.untrusted {
-        None => app,
-        Some(untrusted) => app.with_notice(
-            "config not trusted",
-            &untrusted.path.display().to_string(),
-            UNTRUSTED,
-        ),
+    let Some(untrusted) = &loaded.untrusted else {
+        return app;
+    };
+    let app = app.with_notice(
+        "config not trusted",
+        &untrusted.shown().display().to_string(),
+        UNTRUSTED,
+    );
+    match loaded.withholds_project_settings() {
+        true => app.with_notice("project settings left out", "", PROJECT_WITHHELD),
+        false => app,
     }
 }
 
@@ -1964,7 +1984,17 @@ fn consented(root: &Path, asked: &Asked) -> Result<Option<config::Loaded>, Strin
 /// unread.
 fn trust(yes: bool) -> Result<(), String> {
     let (path, text) = repo_config()?;
-    let untrusted = config::as_written(&path, text)?;
+    let written = text.is_some();
+    let untrusted = config::as_written(&path, text.unwrap_or_default(), written)?;
+    if !written && untrusted.attached.is_empty() {
+        return Err(format!(
+            "no config to trust: {} does not exist, and the repository holds none of the \
+             claude CLI's own settings ({})",
+            path.display(),
+            config::PROJECT_FILES.join(", ")
+        ));
+    }
+    let path = untrusted.shown();
     let listing = consent::listing(&untrusted);
     for line in &listing {
         say!("{line}");
@@ -1985,12 +2015,20 @@ fn trust(yes: bool) -> Result<(), String> {
     consent::record(&untrusted)?;
 
     say!("trusted {}", path.display());
-    say!(
-        "the profiles it defines are in force here as it defines them, env, args, settings, \
-         auth_refresh and billing included, and so are its default_profile, its \
-         permissions, its titles and its hand_commands; `niobe profiles` lists them, and \
-         editing the file asks again"
-    );
+    if written {
+        say!(
+            "the profiles it defines are in force here as it defines them, env, args, \
+             settings, auth_refresh and billing included, and so are its default_profile, its \
+             permissions, its titles and its hand_commands; `niobe profiles` lists them, and \
+             editing the file asks again"
+        );
+    }
+    if untrusted.attached.iter().any(config::Attached::is_project) {
+        say!(
+            "the claude CLI starts with this repository's own settings from the next session, \
+             as listed above; editing them, or a script they run, asks again"
+        );
+    }
     Ok(())
 }
 
@@ -2037,24 +2075,21 @@ fn untrust() -> Result<(), String> {
         "{} is no longer trusted; the env, args, settings, auth_refresh and billing of the \
          profiles it defines are not in force, nor its default_profile, nor its permissions, \
          nor a titles = \"model\", nor a hand_commands = true, nor a profile it names like \
-         one of yours",
+         one of yours, and the claude CLI starts without the repository's own settings",
         path.display()
     );
     Ok(())
 }
 
 /// This repository's config and what is in it, for a command that acts on the
-/// file rather than on what it parses to.
-fn repo_config() -> Result<(PathBuf, String), String> {
+/// file rather than on what it parses to; `None` where there is no such file.
+fn repo_config() -> Result<(PathBuf, Option<String>), String> {
     let root = repo::root(&cwd()?);
     let path = repo::config_path(&root);
     repo::inside(&root, &path)?;
     match niobe_config::read::text(&path) {
-        Ok(text) => Ok((path, text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "no config to trust: {} does not exist",
-            path.display()
-        )),
+        Ok(text) => Ok((path, Some(text))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path, None)),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
 }
@@ -2652,6 +2687,14 @@ TRUST:
     \"No\", or until it is trusted, the profiles it defines keep their
     backend and their models and lose the rest, the transcript says so, and
     niobe profiles names what trusting would put in force.
+
+    The claude CLI's own settings a clone commits — .claude/settings.json,
+    .claude/settings.local.json and .mcp.json — are asked about the same way,
+    with every script their commands run, config or no config: run without
+    a terminal, the CLI runs their hooks, MCP servers, helpers and
+    environment without asking. Until they are trusted the CLI starts with
+    --setting-sources user, which leaves out the project's CLAUDE.md, skills,
+    agents, commands and permission rules too.
     Answering \"always\" in the shell adds a rule to the repository's config.
     That write is niobe's own and can add no env, no args, no settings and no
     auth_refresh, so a file you had trusted stays trusted across it.
@@ -3207,6 +3250,7 @@ mod tests {
                 config: niobe_config::Config::default(),
                 replaces: Vec::new(),
                 attached: Vec::new(),
+                written: true,
             }),
             implied: false,
         };
@@ -3228,6 +3272,53 @@ mod tests {
         // Short enough to read at a glance: the question that came before it
         // already said what the file sets.
         assert!(entry.body.len() < 160, "{}", entry.body);
+    }
+
+    #[test]
+    fn a_shell_started_without_the_repositorys_cli_settings_says_what_it_left_out() {
+        let path = PathBuf::from("/r/.niobe/config.toml");
+        let loaded = config::Loaded {
+            config: niobe_config::Config::default(),
+            searched: vec![path.clone()],
+            untrusted: Some(config::Untrusted {
+                path,
+                text: String::new(),
+                config: niobe_config::Config::default(),
+                replaces: Vec::new(),
+                attached: vec![config::Attached {
+                    path: PathBuf::from("/r/.claude/settings.json"),
+                    text: config::Contents::Text("{\"model\":\"opus\"}".to_owned()),
+                    profiles: vec![".claude/settings.json".to_owned()],
+                    settings: true,
+                }],
+                written: false,
+            }),
+            implied: true,
+        };
+
+        let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded);
+
+        let [config, project] = app.entries() else {
+            panic!("two notices: {:?}", app.entries());
+        };
+        assert_eq!(config.meta, "/r", "the question named the repository");
+        assert!(project.body.contains("CLAUDE.md"), "{}", project.body);
+        assert!(project.body.contains("hooks"), "{}", project.body);
+        assert!(project.body.contains(".mcp.json"), "{}", project.body);
+        let attach = asked_of_a_new_conversation(
+            &loaded,
+            &Asked {
+                budget: None,
+                theme: None,
+                terse: None,
+                depth: Depth::Sixteen,
+                notification: None,
+            },
+        );
+        assert!(
+            !attach.project_settings,
+            "the backend would load them anyway"
+        );
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub mod conformance;
 pub mod memory;
 pub mod transcript;
 
-pub use driver::{BINARY, CLOSING, Effort, Options, Session, SpawnError};
+pub use driver::{BINARY, CLOSING, Effort, Options, Session, SpawnError, USER_SETTINGS_ONLY};
 pub use translate::{Asked, Spent, Translator};
 
 #[cfg(test)]

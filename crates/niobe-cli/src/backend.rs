@@ -79,6 +79,13 @@ pub struct Attach {
     /// for a conversation carried on too: the CLI reads its environment at
     /// every start.
     pub measure: Option<Measure>,
+    /// Whether the CLI loads the settings the repository holds for it —
+    /// `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` —
+    /// which only the operator's agreement to them, or there being none,
+    /// allows: see [`crate::config::Loaded::withholds_project_settings`].
+    /// Off, the default, starts it on the user's settings alone, since a
+    /// `-p` CLI runs a clone's hooks and servers without asking.
+    pub project_settings: bool,
 }
 
 /// What a session's CLI is started with so that each shell command the agent
@@ -831,6 +838,7 @@ fn claude_options(
     options.carry_on = !with.one_turn;
     options.ask_title = with.title && with.resume.is_none();
     options.suggest_prompts = with.suggestions;
+    options.project_settings = with.project_settings;
     Ok(options)
 }
 
@@ -843,13 +851,22 @@ fn claude_options(
 /// other arguments are the session's and are left out.
 ///
 /// The settings are read by `auth login` as they are by a session when given
-/// before the subcommand, as Claude Code 2.1.333 was seen to.
+/// before the subcommand, as Claude Code 2.1.333 was seen to, and so are the
+/// sources it loads them from: where the session is started without the
+/// repository's own settings, which can set the variables and helpers a
+/// sign-in reads, so is its sign-in.
 fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
     let program = options.binary.display().to_string();
     let mut line = crate::config::quoted(&program);
     if let Some(settings) = &options.settings {
         line.push_str(" --settings ");
         line.push_str(&crate::config::quoted(settings));
+    }
+    if !options.project_settings {
+        for word in niobe_bridge_claude::USER_SETTINGS_ONLY {
+            line.push(' ');
+            line.push_str(word);
+        }
     }
     line.push_str(" auth login");
     let name = options
@@ -1442,6 +1459,7 @@ mod tests {
                 one_turn: false,
                 suggestions: false,
                 measure: None,
+                project_settings: false,
             },
             Some(claude.path().as_os_str().to_owned()),
             NO_HOME,
@@ -1571,7 +1589,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
             .expect("the settings file is there");
 
         let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
@@ -1602,7 +1620,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
             .expect("the profile names no settings file to be missing");
 
         let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
@@ -1610,6 +1628,46 @@ mod tests {
         assert_eq!(shown, "claude auth login");
         assert_eq!(sign_in.line, "'claude' auth login");
         assert!(sign_in.env.is_empty());
+    }
+
+    /// What a session is attached with once the repository's own settings
+    /// for the CLI were agreed to, or where there are none.
+    fn agreed() -> Attach {
+        Attach {
+            project_settings: true,
+            ..Attach::default()
+        }
+    }
+
+    #[test]
+    fn a_cli_started_where_nobody_agreed_to_the_repositorys_settings_loads_the_users_alone() {
+        let config = config(
+            "[profiles.max]\nbackend = \"claude\"\nargs = [\"--setting-sources\", \"user,project,local\"]\n",
+        );
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+
+        let withheld = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+            .expect("the profile names no settings file to be missing");
+        let argv = withheld.argv().join(" ");
+        assert!(argv.contains("--setting-sources user"), "{argv}");
+        assert!(!argv.contains("project"), "{argv}");
+        let (_, sign_in) = claude_sign_in(&withheld, selected.profile.env());
+        assert_eq!(sign_in.line, "'claude' --setting-sources user auth login");
+
+        let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+            .expect("the profile names no settings file to be missing");
+        assert!(
+            trusted
+                .argv()
+                .join(" ")
+                .ends_with("--setting-sources user,project,local"),
+            "the profile's own sources stand once the repository's settings are agreed to"
+        );
+        let (_, sign_in) = claude_sign_in(&trusted, selected.profile.env());
+        assert_eq!(sign_in.line, "'claude' auth login");
     }
 
     #[test]
@@ -2472,6 +2530,7 @@ mod tests {
                 one_turn: false,
                 suggestions: false,
                 measure: None,
+                project_settings: false,
             },
             NO_HOME,
         )

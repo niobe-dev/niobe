@@ -650,7 +650,8 @@ reviewers that encode both, for an agent working in this tree.
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that
   arrives while the session's reply streams its text until that text ends, so the reply is drawn
   once — `driver.rs` spawns the
-  binary, stops a turn with the prompts queued behind it cancelled (`cancel_queued`), so the
+  binary — with `--setting-sources user` over a profile's own where the caller withholds the
+  repository's settings (`project_settings`) — stops a turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
   `initialize` what it offers — the answer is where the slash commands a
@@ -816,7 +817,10 @@ reviewers that encode both, for an agent working in this tree.
   `niobe resources` prints of it. `recover.rs` keeps what the Editor held unsaved as a signal or a closed terminal ended the session — beside the user's config under `recover/`, one directory a repository named by the SHA-256 of its root, never in the repository, readable by the operator alone, each file written by the directories on the way without following a link — and hands it to the next session in that repository once, as it starts. `history.rs` reads the repository's earlier sessions on a thread of its own — the store's prompts and sessions, and the `claude` CLI's own sessions there that no Niobe session carried on and no program started over the CLI's SDK protocol — and the binary opens the session the history dialog chose, as `--resume` would, once the shell that chose it has closed; `--resume` given no session opens the shell on that dialog's sessions, or, piped, prints what `niobe sessions` does. `alerts.rs` names the notification the terminal shows from `TERM_PROGRAM` and `TERM` — none inside tmux, or on a terminal it does not know — and lays the config's `[notify]` switches over it. `themes.rs` reads the user's own `themes/*.toml`, each a regular file to a mebibyte, hands each to the TUI's `theme::file` as text, refuses two of one name, and registers them with the TUI's theme table before the arguments are read, from the user's directory only, never a repository's; and is `niobe themes` — every theme, built in and the user's with its file, and every file refused — `niobe themes show <name>`, a built-in theme's bundled file or a user's as it is on disk, to start one from, and `niobe themes check <file>`, which names the theme a file holds or fails with what is wrong at its line; `docs/themes.md` at the repository's root writes the format out for the people and agents who write themes. `desktop.rs` copies what the operator selected with `pbcopy`, or `wl-copy` where `WAYLAND_DISPLAY` is set and `xclip` or `xsel` where `DISPLAY` is, and opens a clicked link with `open` or `xdg-open`, each with no terminal, in a process group of its own and not waited on; a memory file the operator asks to edit goes to `$VISUAL` or `$EDITOR` — or `open -t` on macOS and `vi` elsewhere — on the terminal the shell lends it, waited on — the binary stopping whenever the editor stops, so that a Ctrl+Z in it is a stop the operator's job-control shell sees and an `fg` continues — and never to `open` or `xdg-open`, which run a `.command` or `.desktop` file rather than show it. `reaper.rs` is a `sh` in a process group of its own, told every group the session starts — the CLI's, each `!` command's and each `gh` asked for
   pull requests — and each group `sampler.rs` finds the CLI's commands leading, up to a reading
   after each starts, which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
-  the operator is deciding on them — a file a profile names outside the repository is named where it really is and never
+  the operator is deciding on them — and from the `claude` CLI's own settings in the repository,
+  `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
+  with the files their commands run, asked about with the config or, where there is no config,
+  alone, under the repository's name — a file a profile names outside the repository is named where it really is and never
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
   that was shown. `manifest.rs` is a directory a repository's profile names — a plugin
@@ -827,13 +831,11 @@ reviewers that encode both, for an agent working in this tree.
   CLI sets in its environment as it starts and its hooks inherit — but the few that only
   name where a program writes or the mode it runs in (`CARGO_TARGET_DIR`, `TMPDIR`, `NODE_ENV`, …),
   any other directory an argument names being one a program works in and not agreed to, each
-  directory `--add-dir` takes up to the next flag among them, since what the CLI loads from one —
-  the skills, commands and agents under its `.claude/`, the hooks and MCP servers of those agents
-  only where the CLI trusts that folder, and from its `.claude/settings.json` and
-  `settings.local.json` at launch the `enabledPlugins`, unchecked in a `-p` session such as
-  Niobe's, and the `extraKnownMarketplaces` its own trust record allows, none of whose entries
-  may run a command — is what the repository's own `.claude/` can hand it, under the CLI's own
-  trust of the workspace — as the trust record
+  directory `--add-dir` takes up to the next flag among them — whose `.claude/settings.json` and
+  `settings.local.json`, from which the CLI takes the `enabledPlugins`, unchecked in a `-p`
+  session such as Niobe's, and the `extraKnownMarketplaces` at launch, are read for what they run
+  and agreed to by what they hold, as a file an argument names is, the skills, commands and agents
+  under its `.claude/` being no more than the repository's own `.claude/` hands the CLI — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
   not — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
@@ -879,7 +881,10 @@ reviewers that encode both, for an agent working in this tree.
   that names a bridge, so it is also where the `claude` CLI's own sessions are found and read in,
   and where the words a terse conversation, one asked for its decisions, and one told it can read
   what its work took from the machine append to the CLI's system prompt are written, and the
-  environment that puts the wrapper in front of the CLI's commands.
+  environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,
+  and signs in, with `--setting-sources user` — on the user's settings alone, without the
+  repository's own — until those are trusted, since a `-p` CLI runs a clone's hooks, MCP servers,
+  helpers and environment without the question the interactive CLI asks first.
   `trim.rs` is `trim = true`: `niobe hook trim --raw <dir>`, the `PostToolUse` hook on `Bash` the
   CLI runs after a shell call succeeds, which hands back the call's report with its output trimmed
   by `niobe-core`'s `trim.rs`, the whole of it written to `.niobe/trim/` and named in the report
@@ -888,7 +893,10 @@ reviewers that encode both, for an agent working in this tree.
   started with, the profile's own file with the hook added, written there too, since the CLI reads
   only the last `--settings` it is given. `main` answers the hook before reading anything else.
   `args.rs` parses the command line by hand; `config.rs` finds the user's and the repository's
-  config files, layers them under the trust record and names the selected profile to the shell;
+  config files, layers them under the trust record — the CLI's own settings in the repository
+  (`PROJECT_FILES`) gated with the repository's config, any of them that sets anything, and every
+  script its commands run, asked about whether or not there is a config, one holding an empty
+  object, or none there, asking nothing — and names the selected profile to the shell;
   `repo.rs` is where the session runs — the repository's root, name and branch, the store under
   `.niobe/`, kept to the operator alone and refused where a link would write it elsewhere, and
   the trim directory beside it kept out of git's reach — excluded whole where a clone's ignore
@@ -1055,7 +1063,11 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    `args`, name a `settings` file, run an `auth_refresh` or say how the account is billed, the
    file does not choose the default profile, its `[permissions]` rules answer no prompt, its
    `titles = "model"`, `hand_commands = true` and `suggestions = true` turn nothing on, and it does not replace a
-   profile the user's file defines, until the operator has trusted that file's contents.
+   profile the user's file defines, until the operator has trusted that file's contents. Nor are
+   the `claude` CLI's own settings a clone commits — `.claude/settings.json`,
+   `.claude/settings.local.json`, `.mcp.json`, whose hooks, servers, helpers and environment a
+   `-p` CLI runs and sets without asking — loaded until the operator has trusted them as they
+   stand: the CLI starts on `--setting-sources user` until then.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
    requests on `github.com`, only where the user's own config turns `[changes] pull_requests`

@@ -673,7 +673,12 @@ pub fn gather(
             })
             .collect(),
         loads: config.is_some(),
-        untrusted: config.and_then(|loaded| loaded.untrusted.as_ref().map(|u| u.path.clone())),
+        untrusted: config.and_then(|loaded| {
+            loaded
+                .untrusted
+                .as_ref()
+                .map(crate::config::Untrusted::shown)
+        }),
         implied: config.is_some_and(|loaded| loaded.implied),
         term: std::env::var("TERM").ok().filter(|term| !term.is_empty()),
         colorterm: std::env::var("COLORTERM")

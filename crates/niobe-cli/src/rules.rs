@@ -104,9 +104,16 @@ impl ConfigRules {
     ///
     /// Says how far the rule reaches: a file nobody trusted is withheld from
     /// the next session whether or not this write changed it, so a rule in it
-    /// waits on `niobe trust`.
+    /// waits on `niobe trust`. So does a file this write creates in a session
+    /// that was withheld all the same — for the `claude` CLI's own settings
+    /// in the repository, which nobody trusted — since it is laid on with
+    /// them and trusted with them: recorded here, it would read to the next
+    /// rule as one the operator had trusted since.
     fn keep_trust(&self, remembered: &Remembered) -> Result<Reach, RulesError> {
         let Some(before) = &remembered.before else {
+            if self.withheld {
+                return Ok(Reach::UntilTrusted);
+            }
             self.retrust(&remembered.after)?;
             return Ok(Reach::NextSession);
         };
@@ -132,8 +139,9 @@ impl Rules for ConfigRules {
     /// a session, for a change the operator asked for and Niobe made.
     ///
     /// A file this write creates holds nothing but the operator's own answer,
-    /// so it is trusted too: untrusted, the rule would be withheld from the
-    /// next session. A file that was there and not trusted stays that way —
+    /// so it is trusted too — untrusted, the rule would be withheld from the
+    /// next session — but in a session withheld for the CLI's own settings,
+    /// which it is trusted together with. A file that was there and not trusted stays that way —
     /// trusting it here would put in force whatever else a clone wrote in it —
     /// so the rule holds for this session and waits on `niobe trust` after.
     ///
@@ -231,6 +239,28 @@ mod tests {
             repo.is_trusted(),
             "the operator's own answer would be withheld from the next session"
         );
+    }
+
+    /// With no config, a session is withheld only for the CLI's own settings
+    /// in the repository, which nobody trusted: the file a rule creates is
+    /// asked about with them, as one that was there would be, rather than
+    /// trusted by Niobe in the operator's name.
+    #[test]
+    fn a_config_niobe_creates_in_a_session_loaded_withheld_waits_on_trust() {
+        let repo = Repo::with_config("");
+        std::fs::remove_file(crate::repo::config_path(repo.dir.path()))
+            .expect("the file was just created in a temporary directory");
+        let mut rules = repo.rules().withheld(true);
+
+        let first = rules
+            .remember(&Rule::targeted("Bash", "cargo test"))
+            .expect("the config is written");
+        let second = rules
+            .remember(&Rule::tool("Read"))
+            .expect("the config is written");
+
+        assert_eq!((first, second), (Reach::UntilTrusted, Reach::UntilTrusted));
+        assert!(!repo.is_trusted());
     }
 
     #[test]

@@ -41,8 +41,20 @@ it with `niobe trust` and agreed, it may not:
 - choose the default profile or replace one of yours;
 - answer a permission prompt, or allow a tool call without asking.
 
+Nor can the `claude` CLI's own settings a clone commits: `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json`. Niobe runs the CLI non-interactively, and in that
+mode the CLI runs a repository's hooks and MCP servers, its credential helpers and its
+environment — an `ANTHROPIC_BASE_URL` among them — without the trust question interactive Claude
+Code asks first. So where any of them sets something, it is part of the same question, shown key
+by key with every script its commands run, and until you trust it the CLI is started with
+`--setting-sources user`: your own settings apply and none of the repository's. That also leaves
+out the project's `CLAUDE.md`, skills, agents, commands and permission rules, which the CLI loads
+with them, and the session says so. A repository with none of these files, or with one holding
+an empty object, asks nothing more.
+
 The file is trusted as the exact bytes you were shown, by SHA-256, and again when it changes.
-A settings file or a file an argument names is trusted with it, at the contents you were shown.
+A settings file or a file an argument names is trusted with it, at the contents you were shown,
+and so are the CLI's own settings in the repository and every script their commands run.
 The record is kept beside your own config, the one directory a repository cannot write to.
 `crates/niobe-config/src/trust.rs` has the record's tests, and `crates/niobe-cli/tests/pty.rs`
 the question a session opens on.

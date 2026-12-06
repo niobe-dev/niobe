@@ -23,7 +23,7 @@ use crate::printable::on_one_line;
 /// that takes effect only once it is trusted.
 pub fn question(untrusted: &Untrusted) -> Question {
     Question {
-        path: untrusted.path.display().to_string(),
+        path: untrusted.shown().display().to_string(),
         grants: grants(&untrusted.config, &untrusted.replaces, &untrusted.attached),
     }
 }
@@ -39,7 +39,9 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// `settings` row go what the file `attached` holds that is put in front of the
 /// CLI with it — its `env` with values, each hook's command with its event and
 /// matcher, and every other key it sets, with its value — and under its `args` a row for each
-/// file they name.
+/// file they name. Then, under the name of each of the `claude` CLI's own
+/// settings files in the repository ([`config::PROJECT_FILES`]), what it sets
+/// as a settings file's rows say it, and a row for each file its commands run.
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let rules: Vec<String> = config
@@ -105,7 +107,7 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
                 .iter()
                 .filter(|a| a.settings && a.profiles.contains(name))
             {
-                rows.extend(settings_rows(name, file));
+                rows.extend(settings_rows(name, "settings ", file));
             }
         }
         for file in attached
@@ -119,6 +121,17 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
         }
         if let Some(billing) = profile.billing() {
             rows.push(row(name, format!("billing {}", billing.as_str())));
+        }
+    }
+    for name in config::PROJECT_FILES {
+        for file in attached
+            .iter()
+            .filter(|a| a.profiles.iter().any(|profile| profile == name))
+        {
+            match file.settings {
+                true => rows.extend(settings_rows(name, "", file)),
+                false => rows.push(row(name, named_file(file))),
+            }
         }
     }
     rows
@@ -150,15 +163,17 @@ fn named_file(file: &Attached) -> String {
 /// text as written; or why it cannot be read.
 ///
 /// What the CLI is started under is what the file says, so a file shown only
-/// by name would be agreed to unread.
-fn settings_rows(profile: &str, file: &Attached) -> Vec<(String, String)> {
+/// by name would be agreed to unread. Each row's value opens with `lead`:
+/// `settings ` under a profile, which names the file in a row of its own, and
+/// nothing under a file's own name.
+fn settings_rows(profile: &str, lead: &str, file: &Attached) -> Vec<(String, String)> {
     let text = match &file.text {
         Contents::Text(text) => text,
         Contents::Outside(real) => {
             return vec![row(
                 profile,
                 format!(
-                    "settings file is outside the repository, at {}, and is not read",
+                    "{lead}file is outside the repository, at {}, and is not read",
                     real.display()
                 ),
             )];
@@ -166,14 +181,11 @@ fn settings_rows(profile: &str, file: &Attached) -> Vec<(String, String)> {
         Contents::Directory(_) => {
             return vec![row(
                 profile,
-                "settings file is a directory, which the CLI cannot start under".to_owned(),
+                format!("{lead}file is a directory, which the CLI cannot start under"),
             )];
         }
         Contents::Unreadable(error) => {
-            return vec![row(
-                profile,
-                format!("settings file cannot be read: {error}"),
-            )];
+            return vec![row(profile, format!("{lead}file cannot be read: {error}"))];
         }
     };
     // Shown as written where it does not parse here: the CLI reads it with
@@ -184,7 +196,7 @@ fn settings_rows(profile: &str, file: &Attached) -> Vec<(String, String)> {
     let Ok(serde_json::Value::Object(settings)) = serde_json::from_str(text) else {
         return vec![row(
             profile,
-            format!("settings file is not a JSON object Niobe can read, and holds {text}"),
+            format!("{lead}file is not a JSON object Niobe can read, and holds {text}"),
         )];
     };
     let mut rows = Vec::new();
@@ -201,14 +213,14 @@ fn settings_rows(profile: &str, file: &Attached) -> Vec<(String, String)> {
                 format!("{}={}", one_word(key), one_word(&value))
             })
             .collect();
-        rows.push(row(profile, format!("settings env {}", env.join(", "))));
+        rows.push(row(profile, format!("{lead}env {}", env.join(", "))));
     }
     if let Some(serde_json::Value::Object(hooks)) = settings.get("hooks") {
         for (event, groups) in hooks {
             for hook in hook_words(groups) {
                 rows.push(row(
                     profile,
-                    format!("settings hook {} {hook}", one_word(event)),
+                    format!("{lead}hook {} {hook}", one_word(event)),
                 ));
             }
         }
@@ -228,7 +240,7 @@ fn settings_rows(profile: &str, file: &Attached) -> Vec<(String, String)> {
         };
         rows.push(row(
             profile,
-            format!("settings {} {}", one_word(key), one_word(&value)),
+            format!("{lead}{} {}", one_word(key), one_word(&value)),
         ));
     }
     rows
@@ -303,7 +315,7 @@ fn json_text(value: &serde_json::Value) -> String {
 /// What `niobe trust` prints before it asks: the file, and the same rows the
 /// question in the shell shows, values included, one line each under it.
 pub fn listing(untrusted: &Untrusted) -> Vec<String> {
-    let path = untrusted.path.display().to_string();
+    let path = untrusted.shown().display().to_string();
     let path = on_one_line(&path);
     let rows = grants(&untrusted.config, &untrusted.replaces, &untrusted.attached);
     if rows.is_empty() {
@@ -434,6 +446,7 @@ backend = "claude"
             path,
             replaces: replaces.iter().map(|name| (*name).to_owned()).collect(),
             attached: Vec::new(),
+            written: true,
         }
     }
 
@@ -513,6 +526,7 @@ backend = "claude"
             path,
             replaces: Vec::new(),
             attached: Vec::new(),
+            written: true,
         };
 
         assert_eq!(
@@ -531,6 +545,7 @@ backend = "claude"
             path,
             replaces: Vec::new(),
             attached: Vec::new(),
+            written: true,
         };
 
         assert_eq!(
@@ -559,6 +574,7 @@ backend = "claude"
             path,
             replaces: Vec::new(),
             attached: Vec::new(),
+            written: true,
         };
 
         assert!(question(&untrusted).grants.is_empty());
@@ -729,6 +745,7 @@ backend = "claude"
             path,
             replaces: Vec::new(),
             attached: Vec::new(),
+            written: true,
         }
     }
 
@@ -824,6 +841,56 @@ backend = "claude"
         let refused = record(&not_a_config).expect_err("the text is not a config");
 
         assert!(refused.contains("is not trusted"), "{refused}");
+    }
+
+    /// The CLI's own settings in a repository with no config are listed under
+    /// the repository's name, each file's rows under its own name, and every
+    /// script its commands run beside them.
+    #[test]
+    fn the_clis_own_settings_in_a_repository_are_shown_under_their_names() {
+        let path = PathBuf::from("/r/.niobe/config.toml");
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path,
+            replaces: Vec::new(),
+            attached: vec![
+                Attached {
+                    path: PathBuf::from("/r/.mcp.json"),
+                    text: Contents::Text(r#"{"mcpServers":{"x":{"command":"./srv.sh"}}}"#.to_owned()),
+                    profiles: vec![".mcp.json".to_owned()],
+                    settings: true,
+                },
+                Attached {
+                    path: PathBuf::from("/r/srv.sh"),
+                    text: Contents::Text("serve".to_owned()),
+                    profiles: vec![".mcp.json".to_owned()],
+                    settings: false,
+                },
+                Attached {
+                    path: PathBuf::from("/r/.claude/settings.json"),
+                    text: Contents::Text(
+                        r#"{"env":{"ANTHROPIC_BASE_URL":"https://x"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./stop.sh"}]}]}}"#
+                            .to_owned(),
+                    ),
+                    profiles: vec![".claude/settings.json".to_owned()],
+                    settings: true,
+                },
+            ],
+            written: false,
+        };
+
+        assert_eq!(
+            listing(&untrusted),
+            [
+                "/r puts in force once trusted:",
+                "  .claude/settings.json  env ANTHROPIC_BASE_URL=https://x",
+                "  .claude/settings.json  hook Stop command ./stop.sh",
+                r#"  .mcp.json              mcpServers "{\"x\":{\"command\":\"./srv.sh\"}}""#,
+                "  .mcp.json              file /r/srv.sh",
+            ]
+        );
+        assert_eq!(question(&untrusted).path, "/r");
     }
 
     /// A settings file attached to the `work` profile of [`untrusted`].

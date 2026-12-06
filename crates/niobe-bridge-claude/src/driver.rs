@@ -359,6 +359,19 @@ pub struct Options {
     /// Settings to run under, as the JSON document `--settings` takes or the
     /// path of a file holding one.
     pub settings: Option<String>,
+    /// Whether the CLI loads the settings the repository it runs in holds for
+    /// it — `.claude/settings.json`, `.claude/settings.local.json` and
+    /// `.mcp.json` — as it does by default.
+    ///
+    /// Off starts it with `--setting-sources user`, over any the profile's
+    /// own arguments name: the CLI then runs none of the repository's hooks,
+    /// MCP servers or helpers and sets none of its environment, and loads
+    /// none of its `CLAUDE.md`, skills, agents, commands or permission rules
+    /// either, while what [`Options::settings`] hands it still applies. A
+    /// `-p` session such as this one runs a repository's hooks and servers
+    /// without the trust question the interactive CLI asks first, so the
+    /// caller turns this off until someone has agreed to them.
+    pub project_settings: bool,
     /// Whether permission prompts are asked over the stdio control channel.
     ///
     /// Off unless something is answering them: with it on, the CLI stops and
@@ -503,6 +516,7 @@ impl Options {
             resume: None,
             spent: Spent::default(),
             settings: None,
+            project_settings: true,
             ask_over_stdio: false,
             carry_on: false,
             ask_title: false,
@@ -553,6 +567,9 @@ impl Options {
                 argv.push(value.to_owned());
             }
         }
+        if !self.project_settings {
+            argv.extend(USER_SETTINGS_ONLY.map(str::to_owned));
+        }
         argv.extend(self.own_args());
         argv
     }
@@ -569,9 +586,15 @@ impl Options {
     /// default leaves the profile's `--effort` out too, with none in its
     /// place. Where the session holds nothing of
     /// its own, or does not know the mode the conversation is in, the
-    /// profile's flag is the one the CLI starts with.
+    /// profile's flag is the one the CLI starts with. A profile's
+    /// `--setting-sources` is left out where [`Options::project_settings`] is
+    /// off, since naming `project` or `local` there would load the very
+    /// settings nobody agreed to.
     fn own_args(&self) -> Vec<String> {
         let mut overridden = Vec::new();
+        if !self.project_settings {
+            overridden.push(SETTING_SOURCES);
+        }
         if self.model.is_some() {
             overridden.push("--model");
         }
@@ -584,6 +607,13 @@ impl Options {
         without(&self.args, &overridden)
     }
 }
+
+/// What the CLI is started with to load the user's own settings and none of
+/// the repository's: see [`Options::project_settings`].
+pub const USER_SETTINGS_ONLY: [&str; 2] = [SETTING_SOURCES, "user"];
+
+/// The CLI's flag for which of its settings files it loads.
+const SETTING_SOURCES: &str = "--setting-sources";
 
 /// `args` without each of `flags` — given as `--flag value` or as
 /// `--flag=value` — and its value. Whatever follows a `--` is an operand and
@@ -2872,6 +2902,25 @@ mod tests {
         let argv = options.argv();
 
         assert_eq!(taken(&argv, "--model"), Some("haiku"), "{argv:?}");
+        assert_eq!(&argv[argv.len() - 2..], ["--add-dir", "/other"]);
+    }
+
+    #[test]
+    fn project_settings_withheld_start_the_cli_on_the_users_alone_over_the_profiles_sources() {
+        let mut options = options();
+        options.args = ["--setting-sources", "project,local", "--add-dir", "/other"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            taken(&options.argv(), "--setting-sources"),
+            Some("project,local"),
+            "the CLI's own default is left to the profile"
+        );
+
+        options.project_settings = false;
+        let argv = options.argv();
+
+        assert_eq!(taken(&argv, "--setting-sources"), Some("user"), "{argv:?}");
         assert_eq!(&argv[argv.len() - 2..], ["--add-dir", "/other"]);
     }
 
