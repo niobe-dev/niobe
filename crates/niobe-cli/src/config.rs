@@ -251,18 +251,29 @@ pub fn args_checked(selected: &Selected<'_>, root: &Path) -> Result<(), String> 
 /// inside the repository whether or not the clone holds it yet. Any other value
 /// is refused where a word of it names, by a relative path, a file or directory
 /// the repository holds — a `NODE_OPTIONS` requiring `./x.js`, or `./x`,
-/// which Node loads as `./x.js` ([`value_candidates`]); a module required
-/// by a bare name is no relative path, and its package is not looked for — as
-/// [`args_checked`] refuses an argument. A repository's own profile is let
-/// through: its environment was trusted with it.
+/// which Node loads as `./x.js` ([`value_candidates`]) — as
+/// [`args_checked`] refuses an argument, or where a module required by a bare
+/// name — `--require foo`, `-r ts-node/register` — is a package the clone
+/// commits: Node finds it under the root's `node_modules`, so a directory
+/// there holding anything git does not ignore without tracking, or a
+/// `node_modules/foo.js` Node tries first, is the clone's code
+/// ([`Gather::supplies`]). A package `npm install` left where git ignores it
+/// is the operator's own and passes; where git cannot say what it ignores,
+/// every package there is taken as the clone's. A bare name Ruby or Perl
+/// load is looked for on their load path, which holds no `.`, and names
+/// nothing of the root. `home` is the operator's home directory, under
+/// which nothing is read. A repository's own profile is let through: its
+/// environment was trusted with it.
 pub fn env_checked(
     selected: &Selected<'_>,
     root: &Path,
     directories: &[&str],
+    home: Option<&OsStr>,
 ) -> Result<(), String> {
     if from_repository(selected, root) {
         return Ok(());
     }
+    let mut gather = Gather::new(root, home);
     for (name, value) in selected.profile.env() {
         let refusal = match name.as_str() {
             "PATH" => std::env::split_paths(value)
@@ -294,6 +305,16 @@ pub fn env_checked(
                          the repository supplies; write it as an absolute path",
                         path.display()
                     )
+                })
+                .or_else(|| {
+                    supplied_package(value, &mut gather, selected.name).map(|path| {
+                        format!(
+                            "`{value}` has Node load the package at {}, which the repository \
+                             commits rather than an install left where git ignores it; \
+                             require it by an absolute path",
+                            path.display()
+                        )
+                    })
                 }),
         };
         if let Some(refusal) = refusal {
@@ -301,6 +322,21 @@ pub fn env_checked(
         }
     }
     Ok(())
+}
+
+/// The package directory under the root's `node_modules`, or the file beside
+/// it Node tries first, that a module the words of `value` require by a bare
+/// name loads from and the clone supplies ([`Gather::supplies`]), gathered
+/// for `profile`.
+fn supplied_package(value: &str, gather: &mut Gather<'_>, profile: &str) -> Option<PathBuf> {
+    value_words(value.split_whitespace())
+        .filter_map(|(_, target)| match module(target?) {
+            Module::Package { dir, beside } => Some(std::iter::once(dir).chain(beside)),
+            Module::Files(_) => None,
+        })
+        .flatten()
+        .map(|relative| gather.root.join(relative))
+        .find(|path| gather.supplies(path.clone(), profile))
 }
 
 /// What the CLI loads from the directory a flag of [`FLAGS`] names.
@@ -2265,6 +2301,15 @@ struct Gather<'a> {
     sourced: Run,
 }
 
+/// What git ignores and does not track in the repository whose real root is
+/// `root` ([`crate::repo::ignored_untracked`]): nothing where git cannot say,
+/// so that everything is the clone's.
+fn ignored_in(root: &Path) -> crate::manifest::Ignored {
+    crate::repo::ignored_untracked(root)
+        .map(|listing| crate::manifest::Ignored::listed(root, &listing))
+        .unwrap_or_default()
+}
+
 /// The operator's home directory, by its real path, where the repository at
 /// `root` holds it — a repository of dotfiles, or one above the home
 /// directory. Every file under it is the operator's own, any CLI's sign-in
@@ -2705,6 +2750,45 @@ impl<'a> Gather<'a> {
                 .is_some_and(|home| real.starts_with(home))
     }
 
+    /// Whether the file or directory at `real`, a real path in the clone,
+    /// is one git ignores and does not track, asked of git as a walk asks.
+    fn ignores(&mut self, real: &Path) -> bool {
+        let Ok(root) = &self.real_root else {
+            return false;
+        };
+        self.ignored
+            .get_or_insert_with(|| ignored_in(root))
+            .holds(real)
+    }
+
+    /// Whether `path` is something the clone supplies that Node loads for a
+    /// package — its directory under `node_modules`, or a file beside it
+    /// Node tries first — as a repository's profile is agreed to with it
+    /// ([`Named::Package`]): a directory holding anything git does not
+    /// ignore without tracking, or such a file, in the repository. What an
+    /// install leaves where git ignores it is not the clone's, and what is
+    /// outside the repository is the operator's.
+    fn supplies(&mut self, path: PathBuf, profile: &str) -> bool {
+        let Some(looked) = self.look(&path) else {
+            return true;
+        };
+        if looked.file
+            && looked
+                .real
+                .as_deref()
+                .is_some_and(|real| self.ignores(real))
+        {
+            return false;
+        }
+        let before = self.files.len();
+        self.add(path, profile, Named::Package);
+        self.files
+            .get(before..)
+            .unwrap_or_default()
+            .iter()
+            .any(|file| !matches!(file.text, Contents::Outside(_)))
+    }
+
     fn contents(&mut self, path: &Path) -> Contents {
         let real = std::fs::canonicalize(path);
         let clones = real.as_ref().is_ok_and(|real| self.is_the_clones(real));
@@ -2718,11 +2802,7 @@ impl<'a> Gather<'a> {
                     .chain(&self.held_home)
                     .cloned()
                     .collect();
-                let ignored = self.ignored.get_or_insert_with(|| {
-                    crate::repo::ignored_untracked(root)
-                        .map(|listing| crate::manifest::Ignored::listed(root, &listing))
-                        .unwrap_or_default()
-                });
+                let ignored = self.ignored.get_or_insert_with(|| ignored_in(root));
                 match crate::manifest::of(&real, root, &mut self.budget, &avoid, ignored) {
                     Ok(manifest) => Contents::Directory(manifest),
                     Err(error) => Contents::Unreadable(error),

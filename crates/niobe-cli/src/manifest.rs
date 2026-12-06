@@ -123,8 +123,9 @@ impl Ignored {
         )
     }
 
-    /// Whether `path`, or a directory it is under, is one git ignores.
-    fn holds(&self, path: &Path) -> bool {
+    /// Whether `path`, a real path, or a directory it is under, is one git
+    /// ignores.
+    pub fn holds(&self, path: &Path) -> bool {
         !self.0.is_empty() && path.ancestors().any(|at| self.0.contains(at))
     }
 }

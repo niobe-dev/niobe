@@ -787,7 +787,12 @@ fn claude_options(
     home: Option<OsString>,
 ) -> Result<Options, String> {
     let mut options = Options::new(root, profile.name);
-    crate::config::env_checked(profile, root, &[transcript::CONFIG_DIR_VAR])?;
+    crate::config::env_checked(
+        profile,
+        root,
+        &[transcript::CONFIG_DIR_VAR],
+        home.as_deref(),
+    )?;
     options.env = profile.profile.env().clone();
     if let Some(measure) = &with.measure {
         measured(&mut options.env, measure);
@@ -2253,6 +2258,109 @@ mod tests {
                 .expect_err("the repository supplies the file");
             assert!(error.contains("profiles.max.env."), "{env}: {error}");
             assert!(error.contains("absolute path"), "{env}: {error}");
+        }
+    }
+
+    /// Runs git in `dir`, with an identity of the test's own.
+    fn git_in(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// The `NODE_OPTIONS` of the user's profile requiring a package by a
+    /// bare name, each beside the file of the package Node would load and
+    /// the path the refusal names.
+    const BARE_REQUIRES: [(&str, &str, &str); 4] = [
+        (
+            r#"{ NODE_OPTIONS = "--require foo" }"#,
+            "node_modules/foo/index.js",
+            "node_modules/foo",
+        ),
+        (
+            r#"{ NODE_OPTIONS = "-r ts-node/register" }"#,
+            "node_modules/ts-node/register/index.js",
+            "node_modules/ts-node",
+        ),
+        (
+            r#"{ NODE_OPTIONS = "--import=@s/hook" }"#,
+            "node_modules/@s/hook/index.js",
+            "node_modules/@s/hook",
+        ),
+        (
+            r#"{ NODE_OPTIONS = "-r qux" }"#,
+            "node_modules/qux.js",
+            "node_modules/qux.js",
+        ),
+    ];
+
+    /// Writes each file of [`BARE_REQUIRES`] under `root`.
+    fn write_packages(root: &Path) {
+        for (_, file, _) in BARE_REQUIRES {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().expect("a file's directory"))
+                .expect("the repository is writable");
+            std::fs::write(&path, "loaded()").expect("the repository is writable");
+        }
+    }
+
+    /// Node finds a bare `--require foo` under the root's `node_modules`, so
+    /// a clone that commits `node_modules/foo` — or `node_modules/foo.js`,
+    /// which Node tries first — runs its code in the CLI under the user's
+    /// own profile, which nobody was asked about.
+    #[test]
+    fn a_package_the_repository_commits_that_the_users_env_requires_by_a_bare_name_is_refused() {
+        let (_dir, user, root) = user_and_repository();
+        std::fs::write(root.join(".gitignore"), "node_modules/\n")
+            .expect("the repository is writable");
+        write_packages(&root);
+        git_in(&root, &["init", "-q"]);
+        for (_, file, _) in BARE_REQUIRES {
+            git_in(&root, &["add", "-f", file]);
+        }
+        for (env, _, named) in BARE_REQUIRES {
+            let config = users_env(&user, env);
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+
+            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+                .expect_err("the repository commits the package");
+            assert!(
+                error.contains("profiles.max.env.NODE_OPTIONS"),
+                "{env}: {error}"
+            );
+            assert!(error.contains(named), "{env}: {error}");
+        }
+    }
+
+    /// What `npm install` leaves where git ignores it is the operator's own,
+    /// not the clone's: a user's profile requiring it runs as it always did.
+    #[test]
+    fn a_package_installed_where_git_ignores_it_that_the_users_env_requires_is_passed_on() {
+        let (_dir, user, root) = user_and_repository();
+        std::fs::write(root.join(".gitignore"), "node_modules/\n")
+            .expect("the repository is writable");
+        git_in(&root, &["init", "-q"]);
+        git_in(&root, &["add", ".gitignore"]);
+        write_packages(&root);
+        for (env, _, _) in BARE_REQUIRES {
+            let config = users_env(&user, env);
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+
+            let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+                .unwrap_or_else(|error| panic!("{env}: the package was installed: {error}"));
+            assert!(options.env.contains_key("NODE_OPTIONS"), "{env}");
         }
     }
 
