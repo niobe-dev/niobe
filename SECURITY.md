@@ -135,9 +135,10 @@ none of the CLI's own settings files — only the config, what its profiles reac
 schedule and loop prompt where the scheduler may run — so none of those settings is asked about
 again until that file can be agreed to or is gone, and then all of them are, before the CLI
 loads them. The config beside it is trusted all the same, unless its own profiles reach the
-same thing, which Niobe judges from what they name gathered on their own; or one of them names,
-or reaches, one of those settings files itself — an `--mcp-config` handing the CLI the
-`.mcp.json` of a directory above — which the CLI then runs whatever is withheld; or a schedule or
+same thing, which Niobe judges from what they name gathered on their own; or one of them names
+one of those settings files itself — an `--mcp-config` handing the CLI the `.mcp.json` of a
+directory above — which the CLI then runs whatever is withheld, or reaches one by a value, which
+recorded with the config would go into force once the file beside it is gone; or a schedule or
 loop prompt cannot be read where the scheduler may run; or one of those prompts is one of the
 CLI's settings files too, by a link. A profile that names `--project-config-root`, which moves where the CLI reads the
 project's settings from, is never trusted in a repository's file, and is refused in yours where

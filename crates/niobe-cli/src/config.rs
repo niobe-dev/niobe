@@ -5066,8 +5066,9 @@ const ENTRY: usize = 66;
 /// replaces, and each file it names that the CLI reads, at the contents shown.
 /// Hands back the files that could not be shown, which only the CLI's own
 /// settings reach: the config is trusted without them and without any of the
-/// CLI's own files, and the CLI is kept off its settings while they are
-/// there and asks about them once they are gone.
+/// CLI's own settings files — what its profiles reach and the prompts its
+/// scheduler may fire are recorded with it — and the CLI is kept off its
+/// settings while they are there and asks about them once they are gone.
 ///
 /// A file of the config's own the operator could not be shown is not agreed
 /// to, and nothing is recorded ([`own_refusal`]).
@@ -9542,6 +9543,58 @@ mod tests {
                 .lines()
                 .any(|line| line.contains("task cron") && line.contains("run ./x.sh")),
             "{question}"
+        );
+    }
+
+    /// Where the profiles reach one of the CLI's settings files on their own
+    /// and nothing merged their name onto it — a gathering cut short before
+    /// they were read — the config is still not agreed to beside what cannot
+    /// be read: recorded, that file would go into force once it is gone.
+    #[test]
+    fn cli_settings_the_profiles_reach_unnamed_are_refused_beside_what_cannot_be_read() {
+        let settings = PathBuf::from("/r/.claude/settings.json");
+        let cli = |text: Contents| Attached {
+            path: settings.clone(),
+            text,
+            profiles: vec![".claude/settings.json".to_owned()],
+            settings: true,
+            project: Some(".claude/settings.json".to_owned()),
+        };
+        let attached = [
+            cli(Contents::Text(r#"{"hooks":{}}"#.to_owned())),
+            Attached {
+                path: PathBuf::from("/r/.claude/settings.local.json"),
+                text: Contents::Unreadable("it is not a regular file".to_owned()),
+                profiles: vec![".claude/settings.local.json".to_owned()],
+                settings: true,
+                project: Some(".claude/settings.local.json".to_owned()),
+            },
+        ];
+        let own = [Attached {
+            profiles: vec!["team".to_owned()],
+            project: None,
+            ..cli(Contents::Text(r#"{"hooks":{}}"#.to_owned()))
+        }];
+
+        let refused = own_refusal(
+            Path::new("/r/.niobe/config.toml"),
+            &Config::default(),
+            &attached,
+            Some(&own),
+        )
+        .expect("the CLI's settings the profiles reach are not agreed to");
+
+        assert!(refused.contains("its profiles reach"), "{refused}");
+        assert!(refused.contains("/r/.claude/settings.json"), "{refused}");
+        assert_eq!(
+            own_refusal(
+                Path::new("/r/.niobe/config.toml"),
+                &Config::default(),
+                &attached,
+                Some(&[])
+            ),
+            None,
+            "reaching nothing of the CLI's, the config is agreed to without it"
         );
     }
 
