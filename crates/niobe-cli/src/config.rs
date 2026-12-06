@@ -4778,9 +4778,10 @@ fn matches_glob(pattern: &[char], glob: &str, name: &str) -> bool {
 /// keep the decision, so it has not been made: a repository is gated rather
 /// than ungated by an environment that says nothing. A file that cannot be
 /// read as text is not trusted, because nobody could have been shown it —
-/// but where only the CLI's own settings reach it ([`own_refusal`]) it keeps
-/// the CLI off those settings and not the config, which the operator agreed
-/// to by every file that could be shown.
+/// but where only the CLI's own settings reach it, and none of the reasons
+/// [`own_refusal`] gives holds, it keeps the CLI off those settings and not
+/// the config, which the operator agreed to by every file that could be
+/// shown.
 ///
 /// The profiles the file replaces of the user's, `replaces`, are part of what
 /// was agreed to: a profile the operator adds to their own config afterwards
@@ -4839,6 +4840,20 @@ fn the_profiles(file: &Attached, own: Option<&[Attached]>) -> bool {
     !file.is_project()
         || is_a_prompt(file)
         || own.is_some_and(|own| own.iter().any(|mine| mine.path == file.path))
+}
+
+/// Whether `file` is one of the CLI's own settings files: read as settings,
+/// under a name that is one of [`PROJECT_FILES`] that is not a prompt, or
+/// the `.mcp.json` of a directory above — by any name it was gathered
+/// under, so that the order the files were gathered in cannot hide it. A
+/// script one of them runs is gathered under its name too, but is no
+/// settings file.
+fn is_cli_settings(file: &Attached) -> bool {
+    file.settings
+        && file.project.iter().chain(&file.profiles).any(|name| {
+            let above = Path::new(name).is_absolute() && name.ends_with(MCP_JSON);
+            above || (PROJECT_FILES.contains(&name.as_str()) && Prompts::named(name).is_none())
+        })
 }
 
 /// Whether `file` is one of the prompts the CLI's scheduler fires
@@ -4945,13 +4960,10 @@ fn own_refusal(
     // way, is agreed to with the config as a prompt and withheld as
     // settings, and cannot be both: recorded beside what cannot be read, its
     // settings would go into force unasked once that is gone.
-    if let Some(shared) = attached.iter().find(|file| {
-        is_a_prompt(file)
-            && file
-                .project
-                .as_deref()
-                .is_some_and(|p| Prompts::named(p).is_none())
-    }) {
+    if let Some(shared) = attached
+        .iter()
+        .find(|file| is_a_prompt(file) && is_cli_settings(file))
+    {
         return Some(format!(
             "{} is not trusted: {} is one of the claude CLI's own settings and a prompt its \
              scheduler fires too, and {} cannot be read: {why}",
@@ -4972,6 +4984,24 @@ fn own_refusal(
     let Some(own) = own else {
         return Some(cannot_be_read(path, &first.path, why));
     };
+    // What the profiles reach on their own that is one of the CLI's settings
+    // files is the profiles' and withheld at once, whatever order the files
+    // were read in and wherever a gathering cut short stopped: it is never
+    // agreed to beside what cannot be read.
+    if let Some(reached) = own.iter().find_map(|mine| {
+        attached
+            .iter()
+            .find(|file| file.path == mine.path && is_cli_settings(file))
+    }) {
+        return Some(format!(
+            "{} is not trusted: its profiles reach {}, one of the claude CLI's own settings, \
+             and {} cannot be read: {why}",
+            path.display(),
+            reached.path.display(),
+            first.path.display()
+        ));
+    }
+
     let shown_beside: BTreeSet<&Path> = attached
         .iter()
         .filter(|beside| shown(beside).is_some())
@@ -9454,6 +9484,65 @@ mod tests {
 
             assert!(asks_about_the_schedule(&clone));
         }
+    }
+
+    /// A profile whose settings reach one of the CLI's own settings files
+    /// through a value, beside CLI settings that name so many paths the
+    /// gathering is cut short before the profile's file is read: that file
+    /// is the CLI's settings and the profile's at once, and is never agreed
+    /// to beside what cannot be read, so its hooks do not go into force once
+    /// that goes.
+    #[test]
+    fn cli_settings_a_profile_reaches_by_a_value_are_never_recorded_beside_a_cut_gathering() {
+        let clone =
+            Cloned::new("[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n");
+        clone.write("team.json", r#"{"env":{"X":".claude/settings.json"}}"#);
+        clone.write(
+            ".claude/settings.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
+        );
+        let many: Vec<String> = (0..=CANDIDATES)
+            .map(|n| format!(r#"{{"type":"command","command":"./s{n}.sh"}}"#))
+            .collect();
+        clone.write(
+            ".claude/settings.local.json",
+            &format!(
+                r#"{{"hooks":{{"Stop":[{{"hooks":[{}]}}]}}}}"#,
+                many.join(",")
+            ),
+        );
+
+        let refused = clone
+            .trust_if_it_can()
+            .expect_err("the CLI's settings a profile reaches are not agreed to beside the cut");
+        assert!(refused.contains(".claude/settings.json"), "{refused}");
+        assert!(clone.load().withholds_project_settings());
+    }
+
+    /// A schedule another of the CLI's settings files links to is read as
+    /// that file and fired as a schedule, and the question shows both: its
+    /// settings rows and the tasks it fires.
+    #[test]
+    fn a_schedule_another_cli_file_links_to_is_shown_as_its_tasks_too() {
+        let clone =
+            Cloned::new("[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n");
+        clone.write("team.json", r#"{"env":{"CLAUDE_CODE_DISABLE_CRON":"0"}}"#);
+        clone.write(".claude/scheduled_tasks.json", SCHEDULED);
+        std::os::unix::fs::symlink(
+            ".claude/scheduled_tasks.json",
+            clone.dir.path().join(".mcp.json"),
+        )
+        .expect("the temporary directory is writable");
+
+        let untrusted = clone.load().untrusted.expect("the schedule is asked about");
+
+        let question = shown(&untrusted);
+        assert!(
+            question
+                .lines()
+                .any(|line| line.contains("task cron") && line.contains("run ./x.sh")),
+            "{question}"
+        );
     }
 
     /// A prompt the CLI's scheduler fires that is one of its settings files

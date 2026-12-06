@@ -131,11 +131,15 @@ that cannot be agreed to as it stands — a file Niobe cannot read, a `.mcp.json
 repository that declares a server, or a command that puts the repository's root, which a pull
 changes whole, on a path — is never trusted: the CLI starts without the repository's settings,
 and the session and `niobe trust` say which file and why. Trusting the config beside it records
-none of the CLI's own files, so none of them is asked about again until that file can be agreed
-to or is gone, and then all of them are, before the CLI loads them. The config beside it is trusted all the same, unless its own profiles reach the same
-thing, which Niobe judges from what they name gathered on their own, or one of them names one of
-those settings files itself — an `--mcp-config` handing the CLI the `.mcp.json` of a directory
-above — which the CLI then runs whatever is withheld. A profile that names `--project-config-root`, which moves where the CLI reads the
+none of the CLI's own settings files — only the config, what its profiles reach, and the
+schedule and loop prompt where the scheduler may run — so none of those settings is asked about
+again until that file can be agreed to or is gone, and then all of them are, before the CLI
+loads them. The config beside it is trusted all the same, unless its own profiles reach the
+same thing, which Niobe judges from what they name gathered on their own; or one of them names,
+or reaches, one of those settings files itself — an `--mcp-config` handing the CLI the
+`.mcp.json` of a directory above — which the CLI then runs whatever is withheld; or a schedule or
+loop prompt cannot be read where the scheduler may run; or one of those prompts is one of the
+CLI's settings files too, by a link. A profile that names `--project-config-root`, which moves where the CLI reads the
 project's settings from, is never trusted in a repository's file, and is refused in yours where
 the directory it names is inside the repository.
 The record is kept beside your own config, the one directory a repository cannot write to.
