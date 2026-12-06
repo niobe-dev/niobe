@@ -1122,7 +1122,7 @@ backend = "claude"
             untrusted: Some(untrusted),
             implied: true,
             unagreeable: Vec::new(),
-            beyond_cli_settings: false,
+            snapshot: config::Snapshot::default(),
         };
         assert!(loaded.withholds_project_settings());
     }

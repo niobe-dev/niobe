@@ -106,20 +106,58 @@ pub struct Copies {
 }
 
 impl Copies {
-    /// Makes a directory for this session under `temp`, named by the process
-    /// and how many this process made before it.
+    /// Makes a directory for this session under `temp`, new, under a name
+    /// nobody can guess ahead of it: on a `/tmp` other users share, a name
+    /// they could guess is one they could take first and keep every start
+    /// under `trim = true` from being made. A name taken is passed over for
+    /// another, [`NAME_TRIES`] times.
     pub fn prepare(temp: &Path) -> io::Result<Arc<Self>> {
-        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = temp.join(format!("niobe-settings-{}-{made}", std::process::id()));
-        crate::sampler::private_dir(&dir)?;
-        Ok(Arc::new(Self { dir }))
+        let mut taken = None;
+        for _ in 0..NAME_TRIES {
+            let dir = temp.join(format!(
+                "niobe-settings-{}-{:016x}",
+                std::process::id(),
+                unguessable()
+            ));
+            match create_new_private_dir(&dir) {
+                Ok(()) => return Ok(Arc::new(Self { dir })),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken.unwrap_or_else(|| io::Error::other("no name was tried")))
     }
 
     /// Where the copies are.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+}
+
+/// How many names [`Copies::prepare`] tries before it gives up.
+const NAME_TRIES: usize = 8;
+
+/// A number nobody outside this process can know ahead: a hash keyed by
+/// the random keys the standard library draws from the system for each
+/// process, of a count that differs at every call.
+fn unguessable() -> u64 {
+    use std::hash::BuildHasher;
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::collections::hash_map::RandomState::new().hash_one(call)
+}
+
+/// Makes `dir`, readable by the operator alone; one already at the name,
+/// whoever made it, is an error rather than used.
+#[cfg(unix)]
+fn create_new_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_new_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir(dir)
 }
 
 impl Drop for Copies {
@@ -701,6 +739,32 @@ mod tests {
         assert!(Path::new(&path).exists(), "the session still holds it");
         drop(trim);
         assert!(!dir.exists(), "nothing of it outlives the session");
+    }
+
+    /// On a temporary directory other users share, a name taken before the
+    /// session is not used, nor guessed: another is made.
+    #[test]
+    fn a_settings_directory_whose_name_someone_took_is_passed_over() {
+        let scratch = scratch();
+        let first = Copies::prepare(scratch.path()).expect("the directory is made");
+        let second = Copies::prepare(scratch.path()).expect("another is made");
+        let name = |copies: &Copies| {
+            copies
+                .dir()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let prefix = format!("niobe-settings-{}-", std::process::id());
+        assert!(name(&first).starts_with(&prefix), "{}", name(&first));
+        assert_ne!(name(&first), name(&second));
+        assert_eq!(name(&first).len(), prefix.len() + 16, "{}", name(&first));
+
+        let taken = first.dir().to_path_buf();
+        drop(first);
+        std::fs::create_dir(&taken).expect("someone takes the name");
+        let made = Copies::prepare(scratch.path()).expect("a name nobody took is made");
+        assert_ne!(made.dir(), taken.as_path());
     }
 
     #[test]

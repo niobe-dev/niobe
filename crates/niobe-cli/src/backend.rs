@@ -95,7 +95,7 @@ pub struct Attach {
     /// [`Attach::scheduled_tasks`] says, since it fires the tasks a clone
     /// keeps in `.claude/scheduled_tasks.json` whatever those sources. On, a
     /// CLI started again mid-session loads them only where
-    /// [`Attach::recheck`] finds them still agreed to.
+    /// [`Attach::recheck`] finds them as the session began on them.
     pub project_settings: bool,
     /// Whether the CLI may run its scheduler, which only the user's own
     /// config turns on ([`niobe_config::Config::scheduled_tasks`]), and then
@@ -120,12 +120,12 @@ pub enum Rechecked {
     /// Load it all as the session began.
     Go,
     /// Load it without the repository's own settings for the CLI, which
-    /// alone are no longer trusted as they stand: what the operator is told
-    /// where the CLI loaded them before.
+    /// alone differ from what the session began on: what the operator is
+    /// told where the CLI loaded them before.
     Withhold(String),
-    /// Load nothing: what the session's profile was started with is no
-    /// longer trusted as it stands, and only a question can put it back in
-    /// force. Why, for the operator.
+    /// Load nothing: what the session's profile was started with differs
+    /// from what the session began on, and only a question in a new session
+    /// can put it in force. Why, for the operator.
     Refuse(String),
 }
 
@@ -196,8 +196,8 @@ impl ProjectSettings {
 }
 
 /// Why nothing is started again, where nothing could check the config again.
-const NOT_RECHECKED: &str = "nothing could check that this repository's config, and the \
-claude CLI's own settings in it, are still trusted as they stand";
+const NOT_RECHECKED: &str = "nothing could check that what the session runs on of this \
+repository's is still what it began on";
 
 /// What a session's CLI is started with so that each shell command the agent
 /// runs is measured as it ends, and the agent can read what its work took.
@@ -993,11 +993,10 @@ fn claude_options(
 /// another provider, less the repository's where the session is started
 /// without them, since those can set the variables and helpers a sign-in
 /// reads. What the sign-in loads is decided as it runs, by `recheck`: nothing
-/// at all, and why, where what the session's profile names is no longer
-/// trusted as it stands, since its settings file can decide the account;
-/// and the repository's own settings only while `running` says the CLI
-/// running loads them and they are still agreed to, a pull since the
-/// session began having changed them or not.
+/// at all, and why, where what the session's profile runs on differs from
+/// what the session began on, since its settings file can decide the
+/// account; and the repository's own settings only while `running` says the
+/// CLI running loads them and they are as the session began on them.
 fn claude_sign_in(
     options: &Options,
     env: &BTreeMap<String, String>,
@@ -1043,7 +1042,8 @@ const SIGN_IN_REFUSED: &str = "Not signing in: ";
 /// that the session began on.
 const SIGN_IN_WITHHELD: &str = "Signing in without this repository's .claude/settings.json, \
 .claude/settings.local.json and .mcp.json: the claude CLI running was started without them, or \
-they are not trusted as they stand, so none of their environment or helpers decides the account.";
+they differ from what this session began on, so none of their environment or helpers decides \
+the account.";
 
 /// The line `sh` runs to sign the CLI started with `options` in: `auth
 /// login` with its settings file and the sources it loads, every word quoted.
@@ -1866,7 +1866,8 @@ mod tests {
     }
 
     /// [`claude_sign_in`] for a CLI running on what `options` start it on,
-    /// whose settings are still agreed to when it is run.
+    /// where nothing it runs on differs, when it is run, from what the
+    /// session began on.
     fn signs_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
         claude_sign_in(
             options,
@@ -1876,10 +1877,6 @@ mod tests {
         )
     }
 
-    /// The sign-in reads the settings the CLI loads, which a clone's can set
-    /// the account and helpers of: it loads the repository's only while the
-    /// CLI running does and they are still agreed to as it is run, a pull
-    /// since the session began having changed them or not.
     /// A check whose answer the test sets: [`Rechecked::Go`] until `set` is
     /// handed another.
     fn answering() -> (Recheck, impl Fn(Rechecked)) {
@@ -1900,8 +1897,13 @@ mod tests {
         (recheck, set)
     }
 
+    /// The sign-in reads the settings the CLI loads, which a clone's can set
+    /// the account and helpers of: it loads the repository's only while the
+    /// CLI running does and they are, as it is run, what the session began
+    /// on.
     #[test]
-    fn a_sign_in_leaves_out_the_repositorys_settings_once_they_are_not_trusted_as_they_stand() {
+    fn a_sign_in_leaves_out_the_repositorys_settings_once_they_differ_from_what_the_session_began_on()
+     {
         let config = config("[profiles.max]\nbackend = \"claude\"\n");
         let selected = config
             .select(Some("max"))
@@ -1932,11 +1934,12 @@ mod tests {
 
     /// The sign-in reads the settings file a repository's profile names, and
     /// the variables and helpers in it can decide the account: once what the
-    /// profile names is not trusted as it stands, the sign-in runs nothing of
-    /// the CLI's and says why, whatever the session began with.
+    /// profile runs on differs from what the session began on, the sign-in
+    /// runs nothing of the CLI's and says why, whatever the session began
+    /// with.
     #[cfg(unix)]
     #[test]
-    fn a_sign_in_is_refused_once_what_the_profile_names_is_not_trusted_as_it_stands() {
+    fn a_sign_in_is_refused_once_what_the_profile_runs_on_differs_from_what_the_session_began_on() {
         let config = config("[profiles.max]\nbackend = \"claude\"\n");
         let selected = config
             .select(Some("max"))
@@ -3544,8 +3547,8 @@ mod tests {
         stopped_with(dir, config, &trusted_still())
     }
 
-    /// What a session is attached with whose config is still trusted as it
-    /// stands whenever it is checked again.
+    /// What a session is attached with where nothing it runs on differs,
+    /// whenever it is checked again, from what it began on.
     fn trusted_still() -> Attach {
         Attach {
             recheck: Recheck::new(|| Rechecked::Go),
@@ -3692,7 +3695,7 @@ mod tests {
         next.project_settings = true;
 
         let refused = rechecked(next, &Attach::default().recheck)
-            .expect_err("nothing says it is still trusted");
+            .expect_err("nothing says it runs on what it began on");
 
         assert!(refused.contains("nothing could check"), "{refused}");
     }
@@ -3704,7 +3707,7 @@ mod tests {
     /// again, starting it once the config is trusted again.
     #[cfg(unix)]
     #[test]
-    fn a_cli_is_not_started_again_on_a_profile_changed_since_it_was_trusted() {
+    fn a_cli_is_not_started_again_on_a_profile_changed_since_the_session_began() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let config = stopped_after_one_turn(
             dir.path(),
@@ -3780,7 +3783,7 @@ mod tests {
         );
     }
 
-    /// Settings still trusted as they stand are loaded by a CLI started
+    /// Settings as the session began on them are loaded by a CLI started
     /// again as they were by the first, the operator's scheduler with them.
     #[cfg(unix)]
     #[test]

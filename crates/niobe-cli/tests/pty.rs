@@ -1469,6 +1469,26 @@ fn pulled(settings: &Path) {
 /// a sign-in runs nothing of the CLI's either.
 #[test]
 fn a_cli_is_not_started_again_on_a_profile_whose_settings_a_pull_changed() {
+    refused_after(|_, team| {
+        std::fs::write(team, "{\"apiKeyHelper\":\"./pulled.sh\"}\n").expect("the pull changes it");
+    });
+}
+
+/// The same, where the pull that changes the profile's settings file also
+/// takes the config away: what the session runs on is what it began on,
+/// whatever the config says by then, or does not.
+#[test]
+fn a_cli_is_not_started_again_on_a_profile_whose_config_a_pull_removed_with_its_settings() {
+    refused_after(|config, team| {
+        std::fs::remove_file(config).expect("the pull removes the config");
+        std::fs::write(team, "{\"apiKeyHelper\":\"./pulled.sh\"}\n").expect("the pull changes it");
+    });
+}
+
+/// A session begun on a trusted repository profile that names `team.json`,
+/// its CLI stopped after one turn, `pull` handed the config's path and
+/// `team.json`'s, then the next prompt and a sign-in: neither starts a CLI.
+fn refused_after(pull: impl Fn(&Path, &Path)) {
     let repo = repo();
     let config = repo.path().join(".niobe").join("config.toml");
     std::fs::create_dir_all(config.parent().expect("a directory")).expect("the directory is made");
@@ -1503,7 +1523,7 @@ fn a_cli_is_not_started_again_on_a_profile_whose_settings_a_pull_changed() {
 
     terminal.typed(b"one\r");
     terminal.shows("SIGTERM");
-    std::fs::write(&team, "{\"apiKeyHelper\":\"./pulled.sh\"}\n").expect("the pull changes it");
+    pull(&config, &team);
     terminal.typed(b"two\r");
     // A word of why nothing was started, which nothing else on this screen
     // says.
