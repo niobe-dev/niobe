@@ -36,11 +36,16 @@
 //!
 //! What this cannot tell apart: once a paste was handed over early, the
 //! reads that come before the next closing marker are read as keys, and an
-//! Enter alone in one of them is Enter. It takes a terminal that pauses twice
-//! inside one paste, after a copied marker and again before its own, as one
-//! pasting slowly or over a lossy link can. A terminal that takes ESC out of
-//! what it pastes, as bracketed paste expects of it, sends no copied marker
-//! and is not exposed.
+//! Enter alone in one of them is Enter; only the read that holds the marker
+//! takes the paste up again. A paste is handed over early where the terminal
+//! pauses inside it — for [`PASTE_QUIET`] anywhere before its closing marker,
+//! whatever it does with ESC, or for [`PASTE_END_QUIET`] after a marker the
+//! operator copied, where it leaves ESC in — and it is exposed where the rest
+//! then comes in more than one read, as it can over ssh on a lossy link. A
+//! terminal that takes ESC out of what it pastes, as bracketed paste expects
+//! of it, sends no copied marker, so only the longer pause exposes it. A
+//! paste whose every piece comes within those pauses of the one before is
+//! read whole.
 
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
