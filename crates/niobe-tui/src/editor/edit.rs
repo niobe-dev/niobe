@@ -491,11 +491,18 @@ impl Buffer {
                     let after = after.strip_prefix(' ').unwrap_or(after);
                     format!("{}{after}", line.get(..start).unwrap_or_default())
                 }
-                false => format!(
-                    "{}{marker} {}",
-                    line.get(..indent).unwrap_or_default(),
-                    line.get(indent..).unwrap_or_default()
-                ),
+                false => {
+                    // The least indent counts bytes, and lines indented with
+                    // different whitespace — a tab beside a no-break space —
+                    // may not break there: each is cut where its own
+                    // characters allow, which is never past its indent.
+                    let at = (0..=indent.min(line.len()))
+                        .rev()
+                        .find(|at| line.is_char_boundary(*at))
+                        .unwrap_or(0);
+                    let (before, after) = line.split_at(at);
+                    format!("{before}{marker} {after}")
+                }
             }
         })
     }
@@ -664,6 +671,18 @@ mod tests {
             "a\ncd\n",
             "a line drawn whole loses its last glyph"
         );
+    }
+
+    /// Lines whose indents begin with different whitespace — a tab beside a
+    /// no-break space, which is two bytes — are commented where each line's
+    /// own characters allow, and none loses its text.
+    #[test]
+    fn commenting_lines_indented_with_wide_whitespace_keeps_their_text() {
+        let mut file = buffer("\tfoo\n\u{a0}bar\n\u{3000}baz\n");
+        file.anchor = Some((0, 0));
+        (file.line, file.column) = (2, 3);
+        assert!(file.toggle_comment("//"));
+        assert_eq!(held(&file), "\t// foo\n// \u{a0}bar\n// \u{3000}baz\n");
     }
 
     #[test]
