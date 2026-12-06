@@ -1122,6 +1122,7 @@ backend = "claude"
             untrusted: Some(untrusted),
             implied: true,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
         assert!(loaded.withholds_project_settings());
     }

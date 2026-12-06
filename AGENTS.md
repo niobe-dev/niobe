@@ -710,10 +710,11 @@ reviewers that encode both, for an agent working in this tree.
   each command it ran in the background said to have stopped with it where it left on the signal
   and to be perhaps still running where the signal killed it outright,
   and the binary's bridge starts it again on its conversation, with `--resume`, at the next
-  prompt, on a thread of its own — where it was started on the repository's own settings,
-  only once the binary has read the config again there and found them still trusted as they
-  stand, and otherwise without them and with its scheduler off, which it says — holding what
-  is asked of it meanwhile and saying of each held
+  prompt, on a thread of its own, once the binary has read the config again there — not at all,
+  as an error that does not end the session, where the session began on a repository config
+  trusted as it stood and that config, or a file its profiles name, is no longer, and without
+  the repository's own settings and with its scheduler off, which it says, where only those
+  changed — holding what is asked of it meanwhile and saying of each held
   prompt, once the start is over, whether the new CLI read it — one it did not, stopped with Esc or
   lost to a start that failed, is said as a prompt never sent, and a failed start as an error that
   does not end the session, since the next request tries again — and passes over a
@@ -932,7 +933,8 @@ reviewers that encode both, for an agent working in this tree.
   the profile names none, none where it names only the repository's — until those are trusted,
   and, for a CLI started again mid-session, once they are no longer trusted as they stand — and
   a sign-in, decided as it runs, once the CLI running is without them or they are not trusted
-  as they stand then —
+  as they stand then, and no sign-in at all, saying why, where a CLI started again would be
+  refused —
   since a `-p` CLI runs a clone's hooks, MCP servers, helpers and environment without the
   question the interactive CLI asks first, and where the Memory view is told the same sources,
   those of the CLI running as it reads them (`ProjectSettings`).
@@ -941,8 +943,11 @@ reviewers that encode both, for an agent working in this tree.
   by `niobe-core`'s `trim.rs`, the whole of it written to `.niobe/trim/` and named in the report
   (`niobeRawOutputPath`) and in a note under what the agent reads, and clears out the whole
   outputs there older than fourteen days; and the settings the CLI is
-  started with, the profile's own file with the hook added, written there too, since the CLI reads
-  only the last `--settings` it is given. `main` answers the hook before reading anything else.
+  started with, the profile's own file with the hook added, since the CLI reads only the last
+  `--settings` it is given — written not there but in a directory of the session's own under the
+  system's temporary directory, readable by the operator alone and taken away with the session
+  (`Copies`), since the CLI, a CLI started again and the sign-in load it unasked, and a path in
+  the clone is one a pull, a checkout or the agent can write over. `main` answers the hook before reading anything else.
   `args.rs` parses the command line by hand; `config.rs` finds the user's and the repository's
   config files, layers them under the trust record — the CLI's own settings in the repository
   (`PROJECT_FILES`) gated with the repository's config, any of them that sets anything, and every
@@ -952,11 +957,14 @@ reviewers that encode both, for an agent working in this tree.
   however the operator answers, each with why (`Loaded::unagreeable`), and the config is trusted
   without it, judged by what its own profiles reach gathered apart, so that a refusal they reach
   too is never excused, and never where a profile names one of those files itself, such as the
-  `.mcp.json` above handed to `--mcp-config` — and names the selected profile to the shell;
+  `.mcp.json` above handed to `--mcp-config` — and whether what is not trusted as it stands goes
+  beyond those settings to the config or a file its profiles name (`Loaded::beyond_cli_settings`),
+  which decides whether a CLI started again mid-session is kept off them or not started — and
+  names the selected profile to the shell;
   `repo.rs` is where the session runs — the repository's root, name and branch, the store under
   `.niobe/`, kept to the operator alone and refused where a link would write it elsewhere, and
   the trim directory beside it kept out of git's reach — excluded whole where a clone's ignore
-  file there would leave the settings copy or an output for a commit, refused where it tracks a
+  file there would leave an output for a commit, refused where it tracks a
   file — and
   the `git` reads of the working tree made on a thread of its own as the shell's `Watch`,
   each sent only where it differs from the last, with the shell's index of its files — the

@@ -376,11 +376,12 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
 }
 
 /// Makes sure git offers nothing a session under `trim = true` writes into
-/// the repository rooted at `root` for a commit: the copy of the profile's
-/// settings the CLI is started with, which holds whatever the operator's own
-/// settings file does — an `env` with a key in it, an `apiKeyHelper` — and
-/// the whole outputs of shell commands, which hold whatever a command
-/// printed.
+/// the repository rooted at `root` for a commit: the whole outputs of shell
+/// commands, which hold whatever a command printed. The copy of the
+/// profile's settings the CLI is started with is not written here but in a
+/// directory of the session's own outside the repository
+/// ([`crate::trim::Copies`]), since the CLI loads it unasked and a path in
+/// the clone is one a pull or a checkout can write over.
 ///
 /// Called once the directory is made. Its ignore file is niobe's where niobe
 /// wrote it, and then ignores everything beside it, which no ignore file
@@ -388,8 +389,8 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
 /// nothing, or all but one name, so the directory is to be ignored whole,
 /// and goes into the repository's `info/exclude` where it is not, as the store does ([`keep_store_unpublished`]); where it still is
 /// not ignored, or where the clone tracks a file in it, the session is
-/// refused before anything is written there: a tracked settings copy would
-/// take the operator's settings into the next `git commit -a`.
+/// refused before anything is written there: a tracked output would take
+/// what a command printed into the next `git commit -a`.
 pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
     let dir = trim_dir(root);
     let in_tree = in_tree(root, &dir, format!("{DIR}/{}", crate::trim::DIR));

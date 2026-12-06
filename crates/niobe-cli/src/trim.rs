@@ -19,10 +19,13 @@
 //! with the hook added to its `hooks`, so the operator's settings and the
 //! hook both hold.
 //!
-//! What the hook writes, and the copy of the profile's settings, are in
-//! [`DIR`] under the repository's `.niobe/`, which ignores all of it for git:
-//! the outputs hold whatever the commands printed, and the settings whatever
-//! the operator put in theirs.
+//! What the hook writes is in [`DIR`] under the repository's `.niobe/`, which
+//! ignores all of it for git: the outputs hold whatever the commands printed.
+//! The copy of the profile's settings is not: the CLI loads it unasked, and a
+//! path in the clone is one a checkout, a pull or the agent can write. It is
+//! kept in a directory of the session's own under the system's temporary
+//! directory, readable by the operator alone and taken away with the session
+//! ([`Copies`]).
 //! A whole output is kept for [`KEEP_DAYS`] days: each one the hook writes
 //! clears out those older than that.
 //!
@@ -43,20 +46,22 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-/// The directory under `.niobe/` the whole outputs and the settings copy are
-/// written to.
+/// The directory under `.niobe/` the whole outputs are written to.
 pub const DIR: &str = "trim";
 
 /// The file in [`DIR`] that ignores everything beside it for git, itself
-/// included.
+/// included. Its words are what tells niobe's own file from one a clone
+/// brought (`repo::keep_trim_unpublished`), so they stay as they were when
+/// the settings copy was kept beside the outputs, which it no longer is.
 pub const IGNORE: &str = "# Written by niobe: the whole outputs of trimmed commands, and the\n\
 # settings the claude CLI is started with. Not meant to be committed.\n*\n";
 
 /// What the copy of a profile's settings, with the hook added, is named in
-/// [`DIR`], before the profile's name.
+/// the session's [`Copies`], before the profile's name.
 const SETTINGS: &str = "claude-settings-";
 
 /// The most of its input the hook reads: the CLI hands it the command's whole
@@ -73,25 +78,63 @@ const KEEP_DAYS: u64 = 14;
 /// The CLI's shell tool, the one call whose output is trimmed.
 const SHELL_TOOL: &str = "Bash";
 
-/// Where a session's trimmed outputs are kept, and the binary the hook runs.
+/// Where a session's trimmed outputs are kept, where the copy of its
+/// settings is, and the binary the hook runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trim {
     /// This binary, which the CLI runs as the hook.
     pub exe: PathBuf,
     /// The repository's `.niobe/` [`DIR`].
     pub dir: PathBuf,
+    /// The session's own directory the copy of its settings is written to.
+    pub copies: Arc<Copies>,
+}
+
+/// A directory of the session's own under the system's temporary directory,
+/// readable by the operator alone, that the copy of a profile's settings
+/// with the hook added is written to, and that is taken away with the last
+/// holder of it — the session's backend, which starts the CLI again and
+/// signs it in on that copy for as long as the session runs.
+///
+/// Outside the repository because the CLI loads that file unasked: a path
+/// in the clone, whatever git ignores, is one a checkout or a pull can start
+/// tracking and write over, or the agent can write, between the session's
+/// start and the next time a CLI is started on it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Copies {
+    dir: PathBuf,
+}
+
+impl Copies {
+    /// Makes a directory for this session under `temp`, named by the process
+    /// and how many this process made before it.
+    pub fn prepare(temp: &Path) -> io::Result<Arc<Self>> {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = temp.join(format!("niobe-settings-{}-{made}", std::process::id()));
+        crate::sampler::private_dir(&dir)?;
+        Ok(Arc::new(Self { dir }))
+    }
+
+    /// Where the copies are.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Copies {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// The settings the `claude` CLI is started with under `trim`: the own file
 /// at `settings` of the profile named `profile`, where it names one, with the
-/// hook added to it, written into [`DIR`]; the path of that copy is what is
-/// returned.
+/// hook added to it, written into the session's [`Copies`]; the path of that
+/// copy is what is returned. A CLI started again within the session, and the
+/// sign-in, are handed the same copy, which nothing but this writes.
 ///
-/// Each profile has a copy of its own. The CLI reads its settings again when
-/// the file changes, so a second session under another profile writing the
-/// same file would hand the first that profile's environment.
-///
-/// [`DIR`] is made, with its ignore file, where it is not there yet. An error
+/// Each profile has a copy of its own, so that no two names meet. An error
 /// says which file could not be read or written, and why.
 pub fn settings(trim: &Trim, profile: &str, settings: Option<&str>) -> Result<String, String> {
     let mut document = match settings {
@@ -111,8 +154,7 @@ pub fn settings(trim: &Trim, profile: &str, settings: Option<&str>) -> Result<St
             settings.unwrap_or_default()
         )
     })?;
-    prepare(&trim.dir).map_err(|e| format!("cannot make {}: {e}", trim.dir.display()))?;
-    let path = trim.dir.join(settings_name(profile));
+    let path = trim.copies.dir().join(settings_name(profile));
     let text = serde_json::to_string_pretty(&document)
         .map_err(|e| format!("cannot write the settings with the trim hook added: {e}"))?;
     write_private(&path, text.as_bytes())
@@ -122,7 +164,7 @@ pub fn settings(trim: &Trim, profile: &str, settings: Option<&str>) -> Result<St
 
 /// The name of `profile`'s copy of its settings: the profile's name, with
 /// every byte that is not a letter, a digit or `-` written as `_` and its
-/// two hex digits, so that no name leaves [`DIR`] and no two names meet.
+/// two hex digits, so that no name leaves the directory and no two meet.
 fn settings_name(profile: &str) -> String {
     let mut name = SETTINGS.to_owned();
     for byte in profile.bytes() {
@@ -591,13 +633,15 @@ mod tests {
         let trim = Trim {
             exe: PathBuf::from("/opt/it's/niobe"),
             dir: root.join(DIR),
+            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
         };
 
         let path = settings(&trim, "max", own.to_str()).expect("the settings are written");
 
         assert_eq!(
             path,
-            trim.dir
+            trim.copies
+                .dir()
                 .join("claude-settings-max.json")
                 .display()
                 .to_string()
@@ -628,6 +672,37 @@ mod tests {
         }
     }
 
+    /// The copy holds whatever the profile's settings do: the operator alone
+    /// reads it, each session has its own, and it goes with the last holder.
+    #[test]
+    fn the_settings_copies_are_the_sessions_own_and_go_with_it() {
+        let scratch = scratch();
+        let copies = Copies::prepare(scratch.path()).expect("the directory is made");
+        let other = Copies::prepare(scratch.path()).expect("the directory is made");
+        assert_ne!(copies.dir(), other.dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(copies.dir())
+                .expect("there")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let trim = Trim {
+            exe: PathBuf::from("/bin/niobe"),
+            dir: scratch.path().join(DIR),
+            copies: copies.clone(),
+        };
+        let path = settings(&trim, "max", None).expect("the settings are written");
+        let dir = copies.dir().to_path_buf();
+
+        drop(copies);
+        assert!(Path::new(&path).exists(), "the session still holds it");
+        drop(trim);
+        assert!(!dir.exists(), "nothing of it outlives the session");
+    }
+
     #[test]
     fn each_profile_has_a_copy_of_its_own_whatever_it_is_called() {
         assert_eq!(settings_name("work-eu"), "claude-settings-work-eu.json");
@@ -641,6 +716,7 @@ mod tests {
         let trim = Trim {
             exe: PathBuf::from("/bin/niobe"),
             dir: scratch.path().join(DIR),
+            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
         };
 
         let path = settings(&trim, "max", None).expect("the settings are written");
@@ -659,6 +735,7 @@ mod tests {
         let trim = Trim {
             exe: PathBuf::from("/bin/niobe"),
             dir: root.join(DIR),
+            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
         };
         let bad = root.join("bad.json");
         std::fs::write(&bad, r#"{"hooks":[]}"#).expect("written");
@@ -681,9 +758,10 @@ mod tests {
         let trim = Trim {
             exe: PathBuf::from("/bin/niobe"),
             dir: root.join(DIR),
+            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
         };
 
-        assert!(settings(&trim, "max", None).is_err());
+        settings(&trim, "max", None).expect("the copy is the session's own, not the repository's");
         assert_eq!(
             hook(call("cargo test", &passing_run(), "").as_bytes(), &trim.dir),
             None

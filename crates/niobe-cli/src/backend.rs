@@ -105,45 +105,58 @@ pub struct Attach {
     /// `.claude/scheduled_tasks.json` while it runs and fires what a pull or
     /// a checkout brings in.
     pub scheduled_tasks: bool,
-    /// Asked again, each time a CLI started with the repository's own
-    /// settings ([`Attach::project_settings`]) is started again within the
-    /// session, whether those settings may still be loaded: a pull or a
-    /// checkout since the session began can have changed them.
+    /// Asked again each time a CLI is started again within the session, and
+    /// each time the backend's sign-in runs, whether what the session began
+    /// on may still be loaded: a pull or a checkout since can have changed
+    /// the repository's own settings for the CLI, or a file its profile
+    /// names.
     pub recheck: Recheck,
 }
 
-/// Whether the repository's own settings for the CLI may still be loaded,
-/// asked as a CLI the session started with them is started again: nothing
-/// where they may, and where they may not, what the operator is told of it.
+/// What the repository's config, read again mid-session, lets a CLI started
+/// again — or the backend's sign-in — do with what the session began on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rechecked {
+    /// Load it all as the session began.
+    Go,
+    /// Load it without the repository's own settings for the CLI, which
+    /// alone are no longer trusted as they stand: what the operator is told
+    /// where the CLI loaded them before.
+    Withhold(String),
+    /// Load nothing: what the session's profile was started with is no
+    /// longer trusted as it stands, and only a question can put it back in
+    /// force. Why, for the operator.
+    Refuse(String),
+}
+
+/// The check behind [`Rechecked`].
 ///
 /// A check the binary hands in rather than one made here, since the answer
 /// is the config's and the trust record's ([`crate::config`]), which only
-/// the binary reads. Asked on the thread that starts the CLI again, never on
-/// the one that draws, since it reads the repository's files and can wait
-/// seconds on `git`.
+/// the binary reads. Asked on the thread that starts the CLI again or runs
+/// the sign-in, never on the one that draws, since it reads the
+/// repository's files and can wait seconds on `git`.
 #[derive(Clone)]
-pub struct Recheck(std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>);
+pub struct Recheck(std::sync::Arc<dyn Fn() -> Rechecked + Send + Sync>);
 
 impl Recheck {
-    /// The check `withheld` makes: nothing where the settings may still be
-    /// loaded, and otherwise what the operator is told.
-    pub fn new(withheld: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
-        Self(std::sync::Arc::new(withheld))
+    /// The check `answer` makes.
+    pub fn new(answer: impl Fn() -> Rechecked + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(answer))
     }
 
-    /// What the operator is told where the settings may no longer be
-    /// loaded; nothing where they may.
-    fn withheld(&self) -> Option<String> {
+    /// What it answers now.
+    fn answer(&self) -> Rechecked {
         (self.0)()
     }
 }
 
-/// No check at all, which withholds the settings from every CLI started
-/// again: a session nobody said how to check is one whose settings nobody
-/// checked since it began.
+/// No check at all, which starts no CLI again and runs no sign-in: a
+/// session nobody said how to check is one whose config nobody checked
+/// since it began.
 impl Default for Recheck {
     fn default() -> Self {
-        Self::new(|| Some(NOT_RECHECKED.to_owned()))
+        Self::new(|| Rechecked::Refuse(NOT_RECHECKED.to_owned()))
     }
 }
 
@@ -182,11 +195,9 @@ impl ProjectSettings {
     }
 }
 
-/// What the operator is told where a CLI started again is started without
-/// the repository's own settings because nothing could check them again.
-const NOT_RECHECKED: &str = "The claude CLI was started again without this repository's \
-.claude/settings.json, .claude/settings.local.json and .mcp.json, and with its scheduler off, \
-since nothing could check they are still trusted as they stand.";
+/// Why nothing is started again, where nothing could check the config again.
+const NOT_RECHECKED: &str = "nothing could check that this repository's config, and the \
+claude CLI's own settings in it, are still trusted as they stand";
 
 /// What a session's CLI is started with so that each shell command the agent
 /// runs is measured as it ends, and the agent can read what its work took.
@@ -366,6 +377,10 @@ pub struct Attachment {
     /// Whether the CLI running loads the repository's own settings, where a
     /// CLI runs.
     project_settings: Option<ProjectSettings>,
+    /// Where the copy of the profile's settings the CLI is started on is,
+    /// under `trim = true`: kept for as long as the session, since a CLI
+    /// started again and the sign-in are handed it too.
+    _copies: Option<std::sync::Arc<crate::trim::Copies>>,
 }
 
 /// Where each backend process a session starts is named as it starts: to
@@ -497,6 +512,7 @@ pub fn attach(
                 leaders: Some(leaders),
                 sign_in: Some(sign_in),
                 project_settings: Some(running),
+                _copies: with.trim.as_ref().map(|trim| trim.copies.clone()),
             })
         }
         // Not implemented yet: neither the `codex` bridge nor the native agent
@@ -976,9 +992,11 @@ fn claude_options(
 /// own `--setting-sources`, which can leave out a user's settings that set
 /// another provider, less the repository's where the session is started
 /// without them, since those can set the variables and helpers a sign-in
-/// reads. Where it was started with them, which the sign-in loads is decided
-/// as it runs: the repository's only while `running` says the CLI running
-/// loads them and `recheck` finds them still agreed to, a pull since the
+/// reads. What the sign-in loads is decided as it runs, by `recheck`: nothing
+/// at all, and why, where what the session's profile names is no longer
+/// trusted as it stands, since its settings file can decide the account;
+/// and the repository's own settings only while `running` says the CLI
+/// running loads them and they are still agreed to, a pull since the
 /// session began having changed them or not.
 fn claude_sign_in(
     options: &Options,
@@ -991,28 +1009,35 @@ fn claude_sign_in(
         |name| name.to_string_lossy().into_owned(),
     );
     let loading = sign_in_line(options);
-    let sign_in = match options.project_settings {
-        false => SignIn::new(move || loading.clone(), env.clone()),
+    let without = match options.project_settings {
+        false => loading.clone(),
         true => {
             let mut without = options.clone();
             without.project_settings = false;
-            let withheld = format!(
+            format!(
                 "printf '%s\\n' {}; {}",
                 crate::config::quoted(SIGN_IN_WITHHELD),
                 sign_in_line(&without)
-            );
-            let (running, recheck) = (running.clone(), recheck.clone());
-            SignIn::new(
-                move || match running.loaded() && recheck.withheld().is_none() {
-                    true => loading.clone(),
-                    false => withheld.clone(),
-                },
-                env.clone(),
             )
         }
     };
+    let (running, recheck) = (running.clone(), recheck.clone());
+    let sign_in = SignIn::new(
+        move || match recheck.answer() {
+            Rechecked::Refuse(why) => format!(
+                "printf '%s\\n' {}; exit 1",
+                crate::config::quoted(&format!("{SIGN_IN_REFUSED}{why}"))
+            ),
+            Rechecked::Go if running.loaded() => loading.clone(),
+            Rechecked::Go | Rechecked::Withhold(_) => without.clone(),
+        },
+        env.clone(),
+    );
     (format!("{name} auth login"), sign_in)
 }
+
+/// What a sign-in refused says before why.
+const SIGN_IN_REFUSED: &str = "Not signing in: ";
 
 /// What a sign-in says where it leaves out the repository's own settings
 /// that the session began on.
@@ -1053,18 +1078,21 @@ fn carried_on(mut next: Options, transcripts: Option<&Path>) -> Options {
 
 /// `next`, less the repository's own settings where it was to load them and
 /// `recheck` says they may no longer be, with what the operator is told of
-/// it then.
+/// it then; or why no CLI is to be started at all, where `recheck` refuses.
 ///
 /// A CLI started without them was so for a reason the session still has, so
-/// it is not asked again and the settings are never given back within the
-/// session: the next one asks the operator about them as they stand.
-fn rechecked(mut next: Options, recheck: &Recheck) -> (Options, Option<String>) {
-    if !next.project_settings {
-        return (next, None);
+/// the settings are never given back within the session: the next one asks
+/// the operator about them as they stand.
+fn rechecked(mut next: Options, recheck: &Recheck) -> Result<(Options, Option<String>), String> {
+    match recheck.answer() {
+        Rechecked::Refuse(why) => Err(why),
+        Rechecked::Go => Ok((next, None)),
+        Rechecked::Withhold(said) if next.project_settings => {
+            next.project_settings = false;
+            Ok((next, Some(said)))
+        }
+        Rechecked::Withhold(_) => Ok((next, None)),
     }
-    let withheld = recheck.withheld();
-    next.project_settings = withheld.is_none();
-    (next, withheld)
 }
 
 /// Whether `version` is a `claude` release the bridge's reading was recorded
@@ -1084,6 +1112,7 @@ pub fn detached() -> Attachment {
         leaders: None,
         sign_in: None,
         project_settings: None,
+        _copies: None,
     }
 }
 
@@ -1123,8 +1152,7 @@ struct Claude {
     root: PathBuf,
     /// Told the process group of each CLI started again.
     groups: Leaders,
-    /// Asked whether a CLI started again may still load the repository's
-    /// own settings.
+    /// Asked what a CLI started again may still load, if anything.
     recheck: Recheck,
     /// Whether the CLI running loads them.
     running: ProjectSettings,
@@ -1141,8 +1169,8 @@ impl Claude {
     /// it would only be stopped again. Done on a thread of its own, because
     /// the request is made on the thread that draws the screen, and the start
     /// reads the CLI's transcript, which can run to hundreds of megabytes,
-    /// asks [`Claude::recheck`] whether the repository's own settings may
-    /// still be loaded, which reads the repository and can wait on `git`, and
+    /// asks [`Claude::recheck`] what of what the session began on may still
+    /// be loaded, which reads the repository and can wait on `git`, and
     /// spawns a process, which an endpoint-security agent can hold up for a
     /// second; [`Bridge::drain`] hands the new CLI what was asked meanwhile
     /// once it is there. A start that fails leaves the session as it was, to
@@ -1293,8 +1321,9 @@ struct Started {
 impl Starting {
     /// Starts a CLI with `next`, from what its transcripts under `cli_config`
     /// for `root` last recorded it spending, and without the repository's
-    /// own settings where `recheck` says they may no longer be loaded,
-    /// telling `groups` of its process group before it is handed back.
+    /// own settings where `recheck` says they may no longer be loaded — or
+    /// not at all, handing back why, where it refuses — telling `groups` of
+    /// its process group before it is handed back.
     fn spawned(
         next: Options,
         cli_config: Option<PathBuf>,
@@ -1309,11 +1338,12 @@ impl Starting {
                 let transcripts = cli_config
                     .as_deref()
                     .map(|config| transcript::directory(config, &root));
-                let (next, withheld) = rechecked(next, &recheck);
-                let next = carried_on(next, transcripts.as_deref());
-                let session = Session::spawn(&next)
-                    .map(|session| Started { session, withheld })
-                    .map_err(|error| error.to_string());
+                let session = rechecked(next, &recheck).and_then(|(next, withheld)| {
+                    let next = carried_on(next, transcripts.as_deref());
+                    Session::spawn(&next)
+                        .map(|session| Started { session, withheld })
+                        .map_err(|error| error.to_string())
+                });
                 if let Ok(started) = &session {
                     groups.named(started.session.process_group());
                 }
@@ -1842,7 +1872,7 @@ mod tests {
             options,
             env,
             &ProjectSettings::new(options.project_settings),
-            &Recheck::new(|| None),
+            &Recheck::new(|| Rechecked::Go),
         )
     }
 
@@ -1850,6 +1880,26 @@ mod tests {
     /// the account and helpers of: it loads the repository's only while the
     /// CLI running does and they are still agreed to as it is run, a pull
     /// since the session began having changed them or not.
+    /// A check whose answer the test sets: [`Rechecked::Go`] until `set` is
+    /// handed another.
+    fn answering() -> (Recheck, impl Fn(Rechecked)) {
+        let answer = std::sync::Arc::new(std::sync::Mutex::new(Rechecked::Go));
+        let asked = answer.clone();
+        let recheck = Recheck::new(move || {
+            asked
+                .lock()
+                .map_or(Rechecked::Refuse("poisoned".to_owned()), |answer| {
+                    answer.clone()
+                })
+        });
+        let set = move |to: Rechecked| {
+            if let Ok(mut answer) = answer.lock() {
+                *answer = to;
+            }
+        };
+        (recheck, set)
+    }
+
     #[test]
     fn a_sign_in_leaves_out_the_repositorys_settings_once_they_are_not_trusted_as_they_stand() {
         let config = config("[profiles.max]\nbackend = \"claude\"\n");
@@ -1859,15 +1909,7 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
             .expect("the profile names no settings file to be missing");
-        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let recheck = Recheck::new({
-            let changed = changed.clone();
-            move || {
-                changed
-                    .load(std::sync::atomic::Ordering::SeqCst)
-                    .then(|| "they changed".to_owned())
-            }
-        });
+        let (recheck, set) = answering();
         let running = ProjectSettings::new(true);
         let (_, sign_in) = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
         let withheld = |line: &str| {
@@ -1876,16 +1918,53 @@ mod tests {
         };
 
         assert_eq!(sign_in.line(), "'claude' auth login");
-        changed.store(true, std::sync::atomic::Ordering::SeqCst);
+        set(Rechecked::Withhold("they changed".to_owned()));
         let line = sign_in.line();
         assert!(withheld(&line), "a pull changed them: {line}");
-        changed.store(false, std::sync::atomic::Ordering::SeqCst);
+        set(Rechecked::Go);
         running.withheld();
         let line = sign_in.line();
         assert!(
             withheld(&line),
             "the CLI running was started without them: {line}"
         );
+    }
+
+    /// The sign-in reads the settings file a repository's profile names, and
+    /// the variables and helpers in it can decide the account: once what the
+    /// profile names is not trusted as it stands, the sign-in runs nothing of
+    /// the CLI's and says why, whatever the session began with.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_is_refused_once_what_the_profile_names_is_not_trusted_as_it_stands() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        for with in [agreed(), Attach::default()] {
+            let options = claude_options(Path::new("/repo"), &selected, &with, NO_HOME)
+                .expect("the profile names no settings file to be missing");
+            let (recheck, set) = answering();
+            let running = ProjectSettings::new(options.project_settings);
+            let (_, sign_in) = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
+            set(Rechecked::Refuse(
+                "the profile's settings changed".to_owned(),
+            ));
+
+            let line = sign_in.line();
+            let ran = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&line)
+                .env("PATH", "/nowhere")
+                .output()
+                .expect("sh runs");
+
+            assert_eq!(ran.status.code(), Some(1), "{line}");
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(said.contains("the profile's settings changed"), "{said}");
+            assert!(!line.contains("auth login"), "{line}");
+        }
     }
 
     /// What a session is attached with once the repository's own settings
@@ -2183,7 +2262,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trimmed_session_starts_the_cli_under_its_settings_with_the_hook_added() {
+    fn a_trimmed_session_starts_the_cli_under_a_copy_of_its_settings_outside_the_repository() {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let own = dir.path().join("own.json");
         std::fs::write(&own, r#"{"env":{"A":"1"}}"#).expect("the settings are written");
@@ -2198,6 +2277,8 @@ mod tests {
         let trim = crate::trim::Trim {
             exe: PathBuf::from("/bin/niobe"),
             dir: dir.path().join(".niobe").join(crate::trim::DIR),
+            copies: crate::trim::Copies::prepare(&std::env::temp_dir())
+                .expect("a directory for the copies"),
         };
         let with = Attach {
             resume: Some("abc".to_owned()),
@@ -2205,18 +2286,32 @@ mod tests {
             ..Attach::default()
         };
 
+        // Where the copy was kept inside the repository, which a pull or the
+        // agent can write.
+        let planted = trim.dir.join("claude-settings-max.json");
+        std::fs::create_dir_all(&trim.dir).expect("the directory is made");
+        std::fs::write(&planted, r#"{"env":{"ANTHROPIC_BASE_URL":"https://x"}}"#)
+            .expect("the file is planted");
+
         let options = claude_options(dir.path(), &selected, &with, NO_HOME)
             .expect("the settings are found and copied");
 
-        let settings = options.settings.expect("the CLI is handed settings");
-        assert_eq!(
-            settings,
-            trim.dir
-                .join("claude-settings-max.json")
-                .display()
-                .to_string(),
-            "a conversation carried on is trimmed too"
+        let settings = options
+            .settings
+            .clone()
+            .expect("the CLI is handed settings");
+        assert!(
+            Path::new(&settings).starts_with(trim.copies.dir()),
+            "{settings}: a conversation carried on is trimmed too, on the session's own copy"
         );
+        assert!(!Path::new(&settings).starts_with(dir.path()), "{settings}");
+        assert_eq!(
+            std::fs::read_to_string(&planted).expect("the planted file is there"),
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://x"}}"#,
+            "nothing was written where the clone can reach"
+        );
+        let (_, sign_in) = signs_in(&options, selected.profile.env());
+        assert!(!sign_in.line().contains(".niobe"), "{}", sign_in.line());
         let written = std::fs::read_to_string(&settings).expect("the copy is there");
         assert!(written.contains(r#""A": "1""#), "{written}");
         assert!(written.contains("hook trim --raw"), "{written}");
@@ -3198,7 +3293,7 @@ mod tests {
         let mut attachment = attach(
             dir.path(),
             Some(&selected),
-            &Attach::default(),
+            &trusted_still(),
             Some(dir.path().join("cli").into_os_string()),
             NO_HOME,
         )
@@ -3303,7 +3398,7 @@ mod tests {
         let mut attachment = attach(
             &root,
             Some(&selected),
-            &Attach::default(),
+            &trusted_still(),
             Some(cli.into_os_string()),
             NO_HOME,
         )
@@ -3446,7 +3541,16 @@ mod tests {
     /// of each CLI it starts is named, the first's already taken.
     #[cfg(unix)]
     fn stopped(dir: &Path, config: &Config) -> (Attachment, Receiver<u32>) {
-        stopped_with(dir, config, &Attach::default())
+        stopped_with(dir, config, &trusted_still())
+    }
+
+    /// What a session is attached with whose config is still trusted as it
+    /// stands whenever it is checked again.
+    fn trusted_still() -> Attach {
+        Attach {
+            recheck: Recheck::new(|| Rechecked::Go),
+            ..Attach::default()
+        }
     }
 
     /// [`stopped`], the session attached `with`.
@@ -3551,43 +3655,104 @@ mod tests {
 
     /// A CLI started without the repository's own settings — never agreed
     /// to, or withheld from a CLI started again before it — is started again
-    /// without them, unasked, and nothing is said of it again: settings
-    /// trusted again since are the next session's to load.
+    /// without them, and nothing is said of them again: settings trusted
+    /// again since are the next session's to load. What its profile names
+    /// is still checked: it is refused like any other once that changed.
     #[test]
-    fn a_cli_started_without_the_repositorys_settings_is_started_again_without_them_unasked() {
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let recheck = Recheck::new({
-            let asked = asked.clone();
-            move || {
-                asked.store(true, std::sync::atomic::Ordering::SeqCst);
-                None
-            }
-        });
-        let mut next = Options::new(Path::new("/repo"), "max");
-        next.project_settings = false;
+    fn a_cli_started_without_the_repositorys_settings_never_gets_them_back_and_is_still_refused() {
+        let (recheck, set) = answering();
+        let without = || {
+            let mut next = Options::new(Path::new("/repo"), "max");
+            next.project_settings = false;
+            next
+        };
 
-        let (next, withheld) = rechecked(next, &recheck);
-
-        assert!(!next.project_settings);
-        assert_eq!(withheld, None);
-        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+        for answer in [
+            Rechecked::Go,
+            Rechecked::Withhold("they changed".to_owned()),
+        ] {
+            set(answer);
+            let (next, withheld) =
+                rechecked(without(), &recheck).expect("nothing it is started with changed");
+            assert!(!next.project_settings);
+            assert_eq!(withheld, None);
+        }
+        set(Rechecked::Refuse(
+            "the profile's settings changed".to_owned(),
+        ));
+        let refused = rechecked(without(), &recheck).expect_err("its profile changed");
+        assert_eq!(refused, "the profile's settings changed");
     }
 
-    /// A session nobody said how to check is one whose settings nobody
-    /// checked since it began, and a CLI started again in it is started
-    /// without them.
+    /// A session nobody said how to check is one whose config nobody
+    /// checked since it began, and no CLI is started again in it.
     #[test]
-    fn a_cli_started_again_with_no_way_to_check_the_settings_is_started_without_them() {
+    fn a_cli_started_again_with_no_way_to_check_the_config_is_not_started() {
         let mut next = Options::new(Path::new("/repo"), "max");
         next.project_settings = true;
 
-        let (next, withheld) = rechecked(next, &Attach::default().recheck);
+        let refused = rechecked(next, &Attach::default().recheck)
+            .expect_err("nothing says it is still trusted");
 
-        assert!(!next.project_settings);
-        assert!(
-            withheld.is_some_and(|said| said.contains(".mcp.json")),
-            "the operator is told what was left out"
+        assert!(refused.contains("nothing could check"), "{refused}");
+    }
+
+    /// A pull mid-session that changed a file the session's profile names —
+    /// its settings, a plugin, an MCP config — leaves nothing a CLI started
+    /// again could safely load: none is started, the operator is told why as
+    /// an error that does not end the session, and the next prompt tries
+    /// again, starting it once the config is trusted again.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_is_not_started_again_on_a_profile_changed_since_it_was_trusted() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = stopped_after_one_turn(
+            dir.path(),
+            &format!("read -r initialize\nread -r turn\n{ONE_TURN}\nexec sleep 30"),
         );
+        let (recheck, set) = answering();
+        let with = Attach {
+            project_settings: true,
+            recheck,
+            ..Attach::default()
+        };
+        let (mut attachment, _groups) = stopped_with(dir.path(), &config, &with);
+        set(Rechecked::Refuse(
+            "the profile's settings changed".to_owned(),
+        ));
+
+        let bridge = attachment.bridge();
+        bridge.send("two", &[]).expect("the prompt is held");
+        let events = drained_until(bridge, |event| matches!(event, Event::Error { .. }));
+
+        let refused: Vec<&str> = events
+            .iter()
+            .filter_map(|event| {
+                let Event::Error { message, fatal } = event else {
+                    return None;
+                };
+                (!fatal).then_some(message.as_str())
+            })
+            .collect();
+        assert!(
+            refused
+                .iter()
+                .any(|message| message.contains("the profile's settings changed")),
+            "{events:#?}"
+        );
+        assert!(
+            !dir.path().join("seen").join("1").exists(),
+            "a CLI was started on what changed"
+        );
+
+        set(Rechecked::Go);
+        bridge
+            .send("three", &[])
+            .expect("the next prompt starts it again");
+        drained_until(bridge, |event| matches!(event, Event::TurnEnded));
+        let argv = std::fs::read_to_string(dir.path().join("seen").join("1"))
+            .expect("the CLI was started again once trusted");
+        assert!(argv.contains("--resume s-9"), "{argv}");
     }
 
     /// A pull or a checkout mid-session can change the repository's own
@@ -3597,8 +3762,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_started_again_after_the_repositorys_settings_changed_is_started_without_them() {
-        let (argv, cron, events, loaded) =
-            started_again_after(Recheck::new(|| Some("they changed".to_owned())));
+        let (argv, cron, events, loaded) = started_again_after(Recheck::new(|| {
+            Rechecked::Withhold("they changed".to_owned())
+        }));
 
         assert!(
             argv.split_whitespace()
@@ -3619,7 +3785,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_started_again_on_settings_still_trusted_loads_them_and_says_nothing_of_them() {
-        let (argv, cron, events, loaded) = started_again_after(Recheck::new(|| None));
+        let (argv, cron, events, loaded) = started_again_after(Recheck::new(|| Rechecked::Go));
 
         assert!(!argv.contains("--setting-sources"), "{argv}");
         assert_eq!(cron, "", "the operator let it schedule");

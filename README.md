@@ -271,6 +271,10 @@ keeps every failure line. A command RTK already filtered is left alone,
 and so is one that hands cargo's output to `grep`, `sed`, `awk`, `perl` or another program that picks
 lines out by what they say: every line left is one the agent asked for.
 The whole output stays under `.niobe/trim/` for fourteen days, named in the note the agent reads.
+The hook reaches the CLI through a copy of the profile's settings with the hook added, which is
+kept outside the repository, in a directory of the session's own under the system's temporary
+directory that only you can read and that goes with the session, so that nothing a pull, a
+checkout or the agent writes into the clone is loaded in its place.
 
 `niobe cost` lists each session recorded in the repository with the tokens it spent and the
 money its backend reported, never an estimate. `niobe cost --json` prints it in the shape

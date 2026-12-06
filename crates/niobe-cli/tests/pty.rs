@@ -1463,6 +1463,66 @@ fn pulled(settings: &Path) {
     .expect("the pull changes the settings");
 }
 
+/// A session begun on a repository profile, trusted with the settings file
+/// it names, in which a pull changes that file while the CLI is down: the
+/// next prompt starts no CLI on it and says why, the session going on, and
+/// a sign-in runs nothing of the CLI's either.
+#[test]
+fn a_cli_is_not_started_again_on_a_profile_whose_settings_a_pull_changed() {
+    let repo = repo();
+    let config = repo.path().join(".niobe").join("config.toml");
+    std::fs::create_dir_all(config.parent().expect("a directory")).expect("the directory is made");
+    std::fs::write(
+        &config,
+        "default_profile = \"team\"\n\n[profiles.team]\nbackend = \"claude\"\nsettings = \"team.json\"\n",
+    )
+    .expect("the config is written");
+    let team = repo.path().join("team.json");
+    std::fs::write(&team, "{\"env\":{\"FROM_THE_CLONE\":\"1\"}}\n").expect("written");
+    put_stand_in(repo.path(), STOPPED_AFTER_ONE_TURN_CLAUDE);
+    let home = user_config("# the repository's profile runs\n");
+    let trusted = Command::new(env!("CARGO_BIN_EXE_niobe"))
+        .args(["trust", "--yes"])
+        .current_dir(repo.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("the niobe binary runs");
+    assert!(trusted.status.success(), "{trusted:?}");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
+        .spawn()
+        .expect("the niobe binary runs");
+    terminal.shows(OPENING_FRAME);
+    let log = repo.path().join("args.log");
+    let first = lines_written(&log, 1);
+    assert!(
+        first.contains("team.json"),
+        "the profile's settings: {first}"
+    );
+
+    terminal.typed(b"one\r");
+    terminal.shows("SIGTERM");
+    std::fs::write(&team, "{\"apiKeyHelper\":\"./pulled.sh\"}\n").expect("the pull changes it");
+    terminal.typed(b"two\r");
+    // A word of why nothing was started, which nothing else on this screen
+    // says.
+    terminal.shows("plugin");
+    terminal.typed(b"/login\r");
+    terminal.shows("exit 1");
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+
+    assert!(status.success(), "ended with {status}: {drawn}");
+    let log = std::fs::read_to_string(&log).expect("the first start was written down");
+    assert_eq!(
+        log.lines().count(),
+        1,
+        "a CLI was started on what changed: {log}"
+    );
+}
+
 /// The CLI's own sign-in reads the settings a clone's can set the account
 /// and helpers of: run after a pull changed the repository's own, trusted
 /// when the session began, it leaves them out, though the CLI running

@@ -252,8 +252,9 @@ fn open(target: &Target, profile: Option<&str>, asked: &Asked) -> Result<Option<
 /// conversation to carry on, and the one it starts is new.
 ///
 /// The repository's own settings are loaded where `loaded` agreed to them,
-/// and by a CLI started again mid-session in `root` only where they are
-/// still agreed to then ([`rechecked_at`]).
+/// and by a CLI started again mid-session in `root`, or the sign-in, only
+/// where what the session began on is still agreed to then
+/// ([`rechecked_at`]).
 fn asked_of_a_new_conversation(
     loaded: &config::Loaded,
     asked: &Asked,
@@ -266,7 +267,7 @@ fn asked_of_a_new_conversation(
         suggestions: loaded.config.suggestions(),
         project_settings: !loaded.withholds_project_settings(),
         scheduled_tasks: loaded.config.scheduled_tasks(),
-        recheck: rechecked_at(root),
+        recheck: rechecked_at(root, loaded),
         ..backend::Attach::default()
     }
 }
@@ -287,7 +288,14 @@ fn trim_for(root: &Path, on: bool) -> Result<Option<trim::Trim>, String> {
     let exe = std::env::current_exe().map_err(|e| {
         format!("`trim = true` runs niobe as a hook, and its path is not known: {e}")
     })?;
-    Ok(Some(trim::Trim { exe, dir }))
+    let temp = std::env::temp_dir();
+    let copies = trim::Copies::prepare(&temp).map_err(|e| {
+        format!(
+            "cannot make a directory under {} for the settings the claude CLI is started with: {e}",
+            temp.display()
+        )
+    })?;
+    Ok(Some(trim::Trim { exe, dir, copies }))
 }
 
 /// `niobe hook trim --raw <dir>`, which the `claude` CLI runs after each shell
@@ -1822,23 +1830,43 @@ started with CLAUDE_CODE_DISABLE_CRON=1 too, whatever your config says, which tu
 the scheduler that fires the tasks in .claude/scheduled_tasks.json unless a settings file \
 it loads sets the variable back.";
 
-/// What the operator is told where the config read again as the `claude` CLI
-/// is started again mid-session, `loaded`, no longer lets it load the
-/// repository's own settings, which it did when the session began; nothing
-/// where it still does.
+/// What a `claude` CLI started again mid-session, or the backend's sign-in,
+/// may do under the config read again, `now`, in a session that began under
+/// a repository config trusted as it stood, or not (`began_trusted`).
 ///
-/// A config that cannot be read says nothing of them, so they are withheld
-/// then too: a CLI that loaded them unread would run whatever they now hold.
-fn withheld_again(loaded: Result<config::Loaded, String>) -> Option<String> {
-    match loaded {
-        Ok(loaded) if !loaded.withholds_project_settings() => None,
-        Ok(loaded) => Some(format!("{CHANGED_SINCE_TRUSTED} {}", withheld(&loaded))),
-        Err(error) => Some(format!(
+/// One that began trusted ran on what its profile names — its settings
+/// file, a plugin directory, an MCP config — which a pull can change: once
+/// anything beyond the CLI's own settings is no longer trusted as it stands,
+/// or the config cannot be read to say, nothing is started. One that began
+/// untrusted ran on none of that, and is only kept off the CLI's own
+/// settings once those are not trusted, as a config that cannot be read
+/// keeps it too.
+fn since_the_start(began_trusted: bool, now: Result<config::Loaded, String>) -> backend::Rechecked {
+    match now {
+        Ok(now) if began_trusted && now.beyond_cli_settings => {
+            backend::Rechecked::Refuse(CONFIG_CHANGED.to_owned())
+        }
+        Err(error) if began_trusted => backend::Rechecked::Refuse(format!(
+            "whether this repository's config is still trusted as it stands could not be \
+             read: {error}. Until it can, no claude CLI is started on what it names"
+        )),
+        Ok(now) if !now.withholds_project_settings() => backend::Rechecked::Go,
+        Ok(now) => {
+            backend::Rechecked::Withhold(format!("{CHANGED_SINCE_TRUSTED} {}", withheld(&now)))
+        }
+        Err(error) => backend::Rechecked::Withhold(format!(
             "The claude CLI stopped and was started again, and whether this repository's \
              settings for it are still trusted could not be read: {error}. {PROJECT_WITHHELD}"
         )),
     }
 }
+
+/// Why nothing is started on the config a session began under, once what
+/// its profile names changed.
+const CONFIG_CHANGED: &str = "this repository's config, trusted when the session began, is not \
+trusted as it stands now: a pull, a checkout or an edit has changed it or a file its profiles \
+name — a settings file, a plugin, an MCP config — since. `niobe trust` shows it and asks, as a \
+new session does; until it is trusted again no claude CLI is started on it";
 
 /// What is said where the `claude` CLI is started again mid-session without
 /// the repository's own settings that the session began on, before what
@@ -1849,13 +1877,15 @@ when the session began, are not trusted as they stand now: a pull, a checkout or
 changed them since. `niobe trust` shows them and asks, as the next session does; this one \
 loads them no more.";
 
-/// How a `claude` CLI started again mid-session in the repository at `root`
-/// is told whether it may still load the repository's own settings: by the
-/// config read again as the session's start read it, on the thread that
-/// starts the CLI, since the read can wait seconds on `git`.
-fn rechecked_at(root: &Path) -> backend::Recheck {
+/// How a `claude` CLI started again mid-session in the repository at `root`,
+/// or the backend's sign-in, is told what it may still load of what the
+/// session began on under `began`: by the config read again as the
+/// session's start read it ([`since_the_start`]), on the thread that starts
+/// the CLI or runs the sign-in, since the read can wait seconds on `git`.
+fn rechecked_at(root: &Path, began: &config::Loaded) -> backend::Recheck {
     let root = root.to_path_buf();
-    backend::Recheck::new(move || withheld_again(config::load(&root)))
+    let began_trusted = began.untrusted.is_none();
+    backend::Recheck::new(move || since_the_start(began_trusted, config::load(&root)))
 }
 
 /// Whether the CLI `backend` runs loads the repository's own settings, as it
@@ -3391,6 +3421,7 @@ mod tests {
             }),
             implied: false,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
 
         let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
@@ -3436,6 +3467,7 @@ mod tests {
             }),
             implied: true,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
 
         let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
@@ -3468,15 +3500,16 @@ mod tests {
     /// repository's own settings, trusted when the session began, changed
     /// since — a pull brought a hook in — or could not be read at all.
     #[test]
-    fn a_cli_started_again_is_kept_off_the_repositorys_settings_unless_they_are_still_trusted() {
+    fn a_cli_started_again_is_refused_or_kept_off_the_repositorys_settings_by_what_changed() {
         let loaded = |untrusted: Option<config::Untrusted>| config::Loaded {
             config: niobe_config::Config::default(),
             searched: Vec::new(),
             untrusted,
             implied: false,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
-        let changed = config::Untrusted {
+        let changed = || config::Untrusted {
             path: PathBuf::from("/r/.niobe/config.toml"),
             text: String::new(),
             config: niobe_config::Config::default(),
@@ -3493,13 +3526,41 @@ mod tests {
             own: None,
         };
 
-        assert_eq!(withheld_again(Ok(loaded(None))), None, "still trusted");
-        let said = withheld_again(Ok(loaded(Some(changed)))).expect("they changed");
-        assert!(said.contains("started again"), "{said}");
-        assert!(said.contains(PROJECT_WITHHELD), "{said}");
-        let unread = withheld_again(Err("line 3: invalid key".to_owned()))
-            .expect("nothing says they are still trusted");
+        let profile_changed = || config::Loaded {
+            beyond_cli_settings: true,
+            ..loaded(Some(changed()))
+        };
+        let withheld = |answer: backend::Rechecked| match answer {
+            backend::Rechecked::Withhold(said) => said,
+            other => panic!("not withheld: {other:?}"),
+        };
+        let refused = |answer: backend::Rechecked| match answer {
+            backend::Rechecked::Refuse(said) => said,
+            other => panic!("not refused: {other:?}"),
+        };
+
+        for began_trusted in [true, false] {
+            assert_eq!(
+                since_the_start(began_trusted, Ok(loaded(None))),
+                backend::Rechecked::Go,
+                "still trusted"
+            );
+            let said = withheld(since_the_start(began_trusted, Ok(loaded(Some(changed())))));
+            assert!(said.contains("started again"), "{said}");
+            assert!(said.contains(PROJECT_WITHHELD), "{said}");
+        }
+
+        let said = refused(since_the_start(true, Ok(profile_changed())));
+        assert!(said.contains("niobe trust"), "{said}");
+        let unread = refused(since_the_start(true, Err("line 3: invalid key".to_owned())));
         assert!(unread.contains("line 3: invalid key"), "{unread}");
+
+        // Begun untrusted, the session ran on nothing its profile names.
+        withheld(since_the_start(false, Ok(profile_changed())));
+        let unread = withheld(since_the_start(
+            false,
+            Err("line 3: invalid key".to_owned()),
+        ));
         assert!(unread.contains(PROJECT_WITHHELD), "{unread}");
     }
 
@@ -3515,6 +3576,7 @@ mod tests {
                 untrusted: None,
                 implied: false,
                 unagreeable: Vec::new(),
+                beyond_cli_settings: false,
             };
             asked_of_a_new_conversation(
                 &loaded,
@@ -3551,6 +3613,7 @@ mod tests {
                 json: false,
                 project: Some(".mcp.json".to_owned()),
             }],
+            beyond_cli_settings: false,
         };
 
         let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
@@ -3587,6 +3650,7 @@ mod tests {
             }),
             implied: false,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
 
         let app = say_untrusted(
@@ -3611,6 +3675,7 @@ mod tests {
             untrusted: None,
             implied: false,
             unagreeable: Vec::new(),
+            beyond_cli_settings: false,
         };
 
         let app = say_untrusted(App::new(niobe_tui::app::Repo::default()), &loaded, None);
