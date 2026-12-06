@@ -83,8 +83,9 @@ pub struct Attach {
     /// `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` —
     /// which only the operator's agreement to them, or there being none,
     /// allows: see [`crate::config::Loaded::withholds_project_settings`].
-    /// Off, the default, starts it on the user's settings alone, since a
-    /// `-p` CLI runs a clone's hooks and servers without asking.
+    /// Off, the default, starts it on the profile's setting sources less the
+    /// repository's two, since a `-p` CLI runs a clone's hooks and servers
+    /// without asking.
     pub project_settings: bool,
 }
 
@@ -462,8 +463,12 @@ fn on(value: &serde_json::Value) -> bool {
 }
 
 /// Every file the backend `profile` runs gives its agent as memory, for a
-/// session at `cwd`, in the order the agent is given them, as the shell lists
-/// them.
+/// session at `cwd` started with the repository's own settings for it unless
+/// `project_settings` is off, in the order the agent is given them, as the
+/// shell lists them.
+///
+/// Which files those are turns on the setting sources the CLI is started on,
+/// read by the one function the start's own flag is written from.
 ///
 /// Only the `claude` CLI loads memory files Niobe knows the rules of; another
 /// backend, or a shell with no profile and so no backend, has none to list. The CLI's configuration directory is
@@ -472,6 +477,7 @@ fn on(value: &serde_json::Value) -> bool {
 pub fn memory(
     profile: Option<&niobe_config::Profile>,
     cwd: &Path,
+    project_settings: bool,
     config_dir: Option<OsString>,
     home: Option<OsString>,
 ) -> Vec<niobe_tui::MemoryFile> {
@@ -489,6 +495,7 @@ pub fn memory(
         cwd,
         config: config.as_deref(),
         home: home.as_deref(),
+        loads: niobe_bridge_claude::SettingSources::of(profile.args(), project_settings),
     })
     .into_iter()
     .map(|source| memory_file(source, cwd, home.as_deref()))
@@ -852,9 +859,11 @@ fn claude_options(
 ///
 /// The settings are read by `auth login` as they are by a session when given
 /// before the subcommand, as Claude Code 2.1.333 was seen to, and so are the
-/// sources it loads them from: where the session is started without the
-/// repository's own settings, which can set the variables and helpers a
-/// sign-in reads, so is its sign-in.
+/// sources it loads them from, which are always the session's: the profile's
+/// own `--setting-sources`, which can leave out a user's settings that set
+/// another provider, less the repository's where the session is started
+/// without them, since those can set the variables and helpers a sign-in
+/// reads.
 fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
     let program = options.binary.display().to_string();
     let mut line = crate::config::quoted(&program);
@@ -862,11 +871,13 @@ fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String,
         line.push_str(" --settings ");
         line.push_str(&crate::config::quoted(settings));
     }
-    if !options.project_settings {
-        for word in niobe_bridge_claude::USER_SETTINGS_ONLY {
-            line.push(' ');
-            line.push_str(word);
-        }
+    let sources = options.setting_sources();
+    // Every source is what the CLI loads unasked, so the flag is left out
+    // there; elsewhere it is one word of the flag and source names alone,
+    // which no shell reads anything into, the empty list among them.
+    if sources != niobe_bridge_claude::SettingSources::ALL {
+        line.push(' ');
+        line.push_str(&sources.flag());
     }
     line.push_str(" auth login");
     let name = options
@@ -1302,6 +1313,7 @@ mod tests {
         let listed = memory(
             claude.profiles().get("max"),
             &repo,
+            true,
             None,
             Some(home.clone().into_os_string()),
         );
@@ -1358,6 +1370,7 @@ mod tests {
             memory(
                 codex.profiles().get("codex"),
                 &repo,
+                true,
                 None,
                 Some(home.into_os_string())
             )
@@ -1386,6 +1399,7 @@ mod tests {
         let listed = memory(
             claude.profiles().get("max"),
             &repo,
+            true,
             None,
             Some(home.into_os_string()),
         );
@@ -1640,34 +1654,118 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_started_where_nobody_agreed_to_the_repositorys_settings_loads_the_users_alone() {
-        let config = config(
-            "[profiles.max]\nbackend = \"claude\"\nargs = [\"--setting-sources\", \"user,project,local\"]\n",
-        );
-        let selected = config
-            .select(Some("max"))
-            .expect("the profile is defined")
-            .expect("a profile was selected");
+    fn a_cli_started_where_nobody_agreed_to_the_repositorys_settings_loads_the_profiles_less_those()
+    {
+        for (args, loaded, agreed_to) in [
+            (
+                "[\"--setting-sources\", \"user,project,local\"]",
+                "user",
+                "",
+            ),
+            (
+                "[\"--setting-sources\", \"project,local\"]",
+                "",
+                "project,local",
+            ),
+            ("[\"--setting-sources=local\"]", "", "local"),
+            ("[]", "user", ""),
+        ] {
+            let config = config(&format!(
+                "[profiles.max]\nbackend = \"claude\"\nargs = {args}\n"
+            ));
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
 
-        let withheld = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
-            .expect("the profile names no settings file to be missing");
-        let argv = withheld.argv().join(" ");
-        assert!(argv.contains("--setting-sources user"), "{argv}");
-        assert!(!argv.contains("project"), "{argv}");
-        let (_, sign_in) = claude_sign_in(&withheld, selected.profile.env());
-        assert_eq!(sign_in.line, "'claude' --setting-sources user auth login");
+            let withheld =
+                claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+                    .expect("the profile names no settings file to be missing");
+            let argv = withheld.argv();
+            let flags: Vec<&String> = argv
+                .iter()
+                .filter(|arg| arg.starts_with("--setting-sources"))
+                .collect();
+            let wanted = format!("--setting-sources={loaded}");
+            assert_eq!(flags, [&wanted], "{args}: {argv:?}");
+            let (_, sign_in) = claude_sign_in(&withheld, selected.profile.env());
+            assert_eq!(
+                sign_in.line,
+                format!("'claude' {wanted} auth login"),
+                "{args}"
+            );
 
-        let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
-            .expect("the profile names no settings file to be missing");
-        assert!(
-            trusted
-                .argv()
-                .join(" ")
-                .ends_with("--setting-sources user,project,local"),
-            "the profile's own sources stand once the repository's settings are agreed to"
+            let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+                .expect("the profile names no settings file to be missing");
+            let profiles: Vec<String> = selected.profile.args().to_vec();
+            assert!(
+                trusted.argv().ends_with(&profiles),
+                "the profile's own sources stand once the repository's settings are agreed to"
+            );
+            let (_, sign_in) = claude_sign_in(&trusted, selected.profile.env());
+            let wanted = match agreed_to {
+                "" => "'claude' auth login".to_owned(),
+                sources => format!("'claude' --setting-sources={sources} auth login"),
+            };
+            assert_eq!(
+                sign_in.line, wanted,
+                "{args}: the sign-in loads what the session does, the profile's own sources"
+            );
+        }
+    }
+
+    #[test]
+    fn the_memory_listed_is_what_the_sources_the_cli_is_started_on_bring() {
+        use niobe_tui::memory::Scope;
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let home = dir.path().join("home");
+        let repo = home.join("src").join("repo");
+        for (path, text) in [
+            (repo.join("CLAUDE.md"), "the project's\n"),
+            (repo.join("CLAUDE.local.md"), "mine\n"),
+            (home.join("src").join("CLAUDE.md"), "above\n"),
+            (home.join(".claude").join("CLAUDE.md"), "be brief\n"),
+        ] {
+            std::fs::create_dir_all(path.parent().expect("a file has a directory"))
+                .expect("the temporary directory is writable");
+            std::fs::write(&path, text).expect("the temporary directory is writable");
+        }
+        let scopes = |args: &str, project_settings: bool| -> Vec<Scope> {
+            let config = config(&format!(
+                "[profiles.max]\nbackend = \"claude\"\nargs = {args}\n"
+            ));
+            memory(
+                config.profiles().get("max"),
+                &repo,
+                project_settings,
+                None,
+                Some(home.clone().into_os_string()),
+            )
+            .iter()
+            .map(|file| file.scope)
+            .filter(|scope| *scope != Scope::Managed)
+            .collect()
+        };
+
+        assert_eq!(
+            scopes("[]", true),
+            [Scope::User, Scope::Parent, Scope::Project, Scope::Local]
         );
-        let (_, sign_in) = claude_sign_in(&trusted, selected.profile.env());
-        assert_eq!(sign_in.line, "'claude' auth login");
+        assert_eq!(
+            scopes("[]", false),
+            [Scope::User],
+            "nothing the repository's settings bring is given while they are withheld"
+        );
+        assert_eq!(
+            scopes("[\"--setting-sources\", \"user\"]", true),
+            [Scope::User]
+        );
+        assert_eq!(
+            scopes("[\"--setting-sources=project,local\"]", false),
+            [],
+            "nor the user's, which the profile left out"
+        );
     }
 
     #[test]

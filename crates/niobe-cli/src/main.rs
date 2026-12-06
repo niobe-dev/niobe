@@ -615,6 +615,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
+                !loaded.withholds_project_settings(),
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1019,6 +1020,7 @@ fn resume(
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
+                !loaded.withholds_project_settings(),
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1289,6 +1291,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
+                !loaded.withholds_project_settings(),
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1793,7 +1796,7 @@ again, and `niobe trust` shows what it sets, values included, and asks too.";
 /// is more than their hooks, and a session missing the project's
 /// instructions has no other explanation on screen.
 const PROJECT_WITHHELD: &str = "\
-The claude CLI was started on your own settings alone, without this repository's \
+The claude CLI was started without this repository's \
 .claude/settings.json, .claude/settings.local.json and .mcp.json: none of their \
 hooks, MCP servers, environment or permission rules are in force, and nor are the \
 project's CLAUDE.md, skills, agents and commands, which the CLI loads with them.";
@@ -2693,8 +2696,9 @@ TRUST:
     with every script their commands run, config or no config: run without
     a terminal, the CLI runs their hooks, MCP servers, helpers and
     environment without asking. Until they are trusted the CLI starts with
-    --setting-sources user, which leaves out the project's CLAUDE.md, skills,
-    agents, commands and permission rules too.
+    the profile's --setting-sources less project and local (user where it
+    names none), which leaves out the project's CLAUDE.md, skills, agents,
+    commands and permission rules too.
     Answering \"always\" in the shell adds a rule to the repository's config.
     That write is niobe's own and can add no env, no args, no settings and no
     auth_refresh, so a file you had trusted stays trusted across it.

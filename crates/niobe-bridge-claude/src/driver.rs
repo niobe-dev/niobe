@@ -68,6 +68,7 @@ use niobe_core::image::Image;
 
 use crate::base64;
 use crate::group::Keeper;
+use crate::sources::{self, SettingSources};
 use crate::spilled;
 use crate::tap::Tap;
 use crate::translate::{ModelAnswer, Spent, Translator, quoted_command};
@@ -363,11 +364,15 @@ pub struct Options {
     /// it — `.claude/settings.json`, `.claude/settings.local.json` and
     /// `.mcp.json` — as it does by default.
     ///
-    /// Off starts it with `--setting-sources user`, over any the profile's
-    /// own arguments name: the CLI then runs none of the repository's hooks,
-    /// MCP servers or helpers and sets none of its environment, and loads
-    /// none of its `CLAUDE.md`, skills, agents, commands or permission rules
-    /// either, while what [`Options::settings`] hands it still applies. A
+    /// Off starts it on the sources the profile's own `--setting-sources`
+    /// names less `project` and `local`, in place of that flag — `user` where
+    /// it names none, since the CLI loads all three then, and none where it
+    /// names only those two, so that a profile keeping the user's settings out
+    /// still does: see [`Options::setting_sources`]. The CLI then runs none of
+    /// the repository's hooks, MCP servers or helpers and sets none of its
+    /// environment, and loads none of its `CLAUDE.md`, skills, agents,
+    /// commands or permission rules either, while what
+    /// [`Options::settings`] hands it still applies. A
     /// `-p` session such as this one runs a repository's hooks and servers
     /// without the trust question the interactive CLI asks first, so the
     /// caller turns this off until someone has agreed to them.
@@ -568,10 +573,18 @@ impl Options {
             }
         }
         if !self.project_settings {
-            argv.extend(USER_SETTINGS_ONLY.map(str::to_owned));
+            argv.push(self.setting_sources().flag());
         }
         argv.extend(self.own_args());
         argv
+    }
+
+    /// Which settings sources the CLI started with these options loads: the
+    /// profile's own, less the repository's where [`Options::project_settings`]
+    /// is off. The memory lookup is handed the same answer, so the files
+    /// listed as the agent's memory are those this start gives it.
+    pub fn setting_sources(&self) -> SettingSources {
+        SettingSources::of(&self.args, self.project_settings)
     }
 
     /// The profile's arguments, less each flag this session already holds a
@@ -589,11 +602,12 @@ impl Options {
     /// profile's flag is the one the CLI starts with. A profile's
     /// `--setting-sources` is left out where [`Options::project_settings`] is
     /// off, since naming `project` or `local` there would load the very
-    /// settings nobody agreed to.
+    /// settings nobody agreed to: [`Options::argv`] puts what it names less
+    /// those two in its place.
     fn own_args(&self) -> Vec<String> {
         let mut overridden = Vec::new();
         if !self.project_settings {
-            overridden.push(SETTING_SOURCES);
+            overridden.push(sources::FLAG);
         }
         if self.model.is_some() {
             overridden.push("--model");
@@ -607,13 +621,6 @@ impl Options {
         without(&self.args, &overridden)
     }
 }
-
-/// What the CLI is started with to load the user's own settings and none of
-/// the repository's: see [`Options::project_settings`].
-pub const USER_SETTINGS_ONLY: [&str; 2] = [SETTING_SOURCES, "user"];
-
-/// The CLI's flag for which of its settings files it loads.
-const SETTING_SOURCES: &str = "--setting-sources";
 
 /// `args` without each of `flags` — given as `--flag value` or as
 /// `--flag=value` — and its value. Whatever follows a `--` is an operand and
@@ -2905,8 +2912,28 @@ mod tests {
         assert_eq!(&argv[argv.len() - 2..], ["--add-dir", "/other"]);
     }
 
+    /// What `args`, a profile's own, start the CLI loading with the
+    /// repository's settings withheld, and the whole command line.
+    fn withheld(args: &[&str]) -> (Option<String>, Vec<String>) {
+        let mut options = options();
+        options.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        options.project_settings = false;
+        let argv = options.argv();
+        let operands = argv
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(argv.len());
+        let flags = argv[..operands]
+            .iter()
+            .filter(|arg| arg.starts_with("--setting-sources"))
+            .count();
+        assert_eq!(flags, 1, "one flag says what is loaded: {argv:?}");
+        let sources = taken(&argv[..operands], "--setting-sources").map(str::to_owned);
+        (sources, argv)
+    }
+
     #[test]
-    fn project_settings_withheld_start_the_cli_on_the_users_alone_over_the_profiles_sources() {
+    fn project_settings_withheld_take_the_repositorys_sources_out_of_the_profiles_and_add_none() {
         let mut options = options();
         options.args = ["--setting-sources", "project,local", "--add-dir", "/other"]
             .map(str::to_owned)
@@ -2914,14 +2941,78 @@ mod tests {
         assert_eq!(
             taken(&options.argv(), "--setting-sources"),
             Some("project,local"),
-            "the CLI's own default is left to the profile"
+            "the profile's sources stand where the repository's are agreed to"
+        );
+
+        let (sources, argv) =
+            withheld(&["--setting-sources", "project,local", "--add-dir", "/other"]);
+        assert_eq!(
+            sources.as_deref(),
+            Some(""),
+            "a profile that leaves the user's settings out keeps them out: {argv:?}"
+        );
+        assert_eq!(&argv[argv.len() - 2..], ["--add-dir", "/other"]);
+
+        let (sources, argv) = withheld(&["--setting-sources=user, project,local"]);
+        assert_eq!(sources.as_deref(), Some("user"), "{argv:?}");
+
+        let (sources, argv) = withheld(&["--setting-sources=user", "--setting-sources", "local"]);
+        assert_eq!(
+            sources.as_deref(),
+            Some(""),
+            "the last flag is the one the CLI takes: {argv:?}"
+        );
+
+        let (sources, argv) = withheld(&["--add-dir", "/other"]);
+        assert_eq!(
+            sources.as_deref(),
+            Some("user"),
+            "with no flag the CLI loads all three, less the repository's two: {argv:?}"
+        );
+
+        let (sources, argv) = withheld(&["--setting-sources=usr"]);
+        assert_eq!(
+            sources.as_deref(),
+            Some(""),
+            "a source the CLI does not know is read as loading nothing: {argv:?}"
+        );
+
+        let (sources, argv) = withheld(&["--", "--setting-sources", "project"]);
+        assert_eq!(
+            sources.as_deref(),
+            Some("user"),
+            "past `--` is an operand, not the flag: {argv:?}"
+        );
+        assert_eq!(
+            &argv[argv.len() - 3..],
+            ["--", "--setting-sources", "project"]
+        );
+    }
+
+    #[test]
+    fn the_sources_a_cli_is_started_on_are_read_off_the_profile_less_any_withheld() {
+        let mut options = options();
+        options.args = ["--setting-sources", "user,local"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            options.setting_sources(),
+            SettingSources {
+                user: true,
+                project: false,
+                local: true
+            }
         );
 
         options.project_settings = false;
-        let argv = options.argv();
-
-        assert_eq!(taken(&argv, "--setting-sources"), Some("user"), "{argv:?}");
-        assert_eq!(&argv[argv.len() - 2..], ["--add-dir", "/other"]);
+        assert_eq!(
+            options.setting_sources(),
+            SettingSources {
+                user: true,
+                project: false,
+                local: false
+            }
+        );
     }
 
     #[test]

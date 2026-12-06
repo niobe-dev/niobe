@@ -41,14 +41,25 @@ impl std::fmt::Debug for Files {
 }
 
 impl Files {
-    /// What the backend of `profile`, started at `root`, would be given, with
-    /// the CLI's configuration directory and the home directory as this
+    /// What the backend of `profile`, started at `root` with the repository's
+    /// own settings for it unless `project_settings` is off, would be given,
+    /// with the CLI's configuration directory and the home directory as this
     /// process's environment names them.
-    pub fn at(root: PathBuf, profile: Option<niobe_config::Profile>) -> Self {
+    pub fn at(
+        root: PathBuf,
+        profile: Option<niobe_config::Profile>,
+        project_settings: bool,
+    ) -> Self {
         let config_dir = std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR);
         let home: Option<OsString> = std::env::var_os("HOME");
         Self::looking_up(move || {
-            backend::memory(profile.as_ref(), &root, config_dir.clone(), home.clone())
+            backend::memory(
+                profile.as_ref(),
+                &root,
+                project_settings,
+                config_dir.clone(),
+                home.clone(),
+            )
         })
     }
 

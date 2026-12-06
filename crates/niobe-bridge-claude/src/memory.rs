@@ -8,7 +8,11 @@
 //! directory of its own auto-memory (`memory_paths.auto`, recorded from Claude
 //! Code 2.1.288), its answer to `initialize` names none, and `/context` is a
 //! request of its own. So the lookup is mirrored here, from the CLI's
-//! documented rules, in the order the agent is given the files:
+//! documented rules, in the order the agent is given the files, each only
+//! where the CLI loads the settings source it comes with ([`Lookup::loads`]):
+//! the user's files with the user's settings, a directory's `CLAUDE.md`,
+//! `.claude/CLAUDE.md` and rules with the project's, and its
+//! `CLAUDE.local.md` with the local ones, as Claude Code 2.1.333 gates them:
 //!
 //! * the machine's managed policy file, where there is one;
 //! * the user's `CLAUDE.md` in the CLI's configuration directory;
@@ -54,6 +58,8 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use crate::sources::SettingSources;
 
 /// Where a file the agent is given comes from, which decides when the CLI
 /// loads it and who wrote it.
@@ -124,6 +130,10 @@ pub struct Lookup<'a> {
     pub config: Option<&'a Path>,
     /// The home directory, which an import from `~` is relative to.
     pub home: Option<&'a Path>,
+    /// Which settings sources the CLI is started on, each of which brings
+    /// its memory files with it: see [`SettingSources`]. The auto-memory
+    /// comes with none of them and is looked up whichever are loaded.
+    pub loads: SettingSources,
 }
 
 /// How many imports deep a file is when the CLI no longer reads it: the file
@@ -184,7 +194,7 @@ pub fn sources(lookup: &Lookup<'_>) -> Vec<Source> {
             found.rules(Scope::Managed, &rules, &rules, lookup);
         }
     }
-    if let Some(config) = lookup.config {
+    if let Some(config) = lookup.config.filter(|_| lookup.loads.user) {
         found.loaded(Scope::User, &config.join(MEMORY), lookup);
         found.rules(Scope::User, config, &config.join(RULES), lookup);
     }
@@ -194,10 +204,14 @@ pub fn sources(lookup: &Lookup<'_>) -> Vec<Source> {
             true => (Scope::Project, Scope::Local),
             false => (Scope::Parent, Scope::Parent),
         };
-        found.loaded_under(scope, dir, &dir.join(MEMORY), lookup);
-        found.loaded_under(scope, dir, &dir.join(".claude").join(MEMORY), lookup);
-        found.rules(scope, dir, &dir.join(".claude").join(RULES), lookup);
-        found.loaded_under(local, dir, &dir.join(LOCAL), lookup);
+        if lookup.loads.project {
+            found.loaded_under(scope, dir, &dir.join(MEMORY), lookup);
+            found.loaded_under(scope, dir, &dir.join(".claude").join(MEMORY), lookup);
+            found.rules(scope, dir, &dir.join(".claude").join(RULES), lookup);
+        }
+        if lookup.loads.local {
+            found.loaded_under(local, dir, &dir.join(LOCAL), lookup);
+        }
     }
     if let Some(config) = lookup.config {
         let dir = crate::transcript::directory(config, &main_checkout(lookup.cwd)).join(AUTO_DIR);
@@ -1309,6 +1323,7 @@ mod tests {
             cwd: &repo,
             config: Some(&config),
             home: Some(&home),
+            loads: SettingSources::ALL,
         });
         // Only what this machine holds: the real root may hold a policy file.
         let listed: Vec<(Scope, String, usize)> = found
@@ -1355,6 +1370,69 @@ mod tests {
     }
 
     #[test]
+    fn the_files_a_setting_source_left_out_brings_are_not_listed() {
+        let (dir, home, config, repo) = machine();
+        write(&repo.join(LOCAL), "mine\n");
+        write(&repo.join(".claude/rules/style.md"), "be terse\n");
+        let listed = |loads: SettingSources| -> Vec<Scope> {
+            sources(&Lookup {
+                cwd: &repo,
+                config: Some(&config),
+                home: Some(&home),
+                loads,
+            })
+            .iter()
+            .filter(|source| source.path.starts_with(dir.path()) && source.depth == 0)
+            .map(|source| source.scope)
+            .collect()
+        };
+
+        let users = listed(SettingSources {
+            user: true,
+            project: false,
+            local: false,
+        });
+        assert_eq!(users, [Scope::User, Scope::AutoMemory]);
+
+        let none = listed(SettingSources {
+            user: false,
+            project: false,
+            local: false,
+        });
+        assert_eq!(
+            none,
+            [Scope::AutoMemory],
+            "the auto-memory is the CLI's whatever settings it loads"
+        );
+
+        let local = listed(SettingSources {
+            user: false,
+            project: false,
+            local: true,
+        });
+        assert_eq!(local, [Scope::Local, Scope::AutoMemory]);
+
+        let project = listed(SettingSources {
+            user: false,
+            project: true,
+            local: false,
+        });
+        // The user's `CLAUDE.md` is also the home directory's
+        // `.claude/CLAUDE.md`, which the project's walk from the root reaches
+        // where the user's settings did not list it first.
+        assert_eq!(
+            project,
+            [
+                Scope::Parent,
+                Scope::Parent,
+                Scope::Project,
+                Scope::Project,
+                Scope::AutoMemory
+            ]
+        );
+    }
+
+    #[test]
     fn a_local_file_above_the_project_is_listed_as_a_parents_and_the_projects_as_local() {
         let dir = tempfile::tempdir().expect("a temporary directory can be made");
         let repo = dir.path().join("work").join("repo");
@@ -1364,6 +1442,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
 
         let listed: Vec<(Scope, String)> = found
@@ -1393,6 +1472,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let names: Vec<String> = found
             .iter()
@@ -1526,6 +1606,7 @@ mod tests {
             cwd: repo,
             config: Some(config),
             home: Some(home),
+            loads: SettingSources::ALL,
         })
     }
 
@@ -1777,6 +1858,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         assert_eq!(in_dir(&found, dir.path()).len(), 2, "{found:?}");
     }
@@ -1797,6 +1879,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         assert_eq!(in_dir(&found, dir.path()).len(), 1, "{found:?}");
     }
@@ -1818,6 +1901,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let read: u64 = found.iter().filter_map(|source| source.bytes).sum();
         assert!(read <= BUDGET, "{read} bytes read");
@@ -1839,6 +1923,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         assert!(in_dir(&found, dir.path()).len() <= LOOKUPS);
     }
@@ -1858,6 +1943,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let big = listed(&found, &repo.join("big.md"));
         assert_eq!(
@@ -1891,6 +1977,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let at = listed(&found, &repo.join("at.md"));
         assert_eq!(
@@ -1953,6 +2040,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let depths: Vec<(String, usize)> = found
             .iter()
@@ -2007,6 +2095,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         let listed: Vec<(Scope, Option<&str>)> = found
             .iter()
@@ -2055,6 +2144,7 @@ mod tests {
             cwd: &repo,
             config: Some(&config),
             home: Some(&home),
+            loads: SettingSources::ALL,
         });
         let listed: Vec<(Scope, String)> = found
             .iter()
@@ -2158,6 +2248,7 @@ mod tests {
             cwd: &worktree,
             config: Some(&config),
             home: None,
+            loads: SettingSources::ALL,
         });
         let auto: Vec<(Scope, PathBuf)> = found
             .iter()
@@ -2201,6 +2292,7 @@ mod tests {
             cwd: &repo,
             config: None,
             home: None,
+            loads: SettingSources::ALL,
         });
         assert!(
             !found

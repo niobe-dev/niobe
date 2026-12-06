@@ -50,6 +50,7 @@ mod base64;
 mod driver;
 mod goal;
 mod group;
+mod sources;
 mod spilled;
 mod stamp;
 mod tail;
@@ -62,7 +63,8 @@ pub mod conformance;
 pub mod memory;
 pub mod transcript;
 
-pub use driver::{BINARY, CLOSING, Effort, Options, Session, SpawnError, USER_SETTINGS_ONLY};
+pub use driver::{BINARY, CLOSING, Effort, Options, Session, SpawnError};
+pub use sources::SettingSources;
 pub use translate::{Asked, Spent, Translator};
 
 #[cfg(test)]

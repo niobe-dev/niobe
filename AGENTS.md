@@ -654,8 +654,11 @@ reviewers that encode both, for an agent working in this tree.
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that
   arrives while the session's reply streams its text until that text ends, so the reply is drawn
   once — `driver.rs` spawns the
-  binary — with `--setting-sources user` over a profile's own where the caller withholds the
-  repository's settings (`project_settings`) — stops a turn with the prompts queued behind it cancelled (`cancel_queued`), so the
+  binary — with the profile's own `--setting-sources` less `project` and `local`, `user` where it
+  names none, in place of its flag where the caller withholds the repository's settings
+  (`project_settings`), read once by `sources.rs`, which the memory lookup is handed too, so the
+  files listed as the agent's memory are those the sources it was started on bring — stops a
+  turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
   `initialize` what it offers — the answer is where the slash commands a
@@ -726,7 +729,8 @@ reviewers that encode both, for an agent working in this tree.
   `memory.rs` finds the files the CLI gives the agent as memory by the CLI's documented lookup —
   the user's, every directory's from the root down, the rules under each one's `rules`
   directory that name no `paths`, their `@` imports and the CLI's
-  auto-memory index and its notes — since the CLI does not say which it loaded;
+  auto-memory index and its notes — each but the auto-memory only where the setting source it
+  comes with is loaded, as the CLI gates them — since the CLI does not say which it loaded;
   `transcript.rs` reads the session files the CLI keeps for
   itself, so a session started in plain Claude Code can be listed and carried on — it writes
   nothing back, and folds through the same `translate.rs` as the live stream, each event beside
@@ -886,9 +890,10 @@ reviewers that encode both, for an agent working in this tree.
   and where the words a terse conversation, one asked for its decisions, and one told it can read
   what its work took from the machine append to the CLI's system prompt are written, and the
   environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,
-  and signs in, with `--setting-sources user` — on the user's settings alone, without the
-  repository's own — until those are trusted, since a `-p` CLI runs a clone's hooks, MCP servers,
-  helpers and environment without the question the interactive CLI asks first.
+  and signs in, with the profile's setting sources less the repository's own — the user's where
+  the profile names none, none where it names only the repository's — until those are trusted,
+  since a `-p` CLI runs a clone's hooks, MCP servers, helpers and environment without the
+  question the interactive CLI asks first, and where the Memory view is told the same sources.
   `trim.rs` is `trim = true`: `niobe hook trim --raw <dir>`, the `PostToolUse` hook on `Bash` the
   CLI runs after a shell call succeeds, which hands back the call's report with its output trimmed
   by `niobe-core`'s `trim.rs`, the whole of it written to `.niobe/trim/` and named in the report
@@ -1072,7 +1077,7 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    the `claude` CLI's own settings a clone commits — `.claude/settings.json`,
    `.claude/settings.local.json`, `.mcp.json`, whose hooks, servers, helpers and environment a
    `-p` CLI runs and sets without asking — loaded until the operator has trusted them as they
-   stand: the CLI starts on `--setting-sources user` until then.
+   stand: the CLI starts on the profile's setting sources less `project` and `local` until then.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
    requests on `github.com`, only where the user's own config turns `[changes] pull_requests`

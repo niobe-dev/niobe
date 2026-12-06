@@ -46,11 +46,13 @@ Nor can the `claude` CLI's own settings a clone commits: `.claude/settings.json`
 mode the CLI runs a repository's hooks and MCP servers, its credential helpers and its
 environment — an `ANTHROPIC_BASE_URL` among them — without the trust question interactive Claude
 Code asks first. So where any of them sets something, it is part of the same question, shown key
-by key with every script its commands run, and until you trust it the CLI is started with
-`--setting-sources user`: your own settings apply and none of the repository's. That also leaves
-out the project's `CLAUDE.md`, skills, agents, commands and permission rules, which the CLI loads
-with them, and the session says so. A repository with none of these files, or with one holding
-an empty object, asks nothing more.
+by key with every script its commands run, and until you trust it the CLI is started with the
+`--setting-sources` your profile gives it less `project` and `local` — `user` where the profile
+names none, nothing at all where it names only those two — so none of the repository's apply and
+your own apply only where your profile loads them. That also leaves out the project's
+`CLAUDE.md`, skills, agents, commands and permission rules, which the CLI loads with them; the
+session says so, and the Memory view lists none of those files. A repository with none of these
+files, or with one holding an empty object, asks nothing more.
 
 The file is trusted as the exact bytes you were shown, by SHA-256, and again when it changes.
 A settings file or a file an argument names is trusted with it, at the contents you were shown,

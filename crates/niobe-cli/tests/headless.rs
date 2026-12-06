@@ -435,8 +435,8 @@ fn a_terse_turn_appends_the_prompt_to_the_clis_system_prompt_and_says_so() {
 
 /// A clone's own settings for the CLI run hooks the moment a `-p` CLI starts
 /// in it, with no question of the CLI's own: until they are trusted the CLI
-/// is started on the user's settings alone, and once a script they run
-/// changes, again.
+/// is started on the user's settings alone, where the profile names no
+/// sources, and once a script they run changes, again.
 #[test]
 fn a_clones_own_cli_settings_are_left_out_until_they_are_trusted_as_they_stand() {
     let says_its_arguments = ANSWERS_CLAUDE.replacen(
@@ -456,8 +456,7 @@ fn a_clones_own_cli_settings_are_left_out_until_they_are_trusted_as_they_stand()
     let sources = || {
         let argv = std::fs::read_to_string(repo.join("argv.txt")).expect("the CLI ran");
         argv.lines()
-            .skip_while(|arg| *arg != "--setting-sources")
-            .nth(1)
+            .find_map(|arg| arg.strip_prefix("--setting-sources="))
             .map(str::to_owned)
     };
 
