@@ -8,9 +8,9 @@
 //! starts processes, which the shell may not.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -115,12 +115,39 @@ pub struct Commands {
 /// The variables are kept apart from the line so that the transcript, which
 /// shows what was run, holds none of their values: a profile's `env` can
 /// carry a secret.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SignIn {
-    /// What `sh` runs, every word in it quoted.
-    pub line: String,
+    /// What `sh` runs, every word in it quoted, decided as the sign-in
+    /// starts: which settings it may load can take reading the repository
+    /// to tell.
+    line: Arc<dyn Fn() -> String + Send + Sync>,
     /// Set for it alone, never for the operator's own commands.
     pub env: BTreeMap<String, String>,
+}
+
+impl SignIn {
+    /// The sign-in that runs the line `line` decides, with `env` set.
+    pub fn new(
+        line: impl Fn() -> String + Send + Sync + 'static,
+        env: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            line: Arc::new(line),
+            env,
+        }
+    }
+
+    /// The line it runs, decided now.
+    pub fn line(&self) -> String {
+        (self.line)()
+    }
+}
+
+// By hand, because the line is decided by a closure.
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn").finish_non_exhaustive()
+    }
 }
 
 /// The thread that looks at the groups for having emptied, so that the
@@ -307,14 +334,21 @@ fn let_go_of_the_backend_once_empty(
 
 impl Shell for Commands {
     fn run(&mut self, id: &ToolCallId, command: &str) -> Result<(), ShellError> {
-        self.start(id, command, &BTreeMap::new())
+        self.start(id, Line::Given(command), &BTreeMap::new())
+            .map(drop)
     }
 
+    /// Started at once, as a command is, and handed its line once a thread
+    /// of its own has decided it: `sh` waits for it on its standard input,
+    /// stopped and reaped meanwhile as any command is.
     fn sign_in(&mut self, id: &ToolCallId) -> Result<(), ShellError> {
-        let Some(SignIn { line, env }) = self.sign_in.clone() else {
+        let Some(sign_in) = self.sign_in.clone() else {
             return Err("this session's backend has no sign-in niobe can run".into());
         };
-        self.start(id, &line, &env)
+        if let Some(fed) = self.start(id, Line::Fed, &sign_in.env)? {
+            hand_over(sign_in, fed);
+        }
+        Ok(())
     }
 
     /// Asks the group the command leads to end, and kills it if it has not
@@ -336,16 +370,19 @@ impl Commands {
     /// Starts `command` under `sh` with `env` set, recorded as the call `id`,
     /// in a group of its own the reaper is told of, and waits for its end on
     /// a thread of its own.
+    ///
+    /// Hands back where a [`Line::Fed`] line is to be written.
     fn start(
         &mut self,
         id: &ToolCallId,
-        command: &str,
+        line: Line<'_>,
         env: &BTreeMap<String, String>,
-    ) -> Result<(), ShellError> {
+    ) -> Result<Option<ChildStdin>, ShellError> {
         self.look_out();
-        let mut child = spawn(&self.cwd, command, env)?;
+        let mut child = spawn(&self.cwd, line, env)?;
         let leader = child.id();
         let printed = child.stdout.take();
+        let fed = child.stdin.take();
         if let Ok(mut groups) = self.groups.lock() {
             groups.push(Group {
                 id: id.clone(),
@@ -378,7 +415,7 @@ impl Commands {
             // is nobody left to tell.
             let _ = ends.send(ran);
         });
-        Ok(())
+        Ok(fed)
     }
 
     /// [`Shell::stop`].
@@ -503,28 +540,83 @@ fn still_running(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
 ///
 /// Standard error is sent where standard output goes by the shell itself, so
 /// the two arrive in one stream in the order they were written. There is no
-/// terminal to give it — the shell has it — so standard input is closed, a
-/// pager is told to print straight through rather than wait for a key, and
+/// terminal to give it — the shell has it — so standard input is closed (or,
+/// for a sign-in whose line is fed, a pipe closed once the line is written),
+/// a pager is told to print straight through rather than wait for a key, and
 /// the command runs in a session of its own ([`detached`]), where `/dev/tty`
 /// names no terminal: a program that opens it, as `sudo` or `ssh` asks for a
 /// password, would otherwise write over the frame the shell is drawing.
-fn spawn(cwd: &Path, command: &str, env: &BTreeMap<String, String>) -> Result<Child, ShellError> {
+fn spawn(cwd: &Path, line: Line<'_>, env: &BTreeMap<String, String>) -> Result<Child, ShellError> {
     let mut sh = Command::new("sh");
-    sh.arg("-c")
-        .arg("exec 2>&1\neval \"$1\"")
-        .arg("sh")
-        .arg(command)
-        .current_dir(cwd)
+    match line {
+        Line::Given(command) => sh
+            .arg("-c")
+            .arg("exec 2>&1\neval \"$1\"")
+            .arg("sh")
+            .arg(command)
+            .stdin(Stdio::null()),
+        // What the line runs then reads the pipe at its end, as it would
+        // read nothing from the null device. `cat` is found on the system's
+        // own path, since the profile's `env` may set one without it, where
+        // the sign-in would run nothing and say it succeeded.
+        Line::Fed => sh
+            .arg("-c")
+            .arg("exec 2>&1\neval \"$(command -p cat)\"")
+            .stdin(Stdio::piped()),
+    };
+    sh.current_dir(cwd)
         .envs(env)
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(unix)]
     detached(&mut sh);
     sh.spawn()
         .map_err(|error| format!("cannot start sh: {error}").into())
+}
+
+/// Where the line `sh` runs comes from.
+#[derive(Debug, Clone, Copy)]
+enum Line<'a> {
+    /// This one, as its argument.
+    Given(&'a str),
+    /// Its standard input, written whole and closed by what decides it.
+    Fed,
+}
+
+/// Decides the line `sign_in` runs and writes it to `fed`, the standard
+/// input of the `sh` waiting for it, on a thread of its own: the decision
+/// can read the repository and wait seconds on `git`. A `sh` stopped
+/// meanwhile has closed the pipe, and the line goes nowhere.
+///
+/// Where no thread can be started it is decided here, at the cost of the
+/// frames it takes, rather than leaving the sign-in to run nothing.
+fn hand_over(sign_in: SignIn, mut fed: ChildStdin) {
+    // Handed over once the thread is there, so that a thread that cannot be
+    // started leaves the pipe here to write to.
+    let (give, take) = channel::<ChildStdin>();
+    let deciding = sign_in.clone();
+    let started = std::thread::Builder::new()
+        .name("sign-in".to_owned())
+        .spawn(move || {
+            if let Ok(mut fed) = take.recv() {
+                write_line(&deciding, &mut fed);
+            }
+        });
+    match started {
+        Ok(_) => {
+            // The thread waits on this, so it is there to take it.
+            let _ = give.send(fed);
+        }
+        Err(_) => write_line(&sign_in, &mut fed),
+    }
+}
+
+/// [`hand_over`]'s write: the line decided, and the pipe closed after it as
+/// `fed` is dropped.
+fn write_line(sign_in: &SignIn, fed: &mut ChildStdin) {
+    let _ = fed.write_all(sign_in.line().as_bytes());
 }
 
 /// Starts `sh` in a session of its own, which takes it away from the
@@ -836,10 +928,10 @@ mod tests {
     #[test]
     fn a_sign_in_runs_its_line_with_the_profiles_variables_and_ends_as_a_command_does() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
-        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn {
-            line: "echo \"signed in to $NIOBE_TEST_ACCOUNT\"".to_owned(),
-            env: [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
-        });
+        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn::new(
+            || "echo \"signed in to $NIOBE_TEST_ACCOUNT\"".to_owned(),
+            [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
+        ));
 
         commands
             .sign_in(&ToolCallId::new("s"))
@@ -851,13 +943,62 @@ mod tests {
         assert_eq!(ran.exit_code, Some(0));
     }
 
+    /// Which settings a sign-in loads can take reading the repository to
+    /// decide, which the loop that asks for it never waits on: the sign-in
+    /// is under way, and can be stopped, while its line is decided.
+    #[test]
+    fn a_sign_in_is_under_way_while_its_line_is_decided_and_runs_the_line_decided() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        // The decision waits until the test lets it go, so a sign-in that
+        // waited on it could not return first; no clock is read.
+        let (release, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let decided = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let decision = Arc::clone(&decided);
+        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn::new(
+            move || {
+                if let Ok(gate) = gate.lock() {
+                    let _ = gate.recv_timeout(PATIENCE);
+                }
+                decision.store(true, std::sync::atomic::Ordering::SeqCst);
+                "echo decided".to_owned()
+            },
+            BTreeMap::new(),
+        ));
+
+        commands
+            .sign_in(&ToolCallId::new("s"))
+            .expect("the sign-in starts");
+        assert!(
+            !decided.load(std::sync::atomic::Ordering::SeqCst),
+            "the sign-in waited on its line being decided"
+        );
+        release.send(()).expect("the decision is waiting");
+        let ran = ended(&mut commands, PATIENCE).expect("the sign-in ends");
+
+        assert_eq!(ran.output, "decided\n");
+        assert_eq!(ran.exit_code, Some(0));
+
+        commands
+            .sign_in(&ToolCallId::new("t"))
+            .expect("the sign-in starts again");
+        commands.stop(&ToolCallId::new("t"));
+        let _ = release.send(());
+        let stopped = ended(&mut commands, PATIENCE).expect("the stopped sign-in ends");
+        assert_eq!(stopped.id.as_str(), "t");
+        assert_ne!(
+            stopped.output, "decided\n",
+            "it ran on after it was stopped"
+        );
+    }
+
     #[test]
     fn a_profiles_variables_reach_its_sign_in_and_no_command() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
-        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn {
-            line: "true".to_owned(),
-            env: [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
-        });
+        let mut commands = Commands::at(dir.path()).signing_in_with(SignIn::new(
+            || "true".to_owned(),
+            [("NIOBE_TEST_ACCOUNT".to_owned(), "the profile's".to_owned())].into(),
+        ));
 
         let ran = ran_in(&mut commands, "echo \"[${NIOBE_TEST_ACCOUNT:-}]\"");
 

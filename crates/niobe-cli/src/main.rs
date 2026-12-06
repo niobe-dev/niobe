@@ -597,6 +597,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
 
     let mut journal = StoreJournal::pending(root.clone());
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     // Started with the shell and stopped with it: the thread behind it reads
     // the repository while the session runs, and a piped run never gets here.
@@ -626,7 +627,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
-                !loaded.withholds_project_settings(),
+                project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1006,6 +1007,7 @@ fn resume(
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
         &root,
@@ -1032,7 +1034,7 @@ fn resume(
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
-                !loaded.withholds_project_settings(),
+                project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1278,6 +1280,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
     let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
         &root,
@@ -1304,7 +1307,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             memory: &mut memory::Files::at(
                 root.clone(),
                 selected.as_ref().map(|selected| selected.profile.clone()),
-                !loaded.withholds_project_settings(),
+                project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
@@ -1853,6 +1856,15 @@ loads them no more.";
 fn rechecked_at(root: &Path) -> backend::Recheck {
     let root = root.to_path_buf();
     backend::Recheck::new(move || withheld_again(config::load(&root)))
+}
+
+/// Whether the CLI `backend` runs loads the repository's own settings, as it
+/// stands whenever the Memory view reads it; where no CLI runs, whether one
+/// would under `loaded`, as the view lists what it would be given.
+fn running_on(backend: &backend::Attachment, loaded: &config::Loaded) -> backend::ProjectSettings {
+    backend
+        .project_settings()
+        .unwrap_or_else(|| backend::ProjectSettings::new(!loaded.withholds_project_settings()))
 }
 
 /// The backend `attempt` opened, or, where the profile is the implied one and

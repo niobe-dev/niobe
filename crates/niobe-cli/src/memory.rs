@@ -41,14 +41,16 @@ impl std::fmt::Debug for Files {
 }
 
 impl Files {
-    /// What the backend of `profile`, started at `root` with the repository's
-    /// own settings for it unless `project_settings` is off, would be given,
-    /// with the CLI's configuration directory and the home directory as this
-    /// process's environment names them.
+    /// What the backend of `profile`, started at `root`, is given, with the
+    /// repository's own settings for it while `project_settings` says the
+    /// CLI running loads them — read at each lookup, since a CLI started
+    /// again mid-session can be started without them — and with the CLI's
+    /// configuration directory and the home directory as this process's
+    /// environment names them.
     pub fn at(
         root: PathBuf,
         profile: Option<niobe_config::Profile>,
-        project_settings: bool,
+        project_settings: backend::ProjectSettings,
     ) -> Self {
         let config_dir = std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR);
         let home: Option<OsString> = std::env::var_os("HOME");
@@ -56,7 +58,7 @@ impl Files {
             backend::memory(
                 profile.as_ref(),
                 &root,
-                project_settings,
+                project_settings.loaded(),
                 config_dir.clone(),
                 home.clone(),
             )
@@ -230,5 +232,45 @@ mod tests {
 
         files.load();
         assert_eq!(landed(&mut files), Some(vec![file("CLAUDE.md")]));
+    }
+
+    /// The view lists what the CLI running is given: the repository's own
+    /// memory while it loads the repository's settings, and none of it once
+    /// a CLI is started again without them.
+    #[test]
+    fn the_view_follows_the_cli_running_off_the_repositorys_settings() {
+        let repo = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(repo.path().join("CLAUDE.md"), "the project's\n")
+            .expect("the project's memory is written");
+        let config = niobe_config::Config::parse(
+            "[profiles.max]\nbackend = \"claude\"\n",
+            std::path::Path::new("/u/config.toml"),
+        )
+        .expect("the config is valid");
+        let profile = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected")
+            .profile
+            .clone();
+        let running = backend::ProjectSettings::new(true);
+        let mut files = Files::at(repo.path().to_path_buf(), Some(profile), running.clone());
+        let listed = |files: &mut Files| {
+            files.load();
+            landed(files)
+                .expect("the lookup's files arrive")
+                .into_iter()
+                .any(|file| {
+                    file.path.ends_with("CLAUDE.md")
+                        && file.text.as_deref() == Some("the project's\n")
+                })
+        };
+
+        assert!(listed(&mut files), "the CLI running loads the project's");
+        running.withheld();
+        assert!(
+            !listed(&mut files),
+            "a CLI started again without them does not"
+        );
     }
 }

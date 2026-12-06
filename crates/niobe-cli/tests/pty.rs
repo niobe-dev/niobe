@@ -1428,12 +1428,11 @@ const STOPPED_AFTER_ONE_TURN_CLAUDE: &str = "#!/bin/sh\n\
     [ \"$n\" = 0 ] && exit 143\n\
     while read -r line; do :; done\n";
 
-/// A session begun on the repository's own settings for the CLI, trusted,
-/// in which a pull changes them and something stops the CLI: the CLI the
-/// next prompt starts again is started without them and without its
-/// scheduler, which the operator's config lets run, and the operator is told.
-#[test]
-fn a_cli_started_again_after_a_pull_changed_the_trusted_settings_is_started_without_them() {
+/// A repository whose own settings for the CLI set something and are
+/// trusted as they stand, with [`STOPPED_AFTER_ONE_TURN_CLAUDE`] put in it,
+/// and the user's config, which runs it and lets its scheduler run: the
+/// repository, its `.claude/settings.json` and the config's home.
+fn trusted_settings_beside_the_stand_in() -> (tempfile::TempDir, PathBuf, tempfile::TempDir) {
     let repo = repo();
     let settings = repo.path().join(".claude").join("settings.json");
     std::fs::create_dir(repo.path().join(".claude")).expect("the settings directory is made");
@@ -1452,6 +1451,57 @@ fn a_cli_started_again_after_a_pull_changed_the_trusted_settings_is_started_with
         .output()
         .expect("the niobe binary runs");
     assert!(trusted.status.success(), "{trusted:?}");
+    (repo, settings, home)
+}
+
+/// Rewrites `settings` as a pull would that brought a hook in.
+fn pulled(settings: &Path) {
+    std::fs::write(
+        settings,
+        "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch pulled\"}]}]}}\n",
+    )
+    .expect("the pull changes the settings");
+}
+
+/// The CLI's own sign-in reads the settings a clone's can set the account
+/// and helpers of: run after a pull changed the repository's own, trusted
+/// when the session began, it leaves them out, though the CLI running
+/// loaded them, and says so.
+#[test]
+fn a_sign_in_after_a_pull_changed_the_trusted_settings_is_run_without_them() {
+    let (repo, settings, home) = trusted_settings_beside_the_stand_in();
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
+        .spawn()
+        .expect("the niobe binary runs");
+    terminal.shows(OPENING_FRAME);
+    let log = repo.path().join("args.log");
+    lines_written(&log, 1);
+
+    pulled(&settings);
+    terminal.typed(b"/login\r");
+    let log = lines_written(&log, 2);
+    let signed_in = log.lines().nth(1).expect("the sign-in was written down");
+    assert!(
+        signed_in.contains("--setting-sources=user auth login"),
+        "{signed_in}"
+    );
+    // A word of what the sign-in says of the settings it left out, which
+    // nothing else on this screen names.
+    terminal.shows("helpers");
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+    assert!(status.success(), "ended with {status}: {drawn}");
+}
+
+/// A session begun on the repository's own settings for the CLI, trusted,
+/// in which a pull changes them and something stops the CLI: the CLI the
+/// next prompt starts again is started without them and without its
+/// scheduler, which the operator's config lets run, and the operator is told.
+#[test]
+fn a_cli_started_again_after_a_pull_changed_the_trusted_settings_is_started_without_them() {
+    let (repo, settings, home) = trusted_settings_beside_the_stand_in();
     let (terminal, slave) = Terminal::open();
     let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
         .spawn()
@@ -1467,11 +1517,7 @@ fn a_cli_started_again_after_a_pull_changed_the_trusted_settings_is_started_with
 
     terminal.typed(b"one\r");
     terminal.shows("SIGTERM");
-    std::fs::write(
-        &settings,
-        "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch pulled\"}]}]}}\n",
-    )
-    .expect("the pull changes the settings");
+    pulled(&settings);
     terminal.typed(b"two\r");
     let log = lines_written(&log, 2);
     let again = log

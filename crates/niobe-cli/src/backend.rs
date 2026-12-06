@@ -31,7 +31,7 @@ use crate::commands::SignIn;
 
 /// What a session is attached with, beyond the profile that names the backend.
 ///
-/// All three are decided by the invocation and by what a resumed session
+/// Each is decided by the invocation, the config and what a resumed session
 /// already recorded, so they travel together rather than as a widening
 /// argument list.
 #[derive(Debug, Clone, Default)]
@@ -150,6 +150,35 @@ impl Default for Recheck {
 impl std::fmt::Debug for Recheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Recheck")
+    }
+}
+
+/// Whether the CLI the session runs now loads the repository's own settings:
+/// what the first was started with, and off from the moment one is started
+/// again without them, never on again within the session.
+///
+/// Shared with what follows the sources of the CLI running — the Memory
+/// view's lookup and the backend's sign-in — each of which reads it as it
+/// runs, on a thread of its own.
+#[derive(Debug, Clone)]
+pub struct ProjectSettings(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl ProjectSettings {
+    /// Settings a CLI was started on, or without where `loaded` is off.
+    pub fn new(loaded: bool) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            loaded,
+        )))
+    }
+
+    /// Whether the CLI running loads them.
+    pub fn loaded(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Says a CLI was started again without them.
+    pub(crate) fn withheld(&self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -334,6 +363,9 @@ pub struct Attachment {
     /// The backend's own sign-in, as the transcript names it and as it is
     /// run, where the backend has one niobe can run.
     sign_in: Option<(String, SignIn)>,
+    /// Whether the CLI running loads the repository's own settings, where a
+    /// CLI runs.
+    project_settings: Option<ProjectSettings>,
 }
 
 /// Where each backend process a session starts is named as it starts: to
@@ -386,6 +418,12 @@ impl Attachment {
         self.leaders.take()
     }
 
+    /// Whether the CLI running loads the repository's own settings, as it
+    /// stands whenever it is read; nothing where no CLI runs.
+    pub fn project_settings(&self) -> Option<ProjectSettings> {
+        self.project_settings.clone()
+    }
+
     /// The backend, for the event loop.
     pub fn bridge(&mut self) -> &mut dyn Bridge {
         self.bridge.as_mut()
@@ -434,7 +472,8 @@ pub fn attach(
         Backend::Claude => {
             let cli_config = cli_config(Some(selected), config_dir.clone(), home.clone());
             let options = resumed_options(root, selected, with, config_dir, home)?;
-            let sign_in = claude_sign_in(&options, selected.profile.env());
+            let running = ProjectSettings::new(options.project_settings);
+            let sign_in = claude_sign_in(&options, selected.profile.env(), &running, &with.recheck);
             let session = Session::spawn(&options).map_err(describe)?;
             let (groups, process_groups) = channel();
             let (sampled, leaders) = channel();
@@ -450,12 +489,14 @@ pub fn attach(
                     root: root.to_path_buf(),
                     groups,
                     recheck: with.recheck.clone(),
+                    running: running.clone(),
                 }),
                 attached: true,
                 process_groups: Some(process_groups),
                 led_groups: Some(led_groups),
                 leaders: Some(leaders),
                 sign_in: Some(sign_in),
+                project_settings: Some(running),
             })
         }
         // Not implemented yet: neither the `codex` bridge nor the native agent
@@ -935,10 +976,54 @@ fn claude_options(
 /// own `--setting-sources`, which can leave out a user's settings that set
 /// another provider, less the repository's where the session is started
 /// without them, since those can set the variables and helpers a sign-in
-/// reads.
-fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
-    let program = options.binary.display().to_string();
-    let mut line = crate::config::quoted(&program);
+/// reads. Where it was started with them, which the sign-in loads is decided
+/// as it runs: the repository's only while `running` says the CLI running
+/// loads them and `recheck` finds them still agreed to, a pull since the
+/// session began having changed them or not.
+fn claude_sign_in(
+    options: &Options,
+    env: &BTreeMap<String, String>,
+    running: &ProjectSettings,
+    recheck: &Recheck,
+) -> (String, SignIn) {
+    let name = options.binary.file_name().map_or_else(
+        || options.binary.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let loading = sign_in_line(options);
+    let sign_in = match options.project_settings {
+        false => SignIn::new(move || loading.clone(), env.clone()),
+        true => {
+            let mut without = options.clone();
+            without.project_settings = false;
+            let withheld = format!(
+                "printf '%s\\n' {}; {}",
+                crate::config::quoted(SIGN_IN_WITHHELD),
+                sign_in_line(&without)
+            );
+            let (running, recheck) = (running.clone(), recheck.clone());
+            SignIn::new(
+                move || match running.loaded() && recheck.withheld().is_none() {
+                    true => loading.clone(),
+                    false => withheld.clone(),
+                },
+                env.clone(),
+            )
+        }
+    };
+    (format!("{name} auth login"), sign_in)
+}
+
+/// What a sign-in says where it leaves out the repository's own settings
+/// that the session began on.
+const SIGN_IN_WITHHELD: &str = "Signing in without this repository's .claude/settings.json, \
+.claude/settings.local.json and .mcp.json: the claude CLI running was started without them, or \
+they are not trusted as they stand, so none of their environment or helpers decides the account.";
+
+/// The line `sh` runs to sign the CLI started with `options` in: `auth
+/// login` with its settings file and the sources it loads, every word quoted.
+fn sign_in_line(options: &Options) -> String {
+    let mut line = crate::config::quoted(&options.binary.display().to_string());
     if let Some(settings) = &options.settings {
         line.push_str(" --settings ");
         line.push_str(&crate::config::quoted(settings));
@@ -952,17 +1037,7 @@ fn claude_sign_in(options: &Options, env: &BTreeMap<String, String>) -> (String,
         line.push_str(&sources.flag());
     }
     line.push_str(" auth login");
-    let name = options
-        .binary
-        .file_name()
-        .map_or(program.clone(), |name| name.to_string_lossy().into_owned());
-    (
-        format!("{name} auth login"),
-        SignIn {
-            line,
-            env: env.clone(),
-        },
-    )
+    line
 }
 
 /// What a CLI started again is started with: `next`, as the session that
@@ -1008,6 +1083,7 @@ pub fn detached() -> Attachment {
         led_groups: None,
         leaders: None,
         sign_in: None,
+        project_settings: None,
     }
 }
 
@@ -1050,6 +1126,8 @@ struct Claude {
     /// Asked whether a CLI started again may still load the repository's
     /// own settings.
     recheck: Recheck,
+    /// Whether the CLI running loads them.
+    running: ProjectSettings,
 }
 
 impl Claude {
@@ -1123,6 +1201,9 @@ impl Claude {
         match started {
             Ok(Started { session, withheld }) => {
                 self.session = session;
+                if withheld.is_some() {
+                    self.running.withheld();
+                }
                 events.extend(withheld.map(|message| Event::Notice { message }));
                 for request in held {
                     let prompt = matches!(request, Held::Send { .. });
@@ -1716,11 +1797,11 @@ mod tests {
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
             .expect("the settings file is there");
 
-        let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
+        let (shown, sign_in) = signs_in(&options, selected.profile.env());
 
         assert_eq!(shown, "claude auth login");
         assert_eq!(
-            sign_in.line,
+            sign_in.line(),
             format!(
                 "'claude' --settings '{}' auth login",
                 settings.display().to_string().replace('\'', r"'\''")
@@ -1728,11 +1809,11 @@ mod tests {
         );
         assert_eq!(sign_in.env["CLAUDE_CONFIG_DIR"], "/accounts/max");
         assert!(
-            !sign_in.line.contains("/accounts/max"),
+            !sign_in.line().contains("/accounts/max"),
             "a variable's value is in the line"
         );
         assert!(
-            !sign_in.line.contains("--add-dir"),
+            !sign_in.line().contains("--add-dir"),
             "the session's own flags reached the sign-in"
         );
     }
@@ -1747,11 +1828,64 @@ mod tests {
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
             .expect("the profile names no settings file to be missing");
 
-        let (shown, sign_in) = claude_sign_in(&options, selected.profile.env());
+        let (shown, sign_in) = signs_in(&options, selected.profile.env());
 
         assert_eq!(shown, "claude auth login");
-        assert_eq!(sign_in.line, "'claude' auth login");
+        assert_eq!(sign_in.line(), "'claude' auth login");
         assert!(sign_in.env.is_empty());
+    }
+
+    /// [`claude_sign_in`] for a CLI running on what `options` start it on,
+    /// whose settings are still agreed to when it is run.
+    fn signs_in(options: &Options, env: &BTreeMap<String, String>) -> (String, SignIn) {
+        claude_sign_in(
+            options,
+            env,
+            &ProjectSettings::new(options.project_settings),
+            &Recheck::new(|| None),
+        )
+    }
+
+    /// The sign-in reads the settings the CLI loads, which a clone's can set
+    /// the account and helpers of: it loads the repository's only while the
+    /// CLI running does and they are still agreed to as it is run, a pull
+    /// since the session began having changed them or not.
+    #[test]
+    fn a_sign_in_leaves_out_the_repositorys_settings_once_they_are_not_trusted_as_they_stand() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+            .expect("the profile names no settings file to be missing");
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recheck = Recheck::new({
+            let changed = changed.clone();
+            move || {
+                changed
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .then(|| "they changed".to_owned())
+            }
+        });
+        let running = ProjectSettings::new(true);
+        let (_, sign_in) = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
+        let withheld = |line: &str| {
+            line.ends_with("'claude' --setting-sources=user auth login")
+                && line.contains(&crate::config::quoted(SIGN_IN_WITHHELD))
+        };
+
+        assert_eq!(sign_in.line(), "'claude' auth login");
+        changed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let line = sign_in.line();
+        assert!(withheld(&line), "a pull changed them: {line}");
+        changed.store(false, std::sync::atomic::Ordering::SeqCst);
+        running.withheld();
+        let line = sign_in.line();
+        assert!(
+            withheld(&line),
+            "the CLI running was started without them: {line}"
+        );
     }
 
     /// What a session is attached with once the repository's own settings
@@ -1828,9 +1962,9 @@ mod tests {
                 .collect();
             let wanted = format!("--setting-sources={loaded}");
             assert_eq!(flags, [&wanted], "{args}: {argv:?}");
-            let (_, sign_in) = claude_sign_in(&withheld, selected.profile.env());
+            let (_, sign_in) = signs_in(&withheld, selected.profile.env());
             assert_eq!(
-                sign_in.line,
+                sign_in.line(),
                 format!("'claude' {wanted} auth login"),
                 "{args}"
             );
@@ -1842,13 +1976,14 @@ mod tests {
                 trusted.argv().ends_with(&profiles),
                 "the profile's own sources stand once the repository's settings are agreed to"
             );
-            let (_, sign_in) = claude_sign_in(&trusted, selected.profile.env());
+            let (_, sign_in) = signs_in(&trusted, selected.profile.env());
             let wanted = match agreed_to {
                 "" => "'claude' auth login".to_owned(),
                 sources => format!("'claude' --setting-sources={sources} auth login"),
             };
             assert_eq!(
-                sign_in.line, wanted,
+                sign_in.line(),
+                wanted,
                 "{args}: the sign-in loads what the session does, the profile's own sources"
             );
         }
@@ -3360,10 +3495,11 @@ mod tests {
     /// A session started on the repository's own settings, its CLI stopped
     /// and started again by the next prompt once `recheck` has said whether
     /// they may still be loaded: the arguments the second CLI was started
-    /// with, what it found its scheduler's switch set to, and what the
-    /// bridge said meanwhile.
+    /// with, what it found its scheduler's switch set to, what the bridge
+    /// said meanwhile, and whether the session then says the CLI running
+    /// loads the settings.
     #[cfg(unix)]
-    fn started_again_after(recheck: Recheck) -> (String, String, Vec<Event>) {
+    fn started_again_after(recheck: Recheck) -> (String, String, Vec<Event>, bool) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let cron = dir.path().join("cron");
         let config = stopped_after_one_turn(
@@ -3384,6 +3520,10 @@ mod tests {
         let first = std::fs::read_to_string(dir.path().join("seen").join("0"))
             .expect("the first start recorded");
         assert!(!first.contains("--setting-sources"), "{first}");
+        let running = attachment
+            .project_settings()
+            .expect("a CLI runs, and says what it loads");
+        assert!(running.loaded(), "the first CLI loads them");
 
         let bridge = attachment.bridge();
         bridge
@@ -3393,7 +3533,7 @@ mod tests {
         let argv = std::fs::read_to_string(dir.path().join("seen").join("1"))
             .expect("the second start recorded");
         let cron = std::fs::read_to_string(&cron).expect("the second start wrote its switch");
-        (argv, cron, events)
+        (argv, cron, events, running.loaded())
     }
 
     /// Whatever a notice in `events` said.
@@ -3457,7 +3597,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_started_again_after_the_repositorys_settings_changed_is_started_without_them() {
-        let (argv, cron, events) =
+        let (argv, cron, events, loaded) =
             started_again_after(Recheck::new(|| Some("they changed".to_owned())));
 
         assert!(
@@ -3468,6 +3608,10 @@ mod tests {
         assert!(argv.contains("--resume s-9"), "{argv}");
         assert_eq!(cron, "1", "the scheduler fires what a pull brought in");
         assert_eq!(notices(&events), ["they changed"], "{events:#?}");
+        assert!(
+            !loaded,
+            "the Memory view and the sign-in follow the CLI running"
+        );
     }
 
     /// Settings still trusted as they stand are loaded by a CLI started
@@ -3475,11 +3619,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cli_started_again_on_settings_still_trusted_loads_them_and_says_nothing_of_them() {
-        let (argv, cron, events) = started_again_after(Recheck::new(|| None));
+        let (argv, cron, events, loaded) = started_again_after(Recheck::new(|| None));
 
         assert!(!argv.contains("--setting-sources"), "{argv}");
         assert_eq!(cron, "", "the operator let it schedule");
         assert!(notices(&events).is_empty(), "{events:#?}");
+        assert!(loaded);
     }
 
     #[cfg(unix)]
