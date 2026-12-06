@@ -101,8 +101,8 @@ pub const BACKGROUND_GRACE: Duration = Duration::from_secs(10 * 60);
 /// What a prompt no rule allows is refused with — and one the backend lets
 /// no rule allow, whichever names it. The backend hands it to the agent,
 /// which can then say what it could not do rather than retry it.
-pub const NO_OPERATOR: &str = "Refused: niobe -p runs with no one at the terminal, and no \
-                               [permissions] rule allows this call. Say what you needed it for \
+pub const NO_OPERATOR: &str = "Refused: niobe -p runs with no one at the terminal, and nothing \
+                               allows this call without asking. Say what you needed it for \
                                instead of trying it again.";
 
 /// What a question the agent puts to the operator is refused with, where

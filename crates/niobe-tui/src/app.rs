@@ -650,6 +650,14 @@ pub enum PlanWindows {
     Awaited,
 }
 
+/// Whether a standing rule may answer a permission prompt: it asks leave to
+/// act rather than asking the operator something, and the backend did not
+/// say that no standing answer may allow it. The one reading a waiting
+/// [`Ask`] and the transcript's attention, which reads the event, share.
+fn a_rule_may_answer(asks_the_operator: bool, no_standing_answer: bool) -> bool {
+    !asks_the_operator && !no_standing_answer
+}
+
 /// A permission prompt the shell is waiting on the operator to answer.
 ///
 /// What the backend said: the question shows the tool, what it would run on
@@ -724,7 +732,7 @@ impl Ask {
     /// rather than asking the operator something, and the backend did not
     /// say that no standing answer may allow it.
     pub fn a_rule_may_answer(&self) -> bool {
-        !self.asks_the_operator() && !self.no_standing_answer
+        a_rule_may_answer(self.asks_the_operator(), self.no_standing_answer)
     }
 
     /// The questions the call puts to the operator, where it puts some
@@ -3383,10 +3391,10 @@ impl App {
                 no_standing_answer,
                 ..
             } => {
-                let may = !no_standing_answer
-                    && !proposal
-                        .as_ref()
-                        .is_some_and(niobe_core::Proposal::asks_the_operator);
+                let asks = proposal
+                    .as_ref()
+                    .is_some_and(niobe_core::Proposal::asks_the_operator);
+                let may = a_rule_may_answer(asks, *no_standing_answer);
                 match self.a_rule_answers(tool, target.as_deref(), may) {
                     true => None,
                     false => self.tool_entries.get(id).map(|&(at, _)| at),
@@ -17043,6 +17051,7 @@ mod tests {
         let mut app = sent(app().attached().with_rules(allowed), "go");
         app.take_produced();
         assert_eq!(app.take_alert(), None);
+        app.apply(&start("s1", "Skill", r#"{"skill":"probeskill"}"#, None));
         app.apply(&Event::PermissionRequest {
             id: "s1".into(),
             tool: "Skill".to_owned(),
@@ -17067,6 +17076,11 @@ mod tests {
         app.settle_rules();
 
         assert!(app.take_produced().is_empty(), "no rule answered it");
+        assert_eq!(
+            attention(&app).last(),
+            Some(&Attention::NeedsYou),
+            "the call's row needs the operator while it waits"
+        );
         assert!(app.asking().is_some(), "it waits on the operator");
         assert_eq!(app.take_alert(), Some(Alert::NeedsYou));
         assert_eq!(app.ask_options(), [Answer::Once, Answer::No]);
