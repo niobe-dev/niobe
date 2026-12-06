@@ -93,7 +93,9 @@ pub struct Attach {
     /// repository's two, since a `-p` CLI runs a clone's hooks and servers
     /// without asking, and with its scheduler off whatever
     /// [`Attach::scheduled_tasks`] says, since it fires the tasks a clone
-    /// keeps in `.claude/scheduled_tasks.json` whatever those sources.
+    /// keeps in `.claude/scheduled_tasks.json` whatever those sources. On, a
+    /// CLI started again mid-session loads them only where
+    /// [`Attach::recheck`] finds them still agreed to.
     pub project_settings: bool,
     /// Whether the CLI may run its scheduler, which only the user's own
     /// config turns on ([`niobe_config::Config::scheduled_tasks`]), and then
@@ -103,7 +105,59 @@ pub struct Attach {
     /// `.claude/scheduled_tasks.json` while it runs and fires what a pull or
     /// a checkout brings in.
     pub scheduled_tasks: bool,
+    /// Asked again, each time a CLI started with the repository's own
+    /// settings ([`Attach::project_settings`]) is started again within the
+    /// session, whether those settings may still be loaded: a pull or a
+    /// checkout since the session began can have changed them.
+    pub recheck: Recheck,
 }
+
+/// Whether the repository's own settings for the CLI may still be loaded,
+/// asked as a CLI the session started with them is started again: nothing
+/// where they may, and where they may not, what the operator is told of it.
+///
+/// A check the binary hands in rather than one made here, since the answer
+/// is the config's and the trust record's ([`crate::config`]), which only
+/// the binary reads. Asked on the thread that starts the CLI again, never on
+/// the one that draws, since it reads the repository's files and can wait
+/// seconds on `git`.
+#[derive(Clone)]
+pub struct Recheck(std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>);
+
+impl Recheck {
+    /// The check `withheld` makes: nothing where the settings may still be
+    /// loaded, and otherwise what the operator is told.
+    pub fn new(withheld: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(withheld))
+    }
+
+    /// What the operator is told where the settings may no longer be
+    /// loaded; nothing where they may.
+    fn withheld(&self) -> Option<String> {
+        (self.0)()
+    }
+}
+
+/// No check at all, which withholds the settings from every CLI started
+/// again: a session nobody said how to check is one whose settings nobody
+/// checked since it began.
+impl Default for Recheck {
+    fn default() -> Self {
+        Self::new(|| Some(NOT_RECHECKED.to_owned()))
+    }
+}
+
+impl std::fmt::Debug for Recheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Recheck")
+    }
+}
+
+/// What the operator is told where a CLI started again is started without
+/// the repository's own settings because nothing could check them again.
+const NOT_RECHECKED: &str = "The claude CLI was started again without this repository's \
+.claude/settings.json, .claude/settings.local.json and .mcp.json, and with its scheduler off, \
+since nothing could check they are still trusted as they stand.";
 
 /// What a session's CLI is started with so that each shell command the agent
 /// runs is measured as it ends, and the agent can read what its work took.
@@ -395,6 +449,7 @@ pub fn attach(
                     cli_config,
                     root: root.to_path_buf(),
                     groups,
+                    recheck: with.recheck.clone(),
                 }),
                 attached: true,
                 process_groups: Some(process_groups),
@@ -921,6 +976,22 @@ fn carried_on(mut next: Options, transcripts: Option<&Path>) -> Options {
     next
 }
 
+/// `next`, less the repository's own settings where it was to load them and
+/// `recheck` says they may no longer be, with what the operator is told of
+/// it then.
+///
+/// A CLI started without them was so for a reason the session still has, so
+/// it is not asked again and the settings are never given back within the
+/// session: the next one asks the operator about them as they stand.
+fn rechecked(mut next: Options, recheck: &Recheck) -> (Options, Option<String>) {
+    if !next.project_settings {
+        return (next, None);
+    }
+    let withheld = recheck.withheld();
+    next.project_settings = withheld.is_none();
+    (next, withheld)
+}
+
 /// Whether `version` is a `claude` release the bridge's reading was recorded
 /// from.
 pub fn claude_release_recorded(version: &str) -> bool {
@@ -976,6 +1047,9 @@ struct Claude {
     root: PathBuf,
     /// Told the process group of each CLI started again.
     groups: Leaders,
+    /// Asked whether a CLI started again may still load the repository's
+    /// own settings.
+    recheck: Recheck,
 }
 
 impl Claude {
@@ -988,7 +1062,9 @@ impl Claude {
     /// logout, the operator — may still be under way, and a CLI started into
     /// it would only be stopped again. Done on a thread of its own, because
     /// the request is made on the thread that draws the screen, and the start
-    /// reads the CLI's transcript, which can run to hundreds of megabytes, and
+    /// reads the CLI's transcript, which can run to hundreds of megabytes,
+    /// asks [`Claude::recheck`] whether the repository's own settings may
+    /// still be loaded, which reads the repository and can wait on `git`, and
     /// spawns a process, which an endpoint-security agent can hold up for a
     /// second; [`Bridge::drain`] hands the new CLI what was asked meanwhile
     /// once it is there. A start that fails leaves the session as it was, to
@@ -1003,6 +1079,7 @@ impl Claude {
                 self.cli_config.clone(),
                 self.root.clone(),
                 self.groups.clone(),
+                self.recheck.clone(),
             )
             .map_err(|error| {
                 BridgeError::from(format!(
@@ -1044,8 +1121,9 @@ impl Claude {
         self.starting = None;
         let mut events = Vec::new();
         match started {
-            Ok(session) => {
+            Ok(Started { session, withheld }) => {
                 self.session = session;
+                events.extend(withheld.map(|message| Event::Notice { message }));
                 for request in held {
                     let prompt = matches!(request, Held::Send { .. });
                     let asked = request.asked_of(&mut self.session);
@@ -1117,21 +1195,31 @@ fn not_started(why: &str, held: &[Held], stopped: Option<Options>) -> Vec<Event>
 #[derive(Debug)]
 struct Starting {
     /// Where the thread hands the CLI it started, or why it could not.
-    started: Receiver<Result<Session, String>>,
+    started: Receiver<Result<Started, String>>,
     thread: Option<JoinHandle<()>>,
     /// What was asked of the backend since the start began, oldest first.
     held: Vec<Held>,
 }
 
+/// A CLI started again, and what the operator is told where it was started
+/// without the repository's own settings that the one before it loaded.
+#[derive(Debug)]
+struct Started {
+    session: Session,
+    withheld: Option<String>,
+}
+
 impl Starting {
     /// Starts a CLI with `next`, from what its transcripts under `cli_config`
-    /// for `root` last recorded it spending, telling `groups` of its process
-    /// group before it is handed back.
+    /// for `root` last recorded it spending, and without the repository's
+    /// own settings where `recheck` says they may no longer be loaded,
+    /// telling `groups` of its process group before it is handed back.
     fn spawned(
         next: Options,
         cli_config: Option<PathBuf>,
         root: PathBuf,
         groups: Leaders,
+        recheck: Recheck,
     ) -> std::io::Result<Self> {
         let (hand, started) = channel();
         let thread = std::thread::Builder::new()
@@ -1140,10 +1228,13 @@ impl Starting {
                 let transcripts = cli_config
                     .as_deref()
                     .map(|config| transcript::directory(config, &root));
+                let (next, withheld) = rechecked(next, &recheck);
                 let next = carried_on(next, transcripts.as_deref());
-                let session = Session::spawn(&next).map_err(|error| error.to_string());
-                if let Ok(session) = &session {
-                    groups.named(session.process_group());
+                let session = Session::spawn(&next)
+                    .map(|session| Started { session, withheld })
+                    .map_err(|error| error.to_string());
+                if let Ok(started) = &session {
+                    groups.named(started.session.process_group());
                 }
                 // A bridge gone by now leaves the session in the channel,
                 // which ends it as the channel is dropped.
@@ -1492,6 +1583,7 @@ mod tests {
                 measure: None,
                 project_settings: false,
                 scheduled_tasks: false,
+                recheck: Recheck::default(),
             },
             Some(claude.path().as_os_str().to_owned()),
             NO_HOME,
@@ -2678,6 +2770,7 @@ mod tests {
                 measure: None,
                 project_settings: false,
                 scheduled_tasks: false,
+                recheck: Recheck::default(),
             },
             NO_HOME,
         )
@@ -3218,6 +3311,12 @@ mod tests {
     /// of each CLI it starts is named, the first's already taken.
     #[cfg(unix)]
     fn stopped(dir: &Path, config: &Config) -> (Attachment, Receiver<u32>) {
+        stopped_with(dir, config, &Attach::default())
+    }
+
+    /// [`stopped`], the session attached `with`.
+    #[cfg(unix)]
+    fn stopped_with(dir: &Path, config: &Config, with: &Attach) -> (Attachment, Receiver<u32>) {
         let selected = config
             .select(Some("max"))
             .expect("the profile is defined")
@@ -3225,7 +3324,7 @@ mod tests {
         let mut attachment = attach(
             dir,
             Some(&selected),
-            &Attach::default(),
+            with,
             Some(dir.join("cli").into_os_string()),
             NO_HOME,
         )
@@ -3256,6 +3355,131 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(spent, Spent::default(), "it records no spend");
         took
+    }
+
+    /// A session started on the repository's own settings, its CLI stopped
+    /// and started again by the next prompt once `recheck` has said whether
+    /// they may still be loaded: the arguments the second CLI was started
+    /// with, what it found its scheduler's switch set to, and what the
+    /// bridge said meanwhile.
+    #[cfg(unix)]
+    fn started_again_after(recheck: Recheck) -> (String, String, Vec<Event>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let cron = dir.path().join("cron");
+        let config = stopped_after_one_turn(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$CLAUDE_CODE_DISABLE_CRON\" > '{}'\n\
+                 read -r initialize\nread -r turn\n{ONE_TURN}\nexec sleep 30",
+                cron.display()
+            ),
+        );
+        let with = Attach {
+            project_settings: true,
+            scheduled_tasks: true,
+            recheck,
+            ..Attach::default()
+        };
+        let (mut attachment, _groups) = stopped_with(dir.path(), &config, &with);
+        let first = std::fs::read_to_string(dir.path().join("seen").join("0"))
+            .expect("the first start recorded");
+        assert!(!first.contains("--setting-sources"), "{first}");
+
+        let bridge = attachment.bridge();
+        bridge
+            .send("two", &[])
+            .expect("the CLI is started again and sent the turn");
+        let events = drained_until(bridge, |event| matches!(event, Event::TurnEnded));
+        let argv = std::fs::read_to_string(dir.path().join("seen").join("1"))
+            .expect("the second start recorded");
+        let cron = std::fs::read_to_string(&cron).expect("the second start wrote its switch");
+        (argv, cron, events)
+    }
+
+    /// Whatever a notice in `events` said.
+    fn notices(events: &[Event]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| {
+                let Event::Notice { message } = event else {
+                    return None;
+                };
+                Some(message.as_str())
+            })
+            .collect()
+    }
+
+    /// A CLI started without the repository's own settings — never agreed
+    /// to, or withheld from a CLI started again before it — is started again
+    /// without them, unasked, and nothing is said of it again: settings
+    /// trusted again since are the next session's to load.
+    #[test]
+    fn a_cli_started_without_the_repositorys_settings_is_started_again_without_them_unasked() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recheck = Recheck::new({
+            let asked = asked.clone();
+            move || {
+                asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                None
+            }
+        });
+        let mut next = Options::new(Path::new("/repo"), "max");
+        next.project_settings = false;
+
+        let (next, withheld) = rechecked(next, &recheck);
+
+        assert!(!next.project_settings);
+        assert_eq!(withheld, None);
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A session nobody said how to check is one whose settings nobody
+    /// checked since it began, and a CLI started again in it is started
+    /// without them.
+    #[test]
+    fn a_cli_started_again_with_no_way_to_check_the_settings_is_started_without_them() {
+        let mut next = Options::new(Path::new("/repo"), "max");
+        next.project_settings = true;
+
+        let (next, withheld) = rechecked(next, &Attach::default().recheck);
+
+        assert!(!next.project_settings);
+        assert!(
+            withheld.is_some_and(|said| said.contains(".mcp.json")),
+            "the operator is told what was left out"
+        );
+    }
+
+    /// A pull or a checkout mid-session can change the repository's own
+    /// settings for the CLI, which the CLI loads unasked: one started again
+    /// after they stopped being trusted is started without them and without
+    /// its scheduler, and the operator is told why.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_started_again_after_the_repositorys_settings_changed_is_started_without_them() {
+        let (argv, cron, events) =
+            started_again_after(Recheck::new(|| Some("they changed".to_owned())));
+
+        assert!(
+            argv.split_whitespace()
+                .any(|arg| arg == "--setting-sources=user"),
+            "{argv}"
+        );
+        assert!(argv.contains("--resume s-9"), "{argv}");
+        assert_eq!(cron, "1", "the scheduler fires what a pull brought in");
+        assert_eq!(notices(&events), ["they changed"], "{events:#?}");
+    }
+
+    /// Settings still trusted as they stand are loaded by a CLI started
+    /// again as they were by the first, the operator's scheduler with them.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_started_again_on_settings_still_trusted_loads_them_and_says_nothing_of_them() {
+        let (argv, cron, events) = started_again_after(Recheck::new(|| None));
+
+        assert!(!argv.contains("--setting-sources"), "{argv}");
+        assert_eq!(cron, "", "the operator let it schedule");
+        assert!(notices(&events).is_empty(), "{events:#?}");
     }
 
     #[cfg(unix)]

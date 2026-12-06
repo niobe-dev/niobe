@@ -710,7 +710,10 @@ reviewers that encode both, for an agent working in this tree.
   each command it ran in the background said to have stopped with it where it left on the signal
   and to be perhaps still running where the signal killed it outright,
   and the binary's bridge starts it again on its conversation, with `--resume`, at the next
-  prompt, on a thread of its own, holding what is asked of it meanwhile and saying of each held
+  prompt, on a thread of its own — where it was started on the repository's own settings,
+  only once the binary has read the config again there and found them still trusted as they
+  stand, and otherwise without them and with its scheduler off, which it says — holding what
+  is asked of it meanwhile and saying of each held
   prompt, once the start is over, whether the new CLI read it — one it did not, stopped with Esc or
   lost to a start that failed, is said as a prompt never sent, and a failed start as an error that
   does not end the session, since the next request tries again — and passes over a
@@ -916,6 +919,7 @@ reviewers that encode both, for an agent working in this tree.
   environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,
   and signs in, with the profile's setting sources less the repository's own — the user's where
   the profile names none, none where it names only the repository's — until those are trusted,
+  and, for a CLI started again mid-session, once they are no longer trusted as they stand,
   since a `-p` CLI runs a clone's hooks, MCP servers, helpers and environment without the
   question the interactive CLI asks first, and where the Memory view is told the same sources.
   `trim.rs` is `trim = true`: `niobe hook trim --raw <dir>`, the `PostToolUse` hook on `Bash` the

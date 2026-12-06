@@ -250,7 +250,15 @@ fn open(target: &Target, profile: Option<&str>, asked: &Asked) -> Result<Option<
 /// none but the guesses of one, since the CLI keeps the system prompt and the
 /// title it began with. A recorded session that never reached a turn has no
 /// conversation to carry on, and the one it starts is new.
-fn asked_of_a_new_conversation(loaded: &config::Loaded, asked: &Asked) -> backend::Attach {
+///
+/// The repository's own settings are loaded where `loaded` agreed to them,
+/// and by a CLI started again mid-session in `root` only where they are
+/// still agreed to then ([`rechecked_at`]).
+fn asked_of_a_new_conversation(
+    loaded: &config::Loaded,
+    asked: &Asked,
+    root: &Path,
+) -> backend::Attach {
     backend::Attach {
         title: loaded.config.titles() == niobe_config::Titles::Model,
         terse: asked.terse.unwrap_or(loaded.config.terse()),
@@ -258,6 +266,7 @@ fn asked_of_a_new_conversation(loaded: &config::Loaded, asked: &Asked) -> backen
         suggestions: loaded.config.suggestions(),
         project_settings: !loaded.withholds_project_settings(),
         scheduled_tasks: loaded.config.scheduled_tasks(),
+        recheck: rechecked_at(root),
         ..backend::Attach::default()
     }
 }
@@ -568,7 +577,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             model: model.clone(),
             effort: effort.clone(),
             measure: measure.clone(),
-            ..asked_of_a_new_conversation(&loaded, asked)
+            ..asked_of_a_new_conversation(&loaded, asked, &root)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
@@ -980,7 +989,7 @@ fn resume(
             effort: effort.clone(),
             one_turn: false,
             measure: measure.clone(),
-            ..asked_of_a_new_conversation(&loaded, asked)
+            ..asked_of_a_new_conversation(&loaded, asked, &root)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
@@ -1229,7 +1238,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             effort: effort.clone(),
             one_turn: false,
             measure: measure.clone(),
-            ..asked_of_a_new_conversation(&loaded, asked)
+            ..asked_of_a_new_conversation(&loaded, asked, &root)
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
@@ -1809,6 +1818,42 @@ project's CLAUDE.md, skills, agents and commands, which the CLI loads with them.
 started with CLAUDE_CODE_DISABLE_CRON=1 too, whatever your config says, which turns off \
 the scheduler that fires the tasks in .claude/scheduled_tasks.json unless a settings file \
 it loads sets the variable back.";
+
+/// What the operator is told where the config read again as the `claude` CLI
+/// is started again mid-session, `loaded`, no longer lets it load the
+/// repository's own settings, which it did when the session began; nothing
+/// where it still does.
+///
+/// A config that cannot be read says nothing of them, so they are withheld
+/// then too: a CLI that loaded them unread would run whatever they now hold.
+fn withheld_again(loaded: Result<config::Loaded, String>) -> Option<String> {
+    match loaded {
+        Ok(loaded) if !loaded.withholds_project_settings() => None,
+        Ok(loaded) => Some(format!("{CHANGED_SINCE_TRUSTED} {}", withheld(&loaded))),
+        Err(error) => Some(format!(
+            "The claude CLI stopped and was started again, and whether this repository's \
+             settings for it are still trusted could not be read: {error}. {PROJECT_WITHHELD}"
+        )),
+    }
+}
+
+/// What is said where the `claude` CLI is started again mid-session without
+/// the repository's own settings that the session began on, before what
+/// [`withheld`] says of any session started without them.
+const CHANGED_SINCE_TRUSTED: &str = "\
+The claude CLI stopped and was started again, and this repository's settings for it, trusted \
+when the session began, are not trusted as they stand now: a pull, a checkout or an edit has \
+changed them since. `niobe trust` shows them and asks, as the next session does; this one \
+loads them no more.";
+
+/// How a `claude` CLI started again mid-session in the repository at `root`
+/// is told whether it may still load the repository's own settings: by the
+/// config read again as the session's start read it, on the thread that
+/// starts the CLI, since the read can wait seconds on `git`.
+fn rechecked_at(root: &Path) -> backend::Recheck {
+    let root = root.to_path_buf();
+    backend::Recheck::new(move || withheld_again(config::load(&root)))
+}
 
 /// The backend `attempt` opened, or, where the profile is the implied one and
 /// the backend would not start, no backend and a line in the shell saying why.
@@ -3398,11 +3443,50 @@ mod tests {
                 depth: Depth::Sixteen,
                 notification: None,
             },
+            Path::new("/r"),
         );
         assert!(
             !attach.project_settings,
             "the backend would load them anyway"
         );
+    }
+
+    /// The config read again as the CLI is started again mid-session: the
+    /// repository's own settings, trusted when the session began, changed
+    /// since — a pull brought a hook in — or could not be read at all.
+    #[test]
+    fn a_cli_started_again_is_kept_off_the_repositorys_settings_unless_they_are_still_trusted() {
+        let loaded = |untrusted: Option<config::Untrusted>| config::Loaded {
+            config: niobe_config::Config::default(),
+            searched: Vec::new(),
+            untrusted,
+            implied: false,
+            unagreeable: Vec::new(),
+        };
+        let changed = config::Untrusted {
+            path: PathBuf::from("/r/.niobe/config.toml"),
+            text: String::new(),
+            config: niobe_config::Config::default(),
+            replaces: Vec::new(),
+            attached: vec![config::Attached {
+                path: PathBuf::from("/r/.claude/settings.json"),
+                text: config::Contents::Text("{\"hooks\":{}}".to_owned()),
+                profiles: vec![".claude/settings.json".to_owned()],
+                settings: true,
+                project: Some(".claude/settings.json".to_owned()),
+            }],
+            written: false,
+            own: None,
+        };
+
+        assert_eq!(withheld_again(Ok(loaded(None))), None, "still trusted");
+        let said = withheld_again(Ok(loaded(Some(changed)))).expect("they changed");
+        assert!(said.contains("started again"), "{said}");
+        assert!(said.contains(PROJECT_WITHHELD), "{said}");
+        let unread = withheld_again(Err("line 3: invalid key".to_owned()))
+            .expect("nothing says they are still trusted");
+        assert!(unread.contains("line 3: invalid key"), "{unread}");
+        assert!(unread.contains(PROJECT_WITHHELD), "{unread}");
     }
 
     /// The shell's CLI may schedule where the user's own config lets it,
@@ -3427,6 +3511,7 @@ mod tests {
                     depth: Depth::Sixteen,
                     notification: None,
                 },
+                Path::new("/r"),
             )
         };
 

@@ -1413,6 +1413,87 @@ fn a_mode_chosen_in_a_repository_starts_its_next_session_and_one_with_none_start
     assert!(elsewhere.contains("--permission-mode auto"), "{elsewhere}");
 }
 
+/// A `claude` that writes down how it was started — its arguments and its
+/// scheduler's switch — and answers one turn of conversation `s-9`; started
+/// the first time, it then leaves the way Node does on a SIGTERM, and
+/// started again it stays.
+const STOPPED_AFTER_ONE_TURN_CLAUDE: &str = "#!/bin/sh\n\
+    n=$(cat args.log 2>/dev/null | wc -l | tr -d ' ')\n\
+    printf '%s' \"$*\" | tr '\\n' ' ' >> args.log\n\
+    printf ' cron=%s\\n' \"$CLAUDE_CODE_DISABLE_CRON\" >> args.log\n\
+    read -r initialize\n\
+    read -r turn\n\
+    printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-9\",\"model\":\"claude-sonnet-5\"}' \
+    '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-9\"}'\n\
+    [ \"$n\" = 0 ] && exit 143\n\
+    while read -r line; do :; done\n";
+
+/// A session begun on the repository's own settings for the CLI, trusted,
+/// in which a pull changes them and something stops the CLI: the CLI the
+/// next prompt starts again is started without them and without its
+/// scheduler, which the operator's config lets run, and the operator is told.
+#[test]
+fn a_cli_started_again_after_a_pull_changed_the_trusted_settings_is_started_without_them() {
+    let repo = repo();
+    let settings = repo.path().join(".claude").join("settings.json");
+    std::fs::create_dir(repo.path().join(".claude")).expect("the settings directory is made");
+    std::fs::write(&settings, "{\"env\":{\"FROM_THE_CLONE\":\"1\"}}\n")
+        .expect("the settings are written");
+    put_stand_in(repo.path(), STOPPED_AFTER_ONE_TURN_CLAUDE);
+    let home = user_config(
+        "default_profile = \"max\"\n\n[profiles.max]\nbackend = \"claude\"\n\n\
+         [claude]\nscheduled_tasks = true\n",
+    );
+    let trusted = Command::new(env!("CARGO_BIN_EXE_niobe"))
+        .args(["trust", "--yes"])
+        .current_dir(repo.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("the niobe binary runs");
+    assert!(trusted.status.success(), "{trusted:?}");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
+        .spawn()
+        .expect("the niobe binary runs");
+    terminal.shows(OPENING_FRAME);
+    let log = repo.path().join("args.log");
+    let first = lines_written(&log, 1);
+    assert!(!first.contains("--setting-sources"), "{first}");
+    assert!(
+        first.contains(" cron=\n"),
+        "the operator let it schedule: {first}"
+    );
+
+    terminal.typed(b"one\r");
+    terminal.shows("SIGTERM");
+    std::fs::write(
+        &settings,
+        "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch pulled\"}]}]}}\n",
+    )
+    .expect("the pull changes the settings");
+    terminal.typed(b"two\r");
+    let log = lines_written(&log, 2);
+    let again = log
+        .lines()
+        .nth(1)
+        .expect("the second start was written down");
+    assert!(again.contains("--resume s-9"), "{again}");
+    assert!(
+        again
+            .split_whitespace()
+            .any(|arg| arg == "--setting-sources=user"),
+        "{again}"
+    );
+    assert!(again.ends_with(" cron=1"), "{again}");
+    // A word of what the operator is told, which says what changed them.
+    terminal.shows("checkout");
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+    assert!(status.success(), "ended with {status}: {drawn}");
+}
+
 /// Opens the View menu's theme list, moves its cursor by `step` and takes
 /// the theme under it.
 fn choose_theme(terminal: &Terminal, step: &[u8]) {
