@@ -3555,6 +3555,45 @@ mod tests {
         assert_eq!(editor.shown().map(Buffer::cursor), Some((1, 0)));
     }
 
+    /// A C# file saved with a byte order mark: the mark is drawn as `�`, a
+    /// cell of its own, so the word found after it is found a cell in and
+    /// what is typed there goes in before the word, not inside it.
+    #[test]
+    fn a_key_typed_where_find_lands_after_a_byte_order_mark_goes_in_before_the_word_found() {
+        let mut editor = editing("\u{feff}using System;\n");
+        editor.on_key(ctrl('f'));
+        typed(&mut editor, "using");
+        assert_eq!(editor.shown().map(Buffer::cursor), Some((0, 1)));
+        editor.on_key(key(KeyCode::Esc));
+        assert!(editor.find().is_none());
+        typed(&mut editor, "X");
+        assert_eq!(text_of(&editor), "\u{feff}Xusing System;\n");
+    }
+
+    /// Shift+End selects to where the line is drawn to end, the `;` after
+    /// a byte order mark's `�` included, which is what Ctrl+C copies; and
+    /// with nothing selected, Delete there joins the next line.
+    #[test]
+    fn shift_end_after_a_byte_order_mark_selects_what_is_copied_and_end_stands_past_the_line() {
+        let mut editor = editing("\u{feff}using System;\nnext\n");
+        editor.on_key(shift(KeyCode::End));
+        assert_eq!(
+            editor.shown().map(Buffer::cursor),
+            Some((0, 14)),
+            "the line draws in fourteen cells, the mark's among them"
+        );
+        assert_eq!(editor.copy(false).as_deref(), Some("\u{feff}using System;"));
+        editor.on_key(key(KeyCode::Home));
+        editor.on_key(key(KeyCode::End));
+        editor.on_key(key(KeyCode::Left));
+        editor.on_key(key(KeyCode::Delete));
+        assert_eq!(
+            text_of(&editor),
+            "\u{feff}using System\nnext\n",
+            "the glyph before the end is the ;"
+        );
+    }
+
     #[test]
     fn the_cursor_moves_by_glyphs_and_stays_inside_the_line() {
         let mut editor = listed(&["a.txt"]);

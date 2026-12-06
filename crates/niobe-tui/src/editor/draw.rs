@@ -1751,6 +1751,51 @@ mod tests {
         );
     }
 
+    /// The cells of the row of `editor`'s frame that shows `holding`, each
+    /// with whether it is drawn reversed, as the cursor is.
+    fn row_drawn(editor: &mut Editor, holding: &str) -> Vec<(String, bool)> {
+        let buffer = cells_of_editor(editor, &Around::default(), 80, 8);
+        (0..8)
+            .map(|y| {
+                (0..80)
+                    .filter_map(|x| buffer.cell((x, y)))
+                    .map(|cell| {
+                        let reversed = cell.modifier.contains(Modifier::REVERSED);
+                        (cell.symbol().to_owned(), reversed)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|row| {
+                row.iter()
+                    .map(|(symbol, _)| symbol.as_str())
+                    .collect::<String>()
+                    .contains(holding)
+            })
+            .expect("the row is drawn")
+    }
+
+    /// A byte order mark is drawn as `�` in a cell of its own, and the
+    /// cursor is drawn in the cell the keys put it in: End past the `;`,
+    /// not on it.
+    #[test]
+    fn the_cursor_at_the_end_of_a_line_opening_with_a_byte_order_mark_is_drawn_past_it() {
+        let mut editor = editor_over(&["a.cs"], &["a.cs"], "\u{feff}using System;\n");
+        editor.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        editor.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let row = row_drawn(&mut editor, "\u{fffd}using System;");
+        let semicolon = row
+            .iter()
+            .position(|(symbol, _)| symbol == ";")
+            .expect("the ; is drawn");
+        let cursor: Vec<usize> = row
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, reversed))| *reversed)
+            .map(|(x, _)| x)
+            .collect();
+        assert_eq!(cursor, [semicolon + 1], "{row:?}");
+    }
+
     #[test]
     fn the_foot_names_the_mode_first_and_the_key_that_leaves_it() {
         let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\n");
@@ -1894,8 +1939,13 @@ mod tests {
         );
     }
 
-    /// One frame of `editor`, `width` by `height`, as the text it shows.
-    fn frame_of_editor(editor: &mut Editor, around: &Around, width: u16, height: u16) -> String {
+    /// One frame of `editor`, `width` by `height`, as the cells drawn.
+    fn cells_of_editor(
+        editor: &mut Editor,
+        around: &Around,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
                 .expect("a test backend opens");
@@ -1912,7 +1962,12 @@ mod tests {
                 );
             })
             .expect("a test backend draws");
-        let buffer = terminal.backend().buffer();
+        terminal.backend().buffer().clone()
+    }
+
+    /// One frame of `editor`, `width` by `height`, as the text it shows.
+    fn frame_of_editor(editor: &mut Editor, around: &Around, width: u16, height: u16) -> String {
+        let buffer = cells_of_editor(editor, around, width, height);
         (0..height)
             .map(|y| {
                 (0..width)

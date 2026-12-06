@@ -105,6 +105,10 @@ pub fn controls_shown_in_rows(text: &str) -> std::borrow::Cow<'_, str> {
 /// reads as `echo hi`, and a model given a file written so reads what the
 /// operator never saw. Tags that spell a subdivision flag draw that flag, and
 /// are kept within it.
+///
+/// Each character of `text` is shown by exactly one character, in order —
+/// itself or what shows it — which the Editor's cursor counts on to find the
+/// bytes of a line from the glyphs drawn of it.
 fn shown_except(text: &str, kept: impl Fn(char) -> bool) -> std::borrow::Cow<'_, str> {
     // A question is drawn with every tick while it waits, over a write of
     // megabytes, so text with nothing to show — nearly all of it, and nearly
@@ -1767,6 +1771,38 @@ mod tests {
                         "{text:?} at {columns} columns, {rows} rows"
                     );
                 }
+            }
+        }
+    }
+
+    /// The Editor's cursor finds the bytes it edits by counting the
+    /// characters of what is drawn, so each character of the text is shown
+    /// by exactly one: itself, or what shows it.
+    #[test]
+    fn every_character_shown_in_rows_stands_for_one_of_the_text() {
+        let hidden = [
+            "\u{feff}using System;",
+            "a\u{200b}b\u{2060}c\u{ad}d",
+            "x\u{200d}y\u{200c}z",
+            "a\u{fe00}b\u{fe0f}c",
+            "a\u{e0041}\u{e0042}b",
+            "e\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}z",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} flag",
+            "\u{1f3f4}\u{e0041} not a flag",
+            "1\u{fe0f}\u{20e3}",
+        ];
+        for text in AWKWARD.iter().copied().chain(hidden) {
+            let shown = controls_shown_in_rows(text);
+            assert_eq!(
+                shown.chars().count(),
+                text.chars().count(),
+                "{text:?} shown as {shown:?}"
+            );
+            for (held, drawn) in text.chars().zip(shown.chars()) {
+                assert!(
+                    drawn == held || drawn == '\u{fffd}' || drawn == control_shown(held),
+                    "{held:?} shown as {drawn:?} in {text:?}"
+                );
             }
         }
     }

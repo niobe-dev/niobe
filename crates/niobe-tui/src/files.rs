@@ -755,16 +755,28 @@ pub(crate) fn laid_out(line: &str) -> &str {
 }
 
 /// What [`laid_out`] keeps of `line` as the Editor draws it, and as its
-/// highlighter reads it: every control character shown, since a file is
-/// whatever the repository holds and an escape in it would otherwise act on
-/// the terminal or read as nothing, and then tabs expanded to their stops,
-/// since a cell cannot hold one — in that order, so that a tab counts the
-/// cell a control before it is shown in, as the cursor does.
+/// highlighter reads it: [`shown_before_tabs`], and then tabs expanded to
+/// their stops, since a cell cannot hold one — in that order, so that a tab
+/// counts the cell a control before it is shown in, as the cursor does.
 pub(crate) fn shown(line: &str) -> String {
-    match text::controls_shown_in_rows(laid_out(line)) {
+    match shown_before_tabs(line) {
         Cow::Borrowed(kept) => text::expand_tabs(kept),
         Cow::Owned(kept) => text::expand_tabs(&kept),
     }
+}
+
+/// What [`laid_out`] keeps of `line` with every control character and every
+/// character that draws as nothing yet carries text shown, by
+/// [`text::controls_shown_in_rows`], its tabs left as they are: a file is
+/// whatever the repository holds, and an escape in it would act on the
+/// terminal and a byte order mark or a zero-width space read as nothing.
+///
+/// Each character of what is laid out is shown by one character, in order,
+/// so the character at any place here stands for the one at that place
+/// there: which is how the cursor, moving by the glyphs drawn, finds the
+/// bytes of the line it edits (`editor::buffer::glyphs`).
+pub(crate) fn shown_before_tabs(line: &str) -> Cow<'_, str> {
+    text::controls_shown_in_rows(laid_out(line))
 }
 
 /// Whether `line` is printable ASCII and tabs.

@@ -5,13 +5,13 @@
 //! it as it is drawn.
 //!
 //! A line is moved through by the glyphs it draws as ([`glyph_cells`]): a
-//! tab to its stop, a control character as wide as what shows it, a wide
-//! glyph two cells. A search ([`Matcher`]) finds the query in a line as it is
-//! drawn, ignoring case unless the query holds a capital, by characters, so
-//! that a place it finds is a place in the line whatever lowercasing does to
-//! a character's length, and covers whole glyphs. A line that cannot hold the
-//! query is passed over before anything of it is laid out, so a search of a
-//! long file costs a pass over its bytes.
+//! tab to its stop, a control character or one that draws as nothing as wide
+//! as what shows it, a wide glyph two cells. A search ([`Matcher`]) finds the
+//! query in a line as it is drawn, ignoring case unless the query holds a
+//! capital, by characters, so that a place it finds is a place in the line
+//! whatever lowercasing does to a character's length, and covers whole
+//! glyphs. A line that cannot hold the query is passed over before anything
+//! of it is laid out, so a search of a long file costs a pass over its bytes.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -558,8 +558,8 @@ impl Find {
 }
 
 /// The cells each glyph of `line` starts at as it is drawn, and how wide it
-/// is there: a tab reaches the next stop, and a control character is as wide
-/// as what shows it.
+/// is there: a tab reaches the next stop, and a control character or one
+/// that draws as nothing is as wide as what shows it.
 pub(super) fn glyph_cells(line: &str) -> Vec<(usize, usize)> {
     glyphs(line)
         .into_iter()
@@ -576,21 +576,32 @@ pub(super) struct Glyph {
     pub(super) width: usize,
 }
 
-/// Each glyph of what the Editor lays out of `line`, in order.
+/// Each glyph the Editor draws of `line`, in order.
+///
+/// Read off what is drawn ([`files::shown_before_tabs`]) rather than off the
+/// line itself, since a character that draws as nothing is drawn as a `�`
+/// that takes a cell and may stand apart from the glyph the line would join
+/// it to: measured on the line instead, the cursor would be drawn a cell from
+/// where it edits. What is drawn shows each character of the line by one of
+/// its own, so a glyph's characters stand for as many of the line's, which
+/// give the byte it starts at.
 pub(super) fn glyphs(line: &str) -> Vec<Glyph> {
+    let drawn = files::shown_before_tabs(line);
+    let mut held = files::laid_out(line).chars();
     let (mut cell, mut byte) = (0, 0);
-    text::graphemes(files::laid_out(line))
+    text::graphemes(&drawn)
         .map(|(glyph, width)| {
             let width = match glyph {
                 "\t" => text::TAB_STOP - cell % text::TAB_STOP,
-                _ if glyph.chars().any(char::is_control) => {
-                    text::width(&text::controls_shown(glyph))
-                }
                 _ => width,
             };
             let found = Glyph { byte, cell, width };
             cell += width;
-            byte += glyph.len();
+            byte += held
+                .by_ref()
+                .take(glyph.chars().count())
+                .map(char::len_utf8)
+                .sum::<usize>();
             found
         })
         .collect()

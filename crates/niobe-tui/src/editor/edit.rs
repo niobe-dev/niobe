@@ -673,6 +673,72 @@ mod tests {
         );
     }
 
+    /// Lines holding characters that draw as nothing, which the Editor draws
+    /// as `�` — a byte order mark, a zero-width space, a joiner between two
+    /// letters of ASCII, a variation selector that selects nothing, a tag, a
+    /// soft hyphen — and a run of accents longer than is drawn.
+    const HIDDEN: [&str; 7] = [
+        "\u{feff}using System;",
+        "a\u{200b}b",
+        "x\u{200d}y\u{200c}z",
+        "a\u{fe00}b",
+        "a\u{e0041}b",
+        "co\u{ad}op",
+        "e\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}z",
+    ];
+
+    /// What `before` lost to become `after`, one run of whole characters.
+    fn removed(before: &str, after: &str) -> String {
+        let mut from = before
+            .bytes()
+            .zip(after.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !before.is_char_boundary(from) {
+            from -= 1;
+        }
+        let to = from + (before.len() - after.len());
+        before
+            .get(from..to)
+            .expect("a deletion takes whole characters")
+            .to_owned()
+    }
+
+    /// Every glyph the Editor draws of a line, at the cell it is drawn in,
+    /// is the glyph Delete takes with the cursor there, and End stands past
+    /// the last of them: the cursor is never drawn on one glyph while it
+    /// edits another. What is drawn shows each character of the line by one
+    /// of its own, so the characters a glyph drawn stands for are the
+    /// line's at the same places.
+    #[test]
+    fn delete_takes_the_glyph_drawn_under_the_cursor_where_a_line_holds_what_draws_as_nothing() {
+        for line in HIDDEN {
+            let held_before = format!("{line}\nnext\n");
+            let shown = crate::files::shown(line);
+            let chars: Vec<char> = line.chars().collect();
+            let (mut cell, mut char_at) = (0, 0);
+            for (drawn, width) in crate::text::graphemes(&shown) {
+                let count = drawn.chars().count();
+                let stands_for: String = chars.iter().skip(char_at).take(count).collect();
+                let mut file = buffer(&held_before);
+                at(&mut file, 0, cell);
+                assert!(file.delete_on(), "{line:?} at {cell}");
+                assert_eq!(
+                    removed(&held_before, &held(&file)),
+                    stands_for,
+                    "{line:?}: the cursor drawn on {drawn:?} at {cell}"
+                );
+                (cell, char_at) = (cell + width, char_at + count);
+            }
+            let file = buffer(&held_before);
+            let end = file.column_at(Spot {
+                line: 0,
+                byte: line.len(),
+            });
+            assert_eq!(end, cell, "{line:?}: End stands past what is drawn");
+        }
+    }
+
     /// Lines whose indents begin with different whitespace — a tab beside a
     /// no-break space, which is two bytes — are commented where each line's
     /// own characters allow, and none loses its text.
