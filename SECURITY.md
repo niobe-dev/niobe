@@ -112,9 +112,9 @@ you have trusted its config — and, once you have trusted them, the repository'
 `.claude/settings.json` and `.claude/settings.local.json`. A repository's file that sets it is
 shown in the question as one `env` row with its value, like any other variable, and is agreed to
 with the rest — and with the schedule and the loop prompt beside it, shown whole, whatever your
-own config says. Your own `~/.claude/settings.json` and managed settings are not looked in: they
-are yours or your administrator's, and a scheduler they turn back on runs whatever the repository
-holds, unasked. What the question cannot cover is the session already running: wherever the
+own config says. Your own `~/.claude/settings.json`, managed settings and a settings file
+outside the repository a profile hands the CLI are not looked in: they are yours or your
+administrator's, and a scheduler they turn back on runs whatever the repository holds, unasked. What the question cannot cover is the session already running: wherever the
 scheduler runs — your switch on, or a settings file that turned it back on — the CLI reads the
 schedule again as it changes, so a task a `git pull`, a checkout or the agent itself writes into
 `.claude/scheduled_tasks.json` mid-session fires without being asked about.

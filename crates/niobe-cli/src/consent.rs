@@ -134,7 +134,14 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             .filter(|a| a.project.as_deref() == Some(name))
         {
             match (file.settings, Prompts::named(name)) {
-                (true, _) => rows.extend(settings_rows(name, "", file)),
+                // A schedule another of the CLI's files links to is read as
+                // that file and fired as a schedule: both are shown.
+                (true, _) => {
+                    rows.extend(settings_rows(name, "", file));
+                    if let Some(prompts) = file.prompt() {
+                        rows.extend(prompt_rows(name, prompts, file));
+                    }
+                }
                 (false, Some(prompts)) => rows.extend(prompt_rows(name, prompts, file)),
                 (false, None) => rows.push(row(name, named_file(file))),
             }
