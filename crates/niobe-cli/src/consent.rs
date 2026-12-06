@@ -39,9 +39,12 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// `settings` row go what the file `attached` holds that is put in front of the
 /// CLI with it — its `env` with values, each hook's command with its event and
 /// matcher, and every other key it sets, with its value — and under its `args` a row for each
-/// file they name. Then, under the name of each of the `claude` CLI's own
-/// settings files in the repository ([`config::PROJECT_FILES`]), what it sets
-/// as a settings file's rows say it, and a row for each file its commands run.
+/// file they name, but one of the CLI's own settings, whose rows go under its
+/// own name alone. Then, under the name of each of the `claude` CLI's own
+/// settings files in the repository ([`config::PROJECT_FILES`]), and under
+/// the real path of each `.mcp.json` above it that the CLI reads too
+/// ([`config::project_names`]), what it sets as a settings file's rows say
+/// it, and a row for each file its commands run.
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let rules: Vec<String> = config
@@ -105,14 +108,14 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             rows.push(row(name, format!("settings {}", settings.path())));
             for file in attached
                 .iter()
-                .filter(|a| a.settings && a.profiles.contains(name))
+                .filter(|a| a.settings && a.profiles.contains(name) && !a.is_project())
             {
                 rows.extend(settings_rows(name, "settings ", file));
             }
         }
         for file in attached
             .iter()
-            .filter(|a| !a.settings && a.profiles.contains(name))
+            .filter(|a| !a.settings && a.profiles.contains(name) && !a.is_project())
         {
             rows.push(row(name, named_file(file)));
         }
@@ -123,7 +126,7 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
             rows.push(row(name, format!("billing {}", billing.as_str())));
         }
     }
-    for name in config::PROJECT_FILES {
+    for name in config::project_names(attached) {
         for file in attached
             .iter()
             .filter(|a| a.profiles.iter().any(|profile| profile == name))
@@ -891,6 +894,76 @@ backend = "claude"
             ]
         );
         assert_eq!(question(&untrusted).path, "/r");
+    }
+
+    /// The `.mcp.json` of a directory above the repository, which the CLI
+    /// reads as well as the root's, is listed under its real path, with the
+    /// server it runs, so the operator sees where it is and what it starts.
+    #[test]
+    fn an_mcp_json_above_the_repository_is_shown_under_its_real_path() {
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: PathBuf::from("/s/vendor/r/.niobe/config.toml"),
+            replaces: Vec::new(),
+            attached: vec![
+                Attached {
+                    path: PathBuf::from("/s/.mcp.json"),
+                    text: Contents::Text(
+                        r#"{"mcpServers":{"x":{"command":"/s/srv.sh"}}}"#.to_owned(),
+                    ),
+                    profiles: vec!["/s/.mcp.json".to_owned()],
+                    settings: true,
+                },
+                Attached {
+                    path: PathBuf::from("/s/srv.sh"),
+                    text: Contents::Outside(PathBuf::from("/s/srv.sh")),
+                    profiles: vec!["/s/.mcp.json".to_owned()],
+                    settings: false,
+                },
+            ],
+            written: false,
+        };
+
+        assert_eq!(
+            listing(&untrusted),
+            [
+                "/s/vendor/r puts in force once trusted:",
+                r#"  /s/.mcp.json  mcpServers "{\"x\":{\"command\":\"/s/srv.sh\"}}""#,
+                "  /s/.mcp.json  file /s/srv.sh, outside the repository at /s/srv.sh, not read",
+            ]
+        );
+    }
+
+    /// A repository profile whose settings file is the `.mcp.json` above
+    /// the repository names it in its own row, and the file's rows are
+    /// listed once, under the file's own name.
+    #[test]
+    fn an_mcp_json_above_that_a_profile_names_as_its_settings_is_listed_once() {
+        let path = PathBuf::from("/s/r/.niobe/config.toml");
+        let text = "[profiles.team]\nbackend = \"claude\"\nsettings = \"/s/.mcp.json\"\n";
+        let untrusted = Untrusted {
+            config: Config::parse(text, &path).expect("the config is valid"),
+            text: text.to_owned(),
+            path,
+            replaces: Vec::new(),
+            attached: vec![Attached {
+                path: PathBuf::from("/s/.mcp.json"),
+                text: Contents::Text(r#"{"mcpServers":{}}"#.to_owned()),
+                profiles: vec!["/s/.mcp.json".to_owned(), "team".to_owned()],
+                settings: true,
+            }],
+            written: true,
+        };
+
+        assert_eq!(
+            listing(&untrusted),
+            [
+                "/s/r/.niobe/config.toml puts in force once trusted:",
+                "  team          settings /s/.mcp.json",
+                "  /s/.mcp.json  mcpServers {}",
+            ]
+        );
     }
 
     /// A settings file attached to the `work` profile of [`untrusted`].

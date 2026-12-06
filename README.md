@@ -279,7 +279,8 @@ for you.
 A repository can commit its own `.niobe/config.toml`. What it may put in front of a backend —
 an environment, arguments, a settings file, a login command, permission rules — stays out of
 force until you have read it with `niobe trust` and agreed. So do the `claude` CLI's own settings
-a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — whose hooks
+a clone commits — `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json` — and the
+`.mcp.json` of every directory above the repository, which the CLI reads as well, whose hooks
 and MCP servers the CLI would otherwise run unasked: until then it starts without them, on the
 setting sources your profile names less the repository's two.
 

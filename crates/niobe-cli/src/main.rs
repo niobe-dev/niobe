@@ -1797,7 +1797,8 @@ again, and `niobe trust` shows what it sets, values included, and asks too.";
 /// instructions has no other explanation on screen.
 const PROJECT_WITHHELD: &str = "\
 The claude CLI was started without this repository's \
-.claude/settings.json, .claude/settings.local.json and .mcp.json: none of their \
+.claude/settings.json, .claude/settings.local.json and .mcp.json, or the .mcp.json of \
+any directory above it: none of their \
 hooks, MCP servers, environment or permission rules are in force, and nor are the \
 project's CLAUDE.md, skills, agents and commands, which the CLI loads with them.";
 
@@ -1991,8 +1992,8 @@ fn trust(yes: bool) -> Result<(), String> {
     let untrusted = config::as_written(&path, text.unwrap_or_default(), written)?;
     if !written && untrusted.attached.is_empty() {
         return Err(format!(
-            "no config to trust: {} does not exist, and the repository holds none of the \
-             claude CLI's own settings ({})",
+            "no config to trust: {} does not exist, and neither the repository nor a \
+             directory above it holds any of the claude CLI's own settings ({})",
             path.display(),
             config::PROJECT_FILES.join(", ")
         ));

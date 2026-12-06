@@ -827,7 +827,11 @@ reviewers that encode both, for an agent working in this tree.
   after each starts, which ends them when the pipe the session holds to it closes, a `!` command's own `sh` killed outright first, as a quit kills it, so that a line whose `sh` traps SIGTERM runs no further step, so a session killed outright leaves nothing in them running; the CLI's group is let go of once it is seen empty, as each command's is. `consent.rs` builds that trust question, and the rows `niobe trust` prints, from the file as written, values included, since
   the operator is deciding on them — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
-  with the files their commands run, asked about with the config or, where there is no config,
+  with the files their commands run, and the `.mcp.json` of every directory above the repository
+  but the filesystem's root, which the CLI reads and merges too, each under its real path — the
+  home directory's own and any in a CLI's own directory passed over as the operator's, a script its
+  servers run from under its own directory agreed to by what it holds, as one of the clone's is,
+  unless that directory holds the home directory, and a directory they load code from there never — asked about with the config or, where there is no config,
   alone, under the repository's name — a file a profile names outside the repository is named where it really is and never
   read, since what the operator keeps there is theirs and not the clone's, and so is every file
   under the operator's home directory where the repository holds it — and records the answer as `niobe trust` does, for the text
@@ -870,7 +874,9 @@ reviewers that encode both, for an agent working in this tree.
   or the folder `CLAUDE_CODE_MANAGED_SETTINGS_PATH` names for managed settings, which nothing
   here reads, pointed inside the repository, leaves the config untrusted, and so does an MCP bundle a
   plugin's `mcpServers` names, by a path or a URL, which Niobe neither unzips nor fetches, a
-  plugin's zip `--plugin-url` has the CLI download at every launch, a marketplace the settings
+  plugin's zip `--plugin-url` has the CLI download at every launch, a `--project-config-root`,
+  which moves where the CLI reads the project's settings and `.mcp.json` from — refused in a
+  user's profile where it names a directory inside the repository — a marketplace the settings
   a repository's profile hands the CLI — its `settings` file, or a file or JSON given to
   `--settings`, `--managed-settings` or another flag the CLI reads JSON from — declare in
   `extraKnownMarketplaces` or `additionalMarketplaces` by a `directory` or `file` source the
@@ -1075,7 +1081,8 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    `titles = "model"`, `hand_commands = true` and `suggestions = true` turn nothing on, and it does not replace a
    profile the user's file defines, until the operator has trusted that file's contents. Nor are
    the `claude` CLI's own settings a clone commits — `.claude/settings.json`,
-   `.claude/settings.local.json`, `.mcp.json`, whose hooks, servers, helpers and environment a
+   `.claude/settings.local.json`, `.mcp.json`, and the `.mcp.json` of every directory above the
+   repository, whose hooks, servers, helpers and environment a
    `-p` CLI runs and sets without asking — loaded until the operator has trusted them as they
    stand: the CLI starts on the profile's setting sources less `project` and `local` until then.
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub

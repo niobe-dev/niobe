@@ -42,7 +42,11 @@ it with `niobe trust` and agreed, it may not:
 - answer a permission prompt, or allow a tool call without asking.
 
 Nor can the `claude` CLI's own settings a clone commits: `.claude/settings.json`,
-`.claude/settings.local.json` and `.mcp.json`. Niobe runs the CLI non-interactively, and in that
+`.claude/settings.local.json` and `.mcp.json` — and the `.mcp.json` of every directory above the
+repository but the filesystem's root, which the CLI reads and merges too, so that a submodule or
+a folder of an unpacked archive runs the servers of the one around it. Each of those is named by
+its real path; the home directory's own and any in a CLI's own directory are yours and are not
+asked about. Niobe runs the CLI non-interactively, and in that
 mode the CLI runs a repository's hooks and MCP servers, its credential helpers and its
 environment — an `ANTHROPIC_BASE_URL` among them — without the trust question interactive Claude
 Code asks first. So where any of them sets something, it is part of the same question, shown key
@@ -56,7 +60,14 @@ files, or with one holding an empty object, asks nothing more.
 
 The file is trusted as the exact bytes you were shown, by SHA-256, and again when it changes.
 A settings file or a file an argument names is trusted with it, at the contents you were shown,
-and so are the CLI's own settings in the repository and every script their commands run.
+and so are the CLI's own settings in the repository and above it, and every script their
+commands run from inside the repository — or, for a `.mcp.json` above it, from under that file's
+own directory, which a pull of the project around the repository changes as surely. A script
+anywhere else is yours, agreed to by where it is and not read, and so is one beside a `.mcp.json`
+in a directory that holds your home directory. A directory such a command loads code from beside
+a `.mcp.json` above the repository would have to be walked, and is never agreed to. A profile that names `--project-config-root`, which moves where the CLI reads the
+project's settings from, is never trusted in a repository's file, and is refused in yours where
+the directory it names is inside the repository.
 The record is kept beside your own config, the one directory a repository cannot write to.
 `crates/niobe-config/src/trust.rs` has the record's tests, and `crates/niobe-cli/tests/pty.rs`
 the question a session opens on.
