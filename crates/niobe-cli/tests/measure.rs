@@ -164,6 +164,61 @@ fn the_wrapper_outlives_a_signal_to_its_group_and_records_the_command() {
 }
 
 #[test]
+fn a_signal_to_the_wrapper_alone_reaches_the_line_and_the_record_is_written() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let records = records_in(dir.path());
+    // As the CLI ends a stdio MCP server, whose wrapper is in the CLI's own
+    // process group: SIGINT to the pid it spawned, which is the wrapper, then
+    // SIGTERM 100 ms later — never to a group.
+    let pid_file = dir.path().join("pid");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_niobe"))
+        .arg(format!(
+            "echo $$ > '{0}.part' && mv '{0}.part' '{0}'; exec sleep 300",
+            pid_file.display()
+        ))
+        .env("NIOBE_MEASURE", &records)
+        .env("CLAUDE_CODE_SHELL", "bash")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the binary runs");
+    let waited = Instant::now();
+    while !pid_file.exists() && waited.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let line: i32 = std::fs::read_to_string(&pid_file)
+        .expect("the shell wrote its pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let line = rustix::process::Pid::from_raw(line).expect("a pid");
+    let wrapper = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+    rustix::process::kill_process(wrapper, rustix::process::Signal::INT)
+        .expect("the wrapper is signalled");
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = rustix::process::kill_process(wrapper, rustix::process::Signal::TERM);
+
+    let waited = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the wrapper can be waited for") {
+            break Some(status);
+        }
+        if waited.elapsed() > Duration::from_secs(2) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let line_left = rustix::process::test_kill_process(line).is_ok();
+    // Nothing this test started outlives it, whatever it found.
+    let _ = rustix::process::kill_process(line, rustix::process::Signal::KILL);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(!line_left, "the line was left running");
+    let status = status.expect("the wrapper ended with the line");
+    assert_eq!(status.signal(), Some(2), "it left as the line did");
+    assert_eq!(lines(&records).len(), 1, "the record was written first");
+}
+
+#[test]
 fn the_line_runs_without_the_wrappers_own_variables() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let records = records_in(dir.path());

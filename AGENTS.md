@@ -790,7 +790,9 @@ reviewers that encode both, for an agent working in this tree.
   prefix the operator had set, with the wrapper's own variables taken out of its environment and
   the prefix in it the operator's again, or none where they had none, so a `claude` it starts runs
   its own commands,
-  waited for while the wrapper outlives the signal the CLI ends its group with, and what
+  waited for while the wrapper outlives the signal the CLI ends its group with — and, where the
+  wrapper leads no group, as a stdio MCP server's does, passes each signal the CLI sends it alone
+  on to the line, so the server it ends is ended and not left running — and what
   `getrusage(2)` of the children says it took — CPU time, the largest process's peak memory —
   appended as one line to that file with the wrapper's process id, only where it is a regular file already, before it leaves
   with the line's status or by the signal that ended it; `nix` is a dependency for that call

@@ -20,10 +20,22 @@
 //! and output, the same environment but for the two variables that are the
 //! wrapper's own and the prefix, which is the operator's again or gone as
 //! it was before Niobe named itself there, and the same way out — the shell's exit status, or the
-//! signal that ended it. The CLI ends a command by signalling its process
-//! group, which the shell is in, so the wrapper only outlives it, to write
-//! the record and leave as it did.
+//! signal that ended it. The CLI ends a Bash tool command by signalling the
+//! process group the wrapper leads, which the shell is in, so there the
+//! wrapper only outlives the signal, to write the record and leave as it did,
+//! and passes nothing on: the shell has had it, and zsh runs a trap again
+//! for a second delivery that comes after it took the first. A stdio MCP server's wrapper is in the CLI's own group,
+//! and the CLI ends the server by signalling the pid it started alone —
+//! SIGINT, SIGTERM 100 ms later, SIGKILL some hundreds of milliseconds after
+//! that — so a wrapper that leads no group passes each signal it outlives on
+//! to the shell, which runs a lone command as that command, and goes on
+//! waiting for it; otherwise the server would never hear of its end, and the
+//! SIGKILL would leave it running without its wrapper.
 
+#[cfg(unix)]
+use signal_hook::consts::SIGCHLD;
+#[cfg(unix)]
+use signal_hook::iterator::Signals;
 #[cfg(unix)]
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
@@ -34,10 +46,6 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::{Command, ExitCode, ExitStatus};
-#[cfg(unix)]
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
@@ -56,7 +64,8 @@ pub const BEFORE_VAR: &str = "NIOBE_SHELL_PREFIX_BEFORE";
 pub const PREFIX_VAR: &str = "CLAUDE_CODE_SHELL_PREFIX";
 
 /// The signals the CLI ends a command with, which the wrapper outlives so it
-/// can write the record, rather than leaving with the line still running.
+/// can write the record, rather than leaving with the line still running,
+/// and passes on to the line where it leads no process group of its own.
 #[cfg(unix)]
 const OUTLIVED: [i32; 4] = [
     signal_hook::consts::SIGTERM,
@@ -126,13 +135,10 @@ impl Measured {
 /// record appended to `records`; exits as the line did.
 #[cfg(unix)]
 pub fn run(records: &OsStr, script: OsString) -> ExitCode {
-    // Registered before the line starts, so no signal falls between; a
-    // handler rather than an ignored signal, since an ignored one would be
-    // ignored by the shell too.
-    let outlived = Arc::new(AtomicBool::new(false));
-    for signal in OUTLIVED {
-        let _ = signal_hook::flag::register(signal, Arc::clone(&outlived));
-    }
+    // Registered before the line starts, so no signal falls between and its
+    // end cannot pass unseen; a handler rather than an ignored signal, since
+    // an ignored one would be ignored by the shell too.
+    let signals = Signals::new(OUTLIVED.into_iter().chain([SIGCHLD])).ok();
     let started = Instant::now();
     let before = std::env::var_os(BEFORE_VAR);
     let mut command = command_for(
@@ -150,7 +156,7 @@ pub fn run(records: &OsStr, script: OsString) -> ExitCode {
         Some(prefix) => command.env(PREFIX_VAR, prefix),
         None => command.env_remove(PREFIX_VAR),
     };
-    let status = match command.status() {
+    let status = match waited_for(command, signals) {
         Ok(status) => status,
         Err(error) => {
             let _ = writeln!(
@@ -164,6 +170,35 @@ pub fn run(records: &OsStr, script: OsString) -> ExitCode {
         append(Path::new(records), &measured);
     }
     leave_as(status)
+}
+
+/// Runs `command` and waits for it, passing each of [`OUTLIVED`] that reaches
+/// the wrapper on to it where the wrapper leads no process group: one it
+/// leads is signalled whole, the shell with it.
+#[cfg(unix)]
+fn waited_for(mut command: Command, signals: Option<Signals>) -> std::io::Result<ExitStatus> {
+    let Some(mut signals) = signals else {
+        return command.status();
+    };
+    let mut child = command.spawn()?;
+    let pass_on = rustix::process::getpgrp() != rustix::process::getpid();
+    let pid = rustix::process::Pid::from_child(&child);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        // Only this loop reaps the child, and it has not yet, so the pid is
+        // still the child's — a zombie at worst — and never a process that
+        // took the number over.
+        for signal in signals.wait() {
+            let passed = (pass_on && signal != SIGCHLD)
+                .then(|| rustix::process::Signal::from_named_raw(signal))
+                .flatten();
+            if let Some(passed) = passed {
+                let _ = rustix::process::kill_process(pid, passed);
+            }
+        }
+    }
 }
 
 /// What the line is run with: the operator's own prefix where they had one,
