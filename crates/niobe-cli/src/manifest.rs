@@ -19,11 +19,11 @@
 //! the operator's, which is not read, as a file the config names outside the
 //! repository is not. A directory already walked is not walked again, so a
 //! link back up ends. A link through a place that is the reading process's
-//! own — `/proc/self/cwd`, `/dev/fd` — leads the CLI, in the repository's
-//! root, and Niobe, wherever it was started, to two files, and leaves no
-//! manifest ([`followed`]). Anything that is neither a file, a directory nor
-//! a link is recorded by its kind and never opened, so a FIFO is not waited
-//! on.
+//! own — `/proc/self/cwd`, `/dev/fd`, any procfs wherever it is mounted —
+//! leads the CLI, in the repository's root, and Niobe, wherever it was
+//! started, to two files, and leaves no manifest ([`followed`]). Anything
+//! that is neither a file, a directory nor a link is recorded by its kind and
+//! never opened, so a FIFO is not waited on.
 //!
 //! What git ignores and does not track is left out, as if it were not there:
 //! no pull delivers it, and it is what a build, an interpreter's cache or the
@@ -169,6 +169,8 @@ pub struct Json {
 /// — and the descriptors and the terminal under `/dev`. One path read
 /// through them by two processes reaches two files: the CLI resolves it from
 /// the repository's root it runs in, Niobe from wherever it was started.
+/// Named by path, which is all macOS offers; on Linux a procfs mounted
+/// anywhere else is known by its type as well ([`on_procfs`]).
 const PROCESS_PLACES: [&str; 6] = [
     "/proc",
     "/dev/fd",
@@ -189,9 +191,9 @@ const PARTS: usize = 4096;
 
 /// Why a path [`Followed::Unknown`] is not agreed to.
 pub const UNFOLLOWED: &str = "it runs through a place that is the reading process's own — \
-     /proc/self, /proc/<pid>, /dev/fd and the like — or through more links than Niobe follows, so \
-     the claude CLI, reading it from the repository's root, may find another file than Niobe \
-     would: name the file itself";
+     /proc/self, /proc/<pid>, /dev/fd and the like, wherever a procfs is mounted — or through more \
+     links than Niobe follows, so the claude CLI, reading it from the repository's root, may find \
+     another file than Niobe would: name the file itself";
 
 /// What following a path a part at a time, as the kernel does, finds on the
 /// way to its end.
@@ -203,17 +205,18 @@ pub enum Followed {
     Plainly,
     /// A link on the way leads where nothing is.
     Nowhere,
-    /// It runs through one of the [`PROCESS_PLACES`], is relative to the
-    /// reading process's working directory, or holds more parts than
-    /// [`PARTS`]: which file it reaches is not the same for every process.
+    /// It runs through one of the [`PROCESS_PLACES`] or a procfs wherever it
+    /// is mounted ([`on_procfs`]), is relative to the reading process's
+    /// working directory, or holds more parts than [`PARTS`]: which file it
+    /// reaches is not the same for every process.
     Unknown,
 }
 
 /// What following `path` finds ([`Followed`]), where `real`, its real path
 /// as `canonicalize` gave it, is at hand: a path that is its own real path
-/// runs through no link, and is not followed again.
+/// runs through no link, and is not followed again unless it is on a procfs.
 pub fn followed_to(path: &Path, real: Option<&Path>) -> Followed {
-    match real == Some(path) && !through_the_process(path) {
+    match real == Some(path) && !through_the_process(path) && !on_procfs(path) {
         true => Followed::Plainly,
         false => followed(path),
     }
@@ -243,6 +246,23 @@ fn through_the_process(path: &Path) -> bool {
     PROCESS_PLACES
         .iter()
         .any(|place| lowered.starts_with(place))
+}
+
+/// Whether `path` is on a procfs, wherever it is mounted: the host's at
+/// `/run/host/proc` inside a toolbox or distrobox container holds the same
+/// links to the reading process's own places as `/proc`, under a path
+/// [`PROCESS_PLACES`] does not name. Known by the filesystem's type, which
+/// no mount point changes; where that cannot be asked, it is taken for one.
+#[cfg(target_os = "linux")]
+fn on_procfs(path: &Path) -> bool {
+    rustix::fs::statfs(path).map_or(true, |fs| fs.f_type == rustix::fs::PROC_SUPER_MAGIC)
+}
+
+/// macOS has no procfs: its one place of the reading process's own,
+/// `/dev/fd`, is named in [`PROCESS_PLACES`].
+#[cfg(not(target_os = "linux"))]
+fn on_procfs(_path: &Path) -> bool {
+    false
 }
 
 /// The links followed and the parts looked at so far in one path.
@@ -305,6 +325,7 @@ fn follow(from: &Path, path: &Path, steps: &mut Steps) -> Result<PathBuf, Stop> 
                     Err(stop) => return Err(stop),
                 };
             }
+            Ok(_) if on_procfs(&next) => return Err(Stop::Unknown),
             Ok(_) => at = next,
             Err(error)
                 if matches!(
@@ -730,6 +751,66 @@ mod tests {
         assert_eq!(followed(Path::new("/proc/cpuinfo")), Followed::Unknown);
         let real = std::fs::canonicalize(at("real")).expect("it was just made");
         assert_eq!(followed_to(&real, Some(&real)), Followed::Plainly);
+    }
+
+    /// A procfs is known by its filesystem, not by where it is mounted, and
+    /// a path whose filesystem cannot be asked is taken for one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_procfs_is_known_by_its_filesystem_and_a_directory_of_files_is_not_one() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+
+        assert!(on_procfs(Path::new("/proc/self")));
+        assert!(on_procfs(Path::new("/proc")));
+        assert!(!on_procfs(dir.path()));
+        assert!(!on_procfs(Path::new("/")));
+        assert!(
+            on_procfs(&dir.path().join("gone")),
+            "what cannot be asked is taken for the reading process's own"
+        );
+    }
+
+    /// The host's procfs, which a toolbox or distrobox container mounts at
+    /// `/run/host/proc`, holds the same links to the reading process's own
+    /// working directory as `/proc` does: a path through it leads the CLI
+    /// and Niobe to two files however it is spelled.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "mounts a procfs, which takes root: run it in a container started --privileged"]
+    fn a_path_through_a_procfs_mounted_elsewhere_is_the_reading_processs_own() {
+        struct Mounted(PathBuf);
+        impl Drop for Mounted {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("umount").arg(&self.0).status();
+            }
+        }
+        let host = tempfile::tempdir().expect("a temporary directory can be created");
+        let proc = host.path().join("run/host/proc");
+        std::fs::create_dir_all(&proc).expect("the temporary directory is writable");
+        let mount = std::process::Command::new("mount")
+            .args(["-t", "proc", "proc"])
+            .arg(&proc)
+            .status()
+            .expect("mount runs");
+        assert!(mount.success(), "a procfs is mounted at {}", proc.display());
+        let _mounted = Mounted(proc.clone());
+        let repo = tempfile::tempdir().expect("a temporary directory can be created");
+        let cwd = proc.join("self/cwd");
+        std::os::unix::fs::symlink(cwd.join("Cargo.toml"), repo.path().join("settings.json"))
+            .expect("the temporary directory takes a link");
+        std::os::unix::fs::symlink(&cwd, repo.path().join("here"))
+            .expect("the temporary directory takes a link");
+        let pid = std::fs::canonicalize(proc.join("self")).expect("the procfs has a self");
+
+        assert_eq!(
+            followed(&repo.path().join("settings.json")),
+            Followed::Unknown
+        );
+        assert_eq!(
+            followed(&repo.path().join("here/absent.json")),
+            Followed::Unknown
+        );
+        assert_eq!(followed_to(&pid, Some(&pid)), Followed::Unknown);
     }
 
     #[test]

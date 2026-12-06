@@ -862,7 +862,7 @@ reviewers that encode both, for an agent working in this tree.
   one whose link leads nowhere, which the CLI may find something at, one in a CLI's own directory
   or the home directory the repository holds passed over as the operator's; and any path gathered
   that runs, as written or through a link on the way, through a place that is the reading
-  process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin` — refused wherever it
+  process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin`, and on Linux any procfs wherever it is mounted, known by its filesystem — refused wherever it
   is gathered, since it leads the CLI, run in the root, and Niobe, wherever it was started, to two
   files — asked about with the config or, where there is no config,
   alone, under the repository's name — a file a profile names outside the repository is named where it really is and never

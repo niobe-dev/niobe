@@ -140,7 +140,7 @@ repository an argument names, and every script their commands run from inside it
 its path and trusted with it by its contents, so a change to it asks again; one outside the
 repository is listed where it really is and not read.
 A path that runs, as written or through a link on the way, through a place that is the reading
-process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin` — leads the CLI, which
+process's own — `/proc/self/cwd`, `/proc/<pid>`, `/dev/fd`, `/dev/stdin`, and on Linux any procfs wherever it is mounted — leads the CLI, which
 runs in the repository's root, and Niobe, wherever you started it, to two different files, so
 it is never agreed to, wherever it is found: one of the CLI's own files, a file a profile names,
 a link under a directory one names, or a marketplace's path, which is taken for the

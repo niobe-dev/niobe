@@ -316,7 +316,7 @@ your profile names less the repository's two. One of them that cannot be agreed 
 stands — a hook or server that puts the repository's root, which a pull changes whole, on a
 path; a link to a file outside the repository, as a submodule's to its superproject's settings,
 which that tree's pull changes unasked; a link that leads nowhere, which the CLI may find
-something at; a link through `/proc/self` or `/dev/fd`, which leads the CLI and Niobe to
+something at; a link through `/proc/self`, `/dev/fd` or a procfs mounted anywhere else, which leads the CLI and Niobe to
 different files — keeps the CLI off them however you answer, and the session and `niobe trust`
 say which and why; the repository's config is trusted without it, unless its own profiles reach it too or
 hand the CLI or reach one of those files themselves, or a schedule the CLI may fire cannot be
