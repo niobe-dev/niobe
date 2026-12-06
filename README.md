@@ -285,7 +285,7 @@ setting sources your profile names less the repository's two. One of them that c
 to as it stands — a hook or server that puts the repository's root, which a pull changes whole, on
 a path — keeps the CLI off them however you answer, and the session and `niobe trust` say which
 and why; the repository's config is trusted without it, unless its own profiles reach it too or
-hand the CLI that file themselves. The CLI also loads the `.mcp.json`
+hand the CLI one of those files themselves. The CLI also loads the `.mcp.json`
 of every directory above the repository, and Niobe agrees to none that declares a server — but
 your home directory's own, and a copy of the repository's own, as a worktree checked out inside
 it finds: while one does, the repository's settings stay left out however you answer. If you keep MCP servers in
