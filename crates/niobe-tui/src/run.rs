@@ -4102,9 +4102,7 @@ mod tests {
     /// What the loop hands the app of one read of `bytes`.
     #[cfg(unix)]
     fn decoded(bytes: &[u8]) -> Vec<Event> {
-        let mut events = Vec::new();
-        crate::keys::Decoder::default().feed(bytes, false, &mut events);
-        events
+        crate::keys::read_then_quiet(bytes)
     }
 
     #[test]

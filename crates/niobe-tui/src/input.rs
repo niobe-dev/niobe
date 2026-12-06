@@ -85,13 +85,25 @@ impl Wait {
         }
     }
 
-    /// Waits up to `timeout` for the operator to type.
+    /// Waits up to `timeout` for the operator to type, and no longer than an
+    /// open paste waits for the terminal to go quiet.
     pub(crate) fn input(&self, timeout: Duration) -> io::Result<Input> {
         #[cfg(unix)]
         if self.polls_the_terminal {
+            let timeout = self.waits_for(timeout, std::time::Instant::now());
             return poll_input(io::stdin().as_fd(), timeout);
         }
         crossterm_input(timeout)
+    }
+
+    /// How long a wait asked for at `now` to last `timeout` lasts: no longer
+    /// than the decoder's open paste waits for the terminal to go quiet, since
+    /// a wait that outlasted it would land the paste a tick late.
+    #[cfg(unix)]
+    fn waits_for(&self, timeout: Duration, now: std::time::Instant) -> Duration {
+        self.decoder
+            .settles_in(now)
+            .map_or(timeout, |due| due.min(timeout))
     }
 
     /// Reads everything the terminal has for the shell into `events`.
@@ -119,8 +131,9 @@ impl Wait {
     }
 
     /// Hands over what the terminal has left the shell waiting on, where
-    /// nothing has come to finish it: a paste whose closing marker never
-    /// arrived. Called when a wait found nothing to read.
+    /// nothing has come to finish it: an Esc that began no sequence, and a
+    /// paste the terminal has been quiet in for as long as it waits. Called
+    /// when a wait found nothing to read.
     pub(crate) fn settle(&mut self, events: &mut Vec<Event>) {
         #[cfg(unix)]
         if self.polls_the_terminal {
@@ -308,6 +321,33 @@ mod tests {
             Input::HungUp,
             "a terminal that has gone away read as something the loop would go on waiting for"
         );
+    }
+
+    /// A wait ends when the paste the decoder holds is due to be handed over,
+    /// not a tick later, and is cut short by nothing else.
+    #[test]
+    fn a_wait_lasts_no_longer_than_an_open_paste_waits() {
+        let mut wait = Wait {
+            polls_the_terminal: true,
+            decoder: Decoder::default(),
+        };
+        let tick = Duration::from_secs(1);
+        let now = std::time::Instant::now();
+        assert_eq!(wait.waits_for(tick, now), tick);
+
+        let mut events = Vec::new();
+        wait.prime(b"\x1b[200~text\x1b[201~", &mut events);
+        assert_eq!(events, []);
+        let now = std::time::Instant::now();
+        let due = wait
+            .decoder
+            .settles_in(now)
+            .expect("the paste is open until the terminal goes quiet");
+
+        assert!(due < tick, "the paste is due in {due:?}");
+        assert_eq!(wait.waits_for(tick, now), due);
+        let short = Duration::from_nanos(1);
+        assert_eq!(wait.waits_for(short, now), short);
     }
 
     #[test]

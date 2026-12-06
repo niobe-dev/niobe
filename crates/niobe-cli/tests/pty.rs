@@ -3441,8 +3441,11 @@ fn a_bracketed_paste_of_three_lines_is_sent_as_one_turn() {
     terminal.shows(OPENING_FRAME);
 
     terminal.typed(b"\x1b[200~here is the log:\rerror: boom\rat foo.rs:3\x1b[201~");
-    // A key read with a paste came in the paste's burst and is pasted
-    // too, so the Enter that sends it is pressed apart, as a person does.
+    // A key read with a paste, or before the terminal has gone quiet after
+    // it, came in the paste's burst and is pasted too, so the Enter that
+    // sends it is pressed apart once the paste is on screen, as a person
+    // presses it.
+    terminal.shows("foo.rs:3");
     std::thread::sleep(KEY_GAP);
     terminal.typed(b"\r");
     terminal.shows("answered-the-turn");
