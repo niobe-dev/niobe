@@ -2969,7 +2969,8 @@ IN THE EDITOR:
                            file listed that is still as it was searched
     Ctrl+K                 Put the lines selected, or the cursor's, in the
                            prompt as @path#L3-4 and show the Session, to ask
-                           about them; nothing is sent
+                           about them; nothing is sent. Save first: the agent
+                           reads the lines from disk
     Esc                    Let go of the selection, then go back to reading
                            the file; in a file it stops no turn, which Esc
                            from the tree or the Session does

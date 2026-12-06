@@ -146,7 +146,8 @@ pub(crate) const KEYS: [(&str, &str); 23] = [
     ),
     (
         "Ctrl+K",
-        "put the lines selected, or the cursor's, in the prompt as @path#L3-4, to ask about them",
+        "put the lines selected, or the cursor's, in the prompt as @path#L3-4, to ask about them; \
+         save first, as the agent reads them from disk",
     ),
     (
         "Esc",
@@ -1363,12 +1364,25 @@ impl Editor {
     /// named as a mention the agent is handed those lines by, for the shell
     /// to put in the prompt. A selection that ends at the start of a line
     /// does not name that line.
+    ///
+    /// None are named while the file holds edits not yet written, its own
+    /// or those the session before left: the CLI attaches the lines the file
+    /// on disk holds under those numbers, so the agent would be handed lines
+    /// the operator was not looking at, and nothing would say so.
     fn name_lines(&mut self) {
         let Some(buffer) = self.shown() else {
             return;
         };
         if buffer.text_lines().is_none() {
             self.said = Some("Ctrl+K names lines of a file that is text".to_owned());
+            return;
+        }
+        if buffer.is_dirty() {
+            self.said = Some(format!(
+                "{} has unsaved edits, and the agent reads the lines named from disk: \
+                 Ctrl+S saves it first",
+                buffer.path
+            ));
             return;
         }
         let (first, last) = match buffer.selected() {
@@ -2480,6 +2494,55 @@ mod tests {
             text_of(&editor),
             "one\ntwo\nthree\nfour\n",
             "nothing changed"
+        );
+    }
+
+    /// The CLI attaches a mention's lines from the file on disk, so lines
+    /// named while the file shown holds unsaved edits are not the lines the
+    /// operator sees: Ctrl+K names none until the file is saved, and says so.
+    #[test]
+    fn ctrl_k_names_no_lines_of_a_file_with_unsaved_edits_until_it_is_saved() {
+        let mut editor = editing("one\ntwo\n");
+        typed(&mut editor, "zero\n");
+        editor.on_key(ctrl('k'));
+        assert_eq!(editor.take_mention(), None, "nothing named");
+        let said = editor.take_said().expect("why is said");
+        assert!(said.contains("unsaved edits"), "{said}");
+        assert!(said.contains("Ctrl+S"), "{said}");
+        assert_eq!(editor.unsaved(), ["a.rs"], "nothing was saved for it");
+        assert!(editor.take_saves().is_empty(), "nothing was saved for it");
+
+        editor.on_key(ctrl('s'));
+        assert_eq!(editor.take_saves().len(), 1);
+        editor.on_key(ctrl('k'));
+        assert_eq!(
+            editor.take_mention(),
+            None,
+            "nor while the save is on its way"
+        );
+        let _ = editor.take_said();
+        let _ = editor.saved(written("a.rs", "v2"));
+        editor.on_key(ctrl('k'));
+        assert_eq!(
+            editor.take_mention().as_deref(),
+            Some("@a.rs#L2"),
+            "the line the cursor is on, as the file on disk holds it"
+        );
+    }
+
+    #[test]
+    fn ctrl_k_names_no_lines_of_edits_the_session_before_left_unsaved() {
+        let mut editor = recovered_over(kept(b"mine\n"), Content::of("a.rs", b"theirs\n".to_vec()));
+        let _ = editor.take_said();
+        assert!(editor.side().is_file(), "the file has the keyboard");
+        assert_eq!(text_of(&editor), "mine\n");
+        editor.on_key(ctrl('k'));
+        assert_eq!(editor.take_mention(), None);
+        assert!(
+            editor
+                .take_said()
+                .is_some_and(|said| said.contains("Ctrl+S")),
+            "why is said"
         );
     }
 

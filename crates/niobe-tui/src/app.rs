@@ -25852,7 +25852,8 @@ mod tests {
 
     #[test]
     fn ctrl_k_in_a_file_puts_its_lines_in_the_prompt_and_shows_the_session_sending_nothing() {
-        let mut app = editor_unsaved();
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+        app.on_key(key(KeyCode::Char('e')));
         app.on_key(key(KeyCode::F(2)));
         for c in "look at".chars() {
             app.on_key(key(KeyCode::Char(c)));
@@ -25861,6 +25862,28 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
         assert_eq!(app.screen(), crate::screen::Screen::Session);
         assert_eq!(app.composer().lines(), ["look at @a.rs#L1 "]);
+        assert_eq!(app.take_produced(), [], "nothing is sent");
+    }
+
+    /// The CLI reads a mention's lines from the file on disk, which unsaved
+    /// edits are not in: the prompt is left as it was, the Editor stays up,
+    /// and the bar says to save first.
+    #[test]
+    fn ctrl_k_in_a_file_with_unsaved_edits_leaves_the_prompt_alone_and_says_to_save_first() {
+        let mut app = editor_unsaved();
+        app.on_key(key(KeyCode::F(2)));
+        for c in "look at".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::F(3)));
+        app.on_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.screen(), crate::screen::Screen::Editor);
+        assert_eq!(app.composer().lines(), ["look at"]);
+        assert!(
+            app.hint().is_some_and(|said| said.contains("Ctrl+S")),
+            "{:?}",
+            app.hint()
+        );
         assert_eq!(app.take_produced(), [], "nothing is sent");
     }
 
