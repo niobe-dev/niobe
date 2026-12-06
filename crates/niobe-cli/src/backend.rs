@@ -2241,7 +2241,11 @@ mod tests {
     fn a_relative_path_in_the_users_env_that_the_repository_supplies_is_refused() {
         let (_dir, user, root) = user_and_repository();
         std::fs::write(root.join("x.js"), "").expect("the repository is writable");
+        std::fs::create_dir(root.join("lib")).expect("the repository is writable");
         for env in [
+            // An attached `-I` puts the repository on the load path.
+            r#"{ RUBYOPT = "-I. -rfoo" }"#,
+            r#"{ PERL5OPT = "-Ilib -MFoo" }"#,
             r#"{ NODE_OPTIONS = "--require ./x.js" }"#,
             r#"{ NODE_OPTIONS = "--require=x.js" }"#,
             r#"{ NODE_OPTIONS = "--require ./x" }"#,

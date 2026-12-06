@@ -295,7 +295,7 @@ pub fn env_checked(
                     )
                 })
             }
-            _ => value_candidates(value.split_whitespace())
+            _ => value_candidates(value.split_whitespace(), interpreter_options(name))
                 .filter(|candidate| Path::new(candidate).is_relative())
                 .map(|candidate| root.join(candidate))
                 .find(|path| std::fs::symlink_metadata(path).is_ok())
@@ -890,13 +890,22 @@ fn blank_pieces(value: &str) -> impl Iterator<Item = &str> {
 /// path: what [`path_candidates`] reads of each, and every file Node may load
 /// for a module one of [`LOADS`] names by a path ([`Module::Files`]). A bare
 /// name is no path: Node loads it from a package ([`Module::Package`]).
-fn value_candidates<'a>(words: impl Iterator<Item = &'a str>) -> impl Iterator<Item = String> {
-    value_words(words).flat_map(|(word, target)| {
+fn value_candidates<'a>(
+    words: impl Iterator<Item = &'a str>,
+    includes: bool,
+) -> impl Iterator<Item = String> {
+    value_words(words).flat_map(move |(word, target)| {
         let files = match target.map(module) {
             Some(Module::Files(path)) => node_candidates(&path),
             Some(Module::Package { .. }) | None => Vec::new(),
         };
-        path_candidates(word).map(str::to_owned).chain(files)
+        // `RUBYOPT=-I.` puts the repository on the load path as surely as
+        // `-I .` does, in every variable but a compiler's flags.
+        let included = include_dirs(word).into_iter().filter(move |_| includes);
+        path_candidates(word)
+            .chain(included)
+            .map(str::to_owned)
+            .chain(files)
     })
 }
 
