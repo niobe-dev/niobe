@@ -336,22 +336,26 @@ impl Buffer {
     }
 
     /// Delete: what is selected, or the glyph under the cursor, or the line
-    /// break after its line.
+    /// break after its line. A line longer than is drawn ends where it is
+    /// cut: the last glyph shown is taken alone, and at the cut nothing is,
+    /// since what follows it nobody was shown.
     pub(super) fn delete_on(&mut self) -> bool {
         if let Some((from, to)) = self.selected() {
             return self.edit(from, to, "", false);
         }
         let here = self.spot_at(self.line, self.column);
         let held = self.lines().get(here.line).map_or("", String::as_str);
+        let shown = crate::files::laid_out(held).len();
         let to = match glyphs(held).iter().find(|glyph| glyph.byte > here.byte) {
             Some(glyph) => Spot {
                 line: here.line,
                 byte: glyph.byte,
             },
-            None if here.byte < held.len() => Spot {
+            None if here.byte < shown => Spot {
                 line: here.line,
-                byte: held.len(),
+                byte: shown,
             },
+            None if shown < held.len() => return false,
             None if here.line + 1 < self.lines().len() => Spot {
                 line: here.line + 1,
                 byte: 0,
@@ -635,6 +639,31 @@ mod tests {
         assert_eq!(held(&file), "bcd\n");
         at(&mut file, 0, 0);
         assert!(!file.delete_back(), "nothing before the first");
+    }
+
+    /// A line longer than is drawn ends, as far as Delete goes, where it is
+    /// cut: the last glyph shown is taken alone, and at the cut nothing is,
+    /// rather than every byte nobody was shown going in one key.
+    #[test]
+    fn delete_at_the_cut_of_a_long_line_takes_nothing_not_shown() {
+        let shown = crate::files::SHOWN_LINE_BYTES;
+        let long = format!("{}\nnext\n", "x".repeat(shown * 4));
+        let mut file = buffer(&long);
+        at(&mut file, 0, usize::MAX);
+        assert!(!file.delete_on(), "nothing is shown after the cut");
+        assert_eq!(held(&file), long);
+        at(&mut file, 0, shown - 1);
+        assert!(file.delete_on(), "the last glyph shown");
+        assert_eq!(held(&file).len(), long.len() - 1, "and only that glyph");
+        let short = "ab\ncd\n";
+        let mut file = buffer(short);
+        at(&mut file, 0, 1);
+        assert!(file.delete_on());
+        assert_eq!(
+            held(&file),
+            "a\ncd\n",
+            "a line drawn whole loses its last glyph"
+        );
     }
 
     #[test]
