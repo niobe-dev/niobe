@@ -230,13 +230,16 @@ impl Watched {
 struct Group {
     id: ToolCallId,
     leader: u32,
-    /// Whether `sh` has been reaped: from then on `leader` is never signalled
-    /// as a process, since once the group empties the number can be given to
-    /// anyone's. Set as soon as the wait returns, before its output is read.
+    /// Whether `sh` has ended: from then on `leader` is never signalled as a
+    /// process, since once it is reaped and the group empties the number can
+    /// be given to anyone's. Set under the lock while `sh` is still a zombie
+    /// holding its number, before it is reaped, so that nothing holding the
+    /// lock can signal the number after the reap.
     reaped: bool,
     /// Whether the command's end has been read — `sh` reaped and its output
-    /// read as far as it will be. Until then its group cannot be empty, and
-    /// is the command's own, still to be stopped as the call's.
+    /// read as far as it will be: until then a stop is still the call's.
+    /// The group is let go of once `sh` is reaped and the group is seen
+    /// empty, whether or not this has been read.
     ended: bool,
 }
 
@@ -418,7 +421,7 @@ impl Commands {
         let occupied = self.occupied;
         let lag = self.lag;
         std::thread::spawn(move || {
-            let shell_reaped = || {
+            let shell_ending = || {
                 if let Ok(mut groups) = groups.lock() {
                     for group in groups.iter_mut().filter(|group| group.leader == leader) {
                         group.reaped = true;
@@ -428,7 +431,12 @@ impl Commands {
                     }
                 }
             };
-            let ran = wait(id, &mut child, printed, lag, shell_reaped);
+            let shell_reaped = || {
+                if let Ok(mut groups) = groups.lock() {
+                    let_go_of_the_empty(&mut groups, reaper.as_ref(), occupied);
+                }
+            };
+            let ran = wait(id, &mut child, printed, lag, shell_ending, shell_reaped);
             if let Ok(mut groups) = groups.lock() {
                 for group in groups.iter_mut().filter(|group| group.leader == leader) {
                     group.ended = true;
@@ -588,7 +596,7 @@ fn let_go_of_the_empty(
     occupied: fn(u32) -> bool,
 ) {
     groups.retain(|group| {
-        let kept = !group.ended || occupied(group.leader);
+        let kept = !group.reaped || occupied(group.leader);
         if !kept && let Some(reaper) = reaper {
             reaper.forget(group.leader);
         }
@@ -727,13 +735,15 @@ fn detached(sh: &mut Command) {
 /// then where something it put in the background holds the output open
 /// ([`LINGER`]) or keeps writing to it ([`STILL_WRITING`]).
 ///
-/// `reaped` is called as soon as `sh` has been reaped, before its output is
-/// read: from then on its number is no longer its own.
+/// `ending` is called once `sh` has ended and before it is reaped, while
+/// its number is still its own, and `reaped` once it has been, both before
+/// its output is read.
 fn wait(
     id: ToolCallId,
     child: &mut Child,
     printed: Option<ChildStdout>,
     lag: Duration,
+    ending: impl FnOnce(),
     reaped: impl FnOnce(),
 ) -> Ran {
     let tail = Arc::new(Mutex::new(Tail::default()));
@@ -750,6 +760,8 @@ fn wait(
         }
         None => drop(read),
     }
+    ended_unreaped(child);
+    ending();
     let (exit_code, error) = match child.wait() {
         Ok(status) => (status.code(), signalled(status)),
         Err(error) => (None, Some(format!("cannot wait for it: {error}"))),
@@ -769,6 +781,27 @@ fn wait(
         error,
     }
 }
+
+/// Waits until `child` has ended without reaping it, so that its number is
+/// still its own, held by the zombie, until whoever waits on it next reaps
+/// it. Where that cannot be waited for, nothing is waited for here and the
+/// reap that follows does the waiting.
+#[cfg(unix)]
+fn ended_unreaped(child: &Child) {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    while let Err(error) = waitid(WaitId::Pid(Pid::from_child(child)), options) {
+        if error != rustix::io::Errno::INTR {
+            return;
+        }
+    }
+}
+
+/// [`ended_unreaped`] where a child is named by a handle, which its reap
+/// cannot give to another process.
+#[cfg(not(unix))]
+fn ended_unreaped(_child: &Child) {}
 
 /// Whether the reader read the output to its end, waiting for it to say: it
 /// ends of itself once `sh` has, within [`LINGER`] where the output is held
@@ -1131,7 +1164,7 @@ mod tests {
     /// as long as the reader is late. The reader here is late by far longer
     /// than the test looks.
     #[test]
-    fn a_reaped_shell_is_not_signalled_as_a_process_while_its_output_is_still_read() {
+    fn a_reaped_shell_and_its_emptied_group_are_not_signalled_while_its_output_is_still_read() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         let mut commands = Commands::at(dir.path()).read_late(PATIENCE * 2);
         commands
@@ -1149,6 +1182,16 @@ mod tests {
         }
 
         assert!(!shell_running(), "a reaped sh is still signalled as itself");
+        let until = Instant::now() + PATIENCE;
+        let listed = || commands.groups.lock().map_or(1, |groups| groups.len());
+        while Instant::now() < until && listed() > 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            listed(),
+            0,
+            "an emptied group is still signalled while the output is read"
+        );
         assert!(
             commands.drain().is_empty(),
             "its output is still being read"
