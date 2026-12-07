@@ -249,7 +249,10 @@ fn spell(text: &str) -> Result<Spelled, Refusal> {
             "name" => {
                 let wanted = string(value, at, "name")?;
                 if !is_a_name(wanted) {
-                    return Err(said(at_value, "name: a name has to be one line of text"));
+                    return Err(said(
+                        at_value,
+                        "name: a name has to be one line of text, read as written",
+                    ));
                 }
                 spelled.name = Some((wanted.to_owned(), at));
             }
@@ -592,9 +595,17 @@ fn string<'a>(
     }
 }
 
-/// Whether `text` can name a theme: some text, on one line.
+/// Whether `text` can name a theme: some text, on one line, that reads as
+/// written — no direction mark reordering what follows it and no mark that
+/// draws nothing, either of which would let a name read as another's.
 fn is_a_name(text: &str) -> bool {
-    !text.trim().is_empty() && !text.chars().any(char::is_control)
+    !text.trim().is_empty() && !text.chars().any(hides_how_a_name_reads)
+}
+
+/// Whether `c` acts on the terminal, reorders the text after it or draws
+/// nothing, rather than being read where it stands.
+fn hides_how_a_name_reads(c: char) -> bool {
+    c.is_control() || crate::ui::is_direction_mark(c) || crate::text::draws_nothing(c)
 }
 
 /// The line of `text` the byte `at` is on, counted from one.
@@ -793,6 +804,31 @@ mod tests {
         let said = refused("name = \"two\\nlines\"\n");
 
         assert!(said.message().contains("one line of text"), "{said}");
+    }
+
+    /// A mark that reorders the text after it or draws nothing would make a
+    /// name read as another — a built-in's among them — wherever it is drawn
+    /// or printed; a name in any script, its combining marks with it, reads
+    /// as written.
+    #[test]
+    fn a_name_holding_a_direction_mark_or_a_mark_that_draws_nothing_is_refused() {
+        for mark in [
+            '\u{202e}', '\u{200e}', '\u{200f}', '\u{2066}', '\u{61c}', '\u{200b}', '\u{feff}',
+            '\u{ad}',
+        ] {
+            let said = refused(&format!("name = \"cy{mark}ber\"\n"));
+            assert!(said.message().contains("name"), "{mark:?}: {said}");
+            assert!(
+                read("", &format!("du{mark}sk")).is_err(),
+                "a file named with {mark:?} names no theme"
+            );
+        }
+        for name in ["ночь", "cafe\u{301}", "夜 mode"] {
+            assert!(
+                read(&format!("name = \"{name}\"\n"), "").is_ok(),
+                "{name:?} reads as written"
+            );
+        }
     }
 
     #[test]

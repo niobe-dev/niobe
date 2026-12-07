@@ -91,8 +91,10 @@ Every key is optional. An empty file is `cyber` under the file's name. A file pr
 `niobe themes show` sets everything, so its `base` does not matter.
 
 - **`name`** — any one line of text, but not the name of a built-in theme, and not the name of
-  another of your files. The menu bar shows it as written. Names are matched without regard to
-  case.
+  another of your files. The menu bar shows it as written, so it holds no direction mark
+  (U+200E, U+200F, U+061C, U+202A–U+202E, U+2066–U+2069) and no mark that draws nothing, such
+  as a zero-width space: either would let it read as another name. Names are matched without
+  regard to case.
 - **`base`** — one of `cyber`, `classic`, `neo`, `stellar`, `nexus` or `hal`. Only built-in
   themes can be a base.
 - **`scene`** — see [The scene](#the-scene).
