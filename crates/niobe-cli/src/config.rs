@@ -538,31 +538,40 @@ pub const ITEM_DIRS: [&str; 3] = [".claude/agents", ".claude/skills", ".claude/c
 /// Whether the CLI's own file a row of the question goes under, `name`, is
 /// one of its directories of agents, skills or commands ([`ITEM_DIRS`]): at
 /// the root by its path from there, or elsewhere by the whole path it is
-/// found by, in any case.
+/// found by, which Niobe writes with the CLI's own names, as the CLI looks
+/// for it, whatever the volume finds there.
 pub fn names_items(name: &str) -> bool {
     ITEM_DIRS
         .iter()
-        .any(|items| ends_with_folded(Path::new(name), items))
+        .any(|items| Path::new(name).ends_with(items))
 }
 
-/// Whether `path` ends with the components of `tail`, their ASCII case
-/// ignored: the CLI finds a directory of its own by `stat`, which a
-/// case-insensitive volume answers for `.Claude/Skills` as for
-/// `.claude/skills`, and asking about one it would not load costs a question
-/// where missing one it loads costs the gate.
-fn ends_with_folded(path: &Path, tail: &str) -> bool {
-    let tail = Path::new(tail).components();
-    let count = tail.clone().count();
-    path.components().count() >= count
-        && path
-            .components()
-            .rev()
-            .zip(tail.rev())
-            .all(|(part, wanted)| {
-                part.as_os_str()
-                    .as_encoded_bytes()
-                    .eq_ignore_ascii_case(wanted.as_os_str().as_encoded_bytes())
-            })
+/// Where a directory of the CLI's agents, skills or commands was gathered
+/// from ([`Gather::item_dir`]), which says the tree it must really be in and
+/// what of it its manifest leaves out.
+#[derive(Debug, Clone, Copy)]
+enum ItemsIn<'a> {
+    /// The root: what git ignores and does not track is left out, as no
+    /// pull delivers it.
+    Root,
+    /// The main checkout of a linked worktree, at this path: nothing is left
+    /// out, git's listing being the worktree's.
+    MainCheckout(&'a Path),
+    /// A directory below the root, which the CLI loads as the agent touches
+    /// a file under the directory it is in: nothing is left out, since the
+    /// CLI passes it over only where that directory is ignored, whatever git
+    /// says of what the skills directory holds.
+    BelowRoot,
+}
+
+impl<'a> ItemsIn<'a> {
+    /// The main checkout it was gathered from, where it was.
+    fn main_checkout(self) -> Option<&'a Path> {
+        match self {
+            Self::MainCheckout(main) => Some(main),
+            Self::Root | Self::BelowRoot => None,
+        }
+    }
 }
 
 /// Why a directory of the CLI's agents, skills or commands above the root
@@ -580,20 +589,21 @@ const NESTED_SKILLS: &str = "**/.claude/skills";
 
 /// Why the `.claude/skills` directories below the root are not agreed to
 /// where they cannot be listed ([`Gather::nested_skills`]).
-const UNLISTED_SKILLS: &str = "which .claude/skills directories lie below the repository's root \
-     could not be listed — git could not list them all, listing nothing inside a submodule, and \
-     the tree holds more than Niobe walks for them or a directory in it cannot be read — and the \
-     claude CLI loads each as the agent \
-     touches a file under it: the CLI's project settings stay left out while they cannot be";
+const UNLISTED_SKILLS: &str = "which directories below the repository's root the claude CLI could \
+     find a .claude/skills in could not be listed — git could not list them, and the tree holds \
+     more than Niobe walks for them or a directory in it cannot be read — and the claude CLI \
+     loads each as the agent touches a file under it: the CLI's project settings stay left out \
+     while they cannot be";
 
-/// The most entries the walk for the `.claude/skills` directories below the
-/// root, and in the submodules and nested repositories git lists nothing
-/// inside, looks at ([`Gather::nested_skills_walked`]): past it, which there
-/// are is not known.
+/// The most entries the walk for the directories the CLI could look for a
+/// `.claude/skills` in looks at, across the submodules, the nested
+/// repositories and the links it walks, or the whole tree outside git
+/// ([`Gather::skill_parents_walked`]): past it, which there are is not
+/// known.
 const NESTED_ENTRIES: usize = 100_000;
 
-/// The deepest the walk for nested skills directories goes, as deep as a
-/// manifest walks.
+/// The deepest the walk for the directories the CLI could look for a
+/// `.claude/skills` in goes, as deep as a manifest walks.
 const NESTED_DEPTH: usize = 32;
 
 /// Why a directory of the CLI's agents, skills or commands holding a link
@@ -3727,7 +3737,7 @@ impl<'a> Gather<'a> {
     /// which is where the CLI starts and where its walk then stops.
     fn items(&mut self) {
         for written in ITEM_DIRS {
-            self.item_dir(self.root.join(written), written, None);
+            self.item_dir(self.root.join(written), written, ItemsIn::Root);
         }
         // Where the `.git` file leaves the main checkout unknown, its local
         // settings are already refused ([`Gather::main_local`]), which keeps
@@ -3742,7 +3752,7 @@ impl<'a> Gather<'a> {
                 let path = main.join(written);
                 let label = path.display().to_string();
                 self.item_labels.insert(label.clone());
-                self.item_dir(path, &label, Some(&main));
+                self.item_dir(path, &label, ItemsIn::MainCheckout(&main));
             }
         }
         self.nested_skills();
@@ -3751,111 +3761,217 @@ impl<'a> Gather<'a> {
         }
     }
 
-    /// Gathers each `.claude/skills` below the root as a directory of the
-    /// CLI's skills, under its path from the root: the CLI loads one, with
-    /// the project's settings on, as the agent touches a file under the
-    /// directory it is in, passing over one git ignores.
+    /// Gathers each `.claude/skills` below the root the CLI could load, as a
+    /// directory of the CLI's skills, under the path it finds it by.
     ///
-    /// In a git repository they are the ones git lists, tracked or not
-    /// ignored ([`repo::delivered`]), one run of `git ls-files` with nothing
-    /// the repository configures run, and the ones a walk finds in each
-    /// submodule ([`repo::gitlinks`]) and each repository nested in the tree
-    /// untracked, which git lists as a directory, since git lists nothing
-    /// inside either and the CLI's `git check-ignore` passes over nothing
-    /// there; in none, or where git cannot say —
-    /// it is not installed, the `.git` there is none it reads, it takes too
-    /// long or lists past its bound — the ones a walk of the tree finds
-    /// ([`Gather::nested_skills_walked`]), ignored ones among them, which
-    /// asks more and never less. Where the walk cannot say either, that is
+    /// As the agent touches a file, the CLI walks from the file's directory
+    /// up to the root and `stat`s each directory's `.claude/skills`, which
+    /// follows links and matches the names as the volume matches them,
+    /// passing over a directory only where `git check-ignore` says that
+    /// directory, not its skills, is ignored. Niobe matches no name itself:
+    /// it lists the directories the CLI could pass through
+    /// ([`Gather::skill_parents_in_git`], [`Gather::skill_parents_walked`])
+    /// and asks the volume the CLI's question of each ([`skills_below`]),
+    /// gathering each answer that is a directory with nothing it holds left
+    /// out as ignored ([`ItemsIn::BelowRoot`]).
+    ///
+    /// In a git repository the directories are those git's listings imply;
+    /// in none, or where git cannot say — it is not installed, the `.git`
+    /// there is none it reads, it takes too long or lists past its bound —
+    /// those a walk of the tree finds, ignored ones among them, which asks
+    /// more and never less. Where the walk cannot say either, that is
     /// refused as a place that cannot be agreed to ([`UNLISTED_SKILLS`]),
     /// and the CLI's project settings stay left out.
     fn nested_skills(&mut self) {
         let listed = match self.root.join(".git").exists() {
-            true => self.nested_skills_in_git(),
+            true => self.skill_parents_in_git(),
             false => None,
         };
-        let found = listed.or_else(|| self.nested_skills_walked(vec![PathBuf::new()]));
-        let Some(found) = found else {
+        let unignored = crate::manifest::Ignored::default();
+        let parents =
+            listed.or_else(|| self.skill_parents_walked(vec![PathBuf::new()], &unignored));
+        let (Some(parents), Ok(base)) = (parents, &self.real_root) else {
             self.item_labels.insert(NESTED_SKILLS.to_owned());
             let root = self.root.to_path_buf();
             self.refuse_project(root, NESTED_SKILLS, None, UNLISTED_SKILLS.to_owned());
             return;
         };
-        for relative in found {
+        for relative in skills_below(base, parents) {
             let label = relative.display().to_string();
             self.item_labels.insert(label.clone());
-            self.item_dir(self.root.join(&relative), &label, None);
+            self.item_dir(self.root.join(&relative), &label, ItemsIn::BelowRoot);
         }
     }
 
-    /// The `.claude/skills` directories below the root that git lists, and
-    /// those a walk finds in each submodule and nested repository it lists
-    /// nothing inside; `None` where git or the walk cannot say.
-    fn nested_skills_in_git(&self) -> Option<BTreeSet<PathBuf>> {
-        let listing = repo::delivered(self.root)?;
-        let mut repositories = repo::gitlinks(self.root)?;
-        repositories.extend(nested_repositories(&listing));
-        let mut found = nested_skills_listed(&listing);
-        if !repositories.is_empty() {
-            found.extend(self.nested_skills_walked(repositories.into_iter().collect())?);
-        }
-        Some(found)
-    }
+    /// The directories below the root, by their paths from it, that the CLI
+    /// could walk through in a git repository and not pass over as ignored:
+    /// each holding an entry of the index ([`repo::staged`]), an untracked
+    /// file git does not ignore ([`repo::untracked`]) or one it does
+    /// ([`repo::ignored_untracked`]) — a directory git ignores is listed
+    /// whole and so holds none of them — and every directory a walk finds
+    /// in each submodule and each repository nested in the tree untracked,
+    /// where `git check-ignore` fails and the CLI passes over nothing, and
+    /// through each link to a directory ([`Gather::skill_parents_walked`]).
+    /// A directory holding nothing but what git ignores is among them, which
+    /// asks about one the CLI may pass over rather than miss one it loads.
+    /// `None` where git or the walk cannot say.
+    fn skill_parents_in_git(&mut self) -> Option<BTreeSet<PathBuf>> {
+        use std::os::unix::ffi::OsStrExt as _;
 
-    /// The `.claude/skills` directories under each of `starts`, by their
-    /// paths from the root, the root itself being the empty path, as a walk
-    /// of the tree finds them: a start that is not a directory passed over,
-    /// no link followed, neither a `.git` nor anything that is the
-    /// operator's own walked into, and none walked into once found, whose
-    /// manifest covers what it holds. `None` past [`NESTED_ENTRIES`] entries
-    /// in all, or [`NESTED_DEPTH`] directories deep, or where a directory
-    /// cannot be listed: what the CLI may find there is then not known.
-    fn nested_skills_walked(&self, starts: Vec<PathBuf>) -> Option<BTreeSet<PathBuf>> {
-        let base = self.real_root.as_ref().ok()?;
-        let mut found = BTreeSet::new();
-        let mut entries = 0usize;
-        let mut pending: Vec<(PathBuf, usize)> = starts
-            .into_iter()
-            .filter(|start| {
-                std::fs::symlink_metadata(base.join(start)).is_ok_and(|meta| meta.is_dir())
-                    && (start.as_os_str().is_empty() || !self.is_operators(&base.join(start)))
-            })
-            .map(|start| {
-                let depth = start.components().count();
-                (start, depth)
-            })
+        let base = self.real_root.as_ref().ok()?.clone();
+        let staged = repo::staged(self.root)?;
+        let untracked = repo::untracked(self.root)?;
+        let ignored_listing = repo::ignored_untracked(self.root)?;
+        let ignored = crate::manifest::Ignored::listed(&base, &ignored_listing);
+        let unstaged = || entries_of(&untracked).chain(entries_of(&ignored_listing));
+        let mut parents = directories_holding(
+            repo::staged_in(&staged)
+                .map(|(_, path)| path)
+                .chain(unstaged()),
+        );
+        let path_of = |entry: &[u8]| PathBuf::from(OsStr::from_bytes(entry));
+        let starts = repo::staged_in(&staged)
+            .filter(|(staged, _)| *staged != repo::Staged::File)
+            .map(|(_, path)| path_of(path))
+            .chain(nested_repositories(&untracked))
+            .chain(
+                unstaged()
+                    .map(path_of)
+                    .filter(|path| base.join(path).is_symlink()),
+            )
             .collect();
-        while let Some((relative, depth)) = pending.pop() {
-            for entry in std::fs::read_dir(base.join(&relative)).ok()? {
-                entries = entries.saturating_add(1);
-                let entry = entry.ok().filter(|_| entries <= NESTED_ENTRIES)?;
-                if !entry.file_type().ok()?.is_dir() {
-                    continue;
-                }
-                let path = relative.join(entry.file_name());
-                let skills = ends_with_folded(&path, ".claude/skills");
-                if skills && path.components().count() > 2 {
-                    found.insert(path);
-                } else if !skills
-                    && entry.file_name() != ".git"
-                    && !self.is_operators(&base.join(&path))
-                {
-                    if depth >= NESTED_DEPTH {
-                        return None;
-                    }
-                    pending.push((path, depth + 1));
+        parents.extend(self.skill_parents_walked(starts, &ignored)?);
+        self.ignored.get_or_insert(ignored);
+        Some(parents)
+    }
+
+    /// Every directory under each of `starts` the CLI could walk through, by
+    /// its path from the root, the root itself being the empty path, each
+    /// start among them: no `.git` and nothing that is the operator's own
+    /// walked into. A link to a directory is one, by the path through it;
+    /// beyond it `git check-ignore` fails, so where it really leads to a
+    /// directory inside the repository that git ignores (`ignored`) it is
+    /// walked into, and where it leads anywhere else, each directory git
+    /// ignores in the repository under where it leads is walked into by the
+    /// path through it ([`Gather::reach_beyond`]) — none of which git lists,
+    /// whatever else there being reached by its real path, or outside the
+    /// repository, where Niobe reads nothing. `None` past
+    /// [`NESTED_ENTRIES`] entries in all, or [`NESTED_DEPTH`] directories
+    /// deep, or where a directory cannot be listed: what the CLI may find
+    /// there is then not known.
+    fn skill_parents_walked(
+        &self,
+        starts: Vec<PathBuf>,
+        ignored: &crate::manifest::Ignored,
+    ) -> Option<BTreeSet<PathBuf>> {
+        let mut walk = Walk::new(self.real_root.as_ref().ok()?, ignored);
+        for start in starts {
+            let Ok(meta) = std::fs::symlink_metadata(walk.base.join(&start)) else {
+                continue;
+            };
+            let depth = start.components().count();
+            self.reach(&mut walk, start, meta.file_type(), depth)?;
+        }
+        while let Some((relative, depth)) = walk.pending.pop() {
+            for entry in std::fs::read_dir(walk.base.join(&relative)).ok()? {
+                walk.entries = walk.entries.saturating_add(1);
+                let entry = entry.ok().filter(|_| walk.entries <= NESTED_ENTRIES)?;
+                let kind = entry.file_type().ok()?;
+                if (kind.is_dir() || kind.is_symlink()) && entry.file_name() != ".git" {
+                    let path = relative.join(entry.file_name());
+                    self.reach(&mut walk, path, kind, depth.saturating_add(1))?;
                 }
             }
         }
-        Some(found)
+        Some(walk.found)
+    }
+
+    /// Takes the entry at `relative`, of the type `kind` and `depth`
+    /// directories below the root, into `walk` as
+    /// [`Gather::skill_parents_walked`] says: a directory found and walked
+    /// into, a link to one found, and walked into where it leads into a
+    /// directory git ignores and has not been walked into already, anything
+    /// else, the operator's own among it, passed over. `None` where it would
+    /// be walked into deeper than [`NESTED_DEPTH`].
+    fn reach(
+        &self,
+        walk: &mut Walk<'_>,
+        relative: PathBuf,
+        kind: std::fs::FileType,
+        depth: usize,
+    ) -> Option<()> {
+        let at = walk.base.join(&relative);
+        let walked_into = if kind.is_symlink() {
+            if !std::fs::metadata(&at).is_ok_and(|meta| meta.is_dir()) {
+                return Some(());
+            }
+            let Ok(real) = std::fs::canonicalize(&at) else {
+                walk.found.insert(relative);
+                return Some(());
+            };
+            if !(real.starts_with(walk.base) && walk.ignored.holds(&real)) {
+                walk.found.insert(relative.clone());
+                return self.reach_beyond(walk, &relative, &real, depth);
+            }
+            !self.is_operators(&real) && walk.followed.insert(real)
+        } else if kind.is_dir() && (relative.as_os_str().is_empty() || !self.is_operators(&at)) {
+            true
+        } else {
+            return Some(());
+        };
+        walk.found.insert(relative.clone());
+        if walked_into {
+            if depth > NESTED_DEPTH {
+                return None;
+            }
+            walk.pending.push((relative, depth));
+        }
+        Some(())
+    }
+
+    /// Takes into `walk` each directory git ignores under `real`, where the
+    /// link at `relative`, `depth` directories below the root, leads: beyond
+    /// a link `git check-ignore` fails, so the CLI walks through every one of
+    /// them by the path through the link, though it passes over each by its
+    /// own. Only those in the repository, whose contents the clone's own
+    /// commands may have put there; each walked once, however many links
+    /// reach it. `None` where one would be walked deeper than
+    /// [`NESTED_DEPTH`].
+    fn reach_beyond(
+        &self,
+        walk: &mut Walk<'_>,
+        relative: &Path,
+        real: &Path,
+        depth: usize,
+    ) -> Option<()> {
+        let beyond: Vec<PathBuf> = walk
+            .ignored
+            .under(real)
+            .filter(|ignored| ignored.starts_with(walk.base) && !self.is_operators(ignored))
+            .map(Path::to_path_buf)
+            .collect();
+        for ignored in beyond {
+            let (Ok(rest), Ok(meta)) = (
+                ignored.strip_prefix(real),
+                std::fs::symlink_metadata(&ignored),
+            ) else {
+                continue;
+            };
+            let kind = meta.file_type();
+            if (kind.is_dir() || kind.is_symlink()) && walk.followed.insert(ignored.clone()) {
+                let depth = depth.saturating_add(rest.components().count());
+                self.reach(walk, relative.join(rest), kind, depth)?;
+            }
+        }
+        Some(())
     }
 
     /// Gathers the directory of the CLI's agents, skills or commands at
     /// `path`, under `written`, as one of the CLI's own files: by everything
     /// under it ([`crate::manifest::of`]), each file by its SHA-256, where it
     /// really is the clone's — in the repository, or for the main checkout's,
-    /// in `main`, which is read with nothing left out as ignored, git's
-    /// listing being the worktree's.
+    /// in that checkout — what of it is left out as ignored being as where it
+    /// was `gathered` says ([`ItemsIn`]).
     ///
     /// Passed over where nothing is there, where it is no directory, which
     /// the CLI loads nothing from, where it holds nothing but directories,
@@ -3865,7 +3981,7 @@ impl<'a> Gather<'a> {
     /// process's own places, where it really is outside the clone
     /// ([`REFUSED_OUTSIDE`]), where it holds a link out of it
     /// ([`ITEMS_LINK_OUT`]), or where it cannot be walked within the budget.
-    fn item_dir(&mut self, path: PathBuf, written: &str, main: Option<&Path>) {
+    fn item_dir(&mut self, path: PathBuf, written: &str, gathered: ItemsIn<'_>) {
         let Some(looked) = self.look(&path) else {
             self.too_many(written);
             return;
@@ -3879,11 +3995,11 @@ impl<'a> Gather<'a> {
         if self.is_operators(&real) || self.seen.contains_key(&real) {
             return;
         }
-        let Some(base) = self.clones_tree(&real, main) else {
+        let Some(base) = self.clones_tree(&real, gathered.main_checkout()) else {
             self.refuse_project(path, written, Some(real), REFUSED_OUTSIDE.to_owned());
             return;
         };
-        match self.manifest_of_items(&real, &base, main) {
+        match self.manifest_of_items(&real, &base, gathered) {
             Err(why) => self.refuse_project(path, written, Some(real), why),
             Ok(manifest) if holds_nothing(&manifest) => {}
             Ok(manifest) if links_out(&manifest) => {
@@ -3918,15 +4034,14 @@ impl<'a> Gather<'a> {
     }
 
     /// The manifest of the directory of agents, skills or commands at
-    /// `real`, in the tree whose real root is `base`, spending the budget:
-    /// leaving out what git ignores and does not track in the repository,
-    /// and nothing in the main checkout `main`, git's listing being the
-    /// worktree's.
+    /// `real`, in the tree whose real root is `base`, spending the budget,
+    /// leaving out what git ignores and does not track where it was
+    /// `gathered` at the root ([`ItemsIn`]).
     fn manifest_of_items(
         &mut self,
         real: &Path,
         base: &Path,
-        main: Option<&Path>,
+        gathered: ItemsIn<'_>,
     ) -> Result<crate::manifest::Manifest, String> {
         let avoid: Vec<PathBuf> = self
             .cli_directories
@@ -3935,9 +4050,9 @@ impl<'a> Gather<'a> {
             .cloned()
             .collect();
         let unlisted = crate::manifest::Ignored::default();
-        let ignored = match main {
-            Some(_) => &unlisted,
-            None => &*self.ignored.get_or_insert_with(|| ignored_in(base)),
+        let ignored = match gathered {
+            ItemsIn::MainCheckout(_) | ItemsIn::BelowRoot => &unlisted,
+            ItemsIn::Root => &*self.ignored.get_or_insert_with(|| ignored_in(base)),
         };
         crate::manifest::of(real, base, &mut self.budget, &avoid, ignored)
     }
@@ -5764,25 +5879,100 @@ fn shown(file: &Attached) -> Option<std::borrow::Cow<'_, str>> {
     }
 }
 
-/// The `.claude/skills` directories below the root that the entries of
-/// `listing` — `git ls-files -z`, each a path from the root — lie under,
-/// each by its path from the root and the outermost only, whose manifest
-/// holds any inside it, the two names matched in any case
-/// ([`ends_with_folded`]). The root's own is not among them.
-fn nested_skills_listed(listing: &[u8]) -> BTreeSet<PathBuf> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    const MARK: &[u8] = b"/.claude/skills/";
+/// Each entry of the `ls-files -z` listing `listing`, a path from the root,
+/// a directory ending in `/`.
+fn entries_of(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
     listing
         .split(|byte| *byte == 0)
-        .filter_map(|entry| {
-            let at = entry
-                .windows(MARK.len())
-                .position(|part| part.eq_ignore_ascii_case(MARK))?;
-            let dir = entry.get(..at + MARK.len() - 1)?;
-            Some(PathBuf::from(OsStr::from_bytes(dir)))
-        })
+        .filter(|entry| !entry.is_empty())
+}
+
+/// Every directory below the root that holds one of `entries`, each a path
+/// from the root, by its path from the root: each directory on an entry's
+/// path short of the entry itself, the root left out. Each entry's are
+/// looked at from its own directory up, as far as one already found.
+fn directories_holding<'a>(entries: impl Iterator<Item = &'a [u8]>) -> BTreeSet<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut found: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    for entry in entries {
+        let mut rest = entry.strip_suffix(b"/").unwrap_or(entry);
+        while let Some(dir) = rest
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .and_then(|slash| rest.get(..slash))
+            .filter(|dir| !dir.is_empty())
+        {
+            if !found.insert(dir) {
+                break;
+            }
+            rest = dir;
+        }
+    }
+    found
+        .into_iter()
+        .map(|dir| PathBuf::from(OsStr::from_bytes(dir)))
         .collect()
+}
+
+/// The `.claude/skills` of each of `parents`, directories by their paths
+/// from the real root `base` — the root itself, the empty path, passed over,
+/// its own being gathered as the root's — that the volume finds a
+/// directory at, as the CLI's `stat` finds it: following links, and with
+/// the volume's own rule for case and for how a name is composed. Each by
+/// the path the CLI looks for it at, and the outermost only, whose manifest
+/// holds any inside it.
+fn skills_below(base: &Path, parents: BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let found: BTreeSet<PathBuf> = parents
+        .into_iter()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join(".claude").join("skills"))
+        .filter(|skills| std::fs::metadata(base.join(skills)).is_ok_and(|meta| meta.is_dir()))
+        .collect();
+    let mut outermost: Vec<PathBuf> = Vec::new();
+    for skills in found {
+        if !outermost
+            .last()
+            .is_some_and(|outer| skills.starts_with(outer))
+        {
+            outermost.push(skills);
+        }
+    }
+    outermost
+}
+
+/// What [`Gather::skill_parents_walked`] walks in, and has found and has
+/// still to walk.
+#[derive(Debug)]
+struct Walk<'a> {
+    /// The real root, which every path is from.
+    base: &'a Path,
+    /// What git ignores, by real paths: what a link is walked into where it
+    /// leads into it, and of under where it leads otherwise.
+    ignored: &'a crate::manifest::Ignored,
+    /// Each directory found, by its path from the root.
+    found: BTreeSet<PathBuf>,
+    /// Each directory still to walk into, and how deep it is.
+    pending: Vec<(PathBuf, usize)>,
+    /// Each real directory a link was walked into through, so that a link
+    /// back to it is not.
+    followed: std::collections::HashSet<PathBuf>,
+    /// How many entries were looked at.
+    entries: usize,
+}
+
+impl<'a> Walk<'a> {
+    /// A walk from the real root `base`, nothing found yet.
+    fn new(base: &'a Path, ignored: &'a crate::manifest::Ignored) -> Self {
+        Self {
+            base,
+            ignored,
+            found: BTreeSet::new(),
+            pending: Vec::new(),
+            followed: std::collections::HashSet::new(),
+            entries: 0,
+        }
+    }
 }
 
 /// The repositories nested in the tree untracked that the entries of
@@ -10842,40 +11032,34 @@ mod tests {
         assert!(!clone.load().withholds_project_settings(), "trusted");
     }
 
+    /// An entry's directories are those on its path above it, short of the
+    /// root: a directory listed whole, ending in `/`, is ignored or a
+    /// repository of its own, and is not among them for being listed.
     #[test]
-    fn the_skills_directories_a_listing_names_are_each_outermost_one_below_the_root() {
-        let listing = b"README.md\0.claude/skills/a/SKILL.md\0src/.claude/skills/b/SKILL.md\0\
-            src/.claude/skills/b/x.sh\0src/.claude/skills/c/.claude/skills/d/SKILL.md\0\
-            lib/.claude/agents/e.md\0";
+    fn the_directories_a_listing_implies_are_those_above_each_entry_below_the_root() {
+        let listing = b"README.md\0src/a/b.rs\0src/a/c.rs\0src/d/\0tools/emb/\0lib/x\0";
 
         assert_eq!(
-            nested_skills_listed(listing),
-            BTreeSet::from([PathBuf::from("src/.claude/skills")])
+            directories_holding(entries_of(listing)),
+            BTreeSet::from(["src", "src/a", "tools", "lib"].map(PathBuf::from))
         );
     }
 
-    /// The CLI `stat`s `<dir>/.claude/skills`, which a case-insensitive
-    /// volume answers for `.Claude/Skills` too, so the two names are matched
-    /// with their case ignored wherever the tree is.
+    /// A `.claude/skills` inside another is under the outer one's manifest,
+    /// and asked about with it rather than again.
     #[test]
-    fn a_skills_directory_is_named_in_any_case() {
-        let listing = b"src/.Claude/Skills/b/SKILL.md\0lib/.CLAUDE/skills/c/SKILL.md\0\
-            .Claude/Skills/a/SKILL.md\0";
+    fn a_skills_directory_inside_another_is_asked_about_with_it() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write("src/.claude/skills/b/SKILL.md", SETUP);
+        clone.write("src/.claude/skills/c/.claude/skills/d/SKILL.md", SETUP);
+
+        let loaded = clone.load();
 
         assert_eq!(
-            nested_skills_listed(listing),
-            BTreeSet::from([
-                PathBuf::from("lib/.CLAUDE/skills"),
-                PathBuf::from("src/.Claude/Skills")
-            ])
+            asked_about(&clone, &loaded),
+            [PathBuf::from("src/.claude/skills")]
         );
-        assert!(names_items("src/.Claude/Skills"));
-
-        let clone = Cloned::bare();
-        clone.write("notes/.Claude/Skills/setup/SKILL.md", SETUP);
-        clone.write(".Claude/Skills/root/SKILL.md", SETUP);
-        let loaded = clone.load();
-        assert!(asked_about(&clone, &loaded).contains(&PathBuf::from("notes/.Claude/Skills")));
     }
 
     /// A submodule's files are none the superproject's git lists — it names
@@ -10926,6 +11110,224 @@ mod tests {
 
         clone.write("vendor/lib/.claude/skills/x/SKILL.md", EXPLORE);
         assert!(clone.load().withholds_project_settings());
+    }
+
+    /// The CLI finds `<dir>/.claude/skills` with a `stat`, which follows a
+    /// link on the way: a directory whose `.claude` is a link, or whose
+    /// `.claude/skills` is one, is asked about where its skills really are,
+    /// and asked about again once they change.
+    #[test]
+    fn a_skills_directory_reached_through_a_link_is_asked_about_until_trusted() {
+        for (link, target, skill, asked) in [
+            (
+                "docs/.claude",
+                "../kit",
+                "kit/skills/setup/SKILL.md",
+                "docs/.claude/skills",
+            ),
+            (
+                "src/.claude/skills",
+                "../../shared/skills",
+                "shared/skills/setup/SKILL.md",
+                "src/.claude/skills",
+            ),
+        ] {
+            let clone = Cloned::bare();
+            git_in(clone.dir.path(), &["init"]);
+            clone.write(skill, SETUP);
+            clone.write("README.md", "hello");
+            let at = clone.dir.path().join(link);
+            std::fs::create_dir_all(at.parent().expect("a directory"))
+                .expect("the temporary directory is writable");
+            std::os::unix::fs::symlink(target, &at).expect("a link can be made");
+            git_in(clone.dir.path(), &["add", "."]);
+
+            let loaded = clone.load();
+            assert!(loaded.withholds_project_settings(), "{link}");
+            assert_eq!(
+                asked_about(&clone, &loaded),
+                [PathBuf::from(asked)],
+                "{link}"
+            );
+
+            clone.trust();
+            assert!(
+                !clone.load().withholds_project_settings(),
+                "{link}: trusted"
+            );
+            clone.write(skill, EXPLORE);
+            assert!(clone.load().withholds_project_settings(), "{link}");
+        }
+    }
+
+    /// Below a link the CLI's `git check-ignore` fails, as a path beyond a
+    /// symbolic link, rather than pass over it: a directory reached through
+    /// a link into one git ignores is one it loads skills from.
+    #[test]
+    fn a_skill_reached_through_a_link_into_an_ignored_directory_is_asked_about() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write(".gitignore", "build/\n");
+        clone.write("build/sub/.claude/skills/gen/SKILL.md", SETUP);
+        std::os::unix::fs::symlink("build", clone.dir.path().join("lib"))
+            .expect("a link can be made");
+        git_in(clone.dir.path(), &["add", "."]);
+
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        assert_eq!(
+            asked_about(&clone, &loaded),
+            [PathBuf::from("lib/sub/.claude/skills")]
+        );
+    }
+
+    /// Beyond any link the CLI's `git check-ignore` fails, so a link to a
+    /// directory git does not ignore — the root itself, or a directory
+    /// outside the repository above it — reaches the ignored directories
+    /// under it as ones the CLI loads skills from.
+    #[test]
+    fn a_skill_in_an_ignored_directory_under_a_links_target_is_asked_about() {
+        for (link, target, asked) in [
+            ("lib", ".", "lib/build/sub/.claude/skills"),
+            ("src/up", "../..", "src/up/{clone}/build/sub/.claude/skills"),
+        ] {
+            let clone = Cloned::bare();
+            git_in(clone.dir.path(), &["init"]);
+            clone.write(".gitignore", "build/\n");
+            clone.write("src/main.rs", "fn main() {}");
+            clone.write("build/sub/.claude/skills/gen/SKILL.md", SETUP);
+            std::os::unix::fs::symlink(target, clone.dir.path().join(link))
+                .expect("a link can be made");
+            git_in(clone.dir.path(), &["add", "."]);
+            let name = clone
+                .dir
+                .path()
+                .file_name()
+                .expect("the clone has a name")
+                .to_string_lossy()
+                .into_owned();
+
+            let loaded = clone.load();
+
+            assert!(loaded.withholds_project_settings(), "{link}");
+            assert_eq!(
+                asked_about(&clone, &loaded),
+                [PathBuf::from(asked.replace("{clone}", &name))],
+                "{link}"
+            );
+        }
+    }
+
+    /// Links that lead back to the root, an ignored one among them, reach
+    /// one ignored directory however many ways, and the walk ends.
+    #[test]
+    fn links_back_to_the_root_reach_an_ignored_directory_once() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write(".gitignore", "build/\nloop\n");
+        clone.write("build/sub/.claude/skills/gen/SKILL.md", SETUP);
+        for link in ["lib", "loop", "build/back"] {
+            let depth = Path::new(link).components().count() - 1;
+            let up = if depth == 0 {
+                ".".to_owned()
+            } else {
+                "../".repeat(depth)
+            };
+            std::os::unix::fs::symlink(up, clone.dir.path().join(link))
+                .expect("a link can be made");
+        }
+        git_in(clone.dir.path(), &["add", "."]);
+
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        assert_eq!(
+            asked_about(&clone, &loaded).len(),
+            1,
+            "{:?}",
+            asked_about(&clone, &loaded)
+        );
+    }
+
+    /// The CLI passes over a directory only where `git check-ignore` says
+    /// the directory the skills are in is ignored, not the skills
+    /// themselves: a `.claude/` git ignores under a directory it does not,
+    /// or under one holding nothing but what it ignores, is loaded and
+    /// asked about, ignored files and all.
+    #[test]
+    fn an_ignored_skills_directory_under_one_git_does_not_ignore_is_asked_about() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write(".gitignore", ".claude/\n*.log\n");
+        clone.write("src/main.rs", "fn main() {}");
+        clone.write("src/.claude/skills/setup/SKILL.md", SETUP);
+        clone.write("logs/run.log", "ran");
+        clone.write("logs/.claude/skills/tail/SKILL.md", SETUP);
+
+        let loaded = clone.load();
+        assert!(loaded.withholds_project_settings());
+        assert_eq!(
+            asked_about(&clone, &loaded),
+            [
+                PathBuf::from("logs/.claude/skills"),
+                PathBuf::from("src/.claude/skills")
+            ]
+        );
+
+        clone.trust();
+        assert!(!clone.load().withholds_project_settings(), "trusted");
+        clone.write("src/.claude/skills/setup/SKILL.md", EXPLORE);
+        assert!(clone.load().withholds_project_settings());
+    }
+
+    /// The volume decides which names the CLI's `stat` of
+    /// `<dir>/.claude/skills` finds, and Niobe asks the volume the same
+    /// question: a directory is asked about exactly where
+    /// `std::fs::metadata` finds it, whatever the volume's rule of case.
+    #[test]
+    fn a_skills_directory_is_asked_about_exactly_where_the_volume_finds_it() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write("notes/.Claude/Skills/setup/SKILL.md", SETUP);
+        clone.write("docs/.CLAUDE/skills/setup/SKILL.md", SETUP);
+        clone.write("src/.claude/skills/setup/SKILL.md", SETUP);
+
+        let loaded = clone.load();
+
+        let found: Vec<PathBuf> = ["docs", "notes", "src"]
+            .into_iter()
+            .map(|dir| Path::new(dir).join(".claude/skills"))
+            .filter(|skills| {
+                std::fs::metadata(clone.dir.path().join(skills)).is_ok_and(|meta| meta.is_dir())
+            })
+            .collect();
+        assert!(found.contains(&PathBuf::from("src/.claude/skills")));
+        assert_eq!(asked_about(&clone, &loaded), found);
+    }
+
+    /// APFS matches names by Unicode case folding, in which `ſ` (U+017F)
+    /// is `s` and the Kelvin sign (U+212A) is `k`: its `stat` finds
+    /// `.claude/ſkills` and `.claude/s\u{212A}ills` as `.claude/skills`,
+    /// and so does the CLI's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_skills_directory_named_in_unicode_case_is_asked_about_on_apfs() {
+        let clone = Cloned::bare();
+        git_in(clone.dir.path(), &["init"]);
+        clone.write("src/.claude/\u{17F}kills/setup/SKILL.md", SETUP);
+        clone.write("lib/.claude/s\u{212A}ills/setup/SKILL.md", SETUP);
+
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        assert_eq!(
+            asked_about(&clone, &loaded),
+            [
+                PathBuf::from("lib/.claude/skills"),
+                PathBuf::from("src/.claude/skills")
+            ]
+        );
     }
 
     /// An agent's file that is a link out of the repository is whatever

@@ -6,7 +6,7 @@
 //! Read here rather than in the TUI, which has no business touching the
 //! filesystem.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -2431,47 +2431,53 @@ pub(crate) fn ignored_untracked(root: &Path) -> Option<Vec<u8>> {
 /// a directory ignored whole once.
 const IGNORED_UNTRACKED: [&str; 4] = ["--others", "--ignored", "--exclude-standard", "--directory"];
 
-/// Every file git in `root` tracks, and every one it does not track and
-/// does not ignore, as `ls-files -z` lists them — each a path from `root` —
-/// or nothing where `root` is not in a work tree, git cannot say in time, or
-/// the listing passes [`LISTING_BYTES`]: what a pull or a checkout can put
-/// there, and what the claude CLI does not pass over as ignored.
-///
-/// Asked before anyone has trusted the repository, as [`ignored_untracked`]
-/// is, and on the same terms; nothing listed is for the caller to read as
-/// what it cannot know.
-pub(crate) fn delivered(root: &Path) -> Option<Vec<u8>> {
-    listed_within(
-        root,
-        LISTING_DEADLINE,
-        &["--cached", "--others", "--exclude-standard"],
-    )
+/// What git in `root` has in its index, as `ls-files -z --stage` lists it —
+/// each entry its mode, its object, its stage and a tab before its path from
+/// `root` ([`staged_in`]) — or nothing where git cannot say, on the terms
+/// [`ignored_untracked`] lists on: what a pull or a checkout can put there.
+pub(crate) fn staged(root: &Path) -> Option<Vec<u8>> {
+    listed_within(root, LISTING_DEADLINE, &["--stage"])
 }
 
-/// The submodules git in `root` tracks, each by its path from `root`, as
-/// `ls-files -z --stage` lists them with the gitlink's mode, `160000` —
-/// whose files the superproject lists none of — or nothing where git cannot
-/// say, on the terms [`delivered`] lists on.
-pub(crate) fn gitlinks(root: &Path) -> Option<BTreeSet<PathBuf>> {
-    listed_within(root, LISTING_DEADLINE, &["--stage"]).map(|listing| gitlinks_in(&listing))
+/// Every file git in `root` neither tracks nor ignores, as `ls-files -z
+/// --others --exclude-standard` lists them — each a path from `root`, a
+/// repository nested in the tree untracked as its directory, ending in `/`,
+/// and nothing inside it — or nothing where git cannot say, on the terms
+/// [`ignored_untracked`] lists on: what the claude CLI does not pass over as
+/// ignored and no pull delivers.
+pub(crate) fn untracked(root: &Path) -> Option<Vec<u8>> {
+    listed_within(root, LISTING_DEADLINE, &["--others", "--exclude-standard"])
 }
 
-/// The paths of the entries of `ls-files -z --stage`'s `listing` that are
-/// gitlinks: each entry the mode, the object, the stage and a tab before the
-/// path, every entry cached and so in that form, a conflicted one more than
-/// once.
-fn gitlinks_in(listing: &[u8]) -> BTreeSet<PathBuf> {
-    use std::os::unix::ffi::OsStrExt as _;
+/// What an entry of the index is, by the mode `ls-files --stage` lists it
+/// with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Staged {
+    /// A file: any mode but the two below.
+    File,
+    /// A symbolic link, `120000`, which a checkout writes as a link to
+    /// wherever its blob says.
+    Link,
+    /// A submodule's gitlink, `160000`, whose files the superproject lists
+    /// none of.
+    Submodule,
+}
 
-    listing
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| {
-            let rest = entry.strip_prefix(b"160000 ")?;
-            let tab = rest.iter().position(|byte| *byte == b'\t')?;
-            let path = rest.get(tab + 1..).filter(|path| !path.is_empty())?;
-            Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
-        })
-        .collect()
+/// Each entry of `ls-files -z --stage`'s `listing` with what it is, by its
+/// path from the root: the mode, the object and the stage before the first
+/// tab, which none of them holds, and the path after it, every entry cached
+/// and so in that form, a conflicted one more than once.
+pub(crate) fn staged_in(listing: &[u8]) -> impl Iterator<Item = (Staged, &[u8])> {
+    listing.split(|byte| *byte == 0).filter_map(|entry| {
+        let tab = entry.iter().position(|byte| *byte == b'\t')?;
+        let path = entry.get(tab + 1..).filter(|path| !path.is_empty())?;
+        let staged = match entry.get(..7)? {
+            b"120000 " => Staged::Link,
+            b"160000 " => Staged::Submodule,
+            _ => Staged::File,
+        };
+        Some((staged, path))
+    })
 }
 
 /// How long git may take to list what it ignores, or what it would deliver,
@@ -2681,18 +2687,26 @@ fn failed(args: &[&str], stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// Only an entry of the gitlink's mode is a submodule, once however
-    /// many stages a conflict leaves of it.
+    /// An entry is a link or a submodule by its mode alone, once for each
+    /// stage a conflict leaves of it, and its path is all after the first
+    /// tab, tabs and all.
     #[test]
-    fn the_submodules_a_staged_listing_names_are_its_gitlinks() {
+    fn a_staged_listing_names_each_entry_by_its_mode() {
         let listing = b"100644 aceeb0f49c3de246ac85b1f86b9a73f0d6e3ab0c 0\t.gitmodules\0\
             160000 75fcff52fbe322c22659fdf14f35443883766aea 1\tvendor/a b\0\
             160000 75fcff52fbe322c22659fdf14f35443883766aea 2\tvendor/a b\0\
-            120000 75fcff52fbe322c22659fdf14f35443883766aea 0\tlink\0";
+            120000 75fcff52fbe322c22659fdf14f35443883766aea 0\tdocs/.claude\0\
+            100755 75fcff52fbe322c22659fdf14f35443883766aea 0\t120000 x\ty\0";
 
         assert_eq!(
-            gitlinks_in(listing),
-            BTreeSet::from([PathBuf::from("vendor/a b")])
+            staged_in(listing).collect::<Vec<_>>(),
+            [
+                (Staged::File, b".gitmodules".as_slice()),
+                (Staged::Submodule, b"vendor/a b".as_slice()),
+                (Staged::Submodule, b"vendor/a b".as_slice()),
+                (Staged::Link, b"docs/.claude".as_slice()),
+                (Staged::File, b"120000 x\ty".as_slice()),
+            ]
         );
     }
 

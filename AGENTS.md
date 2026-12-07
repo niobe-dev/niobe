@@ -995,10 +995,15 @@ reviewers that encode both, for an agent working in this tree.
   gate after it, or refused where the `.git` file leaves it unknown — and the agents, skills and
   commands the CLI loads with them from `.claude/agents`, `.claude/skills` and `.claude/commands`
   (`ITEM_DIRS`), the root's, each main checkout's in a linked worktree, every `.claude/skills`
-  below the root — which the CLI loads as the agent touches a file under it — that `git ls-files
-  --cached --others --exclude-standard` lists (`repo::delivered`), or, in no git repository or
-  where git cannot list them, that a walk bounded at 100,000 entries finds, withheld where that
-  cannot say, those of a repository
+  below the root — which the CLI loads as the agent touches a file under it — found as the CLI
+  finds it, by `std::fs::metadata` of each directory's `.claude/skills`, links followed and names
+  matched by the volume, at every directory the CLI could walk through and not pass over as
+  ignored: each holding an entry of `git ls-files --stage` (`repo::staged`), of `--others
+  --exclude-standard` (`repo::untracked`) or of the ignored listing, with every directory a walk
+  bounded at 100,000 entries finds in each submodule, each nested repository and through each link
+  in each directory git ignores that is, or is under, where the link leads — or, in no git repository or where git cannot list them, every
+  directory such a walk of the tree finds — gathered with nothing left out as ignored and withheld
+  where that cannot say, those of a repository
   profile's `--add-dir` directories, and, where the root is in no git repository, those above it
   short of the home directory, never agreed to, each agreed to by its directory's manifest, one
   holding nothing asking nothing and one holding a link out of the repository refused, and

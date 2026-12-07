@@ -333,7 +333,9 @@ those settings and whose frontmatter can replace a built-in agent, widen a sub-a
 mode, register hooks and MCP servers, or let a skill's own shell blocks run unasked — are asked
 about in the same question, each Markdown file listed with what it runs, and agreed to by every
 file under them: a change anywhere there asks again. So is every `.claude/skills` below the root
-that git lists or that is in a submodule, in any case, which the CLI loads as the agent touches a file beside it. Where your own config lets the CLI
+the CLI could load as the agent touches a file beside it: Niobe asks the volume for it at each
+directory the CLI could pass through — links followed and names matched as the volume matches
+them, as the CLI's own `stat` does — passing over only a directory git ignores, as the CLI does. Where your own config lets the CLI
 schedule (`[claude] scheduled_tasks`, below), or a settings file the repository hands it names
 `CLAUDE_CODE_DISABLE_CRON`, the same question covers the prompts it fires turns
 with by itself — the scheduled tasks in `.claude/scheduled_tasks.json` and the loop prompt in

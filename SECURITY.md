@@ -119,13 +119,30 @@ Markdown file under it by its path, the `name`, `permissionMode`, `hooks`, `mcpS
 trusted as it stands the CLI starts without the project's settings, and a change anywhere under
 it asks again. The same goes for every `.claude/skills` below the root — `src/.claude/skills`,
 say — which the CLI loads, mid-session and without a reload the gate is asked about, as the agent
-touches a file under it: in a git repository each one git lists, tracked or not ignored, since
-the CLI passes over one git ignores, from one `git ls-files` that runs nothing the repository
-configures, and each a walk finds inside a submodule or a repository nested in the tree, whose
-files git lists none of and the CLI passes over none of; outside one, or where git cannot list
-them, each a walk of the tree finds, ignored ones among them. Either way `.Claude/Skills` counts as
-`.claude/skills`, as a case-insensitive volume finds it. Where the walk passes its bound or cannot read a directory, which there are is
-not known, and the CLI's project settings stay left out. The CLI discovers no agents or commands that way, only skills. The same
+touches a file under the directory it is in: from that file's directory up to the root, the CLI
+`stat`s each directory's `.claude/skills`, which follows a link and matches the name as the volume
+matches names, and passes a directory over only where `git check-ignore` says that directory is
+ignored. Niobe matches no name itself. It lists each directory the CLI could pass through and asks
+the volume the same `stat`: so `docs/.claude` committed as a link to a directory of skills is
+asked about, as is `.claude/skills` committed as a link, and on a case-insensitive volume
+`.Claude/Skills`, or a name spelt with a character the volume folds to the same one, `ſ` for `s`;
+on a case-sensitive volume, where neither the CLI nor Niobe finds those, neither is. In a git
+repository the directories are every one holding a file git tracks, a file it does not track and
+does not ignore, or a file it ignores — so a `.claude/` your `.gitignore` names, under a directory
+it does not, is asked about, ignored files and all, since the CLI's check is on the directory
+above it — from `git ls-files` runs that run nothing the repository configures; with every
+directory a walk finds inside a submodule or a repository nested in the tree, whose files git
+lists none of and where the CLI passes over nothing, and through a link in every directory git
+ignores that is where the link leads or under it — `lib` committed as a link to `.` reaches
+`lib/build/` though `build/` is ignored — since beyond a link `git check-ignore` fails rather
+than pass a directory over. A directory git
+ignores whole is not among them, as the CLI passes it over. Outside a repository, or where git
+cannot list them, they are every directory a walk of the tree finds, ignored ones among them,
+links not walked into. Where the walk passes its bound or cannot read a directory, which there are is
+not known, and the CLI's project settings stay left out. A skills directory reached through a link
+that leads out of the repository is not agreed to, but for one in a CLI's own directory, which is
+yours and asks nothing; what lies further down such a link is not looked for, since Niobe reads
+nothing of yours outside the repository. The CLI discovers no agents or commands that way, only skills. The same
 goes for the main checkouts', in a linked worktree, which the CLI loads
 where the worktree has none of its own; for those under a directory a repository's profile hands
 the CLI with `--add-dir`, with the profile; and, where Niobe runs in a directory that is in no git

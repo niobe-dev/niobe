@@ -132,6 +132,14 @@ impl Ignored {
     pub fn holds(&self, path: &Path) -> bool {
         !self.0.is_empty() && path.ancestors().any(|at| self.0.contains(at))
     }
+
+    /// Each path it names under `dir`, a real path, `dir` itself left out.
+    pub fn under<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a Path> {
+        self.0
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(move |at| *at != dir && at.starts_with(dir))
+    }
 }
 
 /// How deep a directory may nest.
