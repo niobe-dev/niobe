@@ -436,6 +436,37 @@ fn a_terse_turn_appends_the_prompt_to_the_clis_system_prompt_and_says_so() {
     assert!(!argv.contains("--append-system-prompt"), "{argv}");
 }
 
+/// A worktree the agent enters is checked out from the remote's default
+/// branch, and the CLI reads its project settings from there at its next
+/// reload, so no CLI Niobe starts is offered the tools that move it into one
+/// or out again; the tools the profile denies are denied beside them.
+#[test]
+fn the_cli_is_started_without_the_worktree_tools_beside_those_its_profile_denies() {
+    let says_its_arguments = ANSWERS_CLAUDE.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > argv.txt\n",
+        1,
+    );
+    let config = format!("{METERED}args = [\"--disallowedTools\", \"WebFetch\"]\n");
+    let setup = Setup::new(&says_its_arguments, &config);
+
+    let output = setup.run(&["-p", "fix it"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let argv = std::fs::read_to_string(setup.repo().join("argv.txt")).expect("the CLI ran");
+    let lines: Vec<&str> = argv.lines().collect();
+    assert!(
+        lines.contains(&"--disallowedTools=EnterWorktree,ExitWorktree"),
+        "{argv}"
+    );
+    assert!(
+        lines
+            .windows(2)
+            .any(|w| w == ["--disallowedTools", "WebFetch"]),
+        "the profile's own denial stands beside it: {argv}"
+    );
+}
+
 /// A clone's own settings for the CLI run hooks the moment a `-p` CLI starts
 /// in it, with no question of the CLI's own: until they are trusted the CLI
 /// is started on the user's settings alone, where the profile names no

@@ -280,6 +280,52 @@ fn recorded_cwd(path: &Path) -> Option<PathBuf> {
         .find_map(|placed| placed.cwd)
 }
 
+/// The worktree the claude CLI takes session `session` back into when it is
+/// resumed from the transcript at `path`: where the last `worktree-state`
+/// record of that session says it is, by its `worktreePath`, or its record
+/// as written where it names none; nothing where no record says so or the
+/// last says `null`, the session having left it.
+///
+/// The 2.1.333 CLI appends one each time the session enters or leaves a
+/// worktree, and again with the session's other records, keeps the last of
+/// each session's as it loads the file, and on `--resume` makes the
+/// worktree the directory it reads its project and local settings from.
+/// A record cut off writing is passed over, as the CLI passes it over.
+pub fn worktree(path: &Path, session: &str) -> Result<Option<String>, TranscriptError> {
+    #[derive(Deserialize)]
+    struct State {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        #[serde(rename = "sessionId")]
+        session: Option<String>,
+        #[serde(rename = "worktreeSession", default)]
+        worktree: Option<serde_json::Value>,
+    }
+
+    let file = open(path).map_err(|error| TranscriptError::File {
+        path: path.to_path_buf(),
+        error,
+    })?;
+    let mut last = None;
+    for line in lines(file) {
+        if !line.contains("worktree-state") {
+            continue;
+        }
+        let Ok((state, _)) = wire::from_line::<State>(&line) else {
+            continue;
+        };
+        if state.kind.as_deref() == Some("worktree-state")
+            && state.session.as_deref() == Some(session)
+        {
+            last = state.worktree;
+        }
+    }
+    Ok(last.map(|worktree| match worktree.get("worktreePath") {
+        Some(serde_json::Value::String(path)) => path.clone(),
+        _ => worktree.to_string(),
+    }))
+}
+
 /// The lines of `file`, with anything in them that is not UTF-8 read as
 /// U+FFFD, as [`read`] reads a whole transcript, until the file ends or
 /// cannot be read further.
@@ -5605,5 +5651,55 @@ mod tests {
             .filter(|event| matches!(event, Event::Error { message, fatal: false } if message.contains("nested deeper")))
             .count();
         assert_eq!(cut, 2, "{events:?}");
+    }
+
+    /// A `worktree-state` record as the 2.1.333 CLI appends it, for `session`,
+    /// with `state` as its `worktreeSession`.
+    fn worktree_state(session: &str, state: &str) -> String {
+        format!(r#"{{"type":"worktree-state","worktreeSession":{state},"sessionId":"{session}"}}"#)
+    }
+
+    #[test]
+    fn the_worktree_a_resumed_session_is_taken_back_into_is_its_last_worktree_state() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("s-1.jsonl");
+        let entered = worktree_state(
+            "s-1",
+            r#"{"originalCwd":"/repo","worktreePath":"/repo/.claude/worktrees/fresh","worktreeName":"fresh"}"#,
+        );
+        let read = |lines: &[&str]| {
+            std::fs::write(&path, lines.join("\n")).expect("the transcript is written");
+            worktree(&path, "s-1").expect("the transcript reads")
+        };
+
+        assert_eq!(read(&[&prompt("fix it")]), None, "none recorded");
+        assert_eq!(
+            read(&[&prompt("fix it"), &entered, &prompt("go on")]).as_deref(),
+            Some("/repo/.claude/worktrees/fresh")
+        );
+        let left = worktree_state("s-1", "null");
+        assert_eq!(read(&[&entered, &left]), None, "left again");
+        let elsewhere = worktree_state("s-2", "null");
+        assert_eq!(
+            read(&[&entered, &elsewhere]).as_deref(),
+            Some("/repo/.claude/worktrees/fresh"),
+            "another session's record is not this one's"
+        );
+        let cut = &left[..left.len() - 3];
+        assert_eq!(
+            read(&[&entered, cut]).as_deref(),
+            Some("/repo/.claude/worktrees/fresh"),
+            "a record cut off writing is passed over, as the CLI passes it over"
+        );
+        let nameless = worktree_state("s-1", r#"{"worktreeName":"fresh"}"#);
+        assert_eq!(
+            read(&[&nameless]).as_deref(),
+            Some(r#"{"worktreeName":"fresh"}"#),
+            "a record naming no path is still a worktree, said as written"
+        );
+        assert!(
+            worktree(&dir.path().join("gone.jsonl"), "s-1").is_err(),
+            "a transcript that is not there is not one with no worktree"
+        );
     }
 }

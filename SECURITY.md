@@ -182,6 +182,26 @@ takes effect there — and the check below is made again of it.
 `crates/niobe-cli/src/settings.rs` has the tests, and `crates/niobe-cli/tests/headless.rs` runs
 the gate the CLI is handed.
 
+The agent cannot move a session into a worktree in Niobe. The CLI's `EnterWorktree` tool checks
+a new worktree out under `.claude/worktrees/` — from the remote's default branch unless the
+CLI's `worktree.baseRef` says otherwise, not from the working tree you agreed to — and makes it
+the directory the CLI reads its project and local settings from. The next time the CLI reads
+them again, for any reason, it reads that checkout's `.claude/settings.json`, and some of those
+reasons — the CLI's own feature flags or an administrator's settings changing — reach no
+`ConfigChange` hook, so a hooked settings file pushed to the remote would run mid-session
+without being asked about. `ExitWorktree` moves that directory again, to the one the worktree
+session recorded. So Niobe starts every `claude` with
+`--disallowedTools=EnterWorktree,ExitWorktree`, whatever your profile and the permission mode
+say: the CLI adds that to any `--disallowedTools` your profile passes, and does not offer the
+model a tool denied there, whatever a rule or `bypassPermissions` allows. The cost is that an agent
+asked to work in a worktree has no tool to do it with in Niobe. A sub-agent the CLI runs with
+`isolation: "worktree"` still gets one; it works there, but the session's settings are still read
+from where the session started. A session left in a worktree — one carried on from plain Claude
+Code, say — the CLI takes back into that worktree when it resumes it, and reads its settings
+there, so Niobe reads the session's transcript first and resumes one whose last `worktree-state`
+record names a worktree, or whose transcript cannot be read to say, without the repository's
+settings, and says why.
+
 The CLI runs that hook only where it runs a settings file's hooks at all, and where it does not it
 still applies the rest of such a change — permission rules, environment, helpers. It runs none in
 safe mode (`CLAUDE_CODE_SAFE_MODE` or `--safe-mode`) or bare mode (`CLAUDE_CODE_SIMPLE` or

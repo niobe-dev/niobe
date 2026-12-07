@@ -665,7 +665,14 @@ reviewers that encode both, for an agent working in this tree.
   `CLAUDE_CODE_DISABLE_CRON=1` over the profile's `env` unless the caller lets it schedule
   (`scheduled_tasks`) and the repository's settings are not withheld (`schedules`), since the
   CLI fires the tasks of the repository's `.claude/scheduled_tasks.json` whatever its setting
-  sources and reads the file again as it changes — stops a
+  sources and reads the file again as it changes, and with
+  `--disallowedTools=EnterWorktree,ExitWorktree` beside any the profile denies, which the CLI
+  adds to, since a worktree the agent enters is checked out from the remote's default branch and
+  becomes where the CLI reads its project settings from at their next reload, some of which no
+  `ConfigChange` hook is asked about, and without the repository's settings where it resumes a
+  session its transcript last records in a worktree, which the CLI takes it back into, or whose
+  transcript cannot be read to say (`resumed_into_worktree` in `niobe-cli/src/backend.rs`, read
+  by `transcript::worktree`) — stops a
   turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with

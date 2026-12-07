@@ -358,6 +358,13 @@ administrator's settings restrict hooks, or where the settings it starts on turn
 Niobe starts it without the repository's settings, whoever trusted them, and says why. [SECURITY.md](SECURITY.md) says what that hook does not cover, an
 organisation's settings served over the network among it.
 
+The agent cannot enter a worktree in Niobe: every `claude` it starts gets
+`--disallowedTools=EnterWorktree,ExitWorktree`, beside any tools your profile denies. A worktree
+the agent enters is checked out from the remote's default branch, not from the tree you agreed
+to, and the CLI then reads its project settings from that checkout, so a hook pushed upstream
+could otherwise run mid-session without being asked about. A sub-agent the CLI runs in a worktree
+of its own still works there, under the session's settings.
+
 ## Building
 
 ```sh

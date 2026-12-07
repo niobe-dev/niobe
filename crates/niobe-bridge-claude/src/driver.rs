@@ -531,6 +531,24 @@ const FILE_CHECKPOINTS: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
 /// repository's while they are withheld.
 pub const NO_SCHEDULER: &str = "CLAUDE_CODE_DISABLE_CRON";
 
+/// What every CLI is started with so that the agent cannot move the session
+/// into a worktree, or out of one.
+///
+/// The 2.1.333 binary's `EnterWorktree` checks a new worktree out under
+/// `.claude/worktrees/` from the remote's default branch, not from the
+/// working tree the operator agreed to, and makes it the directory the CLI
+/// reads its project and local settings from; the next reload of them — a
+/// change of the CLI's own feature flags or managed settings among the
+/// triggers, which no `ConfigChange` hook is asked about — puts that
+/// checkout's hooks, environment and permission rules in force unasked.
+/// `ExitWorktree` moves that directory again, to the one the worktree
+/// session recorded. The CLI adds every `--disallowedTools` it is given to
+/// one list, so a profile's own denials stand beside these, and a tool
+/// denied there is not offered to the model whatever the permission mode or
+/// any rule allows. The `=` form takes this one value and no argument after
+/// it.
+const NO_WORKTREES: &str = "--disallowedTools=EnterWorktree,ExitWorktree";
+
 impl Options {
     /// A session in `cwd`, under `profile`, with everything else at its
     /// default.
@@ -605,6 +623,7 @@ impl Options {
         if !self.project_settings {
             argv.push(self.setting_sources().flag());
         }
+        argv.push(NO_WORKTREES.to_owned());
         argv.extend(self.own_args());
         argv
     }
@@ -2909,6 +2928,7 @@ mod tests {
                 "--include-partial-messages",
                 "--permission-mode",
                 "default",
+                "--disallowedTools=EnterWorktree,ExitWorktree",
             ]
         );
     }
@@ -3057,6 +3077,93 @@ mod tests {
                 local: false
             }
         );
+    }
+
+    /// The tools `argv` denies, read as the 2.1.333 CLI reads them: every
+    /// `--disallowedTools` and `--disallowed-tools` adds to the list, taking
+    /// the one value after `=` or every value up to the next flag, and each
+    /// value is split on commas and spaces outside parentheses.
+    fn denied(argv: &[String]) -> Vec<String> {
+        let mut values = Vec::new();
+        let mut at = argv.iter().peekable();
+        while let Some(arg) = at.next() {
+            if arg == "--" {
+                break;
+            }
+            let given = ["--disallowedTools", "--disallowed-tools"]
+                .into_iter()
+                .find_map(|flag| arg.strip_prefix(flag));
+            match given {
+                Some("") => {
+                    while let Some(value) = at.next_if(|value| !value.starts_with('-')) {
+                        values.push(value.as_str());
+                    }
+                }
+                Some(given) => values.extend(given.strip_prefix('=')),
+                None => {}
+            }
+        }
+        let mut tools = Vec::new();
+        for value in values {
+            let (mut tool, mut nested) = (String::new(), false);
+            for c in value.chars().chain([',']) {
+                match c {
+                    ',' | ' ' if !nested => {
+                        if !tool.trim().is_empty() {
+                            tools.push(tool.trim().to_owned());
+                        }
+                        tool.clear();
+                    }
+                    '(' | ')' => {
+                        nested = c == '(';
+                        tool.push(c);
+                    }
+                    _ => tool.push(c),
+                }
+            }
+        }
+        tools
+    }
+
+    #[test]
+    fn every_cli_is_started_without_the_worktree_tools_and_with_the_tools_its_profile_denies() {
+        let profiles = [
+            vec![],
+            vec!["--disallowedTools", "Bash(rm -rf *)", "WebFetch"],
+            vec!["--disallowed-tools=Edit,Write", "--add-dir", "/other"],
+            vec![
+                "--disallowedTools",
+                "EnterWorktree",
+                "--",
+                "--disallowedTools",
+            ],
+        ];
+        for args in profiles {
+            let mut options = options();
+            options.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let resumed = Options {
+                resume: Some("s-1".to_owned()),
+                project_settings: false,
+                ask_over_stdio: true,
+                mode: Mode::Auto,
+                mode_known: true,
+                ..options.clone()
+            };
+            for started in [options, resumed] {
+                let argv = started.argv();
+                let tools = denied(&argv);
+                for tool in ["EnterWorktree", "ExitWorktree"] {
+                    assert!(tools.iter().any(|t| t == tool), "{tool}: {argv:?}");
+                }
+                for tool in denied(&started.args) {
+                    assert!(tools.contains(&tool), "the profile's {tool}: {argv:?}");
+                }
+                assert!(
+                    argv.ends_with(&started.own_args()),
+                    "the profile's own arguments still come last: {argv:?}"
+                );
+            }
+        }
     }
 
     #[test]

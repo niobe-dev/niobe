@@ -897,8 +897,48 @@ fn resumed_options(
     start.options.transcripts = transcripts(Some(profile), root, config_dir.clone(), home.clone());
     if let Some(id) = &with.resume {
         start.options.spent = spent(profile, root, id, config_dir, home);
+        let worktree = start
+            .options
+            .project_settings
+            .then(|| resumed_into_worktree(start.options.transcripts.as_deref(), root, id))
+            .flatten();
+        if let Some(why) = worktree {
+            start.options.project_settings = false;
+            start.withheld = Some(why);
+        }
     }
     Ok(start)
+}
+
+/// Why a CLI resuming session `id` is to start without the repository's
+/// settings, though they were agreed to, from its transcript in `dir`: the
+/// CLI takes the session back into the worktree the transcript last records
+/// it in and reads its project settings there, from a checkout other than
+/// the working tree at `root` that was agreed to, which no `ConfigChange`
+/// hook is asked about. Where the transcript is there and cannot be read,
+/// whether it does is not known, which withholds them too; nothing where it
+/// is not there, which the CLI has nothing to resume from either.
+fn resumed_into_worktree(dir: Option<&Path>, root: &Path, id: &str) -> Option<String> {
+    let path = dir?.join(format!("{id}.jsonl"));
+    match transcript::worktree(&path, id) {
+        Ok(None) => None,
+        Ok(Some(worktree)) if Path::new(&worktree) == root => None,
+        Ok(Some(worktree)) => Some(format!(
+            "claude session {id} was left in the worktree {worktree}, which the claude CLI \
+             takes it back into and reads the project's settings from, and nobody agreed to \
+             what that checkout holds: the CLI is started without the repository's settings"
+        )),
+        Err(TranscriptError::File { error, .. })
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            None
+        }
+        Err(error) => Some(format!(
+            "{error}, so whether the claude CLI takes the session back into a worktree whose \
+             settings nobody agreed to is not known: the CLI is started without the \
+             repository's settings"
+        )),
+    }
 }
 
 /// What a new conversation appends to the backend's system prompt, as one
@@ -1960,6 +2000,74 @@ mod tests {
         config_dir: None,
         home: None,
     };
+
+    /// The claude CLI takes a session it resumes back into the worktree its
+    /// transcript last records it in, and reads its project settings from
+    /// there, a checkout nobody agreed to: such a session is resumed without
+    /// the repository's settings, as is one whose transcript cannot be read
+    /// to say, and one that left its worktree, or never entered one, with
+    /// them.
+    #[test]
+    fn a_session_resumed_into_a_worktree_is_started_without_the_repositorys_settings() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let claude = tempfile::tempdir().expect("a temporary directory");
+        let root = Path::new("/repo");
+        let dir = transcript::directory(claude.path(), root);
+        std::fs::create_dir_all(&dir).expect("the project directory is made");
+        let entered = r#"{"type":"worktree-state","worktreeSession":{"worktreePath":"/repo/.claude/worktrees/fresh"},"sessionId":"s-1"}"#;
+        let left = r#"{"type":"worktree-state","worktreeSession":null,"sessionId":"s-1"}"#;
+        let prompt =
+            r#"{"type":"user","message":{"role":"user","content":"fix it"},"sessionId":"s-1"}"#;
+        let start = |lines: &[&str]| {
+            std::fs::write(dir.join("s-1.jsonl"), lines.join("\n"))
+                .expect("the transcript is written");
+            resumed_options(
+                root,
+                &selected,
+                &Attach {
+                    resume: Some("s-1".to_owned()),
+                    ..agreed()
+                },
+                Some(claude.path().as_os_str().to_owned()),
+                NO_HOME,
+            )
+            .expect("the options are made")
+        };
+
+        let resumed = start(&[prompt, entered]);
+        assert!(!resumed.options.project_settings);
+        let said = resumed.withheld.expect("the operator is told why");
+        assert!(said.contains("/repo/.claude/worktrees/fresh"), "{said}");
+
+        for (lines, why) in [
+            (&[prompt][..], "never entered one"),
+            (&[entered, left][..], "left it"),
+        ] {
+            let resumed = start(lines);
+            assert!(resumed.options.project_settings, "{why}");
+            assert_eq!(resumed.withheld, None, "{why}");
+        }
+
+        std::fs::remove_file(dir.join("s-1.jsonl")).expect("the transcript is removed");
+        std::fs::create_dir(dir.join("s-1.jsonl")).expect("a directory in its place");
+        let unreadable = resumed_options(
+            root,
+            &selected,
+            &Attach {
+                resume: Some("s-1".to_owned()),
+                ..agreed()
+            },
+            Some(claude.path().as_os_str().to_owned()),
+            NO_HOME,
+        )
+        .expect("the options are made");
+        assert!(!unreadable.options.project_settings, "not known");
+        assert!(unreadable.withheld.is_some(), "not known");
+    }
 
     #[test]
     fn a_resumed_session_starts_from_what_its_transcript_last_recorded_it_spending() {
