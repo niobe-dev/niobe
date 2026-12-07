@@ -357,6 +357,10 @@ pub struct Options {
     /// What the CLI had recorded the resumed session as spending, which its
     /// first turn reports on top of; see [`Spent`]. Empty for a new session.
     pub spent: Spent,
+    /// The models whose reported cost a CLI this session ran before found
+    /// short by an amount nobody knows, which a CLI started again carries on
+    /// reading as short. Empty for a session's first CLI.
+    pub short: BTreeSet<String>,
     /// Settings to run under, as the JSON document `--settings` takes or the
     /// path of a file holding one.
     pub settings: Option<String>,
@@ -567,6 +571,7 @@ impl Options {
             budget_usd: None,
             resume: None,
             spent: Spent::default(),
+            short: BTreeSet::new(),
             settings: None,
             project_settings: true,
             ask_over_stdio: false,
@@ -842,6 +847,10 @@ pub struct Session {
     /// where the plan's windows should be asked about (see
     /// [`Translator::take_usage_wanted`]), and acted on by the next drain.
     usage_wanted: Arc<AtomicBool>,
+    /// The models whose reported cost the thread reading the CLI found short
+    /// by an amount nobody knows, which a CLI started again carries on
+    /// reading as short ([`Options::short`]).
+    short: Arc<Mutex<BTreeSet<String>>>,
     /// Set by the thread reading the CLI when it reports the conversation
     /// started over, which is a session with no title yet: it is titled from
     /// the prompts after it alone. See [`Session::title_after_a_clear`].
@@ -1008,6 +1017,7 @@ impl Session {
         let (sender, events) = mpsc::channel();
         let mut translator = Translator::new(options.profile.clone())
             .resuming(&options.spent)
+            .already_short(options.short.clone())
             .in_dir(options.cwd.clone())
             .reading_spilled_with(spilled::read)
             .checking_files_with(file_exists)
@@ -1054,6 +1064,8 @@ impl Session {
         let wants_mcp_status = Arc::clone(&mcp_status_wanted);
         let usage_wanted = Arc::new(AtomicBool::new(false));
         let wants_usage = Arc::clone(&usage_wanted);
+        let short = Arc::new(Mutex::new(options.short.clone()));
+        let short_seen = Arc::clone(&short);
         let cleared = Arc::new(AtomicBool::new(false));
         let was_cleared = Arc::clone(&cleared);
         let turn_follows = Arc::new(AtomicBool::new(false));
@@ -1130,6 +1142,11 @@ impl Session {
                     }
                 }
                 let events = translator.line(&line);
+                if let Ok(mut short) = short_seen.lock()
+                    && *short != *translator.short_models()
+                {
+                    short.clone_from(translator.short_models());
+                }
                 if let Ok(mut called) = called_for.lock() {
                     called.extend(translator.take_requests());
                 }
@@ -1224,6 +1241,7 @@ impl Session {
             follow_ups,
             mcp_status_wanted,
             usage_wanted,
+            short,
             cleared,
             turn_follows,
             ends_read,
@@ -1829,7 +1847,14 @@ impl Session {
     /// What the CLI will restore as already spent is left empty: it is read
     /// from the CLI's transcript, which is the caller's to find.
     pub fn next(&self) -> Option<Options> {
-        self.stopped_between_turns.then(|| self.next.clone())
+        self.stopped_between_turns.then(|| Options {
+            short: self
+                .short
+                .lock()
+                .map(|short| short.clone())
+                .unwrap_or_default(),
+            ..self.next.clone()
+        })
     }
 
     /// Word that the line being written has waited on the CLI for longer
@@ -5686,6 +5711,35 @@ read -r rest
             "{events:#?}"
         );
         assert!(session.next().is_some());
+    }
+
+    /// A CLI started again carries on reading as short every model the one
+    /// before it read so, from the reading of the session's first line on:
+    /// otherwise its first settlement would read the session's figure as
+    /// whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_started_again_reads_as_short_what_the_one_before_it_did() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let script = dir.path().join("claude");
+        let body = format!("read -r initialize\nread -r turn\n{BACKGROUND_AGENT}\nkill -TERM $$\n");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("the stand-in is written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is made executable");
+        let mut options = options();
+        options.binary = script;
+        options.cwd = dir.path().to_path_buf();
+        options.carry_on = true;
+        options.short = BTreeSet::from(["claude-sonnet-5".to_owned()]);
+        let mut session = spawn_written(&options);
+        session
+            .send("list the files", &[])
+            .expect("the turn is queued");
+        drained_to_the_end(&mut session);
+
+        let next = session.next().expect("the CLI is started again");
+        assert_eq!(next.short, BTreeSet::from(["claude-sonnet-5".to_owned()]));
     }
 
     /// A turn that launches a sub-agent in the background and ends while it
