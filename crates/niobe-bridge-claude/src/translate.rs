@@ -3827,10 +3827,12 @@ impl Translator {
                      (`{basis}`). Its figure is kept as the CLI reported it."
                 )));
             }
-            // A cost no bill can be is left out, and the model's last
-            // readable cost stays what the next one is measured from: the
-            // figure is a running total, so the next one still holds this
-            // turn's spend.
+            // A cost no bill can be, or none stated, is left out, and the
+            // model's last readable cost stays what the next one is measured
+            // from: the figure is a running total, so the next one still
+            // holds this turn's spend. Read as nothing, a missing cost would
+            // move that base to nothing and the next bill would count every
+            // earlier turn again.
             let cost_now = match &usage.cost_usd {
                 Some(wire::Cost::Said(usd)) => Some(*usd),
                 Some(wire::Cost::Unmeant(text)) => {
@@ -3838,7 +3840,7 @@ impl Translator {
                     unmeant = true;
                     None
                 }
-                None => Some(0.0),
+                None => None,
             };
             costs += cost_now.unwrap_or_default();
 
@@ -7065,6 +7067,45 @@ mod tests {
         niobe_core::session::SessionState::replay(events)
             .totals()
             .clone()
+    }
+
+    /// A bill that states no cost for a model says nothing of what it cost,
+    /// though it reports tokens no message did: the running total the next
+    /// bill states is measured from the last one stated, $0.10, so the
+    /// session costs that bill's $0.30 and not $0.10 + $0.30, as it would if
+    /// the silent bill had reset it to nothing.
+    #[test]
+    fn a_bill_that_states_no_cost_for_a_model_leaves_its_running_total_where_it_was() {
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let events: Vec<Event> = [
+            INIT_FAMILY,
+            MAIN_START,
+            &delta(10, 1),
+            &running_totals(
+                r#"{"opus-5":{"inputTokens":10,"outputTokens":1,"costUSD":0.1}}"#,
+                0.1,
+            ),
+            MAIN_START,
+            &running_totals(r#"{"opus-5":{"inputTokens":20,"outputTokens":2}}"#, 0.2),
+            MAIN_START,
+            &delta(10, 1),
+            &running_totals(
+                r#"{"opus-5":{"inputTokens":30,"outputTokens":3,"costUSD":0.3}}"#,
+                0.3,
+            ),
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        let totals = totals_of(&events);
+
+        assert_eq!((totals.input, totals.output), (30, 3));
+        assert!(
+            (totals.reported_cost_usd - 0.3).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(totals.cost_fully_reported(), "{totals:?}");
     }
 
     /// The case the restored spend is for: the process carried the earlier
