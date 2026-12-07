@@ -1159,23 +1159,28 @@ fn gated(recheck: &Recheck, gate: Option<crate::settings::Gate>) -> Recheck {
 /// the user's own where the profile's sources load it, and the repository's
 /// two where they load those and the session does — and, where `root` is a
 /// linked worktree, the main checkout's local settings, which the CLI reads
-/// as its local source over the worktree's own
-/// ([`crate::config::main_local_settings`]).
+/// as its local source over the worktree's own, by every path a reading of
+/// the worktree finds them at ([`crate::config::main_local_settings`]).
+/// Where none can be found, the gathering refused the worktree and the
+/// repository's settings are not loaded, so there is none to read.
 fn beneath(root: &Path, profile: &Selected<'_>, with: &Attach, dirs: &Dirs) -> Vec<PathBuf> {
     let loads =
         niobe_bridge_claude::SettingSources::of(profile.profile.args(), with.project_settings);
     let user = cli_config(Some(profile), dirs.config_dir.clone(), dirs.home.clone())
         .map(|dir| dir.join(CLI_SETTINGS));
     let [project, local] = crate::config::WORKSPACE_FILES.map(|file| Some(root.join(file)));
-    let mains = crate::config::main_local_settings(root);
+    let mains = match loads.local {
+        true => crate::config::main_local_settings(root).unwrap_or_default(),
+        false => Vec::new(),
+    };
     [
         (loads.user, user),
         (loads.project, project),
         (loads.local, local),
-        (loads.local, mains),
     ]
     .into_iter()
     .filter_map(|(loaded, path)| path.filter(|_| loaded))
+    .chain(mains)
     .collect()
 }
 

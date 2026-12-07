@@ -616,32 +616,230 @@ fn git_dir(dot_git: &Path) -> Option<PathBuf> {
     Some(dot_git.parent()?.join(target))
 }
 
-/// The main checkout of the linked worktree rooted at `root`, by its real
-/// path, where `root` is one and the main checkout is elsewhere: what the
-/// `claude` CLI, 2.1.333, started in a worktree takes for the repository's
-/// root when it looks for its local settings, as it finds it — the `gitdir:`
-/// line of the worktree's `.git` file, the `commondir` file in the directory
-/// that names, and the directory above the common directory that names.
+/// The main checkouts of the linked worktree rooted at `root`, where `root`
+/// is one and a main checkout is elsewhere: where the `claude` CLI, 2.1.333,
+/// started in a worktree looks for its local settings, as it finds it, and
+/// where Niobe found it before, which is asked about too, so that each
+/// reading's file is asked about. `Err`, with why, where `root`'s `.git` is a
+/// file the CLI's way cannot be followed through, so where it looks is not
+/// known.
 ///
-/// The CLI also checks the back-reference git keeps from that directory to
-/// the worktree, and keeps to the worktree where the main checkout, its
-/// `.git` or its `.claude` is another user's or the main checkout is the
-/// home directory. Neither is weighed here: a main checkout found where the
-/// CLI would find none only has its settings asked about.
+/// The CLI's way ([`by_the_clis_rule`]) is followed from `root`'s real path,
+/// which is the CLI's working directory: the `gitdir:` line of the `.git`
+/// file and the `commondir` file in the directory that names, each trimmed as
+/// JavaScript's `trim` trims, and each a relative path joined onto the path
+/// before by the letter, `..` taking off the part written before it whatever
+/// that part is on disk, as Node's `path.resolve` does; an absolute one stands
+/// as written. Niobe's own way ([`physically`]) follows the links on the way
+/// instead, `..` taking off the part a link really leads to.
 ///
-/// `None` in an ordinary clone, whose `.git` is a directory, and in a
-/// submodule, whose git directory holds no `commondir`.
-pub fn main_checkout(root: &Path) -> Option<PathBuf> {
+/// The CLI keeps to the worktree where the main checkout, its `.git` or its
+/// `.claude` is another user's, and where it refuses a path it takes for a
+/// network share, a special file or a link it does not follow. None of that
+/// is weighed here: a main checkout found where the CLI would keep to the
+/// worktree only has its settings asked about. Nor is its keeping to the
+/// worktree where the main checkout is the home directory, which the caller
+/// weighs.
+///
+/// Empty in an ordinary clone, whose `.git` is a directory, in a directory
+/// in no repository, and in a submodule, whose git directory holds no
+/// `commondir`.
+pub fn main_checkouts(root: &Path) -> Result<Vec<PathBuf>, String> {
     let dot_git = root.join(".git");
     if !dot_git.is_file() {
-        return None;
+        return Ok(Vec::new());
     }
-    let dir = git_dir(&dot_git)?;
+    let named = gitdir_line(&dot_git)?;
+    let here = std::fs::canonicalize(root)
+        .map_err(|e| format!("{} cannot be resolved: {e}", root.display()))?;
+    let theirs = by_the_clis_rule(&here, &dot_git, &named)?;
+    let ours = physically(&dot_git, &named);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for main in theirs.into_iter().chain(ours) {
+        let real = std::fs::canonicalize(&main).ok();
+        let known = |seen: &PathBuf| {
+            *seen == main || (real.is_some() && std::fs::canonicalize(seen).ok() == real)
+        };
+        if main != here && real.as_ref() != Some(&here) && !found.iter().any(known) {
+            found.push(main);
+        }
+    }
+    Ok(found)
+}
+
+/// What the `gitdir:` line of the `.git` file at `dot_git` names, trimmed as
+/// the CLI trims it ([`js_trim`]), the file read as config files are — no
+/// waiting on a FIFO, a regular file only, and only so much of it — since a
+/// tree that did not come from a clone can hold a `.git` that is anything.
+/// `Err` where it cannot be read as text or holds no such line: the CLI
+/// keeps to the worktree there, but a `.git` file that is no pointer is no
+/// state git leaves, and is taken for not known.
+fn gitdir_line(dot_git: &Path) -> Result<String, String> {
+    let bytes = niobe_config::read::bytes(dot_git)
+        .map_err(|e| format!("{} cannot be read: {e}", dot_git.display()))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", dot_git.display()))?;
+    let named = js_trim(&text)
+        .strip_prefix("gitdir:")
+        .map(js_trim)
+        .filter(|named| !named.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{} holds no gitdir: line naming a directory",
+                dot_git.display()
+            )
+        })?;
+    Ok(named.to_owned())
+}
+
+/// The main checkout the CLI started in the worktree whose real path is
+/// `here`, whose `.git` file `dot_git` names `named`, takes for the
+/// repository's root, as the 2.1.333 binary finds it: the directory `named`
+/// names, `u`, and the common directory its `commondir` names from there,
+/// `h`; then, where `u` sits in `h`'s `worktrees` and `u`'s own `gitdir`
+/// file leads back to this `.git` by its real path, the directory above `h`
+/// where `h` is named `.git`, and `h` itself otherwise. `None` where the CLI
+/// keeps to the worktree: no `commondir` there, as in a submodule, one that
+/// is a link or no regular file, or either check failing. `Err` where the
+/// directory `named` names is not there, or a file on the way cannot be read
+/// as text, which the CLI reads with what is not text made over into
+/// replacement characters, a reading not mirrored here.
+///
+/// The CLI hands the path back in Unicode's composed form, which names the
+/// same directory whatever the form on macOS; elsewhere a path that form
+/// could change is not known to be the one the CLI reads.
+fn by_the_clis_rule(here: &Path, dot_git: &Path, named: &str) -> Result<Option<PathBuf>, String> {
+    let gitdir = resolved(here, named);
+    if !gitdir.is_dir() {
+        return Err(format!(
+            "{} names {}, which is not a directory",
+            dot_git.display(),
+            gitdir.display()
+        ));
+    }
+    let Some(common) = text_unfollowed(&gitdir.join("commondir"))? else {
+        return Ok(None);
+    };
+    let common = resolved(&gitdir, &common);
+    if gitdir.parent().unwrap_or(&gitdir) != common.join("worktrees") {
+        return Ok(None);
+    }
+    let Some(back) = text_unfollowed(&gitdir.join("gitdir"))? else {
+        return Ok(None);
+    };
+    if std::fs::canonicalize(resolved(&gitdir, &back)).ok() != Some(here.join(".git")) {
+        return Ok(None);
+    }
+    let main = match common.file_name().is_some_and(|name| name == ".git") {
+        true => common.parent().unwrap_or(&common).to_path_buf(),
+        false => common,
+    };
+    if !cfg!(target_os = "macos") && !composed(&main) {
+        return Err(format!(
+            "{} leads to {}, which the claude CLI reads in Unicode's composed form, and Niobe \
+             cannot tell which directory that is",
+            dot_git.display(),
+            main.display()
+        ));
+    }
+    Ok(Some(main))
+}
+
+/// The main checkout as Niobe found it before it mirrored the CLI's way: the
+/// directory `named` names — from beside `dot_git` where it is relative —
+/// and the `commondir` there followed on disk, each link resolved before the
+/// `..` after it, and the directory above where that leads. `None` where
+/// either is not there or cannot be read.
+fn physically(dot_git: &Path, named: &str) -> Option<PathBuf> {
+    let target = Path::new(named);
+    let dir = match target.is_absolute() {
+        true => target.to_path_buf(),
+        false => dot_git.parent()?.join(target),
+    };
     let common = niobe_config::read::text(&dir.join("commondir")).ok()?;
-    let common = dir.join(common.trim_end());
-    let main = std::fs::canonicalize(common).ok()?.parent()?.to_path_buf();
-    let here = std::fs::canonicalize(root).ok()?;
-    (main != here).then_some(main)
+    let common = std::fs::canonicalize(dir.join(js_trim(&common))).ok()?;
+    Some(common.parent()?.to_path_buf())
+}
+
+/// The text of the file at `path`, trimmed as the CLI trims it, where it is
+/// a regular file and no link: `None` where nothing is there, or something
+/// the CLI does not read and keeps to the worktree for; `Err` where what is
+/// there cannot be read as text.
+fn text_unfollowed(path: &Path) -> Result<Option<String>, String> {
+    let kind = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} cannot be looked at: {e}", path.display())),
+    };
+    if !kind.is_file() {
+        return Ok(None);
+    }
+    let bytes = niobe_config::read::bytes(path)
+        .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", path.display()))?;
+    Ok(Some(js_trim(&text).to_owned()))
+}
+
+/// `text` without what JavaScript's `String.prototype.trim` takes off either
+/// end: Unicode's white space but U+0085, which JavaScript does not count,
+/// and the byte order mark, U+FEFF, which it does.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// `written` resolved against the absolute path `base` as Node's POSIX
+/// `path.resolve` resolves it, by the letter and never on disk: an absolute
+/// `written` from the root, a relative one after `base`, split at each `/`,
+/// an empty part and `.` left out, and `..` taking off the part before it,
+/// never past the root.
+fn resolved(base: &Path, written: &str) -> PathBuf {
+    use std::path::Component;
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    if !written.starts_with('/') {
+        for part in base.components() {
+            match part {
+                Component::Normal(part) => parts.push(part),
+                Component::ParentDir => {
+                    parts.pop();
+                }
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    }
+    for part in written.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(std::ffi::OsStr::new(part)),
+        }
+    }
+    let mut path = PathBuf::from("/");
+    path.extend(parts);
+    path
+}
+
+/// Whether Unicode's composed form (NFC) leaves `path` as it is, as far as
+/// can be told without its tables: every character one that form neither
+/// makes over nor composes with the character before — those before U+0300,
+/// Cyrillic's letters, the CJK ideographs, kana and Hangul's syllables, none
+/// of them a combining mark. A path holding any other is taken to be one it
+/// may change.
+fn composed(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        text.chars().all(|c| {
+            matches!(c,
+                '\0'..='\u{2ff}'
+                | '\u{400}'..='\u{482}'
+                | '\u{48a}'..='\u{4ff}'
+                | '\u{3041}'..='\u{3096}'
+                | '\u{30a1}'..='\u{30fa}'
+                | '\u{4e00}'..='\u{9fff}'
+                | '\u{ac00}'..='\u{d7a3}')
+        })
+    })
 }
 
 /// The checked-out branch, read from the `HEAD` of the nearest repository.
@@ -4315,39 +4513,161 @@ mod tests {
     #[test]
     fn a_linked_worktree_names_its_main_checkout() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
-        let main = dir.path().join("main");
-        std::fs::create_dir(&main).expect("the temporary directory is writable");
-        let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args([
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "protocol.file.allow=always",
-                ])
-                .args(args)
-                .current_dir(&main)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .expect("git runs");
-            assert!(status.success(), "git {args:?}");
-        };
-        git(&["init"]);
-        git(&["commit", "--allow-empty", "-m", "start"]);
-        git(&["worktree", "add", "../wt", "-b", "side"]);
-        git(&["worktree", "add", ".claude/worktrees/inner", "-b", "inner"]);
-        let real = std::fs::canonicalize(&main).expect("the main checkout is there");
+        let (main, wt) = linked_beside(dir.path());
+        git_at(
+            &main,
+            &["worktree", "add", ".claude/worktrees/inner", "-b", "inner"],
+        );
 
-        assert_eq!(main_checkout(&dir.path().join("wt")), Some(real.clone()));
+        assert_eq!(main_checkouts(&wt), Ok(vec![main.clone()]));
         let inner = main.join(".claude/worktrees/inner");
-        assert_eq!(main_checkout(&inner), Some(real));
-        assert_eq!(main_checkout(&main), None);
-        assert_eq!(main_checkout(dir.path()), None);
+        assert_eq!(main_checkouts(&inner), Ok(vec![main.clone()]));
+        assert_eq!(main_checkouts(&main), Ok(Vec::new()));
+        assert_eq!(main_checkouts(dir.path()), Ok(Vec::new()));
 
-        git(&["submodule", "add", "--quiet", "./", "sub"]);
-        assert_eq!(main_checkout(&main.join("sub")), None);
+        git_at(&main, &["submodule", "add", "--quiet", "./", "sub"]);
+        assert_eq!(main_checkouts(&main.join("sub")), Ok(Vec::new()));
+    }
+
+    /// Runs `git` in `dir` for a test, which needs it to have worked.
+    fn git_at(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A main checkout `main` in `dir` and a worktree of it, `wt`, that
+    /// `git worktree add` made beside it: the main checkout by its real
+    /// path, and the worktree.
+    fn linked_beside(dir: &Path) -> (PathBuf, PathBuf) {
+        let main = dir.join("main");
+        std::fs::create_dir(&main).expect("the temporary directory is writable");
+        git_at(&main, &["init"]);
+        git_at(&main, &["commit", "--allow-empty", "-m", "start"]);
+        git_at(&main, &["worktree", "add", "../wt", "-b", "side"]);
+        let real = std::fs::canonicalize(&main).expect("the main checkout is there");
+        (real, dir.join("wt"))
+    }
+
+    /// The directory git keeps the worktree `wt` of [`linked_beside`] in,
+    /// under the main checkout `main`'s `.git/worktrees`.
+    fn kept(main: &Path) -> PathBuf {
+        main.join(".git/worktrees/wt")
+    }
+
+    /// The CLI trims the `commondir` file with JavaScript's `trim`, at both
+    /// ends: one that opens with a line break — which git itself refuses —
+    /// still names the main checkout to it, and so to Niobe.
+    #[test]
+    fn a_commondir_opening_with_a_line_break_still_names_the_main_checkout() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (main, wt) = linked_beside(dir.path());
+        std::fs::write(kept(&main).join("commondir"), "\n../..\n")
+            .expect("the worktree's directory is writable");
+
+        assert_eq!(main_checkouts(&wt), Ok(vec![main]));
+    }
+
+    /// JavaScript's `trim` takes off a byte order mark, which Rust's leaves:
+    /// a `.git` file that opens with one still names the main checkout.
+    #[test]
+    fn a_byte_order_mark_before_gitdir_still_names_the_main_checkout() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (main, wt) = linked_beside(dir.path());
+        let pointer = std::fs::read_to_string(wt.join(".git")).expect("git wrote the file");
+        std::fs::write(wt.join(".git"), format!("\u{feff}{pointer}"))
+            .expect("the worktree is writable");
+
+        assert_eq!(main_checkouts(&wt), Ok(vec![main]));
+    }
+
+    /// The CLI works out the common directory from the path the `.git` file
+    /// names, `..` taken off by the letter: where the worktree's directory
+    /// under `.git/worktrees` is a link to one elsewhere, the main checkout
+    /// is still the one whose `.git` holds the link, where the CLI reads its
+    /// local settings — and the directory above where the link really
+    /// leads, which Niobe read before, is asked about too.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_directory_linked_elsewhere_still_names_the_cli_s_main_checkout() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (main, wt) = linked_beside(dir.path());
+        let elsewhere = dir.path().join("other/a/b");
+        std::fs::create_dir_all(&elsewhere).expect("the temporary directory is writable");
+        std::fs::rename(kept(&main), elsewhere.join("wt")).expect("the directory moves");
+        std::os::unix::fs::symlink(elsewhere.join("wt"), kept(&main)).expect("the link is made");
+        let other = std::fs::canonicalize(dir.path().join("other")).expect("it is there");
+
+        assert_eq!(main_checkouts(&wt), Ok(vec![main, other]));
+    }
+
+    /// The CLI's `trim` is JavaScript's: a byte order mark goes and a next
+    /// line control, U+0085, which Rust's `trim` would take, stays. Its
+    /// paths are resolved by the letter as Node's are, never past the root.
+    #[test]
+    fn the_cli_s_trimming_and_resolving_are_javascript_s() {
+        assert_eq!(js_trim("\u{feff} \t\u{3000}x y\u{2028}\n"), "x y");
+        assert_eq!(js_trim("\u{85}x\u{85}"), "\u{85}x\u{85}");
+        assert_eq!(
+            resolved(Path::new("/a/b"), "../../../c/./d//e/"),
+            Path::new("/c/d/e")
+        );
+        assert_eq!(resolved(Path::new("/a/b"), "/x/../y"), Path::new("/y"));
+        assert_eq!(resolved(Path::new("/a/b"), ""), Path::new("/a/b"));
+    }
+
+    /// A path is taken to be one Unicode's composed form leaves alone only
+    /// where every character is one it can tell that of: Latin, Cyrillic and
+    /// CJK names are, and a decomposed letter or a singleton such as the
+    /// Ångström sign is not.
+    #[test]
+    fn only_a_path_composition_cannot_change_reads_as_composed() {
+        for path in [
+            "/home/zoë/proj",
+            "/home/вася/проєкт",
+            "/srv/項目/かな",
+            "/x/한글",
+        ] {
+            assert!(composed(Path::new(path)), "{path}");
+        }
+        for path in ["/home/zoe\u{308}", "/x/\u{212b}", "/x/\u{1100}\u{1161}"] {
+            assert!(!composed(Path::new(path)), "{path}");
+        }
+    }
+
+    /// A `.git` file the CLI's way to the main checkout cannot be followed
+    /// through — naming a directory that is not there, holding no `gitdir:`
+    /// line, or a `commondir` that is not text — leaves where the CLI looks
+    /// unknown, and says why, rather than taking it for no linked worktree.
+    #[test]
+    fn a_git_file_that_leads_nowhere_leaves_the_main_checkout_unlocated() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (main, wt) = linked_beside(dir.path());
+        let pointer = std::fs::read_to_string(wt.join(".git")).expect("git wrote the file");
+
+        for written in ["gitdir: /nonexistent/x\n", "gitdir:\n", "not a pointer\n"] {
+            std::fs::write(wt.join(".git"), written).expect("the worktree is writable");
+            let why = main_checkouts(&wt).expect_err(written);
+            assert!(why.contains(".git"), "{written}: {why}");
+        }
+
+        std::fs::write(wt.join(".git"), &pointer).expect("the worktree is writable");
+        std::fs::write(kept(&main).join("commondir"), b"../..\xff")
+            .expect("the worktree's directory is writable");
+        let why = main_checkouts(&wt).expect_err("a commondir that is not text");
+        assert!(why.contains("commondir"), "{why}");
     }
 
     /// The layout `git worktree add` leaves behind: the checkout's `.git` is a

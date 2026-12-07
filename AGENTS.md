@@ -982,8 +982,9 @@ reviewers that encode both, for an agent working in this tree.
   config files, layers them under the trust record — the CLI's own settings in the repository
   (`PROJECT_FILES`) gated with the repository's config — and in a linked worktree the main
   checkout's `.claude/settings.local.json`, which the CLI reads there as its local settings over
-  the worktree's own (`main_local_settings`), under the path it reads it from, judged as the
-  worktree's own is and read for what stops the gate after it — any of them that sets anything, and every
+  the worktree's own (`main_local_settings`), under the path it reads it from and any other a
+  reading that follows links finds, judged as the worktree's own is and read for what stops the
+  gate after it, or refused where the `.git` file leaves it unknown — any of them that sets anything, and every
   script its commands run, asked about whether or not there is a config, one holding an empty
   object, or none there, asking nothing; one of those files, or what it names, that cannot be
   agreed to as it stands — the repository's root on a server's path — keeps the CLI off them
@@ -998,8 +999,9 @@ reviewers that encode both, for an agent working in this tree.
   alone, or what the session's repository profile runs on — and names the selected profile to
   the shell;
   `repo.rs` is where the session runs — the repository's root, name and branch, the main
-  checkout of a linked worktree as the CLI finds it, by its `.git` file's `gitdir:` and the
-  `commondir` there (`main_checkout`), the store under
+  checkouts of a linked worktree, as the CLI finds it, by its `.git` file's `gitdir:` and the
+  `commondir` there trimmed as JavaScript trims and joined by the letter, and as links lead on
+  disk, or why where the `.git` file cannot be followed (`main_checkouts`), the store under
   `.niobe/`, kept to the operator alone and refused where a link would write it elsewhere, and
   the trim directory beside it kept out of git's reach — excluded whole where a clone's ignore
   file there would leave an output for a commit, refused where it tracks a

@@ -69,11 +69,21 @@ the main checkout's: its project settings stay left out whatever you answer, so 
 instead. A linked worktree needs no such link: the CLI started in one reads its local settings
 from the main checkout's `.claude/settings.local.json`, with the worktree's own laid under it, so
 a worktree with no `.claude` of its own still runs the main checkout's hooks, helpers and
-environment. Niobe finds the main checkout as the CLI does — the worktree's `.git` file, the
-`commondir` beside the directory it names, and the directory above the common one — and asks
-about that file with the worktree's own settings, under the path the CLI reads it from, shown key
+environment. Niobe finds the main checkout as the CLI does: the `gitdir:` line of the worktree's
+`.git` file and the `commondir` file in the directory it names, each trimmed at both ends as
+JavaScript trims, a byte order mark included, and each relative path joined on by the letter, `..`
+taking off what was written before it wherever a link there leads; then, where that directory
+sits in the common one's `worktrees` and its own `gitdir` file leads back to the worktree's
+`.git`, the directory above a common directory named `.git`, or that directory itself. It also
+finds it as it did before, following links on the way, and asks about the file at each place the
+two readings find, an absolute `commondir` leading outside the repository among them — read only
+to be shown to you — with the worktree's own settings, under the path it is found at, shown key
 by key and agreed to by what it holds, on the terms the worktree's own file is: a link there that
-leads out of the main checkout is refused unread. It is read for what keeps the gate below from
+leads out of the main checkout is refused unread. A worktree whose `.git` file cannot be followed
+that way — it names a directory that is not there, holds no `gitdir:` line, or a file on the way
+is not text — or, outside macOS, whose main checkout's path holds a character Unicode's composed
+form, which the CLI puts the path in, might change, keeps the CLI's project settings left out
+however you answer, and the session and `niobe trust` say why. It is read for what keeps the gate below from
 running too, a `disableAllHooks` there winning over the worktree's own. The CLI leaves the main
 checkout's file alone where that checkout, its `.git` or its `.claude` is another user's, or it
 is your home directory; Niobe asks about it all the same, except at your home directory, which is

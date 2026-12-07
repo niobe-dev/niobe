@@ -355,20 +355,29 @@ pub const PROJECT_FILES: [&str; 5] = [
 /// ([`main_local_settings`]).
 const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
 
-/// The main checkout's local settings, where `root` is a linked worktree of
-/// a repository checked out elsewhere ([`repo::main_checkout`]), by the path
-/// the `claude` CLI started in `root` reads them from.
+/// The main checkouts' local settings, where `root` is a linked worktree of
+/// a repository checked out elsewhere ([`repo::main_checkouts`]), each by the
+/// path it is found at: the one the `claude` CLI started in `root` reads,
+/// and the one Niobe's own reading of the worktree finds where that differs.
+/// `Err`, with why, where `root`'s `.git` is a file through which where the
+/// CLI looks cannot be worked out.
 ///
 /// The 2.1.333 binary reads its `localSettings` source there — the main
 /// checkout's `.claude/settings.local.json` — laying the worktree's own
 /// under it as a legacy file, so a worktree with no settings of its own runs
 /// the main checkout's hooks, environment and helpers: they are asked about,
 /// recorded and snapshotted with the worktree's own ([`Gather::main_local`]),
-/// and read for what stops the gate after the worktree's own
+/// or the CLI's project settings withheld where they cannot be found, and
+/// read for what stops the gate after the worktree's own
 /// ([`crate::backend`]). Its shared settings and `.mcp.json` it reads from
 /// the worktree alone.
-pub(crate) fn main_local_settings(root: &Path) -> Option<PathBuf> {
-    repo::main_checkout(root).map(|main| main.join(LOCAL_SETTINGS))
+pub(crate) fn main_local_settings(root: &Path) -> Result<Vec<PathBuf>, String> {
+    repo::main_checkouts(root).map(|mains| {
+        mains
+            .into_iter()
+            .map(|main| main.join(LOCAL_SETTINGS))
+            .collect()
+    })
 }
 
 /// The tasks the CLI keeps for the project, each a cron schedule and the
@@ -461,6 +470,14 @@ const REFUSED_OUTSIDE: &str = "it leads outside the repository, to a file that w
      Niobe agrees to none of the CLI's own files outside the repository: the CLI's project \
      settings stay left out while it does. Keep the file in the repository itself, or what it \
      holds in the CLI's user settings";
+
+/// Why a linked worktree whose `.git` file leaves the main checkout unknown
+/// is not agreed to ([`Gather::main_local`]), after what left it unknown.
+const UNLOCATED: &str = "The claude CLI started in a linked worktree loads the main checkout's \
+     .claude/settings.local.json, which it finds through this file, so it may load one Niobe has \
+     not asked about: the CLI's project settings stay left out while it does. Make the file name \
+     the worktree's directory under the main checkout's .git/worktrees, as git worktree add \
+     writes it, or remove it where this is no worktree";
 
 /// Why a link at one of the CLI's own files in the repository that leads
 /// nowhere is not passed over as absent ([`Gather::project`]).
@@ -3055,14 +3072,14 @@ struct Gather<'a> {
     /// The path each `.mcp.json` above the root was found by, which is the
     /// name its rows go under.
     above: BTreeSet<String>,
-    /// The path the main checkout's local settings are found by, where the
+    /// The path each main checkout's local settings are found by, where the
     /// repository is a linked worktree, which is the name their rows go
     /// under ([`Gather::main_local`]).
-    main_label: Option<String>,
-    /// Where the main checkout's local settings really are, where that is
-    /// in the main checkout: the one file outside the root that is the
+    main_labels: BTreeSet<String>,
+    /// Where each main checkout's local settings really are, where that is
+    /// in that main checkout: the files outside the root that are the
     /// clone's ([`Gather::is_the_clones`]).
-    main_file: Option<PathBuf>,
+    main_files: BTreeSet<PathBuf>,
     /// What the root's own `.mcp.json` holds, once it has been read for a
     /// `.mcp.json` above the root to be compared with; `None` inside where
     /// it cannot be read as text.
@@ -3140,8 +3157,8 @@ impl<'a> Gather<'a> {
                 .filter(|home| !home.is_empty())
                 .and_then(|home| std::fs::canonicalize(home).ok()),
             above: BTreeSet::new(),
-            main_label: None,
-            main_file: None,
+            main_labels: BTreeSet::new(),
+            main_files: BTreeSet::new(),
             roots_mcp: None,
             ignored: None,
             refused: BTreeSet::new(),
@@ -3450,30 +3467,48 @@ impl<'a> Gather<'a> {
     /// Gathers, where the repository is a linked worktree, the main
     /// checkout's `.claude/settings.local.json`, which the 2.1.333 CLI started
     /// in the worktree loads as its local settings, the worktree's own laid
-    /// under it ([`main_local_settings`]), under the path it reads it by.
+    /// under it ([`main_local_settings`]), under the path it reads it by —
+    /// and the one Niobe's own reading of the worktree finds, where that is
+    /// another, under its own path, so that a reading that differs from the
+    /// CLI's asks more and never less.
     ///
     /// It is outside the repository's root, but it is the clone's — the same
     /// repository's other checkout, whose pull, checkout or agent writes it —
     /// and the CLI loads it whatever the profile, as it loads the worktree's
     /// own: so it is gathered as one of [`PROJECT_FILES`] is, read for the
     /// commands it runs and agreed to by what it holds, on the same terms,
-    /// where it really is in the main checkout. Passed over where the main
-    /// checkout is the home directory or in a CLI's own directory, whose
-    /// `.claude/` is the operator's, as the CLI passes the home directory
-    /// over.
+    /// where it really is in the main checkout. That holds wherever the
+    /// worktree's `.git` file and its `commondir` lead, an absolute path
+    /// among them: a file there that is the operator's own, which the CLI
+    /// would load all the same, is read here only to be shown to the operator
+    /// and asked about. Passed over where the main checkout is the home
+    /// directory or in a CLI's own directory, whose `.claude/` is the
+    /// operator's, as the CLI passes the home directory over.
+    ///
+    /// Where the worktree's `.git` file leaves where the CLI looks unknown,
+    /// that is refused as a file that cannot be agreed to ([`UNLOCATED`]),
+    /// under the `.git` file's path, so the CLI's project settings stay
+    /// left out while it does.
     fn main_local(&mut self) {
-        let Some(path) = main_local_settings(self.root) else {
-            return;
+        let paths = match main_local_settings(self.root) {
+            Ok(paths) => paths,
+            Err(why) => {
+                let dot_git = self.root.join(".git");
+                self.refuse_project(dot_git, LOCAL_SETTINGS, None, format!("{why}. {UNLOCATED}"));
+                return;
+            }
         };
-        let Some(main) = path.ancestors().nth(2).map(Path::to_path_buf) else {
-            return;
-        };
-        if self.operators(&main) {
-            return;
+        for path in paths {
+            let Some(main) = path.ancestors().nth(2).map(Path::to_path_buf) else {
+                continue;
+            };
+            if self.operators(&main) {
+                continue;
+            }
+            let label = path.display().to_string();
+            self.main_labels.insert(label.clone());
+            self.cli_file(path, &label, Some(&main));
         }
-        let label = path.display().to_string();
-        self.main_label = Some(label.clone());
-        self.cli_file(path, &label, Some(&main));
     }
 
     /// Gathers the CLI's own file at `path` under `written`, as
@@ -3526,7 +3561,7 @@ impl<'a> Gather<'a> {
             return;
         }
         if main.is_some_and(|main| self.is_mains(main, &real)) {
-            self.main_file = Some(real.clone());
+            self.main_files.insert(real.clone());
         }
         if !self.is_the_clones(&real) {
             self.refuse_project(path, written, Some(real), REFUSED_OUTSIDE.to_owned());
@@ -3760,7 +3795,7 @@ impl<'a> Gather<'a> {
     /// by. A profile given either name has its files asked about as the
     /// CLI's own: more is withheld, never less.
     fn project_of(&self, profile: &str) -> Option<String> {
-        let mains = self.main_label.as_deref() == Some(profile);
+        let mains = self.main_labels.contains(profile);
         (PROJECT_FILES.contains(&profile) || self.above.contains(profile) || mains)
             .then(|| profile.to_owned())
     }
@@ -3963,7 +3998,7 @@ impl<'a> Gather<'a> {
                 .held_home
                 .as_ref()
                 .is_some_and(|home| real.starts_with(home));
-        inside || self.main_file.as_deref() == Some(real)
+        inside || self.main_files.contains(real)
     }
 
     /// Whether the real path `real` is in the main checkout `main`, as
@@ -9262,6 +9297,95 @@ mod tests {
         assert_eq!(
             trusted.snapshot.changed(&changed.snapshot, None),
             Changed::CliSettings
+        );
+    }
+
+    /// The main checkout the CLI finds by its own reading of the worktree is
+    /// the one whose settings are asked about, where that reading differs
+    /// from git's or from one that follows links: a `commondir` opening with
+    /// a line break, a `.git` file opening with a byte order mark — both of
+    /// which the CLI trims off and git does not — and the worktree's
+    /// directory under `.git/worktrees` linked elsewhere, which the CLI
+    /// climbs out of by the letter. Each was seen to run the main
+    /// checkout's hooks under the 2.1.333 CLI.
+    #[cfg(unix)]
+    #[test]
+    fn the_main_checkout_the_cli_finds_however_the_worktree_reads_is_asked_about() {
+        let tamperings: [fn(&Path); 3] = [
+            |dir| {
+                std::fs::write(dir.join("main/.git/worktrees/wt/commondir"), "\n../..\n")
+                    .expect("the worktree's directory is writable");
+            },
+            |dir| {
+                let dot_git = dir.join("wt/.git");
+                let pointer = std::fs::read_to_string(&dot_git).expect("git wrote it");
+                std::fs::write(&dot_git, format!("\u{feff}{pointer}"))
+                    .expect("the worktree is writable");
+            },
+            |dir| {
+                let kept = dir.join("main/.git/worktrees/wt");
+                let elsewhere = dir.join("other/a/b/wt");
+                std::fs::create_dir_all(dir.join("other/a/b")).expect("the directory is made");
+                std::fs::rename(&kept, &elsewhere).expect("the directory moves");
+                std::os::unix::fs::symlink(&elsewhere, &kept).expect("the link is made");
+            },
+        ];
+        for (at, tamper) in tamperings.into_iter().enumerate() {
+            let clone = Cloned::linked();
+            clone.write("main/.claude/settings.local.json", MAINS_HOOK);
+            tamper(clone.dir.path());
+
+            let loaded = clone.load();
+
+            assert!(loaded.withholds_project_settings(), "{at}");
+            let untrusted = loaded
+                .untrusted
+                .expect("the main checkout's settings are asked about");
+            assert!(
+                untrusted
+                    .attached
+                    .iter()
+                    .any(|file| file.path == mains_local(&clone)
+                        && file.text == Contents::Text(MAINS_HOOK.to_owned())),
+                "{at}: {:?}",
+                untrusted.attached
+            );
+            clone.trust();
+            assert!(!clone.load().withholds_project_settings(), "{at}");
+        }
+    }
+
+    /// A worktree whose `.git` file leaves where the CLI looks for the main
+    /// checkout unknown — it names a directory that is not there — keeps the
+    /// CLI's project settings out whatever is trusted, and says why under the
+    /// `.git` file's path, rather than be taken for no worktree.
+    #[test]
+    fn a_worktree_whose_main_checkout_cannot_be_found_keeps_the_cli_s_settings_out() {
+        let clone = Cloned::linked();
+        clone.write("main/.claude/settings.local.json", MAINS_HOOK);
+        clone.write("wt/.git", "gitdir: /nonexistent/worktree\n");
+
+        let loaded = clone.load();
+
+        assert!(loaded.withholds_project_settings());
+        let dot_git = clone.root().join(".git");
+        let row = loaded
+            .untrusted
+            .iter()
+            .flat_map(|untrusted| &untrusted.attached)
+            .chain(&loaded.unagreeable)
+            .find(|file| file.path == dot_git)
+            .expect("the .git file is named");
+        assert!(
+            matches!(&row.text, Contents::Unreadable(why)
+                if why.contains("/nonexistent/worktree") && why.ends_with(UNLOCATED)),
+            "{row:?}"
+        );
+        assert!(row.is_project());
+        clone.trust();
+        assert!(
+            clone.load().withholds_project_settings(),
+            "trusted, and still left out"
         );
     }
 
