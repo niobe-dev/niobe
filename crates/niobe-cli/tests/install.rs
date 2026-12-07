@@ -56,7 +56,12 @@ fn release_holding(root: &Path, name: &str, stand_in: &str) -> PathBuf {
     fs::write(&binary, stand_in).expect("the staging directory is writable");
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
         .expect("the stand-in was just written");
+    release_staged(root, &staging, name)
+}
 
+/// A release whose archives hold the entry `name` of `staging` as it is
+/// there, a link kept a link.
+fn release_staged(root: &Path, staging: &Path, name: &str) -> PathBuf {
     let release = root.join("release");
     fs::create_dir_all(&release).expect("the temporary directory is writable");
     for target in TARGETS {
@@ -65,7 +70,7 @@ fn release_holding(root: &Path, name: &str, stand_in: &str) -> PathBuf {
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
-            .arg(&staging)
+            .arg(staging)
             .arg(name)
             .status()
             .expect("tar is on PATH on every machine the tests run on");
@@ -721,6 +726,30 @@ fn an_archive_that_holds_no_niobe_installs_nothing() {
         said(&output)
     );
     assert!(!root.path().join("bin/niobe").exists());
+}
+
+/// An archive's `niobe` that is a link would have the installer copy
+/// whatever it leads to on this machine, which no checksum covers.
+#[test]
+fn an_archive_whose_niobe_is_a_link_installs_nothing() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("the temporary directory is writable");
+    let led_to = elsewhere.join("niobe");
+    fs::write(&led_to, STAND_IN).expect("the temporary directory is writable");
+    fs::set_permissions(&led_to, fs::Permissions::from_mode(0o755))
+        .expect("the stand-in was just written");
+    let staging = root.path().join("staging");
+    fs::create_dir_all(&staging).expect("the temporary directory is writable");
+    std::os::unix::fs::symlink(&led_to, staging.join("niobe")).expect("a link can be made");
+    let release = release_staged(root.path(), &staging, "niobe");
+
+    let output = install(root.path(), &release);
+
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(said(&output).contains("is a link"), "{}", said(&output));
+    assert!(!root.path().join("bin/niobe").exists());
+    assert_nothing_staged(root.path());
 }
 
 #[test]

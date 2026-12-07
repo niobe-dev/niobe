@@ -144,6 +144,12 @@ main() {
     fi
 
     tar -xzf "$scratch/$archive" -C "$scratch"
+    # A link is followed by the test below and by the copy after it, which
+    # would install whatever it leads to on this machine: no checksum covers
+    # that.
+    if [ -L "$scratch/niobe" ]; then
+        fail "the niobe in $archive is a link; nothing was installed"
+    fi
     [ -f "$scratch/niobe" ] || fail "$archive holds no niobe binary"
 
     mkdir -p "$install_dir"
