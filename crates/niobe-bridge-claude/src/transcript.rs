@@ -306,11 +306,22 @@ pub fn worktree(path: &Path, session: &str) -> Result<Option<String>, Transcript
         path: path.to_path_buf(),
         error,
     })?;
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
     let mut last = None;
-    for line in lines(file) {
-        if !line.contains("worktree-state") {
+    // One buffer for every line, and only a line naming the record decoded:
+    // a resume reads the whole transcript, which holds hundreds of
+    // megabytes of other records.
+    loop {
+        bytes.clear();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if !holds(&bytes, b"worktree-state") {
             continue;
         }
+        let line = String::from_utf8_lossy(trimmed(&bytes));
         let Ok((state, _)) = wire::from_line::<State>(&line) else {
             continue;
         };
@@ -338,10 +349,21 @@ fn lines(file: std::io::Take<File>) -> impl Iterator<Item = String> {
     BufReader::new(file)
         .split(b'\n')
         .map_while(Result::ok)
-        .map(|line| {
-            let line = line.strip_suffix(b"\r").unwrap_or(&line);
-            String::from_utf8_lossy(line).into_owned()
-        })
+        .map(|line| String::from_utf8_lossy(trimmed(&line)).into_owned())
+}
+
+/// `line` without the line break it ends with, a carriage return before it
+/// included.
+fn trimmed(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// Whether `bytes` hold `needle` anywhere, read as bytes so that nothing is
+/// decoded to look.
+fn holds(bytes: &[u8], needle: &[u8]) -> bool {
+    // `windows` takes no width of nothing, and every text holds nothing.
+    needle.is_empty() || bytes.windows(needle.len()).any(|window| window == needle)
 }
 
 /// One session the CLI has recorded for a working directory.
@@ -5700,6 +5722,46 @@ mod tests {
         assert!(
             worktree(&dir.path().join("gone.jsonl"), "s-1").is_err(),
             "a transcript that is not there is not one with no worktree"
+        );
+    }
+
+    /// Bytes that are not UTF-8 on a line of their own, or in a string of a
+    /// `worktree-state` record, keep neither that record nor those after it
+    /// from being read; the lines end in a carriage return too, as a file
+    /// written on Windows does.
+    #[test]
+    fn a_line_that_is_not_utf8_leaves_the_worktree_records_readable() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("s-1.jsonl");
+        let entered = worktree_state(
+            "s-1",
+            r#"{"worktreePath":"/repo/.claude/worktrees/fresh","worktreeName":"fr\xffesh"}"#,
+        );
+        let mut bytes = b"\xff\xfe not a record\r\n".to_vec();
+        bytes.extend_from_slice(&entered.replace("\\xff", "").into_bytes());
+        bytes.extend_from_slice(b"\r\n{\"type\":\"user\",\"text\":\"caf\xe9\"}\r\n");
+        std::fs::write(&path, &bytes).expect("the transcript is written");
+
+        assert_eq!(
+            worktree(&path, "s-1")
+                .expect("the transcript reads")
+                .as_deref(),
+            Some("/repo/.claude/worktrees/fresh")
+        );
+
+        let mut invalid_inside = entered.replace("\\xff", "").into_bytes();
+        let at = invalid_inside
+            .windows(2)
+            .rposition(|pair| pair == b"fr")
+            .expect("the name is in the record, after the path");
+        invalid_inside.insert(at + 2, 0xff);
+        std::fs::write(&path, &invalid_inside).expect("the transcript is written");
+        assert_eq!(
+            worktree(&path, "s-1")
+                .expect("the transcript reads")
+                .as_deref(),
+            Some("/repo/.claude/worktrees/fresh"),
+            "a byte that is not UTF-8 is read as U+FFFD, as a whole transcript is"
         );
     }
 }
