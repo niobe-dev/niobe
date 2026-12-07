@@ -55,6 +55,18 @@ const SPENDS_THE_BUDGET_CLAUDE: &str = "#!/bin/sh\n\
     printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"errors\":[\"Reached maximum budget ($0.50)\"],\"total_cost_usd\":0.62,\"usage\":{\"input_tokens\":100,\"output_tokens\":50,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}'\n\
     while read -r line; do :; done\n";
 
+/// A `claude` that stops the turn on its budget with no cost in its
+/// `result`, after a message whose tokens it streamed with no cost: what the
+/// turn spent is reported only as a floor, short of the budget.
+const STOPS_ON_THE_BUDGET_UNPRICED_CLAUDE: &str = "#!/bin/sh\n\
+    read -r first\n\
+    read -r turn\n\
+    printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5\",\"id\":\"msg_1\"}}}'\n\
+    printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":100,\"output_tokens\":50,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}'\n\
+    printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"model\":\"claude-sonnet-5\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"looking\"}],\"usage\":{\"input_tokens\":100,\"output_tokens\":50,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}},\"parent_tool_use_id\":null}'\n\
+    printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"errors\":[\"Reached maximum budget ($0.50)\"]}'\n\
+    while read -r line; do :; done\n";
+
 const METERED: &str =
     "default_profile = \"api\"\n\n[profiles.api]\nbackend = \"claude\"\nbilling = \"metered\"\n";
 
@@ -865,6 +877,20 @@ fn a_turn_the_budget_stopped_exits_three_apart_from_a_failure() {
             .is_some_and(|why| why.contains("Reached maximum budget ($0.50)")),
         "{printed:#}"
     );
+    assert!(schema::refusals("print.schema.json", &printed).is_empty());
+}
+
+/// What the turn spent is reported only as a floor short of the budget, so
+/// the figures cannot say the budget was not spent, and the CLI says it
+/// stopped on it.
+#[test]
+fn a_budget_stop_reported_only_as_a_floor_still_exits_three() {
+    let setup = Setup::new(STOPS_ON_THE_BUDGET_UNPRICED_CLAUDE, METERED);
+    let output = setup.run(&["-p", "fix the failing test", "--budget", "0.50", "--json"]);
+
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+    let printed = json(&output);
+    assert_eq!(printed["outcome"], "budget_stopped", "{printed:#}");
     assert!(schema::refusals("print.schema.json", &printed).is_empty());
 }
 

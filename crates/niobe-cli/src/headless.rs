@@ -17,7 +17,10 @@
 //! notice rather than an error; a warning the turn went on from, such as a
 //! request the backend retried, does not fail it. A budget stop is read off the figures — the turn ended in an
 //! error with as much spent as the budget allowed — rather than off the
-//! backend's wording of it.
+//! backend's wording of it, wherever they decide it: what was reported is
+//! only a floor while a usage record or a sub-agent's work waits on a bill,
+//! and a floor short of the budget cannot say the budget was not spent, so
+//! there the backend's own name for a budget stop decides.
 //!
 //! A turn that finished with a sub-agent or a shell command still working in
 //! the background is waited past: the end of each starts a turn of the
@@ -588,14 +591,32 @@ fn ended(failure: Option<String>, state: &SessionState, budget: Option<f64>) -> 
     let Some(why) = failure else {
         return Outcome::Finished;
     };
-    let billed = Billed::of(state);
-    let spent = billed
-        .spent(state)
-        .unwrap_or_else(|| state.totals())
-        .reported_cost_usd;
     match budget {
-        Some(budget) if spent >= budget => Outcome::Budget(why),
+        Some(budget) if budget_spent(state, budget, &why) => Outcome::Budget(why),
         Some(_) | None => Outcome::Failed(why),
+    }
+}
+
+/// How the backend names a turn it ended on the budget in the words of the
+/// failure: the `claude` CLI's own name for the end, which its bridge says.
+const BUDGET_STOP: &str = "`error_max_budget_usd`";
+
+/// Whether a turn that failed with `why` had spent `budget`: by the figures
+/// where they decide it — what was reported reaches the budget, or is the
+/// whole bill and falls short — and where what was reported is only a floor
+/// short of it, which cannot say the budget was not spent, by the backend's
+/// own name for a budget stop.
+fn budget_spent(state: &SessionState, budget: f64, why: &str) -> bool {
+    let counted = Billed::of(state)
+        .spent(state)
+        .unwrap_or_else(|| state.totals());
+    match (
+        counted.reported_cost_usd >= budget,
+        counted.cost_fully_reported(),
+    ) {
+        (true, _) => true,
+        (false, true) => false,
+        (false, false) => why.contains(BUDGET_STOP),
     }
 }
 
@@ -1359,6 +1380,47 @@ mod tests {
         );
         let (unbudgeted, ..) = ran(batches(), &Allowlist::new(), None);
         assert!(matches!(unbudgeted.outcome, Outcome::Failed(_)));
+    }
+
+    /// A message's tokens with no cost beside them, which leave what was
+    /// reported a floor until a bill settles them.
+    fn unbilled() -> Event {
+        Event::Usage(Usage {
+            input: 10,
+            output: 5,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: None,
+            reasoning: 0,
+            model: "claude-sonnet-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        })
+    }
+
+    /// Where what was reported is only a floor short of the budget, the
+    /// figures cannot say the budget was not spent; the backend's own name
+    /// for a budget stop says it was, and any other failure is still one.
+    #[test]
+    fn a_budget_stop_with_only_a_floor_reported_short_of_the_budget_stopped_on_the_budget() {
+        let ended_as = |words: &str| {
+            let batches = vec![vec![
+                metered(),
+                cost(0.2),
+                unbilled(),
+                warning(words),
+                Event::TurnEnded,
+            ]];
+            let (turn, ..) = ran(batches, &Allowlist::new(), Some(0.5));
+            assert!(!turn.state.totals().cost_fully_reported());
+            turn.outcome
+        };
+
+        let words = "the turn ended as `error_max_budget_usd`: Reached maximum budget ($0.50)";
+        assert_eq!(ended_as(words), Outcome::Budget(words.to_owned()));
+        let overloaded = "the turn ended as `error_during_execution`: the model is overloaded";
+        assert_eq!(ended_as(overloaded), Outcome::Failed(overloaded.to_owned()));
     }
 
     fn warning(message: &str) -> Event {

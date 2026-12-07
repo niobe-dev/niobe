@@ -1098,7 +1098,9 @@ reviewers that encode both, for an agent working in this tree.
   words that tell the agent no one is there, a question the agent puts to the operator and a
   call the backend lets no standing answer allow among them whatever rule names its tool, and
   an outcome — finished, failed, or stopped on the
-  budget, read off the figures rather than the backend's wording — that the binary exits 0, 1 or
+  budget, read off the figures rather than the backend's wording wherever they decide it, and
+  off the backend's own name for a budget stop where what was reported is only a floor short of
+  the budget — that the binary exits 0, 1 or
   3 on, and a turn stopped by SIGTERM or SIGINT, which `signals.rs` catches, asked to stop and
   given three seconds to close, saved and reported as failed before the run ends by that signal, with `--json` in the shape `schema/print.schema.json` publishes, where the plan's windows
   stood when it ended included; `bench.rs` is `niobe bench` — each task of a suite (`bench/` at
