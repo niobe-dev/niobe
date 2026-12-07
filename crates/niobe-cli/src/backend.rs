@@ -434,14 +434,16 @@ impl Attachment {
         self.process_groups.take()
     }
 
-    /// Where a process group that a child of a backend process leads — one
-    /// of its own commands, never a daemon one of them started — is named,
-    /// into what [`Attachment::take_process_groups`]
-    /// hands out, for whatever finds those groups. The `claude` CLI runs
-    /// each shell command and hook in a session of its own, outside its
-    /// group, and a session killed outright leaves the CLI no way to end
-    /// them. Taken once, by what takes the process groups only, since
-    /// nothing else reads what it names.
+    /// Where a process group that a child of a process in a backend
+    /// process's group leads — one of the CLI's own commands, never a daemon
+    /// one of them started — is named, into what
+    /// [`Attachment::take_process_groups`] hands out, for whatever finds
+    /// those groups. The backend process is the CLI, or a launcher that runs
+    /// it as a child in the group it leads; the `claude` CLI runs each shell
+    /// command and hook in a session of its own, outside that group, and a
+    /// session killed outright leaves the CLI no way to end them. Taken
+    /// once, by what takes the process groups only, since nothing else reads
+    /// what it names.
     pub fn take_led_groups(&mut self) -> Option<Sender<u32>> {
         self.led_groups.take()
     }

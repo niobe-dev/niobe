@@ -800,12 +800,10 @@ impl Started {
     ) -> Self {
         let commands = commands_for(root, &mut backend);
         // The groups the agent's commands lead go where the backend's own
-        // do, to the reaper, which ends them if the session is killed
-        // outright; with no reaper nothing would read them.
-        let led = match commands.reaper() {
-            Some(_) => backend.take_led_groups(),
-            None => None,
-        };
+        // do: to the commands, whose quit ends what is still in them, and
+        // to the reaper, where there is one, which ends them if the session
+        // is killed outright.
+        let led = backend.take_led_groups();
         let resources = match backend.take_leaders() {
             Some(leaders) => {
                 sampler::Sampler::start(root.to_path_buf(), leaders, led, files, measured)
@@ -867,16 +865,19 @@ fn attached_to(app: App, backend: &backend::Attachment) -> App {
 /// of the backend's.
 ///
 /// A session whose reaper cannot be started still stops what it started on
-/// every way out it is given; only SIGKILL gives it none.
+/// every way out it is given, the backend's groups among them; only SIGKILL
+/// gives it none.
 fn commands_for(root: &Path, backend: &mut backend::Attachment) -> commands::Commands {
     let commands = match backend.take_sign_in() {
         Some(sign_in) => commands::Commands::at(root).signing_in_with(sign_in),
         None => commands::Commands::at(root),
     };
-    let Ok(reaper) = reaper::Reaper::start() else {
-        return commands;
+    // Reaped first, so that the reaper is told of the group the backend
+    // leads already as the commands are given it.
+    let commands = match reaper::Reaper::start() {
+        Ok(reaper) => commands.reaped_by(reaper),
+        Err(_) => commands,
     };
-    let commands = commands.reaped_by(reaper);
     match backend.take_process_groups() {
         Some(groups) => commands.reaping_the_backend(groups),
         None => commands,

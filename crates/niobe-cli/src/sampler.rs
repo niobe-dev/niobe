@@ -162,12 +162,14 @@ impl Sampler {
     /// `files` is where the wrapper's records are and the reading is
     /// published; `measured` whether the wrapper is in front of the CLI, so
     /// that the records hold every command. `led`, where given, is told each
-    /// process group a child of a backend process is first seen leading —
-    /// each shell command and hook the CLI runs leads one, in a session of
-    /// its own — for the quit and the reaper to end. A process further down
-    /// that left its command's group with `setsid`, a daemon, is not named,
-    /// and is left running. A group is named up to a reading after it
-    /// starts, and so a session killed in that time leaves it unnamed.
+    /// process group first seen led by a child of a process in a backend
+    /// process's group — the CLI is there, whether it is the process the
+    /// backend started or a launcher's child — since each shell command and
+    /// hook the CLI runs leads one, in a session of its own; for the quit
+    /// and the reaper to end. A process further down that left its
+    /// command's group with `setsid`, a daemon, is not named, and is left
+    /// running. A group is named up to a reading after it starts, and so a
+    /// session killed in that time leaves it unnamed.
     pub fn start(
         root: PathBuf,
         leaders: Receiver<u32>,
@@ -492,21 +494,34 @@ impl Account {
         self.leaders.push(leader);
     }
 
-    /// Notes each process group a child of a backend process among `listed`
-    /// leads that it has not been seen leading before: never a backend
-    /// process's own, which is named as it starts.
+    /// Notes each process group among `listed` led by a child of a process
+    /// in a backend process's own group that it has not been seen leading
+    /// before: never a backend process's own, which is named as it starts.
     ///
-    /// The CLI starts each shell command and hook — or the wrapper in front
-    /// of it, in whose group the shell runs — in a session of its own, so
-    /// its own commands are its children that lead a group. A process
-    /// deeper down that leads one left its command's group with `setsid`, as
-    /// a build tool's server does, and has asked to outlive what started it:
-    /// the CLI's own way out leaves it, and so does the session's. Nor is a
-    /// leader found by the group it is in, which may be one the session
-    /// itself or the operator's shell leads.
+    /// The backend process leads the group it was started in, and the CLI
+    /// is in it: the process itself, or — where the `claude` started is a
+    /// launcher that runs the CLI as a child, as a version manager's shim
+    /// does — one further down. The CLI starts each shell command and hook,
+    /// or the wrapper in front of it, in whose group the shell runs, in a
+    /// session of its own, so its own commands are the group leaders whose
+    /// parent is in that group. A process deeper down that leads one left
+    /// its command's group with `setsid`, as a build tool's server does, and
+    /// has asked to outlive what started it: the CLI's own way out leaves
+    /// it, and so does the session's. A stdio MCP server runs in the CLI's
+    /// group, though, so a group one of its processes starts with `setsid`
+    /// is named, and ended with the session. Nor is a leader found by the
+    /// group it is in, which may be one the session itself or the
+    /// operator's shell leads.
     fn note_led(&mut self, listed: &[Process]) {
+        let group_of: HashMap<u32, u32> = listed
+            .iter()
+            .map(|process| (process.pid, process.group))
+            .collect();
         for process in listed {
-            if self.leaders.contains(&process.parent)
+            let started_by_the_backend = group_of
+                .get(&process.parent)
+                .is_some_and(|group| self.leaders.contains(group));
+            if started_by_the_backend
                 && process.pid == process.group
                 && process.group > 1
                 && !self.leaders.contains(&process.pid)
@@ -1100,6 +1115,29 @@ mod tests {
             at(300, 202, 300, 0), // the server it started with setsid
             at(301, 300, 300, 0), // a worker of that server
             at(400, 201, 400, 0), // a `setsid` the shell itself ran
+        ];
+        account.read(whole_listing(&listed), Vec::new(), Instant::now());
+
+        assert_eq!(account.take_led(), [200]);
+    }
+
+    /// The `claude` a session starts can be a launcher that runs the CLI as
+    /// a child rather than in its place — a version manager's shim, or a
+    /// script that does not `exec` it — so the CLI is not the process the
+    /// backend started, only one in the group it leads, and its commands
+    /// are the launcher's grandchildren. Theirs are named all the same, and
+    /// a daemon one of them started still is not.
+    #[test]
+    fn the_commands_of_a_cli_a_launcher_runs_as_its_child_are_named() {
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        let listed = [
+            at(100, 10, 100, 0),  // the launcher, leading the CLI's group
+            at(150, 100, 100, 0), // the CLI, in it
+            at(200, 150, 200, 0), // a command's wrapper, leading its group
+            at(201, 200, 200, 0), // its shell
+            at(202, 201, 200, 0), // a build tool's client
+            at(300, 202, 300, 0), // the server it started with setsid
         ];
         account.read(whole_listing(&listed), Vec::new(), Instant::now());
 

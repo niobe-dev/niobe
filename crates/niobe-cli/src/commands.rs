@@ -84,18 +84,18 @@ pub struct Commands {
     /// How long what is still running when the session ends is given to end
     /// on SIGTERM before it is killed: [`QUIT_GRACE`], but for a test.
     grace: Duration,
-    /// The process groups the backend has led, and those its own commands
-    /// lead — its children that lead one — while the reaper is told of them,
-    /// until each is seen empty, when the reaper is told so, as of a
-    /// command's. They are the bridge's and the CLI's to stop while the
+    /// The process groups the backend has led, and those the CLI's own
+    /// commands lead, until each is seen empty, when the reaper, where there
+    /// is one, is told so, as of a command's. They are the bridge's and the
+    /// CLI's to stop while the
     /// session runs; what is still in them when the commands are dropped —
     /// after the backend, which a CLI that was killed, or never left, did
     /// not end them on its way out of — is stopped with the commands.
     backend: Arc<Mutex<Vec<u32>>>,
     /// Where word of each group the backend leads comes from: the one it
     /// started in, one for each time it is started again, and one for each
-    /// group one of its children is seen leading. Handed to the lookout once
-    /// it starts, and taken back from it by the quit.
+    /// group one of the CLI's commands is seen leading. Handed to the lookout
+    /// once it starts, and taken back from it by the quit.
     backend_groups: Option<Receiver<u32>>,
     /// Whether anyone is left in the group a leader leads: [`occupied`], but
     /// for a test.
@@ -274,17 +274,16 @@ impl Commands {
         self.reaper.as_ref()
     }
 
-    /// Tells the reaper of each process group the backend leads, as `groups`
-    /// names them, and, once each is seen with nobody left in it, that it has
-    /// ended. The group it leads already is told of at once, so that a
-    /// session killed before its first look still has it ended.
+    /// Keeps each process group the backend leads, as `groups` names them,
+    /// for the quit to end what is still in it, and tells the reaper of it,
+    /// where there is one, and, once it is seen with nobody left in it, that
+    /// it has ended. The group it leads already is told of at once, so that
+    /// a session killed before its first look still has it ended.
     pub fn reaping_the_backend(mut self, groups: Receiver<u32>) -> Self {
-        if self.reaper.is_some() {
-            if let Ok(mut backend) = self.backend.lock() {
-                watch_the_backends_new_groups(&groups, self.reaper.as_ref(), &mut backend);
-            }
-            self.backend_groups = Some(groups);
+        if let Ok(mut backend) = self.backend.lock() {
+            watch_the_backends_new_groups(&groups, self.reaper.as_ref(), &mut backend);
         }
+        self.backend_groups = Some(groups);
         self
     }
 
@@ -304,18 +303,17 @@ impl Commands {
     }
 }
 
-/// Tells `reaper` of each group the backend has started since the last look,
-/// and adds it to `backend`.
+/// Adds to `backend` each group the backend has started since the last
+/// look, and tells `reaper` of it, where there is one.
 fn watch_the_backends_new_groups(
     started: &Receiver<u32>,
     reaper: Option<&Reaper>,
     backend: &mut Vec<u32>,
 ) {
-    let Some(reaper) = reaper else {
-        return;
-    };
     for group in started.try_iter() {
-        reaper.watch(group);
+        if let Some(reaper) = reaper {
+            reaper.watch(group);
+        }
         backend.push(group);
     }
 }
@@ -1442,6 +1440,25 @@ mod tests {
         let mut commands = Commands::at(dir.path())
             .reaped_by(Reaper::start().expect("sh starts"))
             .reaping_the_backend(groups);
+        commands.drain();
+
+        drop(commands);
+
+        gone(child, "a command the CLI left running outlived the session");
+        let _ = led.wait();
+    }
+
+    /// A session whose reaper could not be started has no help if it is
+    /// killed outright, but its own quit still ends what the CLI left
+    /// running.
+    #[test]
+    fn a_backend_command_still_running_when_the_session_ends_is_ended_without_a_reaper() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let marker = dir.path().join("left-by-the-cli");
+        let (mut led, child) = a_backend_command(dir.path(), &marker, "");
+        let (started, groups) = channel();
+        started.send(led.id()).expect("the receiver is held");
+        let mut commands = Commands::at(dir.path()).reaping_the_backend(groups);
         commands.drain();
 
         drop(commands);
