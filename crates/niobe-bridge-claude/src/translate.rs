@@ -673,6 +673,10 @@ pub struct Translator {
     /// nothing here knows: that of a resumed session whose transcript could
     /// not be read, until its first `result` or a `/clear`.
     restored_unknown: bool,
+    /// The models a resumed session's first bill stated no cost for, whose
+    /// earlier spend is unknown too: each is measured from the first bill
+    /// that states its cost, which is no spend of this session's.
+    unbased: BTreeSet<String>,
     /// The message types and system subtypes already reported as unread, so a
     /// shape the CLI repeats is said once rather than after every turn.
     unread_said: BTreeSet<String>,
@@ -868,6 +872,7 @@ impl Translator {
             carried: BTreeMap::new(),
             unknown_spend: None,
             restored_unknown: false,
+            unbased: BTreeSet::new(),
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
             open_requests: BTreeMap::new(),
@@ -924,6 +929,7 @@ impl Translator {
         self.carried = spent.by_model.clone();
         self.unknown_spend = spent.unknown.clone();
         self.restored_unknown = spent.unknown.is_some();
+        self.unbased.clear();
         self
     }
 
@@ -952,6 +958,7 @@ impl Translator {
         self.reported = spent.by_model.clone();
         self.carried = spent.by_model.clone();
         self.restored_unknown = spent.unknown.is_some();
+        self.unbased.clear();
     }
 
     /// Measures the next bill from nothing carried over: the running totals
@@ -972,6 +979,7 @@ impl Translator {
             }
         }
         self.restored_unknown = false;
+        self.unbased.clear();
     }
 
     /// Takes `bill`, a turn's running totals per model, as what the next one
@@ -2386,6 +2394,7 @@ impl Translator {
         self.reported.clear();
         self.carried.clear();
         self.restored_unknown = false;
+        self.unbased.clear();
         // The turn a resumed bill left uncounted belongs to the conversation
         // before the clear; the new one's settlements cover all it spent.
         self.short.clear();
@@ -3632,7 +3641,7 @@ impl Translator {
                     failure.said()
                 }
                 None => warn(format!(
-                    "the turn ended as `{}`: {}",
+                    "{ENDED_AS} `{}`: {}",
                     outcome.subtype.as_deref().unwrap_or("(no subtype)"),
                     match said.is_empty() {
                         true => "the CLI gave no reason".to_owned(),
@@ -3843,15 +3852,22 @@ impl Translator {
                 None => None,
             };
             costs += cost_now.unwrap_or_default();
+            // The first cost stated for a model whose earlier spend is
+            // unknown is its base and no spend of this session's: the turn's
+            // tokens are counted with their cost unknown.
+            let rebased = cost_now.is_some() && self.unbased.remove(model);
 
             let seen = self.reported.entry(model.clone()).or_default();
+            if rebased && let Some(now) = cost_now {
+                seen.cost_usd = now;
+            }
             let tokens = seen.tokens.beyond(Counts::from(usage));
             let spent = cost_now.map_or(0.0, |now| now - seen.cost_usd);
             if tokens.is_empty() && spent <= 0.0 {
                 continue;
             }
             seen.tokens.add(tokens);
-            let Some(now) = cost_now else {
+            let Some(now) = cost_now.filter(|_| !rebased) else {
                 out.push(self.uncosted_record(model.clone(), tokens));
                 continue;
             };
@@ -3888,12 +3904,14 @@ impl Translator {
     /// reporting none of them: the first bill of a resumed session whose
     /// earlier spend is unknown. See [`Translator::resuming`].
     ///
-    /// A bill holding a cost no bill can be, or stating none for a model, is
-    /// no base to measure from, so it is passed over and the next bill is
-    /// taken as the base instead: the turn between goes uncounted, as the
-    /// first one does, and the session's figure stays the floor it already
-    /// is. Taking a missing cost as nothing would make the next running
-    /// total, which holds the earlier spend, this session's.
+    /// A bill holding a cost no bill can be is no base to measure from, so it
+    /// is passed over and the next bill is taken as the base instead: the
+    /// turn between goes uncounted, as the first one does, and the session's
+    /// figure stays the floor it already is. So is one stating no total for
+    /// a session no model is named in. A model the bill states no cost for
+    /// is measured from the first bill that does ([`Translator::unbased`]),
+    /// every other from this one: taking a missing cost as nothing would make
+    /// the next running total, which holds the earlier spend, this session's.
     fn take_as_reported(&mut self, outcome: &wire::Outcome, out: &mut Vec<Event>) {
         let costs = outcome
             .model_usage
@@ -3903,16 +3921,15 @@ impl Translator {
             .model_usage
             .is_empty()
             .then_some(("the session", outcome.total_cost_usd.as_ref()));
-        let stated: Vec<(&str, Option<&wire::Cost>)> = costs.chain(session).collect();
-        let missing = stated.iter().any(|(_, cost)| cost.is_none());
-        let unmeant: Vec<Event> = stated
-            .into_iter()
+        let no_total = matches!(session, Some((_, None)));
+        let unmeant: Vec<Event> = costs
+            .chain(session)
             .filter_map(|(what, cost)| match cost {
                 Some(wire::Cost::Unmeant(text)) => Some(unmeant_cost(what, text)),
                 Some(wire::Cost::Said(_)) | None => None,
             })
             .collect();
-        if !unmeant.is_empty() || missing {
+        if !unmeant.is_empty() || no_total {
             out.extend(unmeant);
             self.restored_unknown = true;
             return;
@@ -3921,11 +3938,12 @@ impl Translator {
         for (model, usage) in &outcome.model_usage {
             let seen = self.reported.entry(model.clone()).or_default();
             seen.tokens = Counts::from(usage);
-            seen.cost_usd = usage
-                .cost_usd
-                .as_ref()
-                .and_then(wire::Cost::usd)
-                .unwrap_or_default();
+            match usage.cost_usd.as_ref().and_then(wire::Cost::usd) {
+                Some(usd) => seen.cost_usd = usd,
+                None => {
+                    self.unbased.insert(model.clone());
+                }
+            }
             self.short.insert(model.clone());
         }
         if outcome.model_usage.is_empty()
@@ -4580,6 +4598,21 @@ fn cut_off_notice(name: Option<&str>, counted: bool, carried_on: CarriedOn) -> S
 
 /// What a resumed session says first where what it had spent before could
 /// not be read, for the reason `why`.
+/// How the words of a turn that failed open where they name the CLI's own
+/// end for it, its `result`'s subtype following in backticks.
+const ENDED_AS: &str = "the turn ended as";
+
+/// The CLI's own name for a turn it ended on the budget `--max-budget-usd`
+/// gave it.
+const BUDGET_SUBTYPE: &str = "error_max_budget_usd";
+
+/// Whether `words`, a failure's words as this translator says them, name a
+/// turn the CLI ended on its budget: only where it said nothing else went
+/// wrong first, since a failure already said keeps its own words.
+pub fn ended_on_budget(words: &str) -> bool {
+    words.contains(&format!("{ENDED_AS} `{BUDGET_SUBTYPE}`"))
+}
+
 fn unknown_spend(why: String) -> Event {
     Event::Notice {
         message: format!(
@@ -7075,6 +7108,66 @@ mod tests {
         );
         assert!(!totals.cost_fully_reported(), "{totals:?}");
         assert_eq!(warnings(&events), Vec::<String>::new());
+    }
+
+    /// A model whose cost the first bill does not state holds back only its
+    /// own base: every model that states one is measured from that bill, and
+    /// the other from the first bill that states its cost, so neither the
+    /// earlier session is billed again nor the stated models' spend dropped.
+    #[test]
+    fn a_model_that_states_no_cost_holds_back_only_its_own_base_on_resume() {
+        let mut translator =
+            Translator::new("max").resuming(&Spent::unknown("cannot read s-1.jsonl"));
+        let events: Vec<Event> = [
+            INIT_FAMILY,
+            MAIN_START,
+            &delta(40, 4),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":40,"output_tokens":4},"modelUsage":{"opus-5":{"inputTokens":140,"outputTokens":14,"costUSD":0.7},"haiku-5":{"inputTokens":5,"outputTokens":1}}}"#,
+            MAIN_START,
+            &delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5":{"inputTokens":150,"outputTokens":15,"costUSD":0.75},"haiku-5":{"inputTokens":5,"outputTokens":1}}}"#,
+            MAIN_START,
+            &delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5":{"inputTokens":160,"outputTokens":16,"costUSD":0.8},"haiku-5":{"inputTokens":6,"outputTokens":1,"costUSD":0.02}}}"#,
+            MAIN_START,
+            &delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5":{"inputTokens":170,"outputTokens":17,"costUSD":0.85},"haiku-5":{"inputTokens":7,"outputTokens":1,"costUSD":0.03}}}"#,
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        let totals = niobe_core::session::SessionState::replay(&events)
+            .totals()
+            .clone();
+
+        assert!(
+            (totals.reported_cost_usd - 0.16).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
+        assert_eq!(warnings(&events), Vec::<String>::new());
+    }
+
+    /// The words a turn the CLI stopped on its budget is said in are the ones
+    /// the binary reads a budget stop by, and another end's are not.
+    #[test]
+    fn a_turn_ended_on_the_budget_is_said_in_words_that_name_it() {
+        let ended = |subtype: &str| {
+            let mut translator = Translator::new("work");
+            let line = format!(
+                r#"{{"type":"result","subtype":"{subtype}","is_error":true,"errors":["Reached maximum budget ($0.50)"]}}"#
+            );
+            warnings(&translator.line(&line))
+        };
+
+        let budget = ended("error_max_budget_usd");
+        assert!(
+            budget.iter().any(|said| ended_on_budget(said)),
+            "{budget:?}"
+        );
+        let other = ended("error_during_execution");
+        assert!(!other.iter().any(|said| ended_on_budget(said)), "{other:?}");
     }
 
     /// What a `cost-state` recorded as `model_usage`, as the binary reads it

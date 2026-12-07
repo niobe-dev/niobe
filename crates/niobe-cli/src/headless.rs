@@ -597,10 +597,6 @@ fn ended(failure: Option<String>, state: &SessionState, budget: Option<f64>) -> 
     }
 }
 
-/// How the backend names a turn it ended on the budget in the words of the
-/// failure: the `claude` CLI's own name for the end, which its bridge says.
-const BUDGET_STOP: &str = "the turn ended as `error_max_budget_usd`";
-
 /// Whether a turn that failed with `why` had spent `budget`: by the figures
 /// where they decide it — what was reported reaches the budget, or is the
 /// whole bill and falls short — and where what was reported is only a floor
@@ -616,7 +612,7 @@ fn budget_spent(state: &SessionState, budget: f64, why: &str) -> bool {
     ) {
         (true, _) => true,
         (false, true) => false,
-        (false, false) => why.contains(BUDGET_STOP),
+        (false, false) => crate::backend::ended_on_budget(why),
     }
 }
 

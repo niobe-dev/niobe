@@ -1343,6 +1343,12 @@ fn rechecked(mut next: Options, recheck: &Recheck) -> Result<(Options, Option<St
     }
 }
 
+/// Whether the words a failed turn was said in name the backend's own end
+/// for a turn it stopped on its budget, as its bridge words that end.
+pub fn ended_on_budget(words: &str) -> bool {
+    niobe_bridge_claude::ended_on_budget(words)
+}
+
 /// Whether `version` is a `claude` release the bridge's reading was recorded
 /// from.
 pub fn claude_release_recorded(version: &str) -> bool {
