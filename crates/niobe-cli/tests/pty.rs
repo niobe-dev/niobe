@@ -3397,12 +3397,14 @@ const WRITES_DOWN_WHERE_IT_RUNS_CLAUDE: &str = "#!/bin/sh\n\
     done\n";
 
 /// What is written at `path` once it holds `lines` lines, waited for as
-/// [`written`] waits.
+/// [`written`] waits: lines whose ending is written, since a stand-in may
+/// write one in more than one `printf`, and a reading between them would
+/// find the line cut short.
 fn lines_written(path: &Path, lines: usize) -> String {
     let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         if let Ok(text) = std::fs::read_to_string(path)
-            && text.lines().count() >= lines
+            && text.matches('\n').count() >= lines
         {
             return text;
         }
