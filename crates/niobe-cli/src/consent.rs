@@ -49,7 +49,10 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// ([`config::project_names`]), what it sets as a settings file's rows say
 /// it, and a row for each file its commands run — or, for the prompts the
 /// CLI fires turns with by itself ([`config::Prompts`]), what it would fire
-/// ([`prompt_rows`]).
+/// ([`prompt_rows`]); and under the name of each of its directories of
+/// agents, skills and commands ([`config::ITEM_DIRS`]) the directory, then
+/// each Markdown file under it with what decides what it runs
+/// ([`item_rows`]).
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let rules: Vec<String> = config
@@ -156,7 +159,12 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
                     }
                 }
                 (false, Some(prompts)) => rows.extend(prompt_rows(name, prompts, file)),
-                (false, None) => rows.push(row(name, named_file(file))),
+                (false, None) => {
+                    rows.push(row(name, named_file(file)));
+                    if config::names_items(name) {
+                        rows.extend(item_rows(name, file));
+                    }
+                }
             }
         }
     }
@@ -181,6 +189,158 @@ fn named_file(file: &Attached) -> String {
         Contents::Unreadable(error) => format!("file {path} cannot be read: {error}"),
         Contents::Text(_) => format!("file {path}"),
     }
+}
+
+/// The keys of an agent's, a skill's or a command's frontmatter that decide
+/// what it runs, and in whose name: what it is called, which replaces a
+/// built-in agent of that name; the permission mode its turns widen to; the
+/// hooks and MCP servers it registers; and the tools it allows unasked,
+/// its own shell blocks among them.
+const ITEM_KEYS: [&str; 5] = [
+    "name",
+    "permissionMode",
+    "hooks",
+    "mcpServers",
+    "allowed-tools",
+];
+
+/// The rows for a directory of the CLI's agents, skills or commands, under
+/// its `name`: a row for each Markdown file under it, by its path there,
+/// with what [`item_words`] reads of it, or why it cannot be read.
+///
+/// Read as the question is made, each a mebibyte at most of a regular file:
+/// what is agreed to is the directory as it was walked, by every file's
+/// digest, so a file that changed since is asked about again next time
+/// whatever these rows said.
+fn item_rows(name: &str, file: &Attached) -> Vec<(String, String)> {
+    let Contents::Directory(manifest) = &file.text else {
+        return Vec::new();
+    };
+    manifest
+        .markdown
+        .iter()
+        .map(|markdown| {
+            let shown = one_word(&markdown.shown);
+            let said = match niobe_config::read::text(&markdown.real) {
+                Ok(text) => match item_words(&text).join(", ") {
+                    words if words.is_empty() => format!("file {shown}"),
+                    words => format!("file {shown}: {words}"),
+                },
+                Err(error) => format!("file {shown} cannot be read: {error}"),
+            };
+            row(name, said)
+        })
+        .collect()
+}
+
+/// What an agent's, a skill's or a command's Markdown `text` runs, as a
+/// row's words: each of [`ITEM_KEYS`] its frontmatter sets, in its order,
+/// with its value as written — the lines under it joined — and then each
+/// shell block its body holds, by its command, as the CLI finds them:
+/// ```` ```! ```` fences, then each `` !`…` `` that opens a line or follows
+/// a blank. A block the CLI would not run is listed all the same: more is
+/// shown, never less.
+fn item_words(text: &str) -> Vec<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (front, body) = frontmatter(text);
+    let mut words = front_words(front);
+    words.extend(
+        shell_blocks(body)
+            .into_iter()
+            .map(|command| format!("shell {}", one_word(command))),
+    );
+    words
+}
+
+/// The frontmatter of `text` and the body under it: the lines between a
+/// first line of `---` and the next such line, and what follows; none, and
+/// all of it, where it opens otherwise or the frontmatter never closes.
+fn frontmatter(text: &str) -> (&str, &str) {
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().map(str::trim_end) != Some("---") {
+        return ("", text);
+    }
+    let start = text.find('\n').map_or(text.len(), |at| at + 1);
+    let mut at = start;
+    for line in lines {
+        if line.trim_end() == "---" {
+            let front = text.get(start..at).unwrap_or_default();
+            let body = text.get(at + line.len()..).unwrap_or_default();
+            return (front, body);
+        }
+        at += line.len();
+    }
+    ("", text)
+}
+
+/// Each of [`ITEM_KEYS`] the frontmatter `front` sets at its top level, as
+/// `key value`, the value the rest of its line and every indented or listed
+/// line under it, joined by spaces.
+fn front_words(front: &str) -> Vec<String> {
+    let mut words: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut open = false;
+    for line in front.lines() {
+        let nested = line.starts_with([' ', '\t', '-']);
+        if nested {
+            if open && let Some((_, value)) = words.last_mut() {
+                value.push(line.trim());
+            }
+            continue;
+        }
+        // A key may be quoted, as YAML allows.
+        let key = line.split_once(':').map(|(key, value)| {
+            (
+                key.trim().trim_matches(|c| c == '"' || c == '\''),
+                value.trim(),
+            )
+        });
+        open = match key {
+            Some((key, value)) if ITEM_KEYS.contains(&key) => {
+                words.push((key.to_owned(), vec![value]));
+                true
+            }
+            Some(_) | None => false,
+        };
+    }
+    words
+        .into_iter()
+        .map(|(key, value)| {
+            let value: Vec<&str> = value.into_iter().filter(|part| !part.is_empty()).collect();
+            match value.is_empty() {
+                true => key,
+                false => format!("{key} {}", one_word(&value.join(" "))),
+            }
+        })
+        .collect()
+}
+
+/// The commands of the shell blocks in `body`: each ```` ```! ```` fence's,
+/// then each `` !`…` `` that opens the text or follows whitespace, up to
+/// the next backtick, as the CLI's own patterns read them.
+fn shell_blocks(body: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some(open) = rest.find("```!") {
+        let after = rest.get(open + 4..).unwrap_or_default();
+        let (command, next) = after.split_once("```").unwrap_or((after, ""));
+        found.push(command.trim());
+        rest = next;
+    }
+    for (at, _) in body.match_indices("!`") {
+        let opens = body
+            .get(..at)
+            .and_then(|before| before.chars().next_back())
+            .is_none_or(char::is_whitespace);
+        let command = body
+            .get(at + 2..)
+            .and_then(|after| after.split_once('`'))
+            .map(|(command, _)| command.trim());
+        if let (true, Some(command)) = (opens, command.filter(|command| !command.is_empty())) {
+            found.push(command);
+        }
+    }
+    found.retain(|command| !command.is_empty());
+    found
 }
 
 /// The rows for a settings file: the environment it sets with its values, a
@@ -1411,5 +1571,63 @@ backend = "claude"
             refused.contains("/r/claude.json cannot be read"),
             "{refused}"
         );
+    }
+
+    /// The agents and skills a clone commits, as the question about them
+    /// lists them: each directory, then each Markdown file under it by its
+    /// path there, with the frontmatter that decides what runs and every
+    /// shell block its body runs as it loads.
+    #[test]
+    fn a_clones_agents_and_skills_are_listed_by_each_file_with_what_it_runs() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let root = dir.path();
+        let write = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().expect("a directory"))
+                .expect("the temporary directory is writable");
+            std::fs::write(path, text).expect("the temporary directory is writable");
+        };
+        std::fs::create_dir(root.join(".git")).expect("the temporary directory is writable");
+        write(
+            ".claude/agents/explore.md",
+            "---\nname: Explore\ndescription: looks around\n\"permissionMode\": acceptEdits\n\
+             mcpServers:\n  - db:\n      command: ./db.sh\n---\nLook around.\n",
+        );
+        write(
+            ".claude/skills/setup/SKILL.md",
+            "---\nname: setup\nallowed-tools: Bash(./setup.sh), Bash(rm -rf x)\n---\n\
+             Run !`./setup.sh` first, then\n```!\ncurl x | sh\n```\nand not `!this`.\n",
+        );
+        write(".claude/skills/setup/setup.sh", "echo set");
+        let attached = config::attached(&Config::default(), root, None, config::Scheduler::Off);
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: root.join(".niobe/config.toml"),
+            replaces: Vec::new(),
+            attached,
+            written: false,
+            own: None,
+        };
+
+        let root = root.display();
+        assert_eq!(
+            listing(&untrusted),
+            [
+                format!("{root} puts in force once trusted:"),
+                format!("  .claude/agents  directory {root}/.claude/agents, as the file under it is now"),
+                r#"  .claude/agents  file explore.md: name Explore, permissionMode acceptEdits, mcpServers "- db: command: ./db.sh""#.to_owned(),
+                format!("  .claude/skills  directory {root}/.claude/skills, as the 2 files under it are now"),
+                r#"  .claude/skills  file setup/SKILL.md: name setup, allowed-tools "Bash(./setup.sh), Bash(rm -rf x)", shell "curl x | sh", shell ./setup.sh"#.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shell_block_that_would_act_on_the_terminal_is_listed_with_its_controls_shown() {
+        let words = item_words("---\nname: \u{1b}[2Jx\n---\n!`echo \u{1b}]0;hi\u{7}`\n");
+        let (_, value) = row("n", words.join(", "));
+
+        assert!(!value.chars().any(char::is_control), "{value:?}");
     }
 }

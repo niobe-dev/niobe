@@ -148,6 +148,22 @@ pub struct Manifest {
     /// real path and the path the walk reached it by: what a plugin's hooks
     /// or the CLI's own settings say they run is read from them.
     pub json: Vec<Json>,
+    /// The Markdown files under it, or a link under it reaches, each by the
+    /// path under it the walk reached it by and its real path: what the
+    /// question shows the frontmatter and shell blocks of, where the
+    /// directory holds the claude CLI's agents, skills or commands.
+    pub markdown: Vec<Markdown>,
+}
+
+/// A Markdown file a manifest's directory holds, by either name, as a JSON
+/// one is ([`Json`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Markdown {
+    /// Where it is under the directory, as the walk reached it: what the
+    /// question names it by.
+    pub shown: String,
+    /// Where it really is, by which it is read.
+    pub real: PathBuf,
 }
 
 /// A JSON file a manifest's directory holds.
@@ -363,6 +379,7 @@ pub fn of(
             text: String::new(),
             files: 0,
             json: Vec::new(),
+            markdown: Vec::new(),
         },
         root: real(root)?,
         walked: BTreeSet::from([dir.clone()]),
@@ -478,13 +495,21 @@ impl Walk<'_> {
         let size = std::fs::symlink_metadata(path).map_or(0, |m| m.len());
         self.budget.bytes = self.budget.bytes.saturating_sub(size);
         self.manifest.files = self.manifest.files.saturating_add(1);
-        let is_json = |at: &Path| at.extension().is_some_and(|extension| extension == "json");
-        if (is_json(path) || is_json(walked))
+        let is = |at: &Path, kind: &str| at.extension().is_some_and(|extension| extension == kind);
+        if (is(path, "json") || is(walked, "json"))
             && let Ok(real) = std::fs::canonicalize(path)
         {
             self.manifest.json.push(Json {
                 real,
                 walked: walked.to_path_buf(),
+            });
+        }
+        if (is(path, "md") || is(walked, "md"))
+            && let Ok(real) = std::fs::canonicalize(path)
+        {
+            self.manifest.markdown.push(Markdown {
+                shown: shown.to_owned(),
+                real,
             });
         }
         self.line(&["file", shown, &digest]);

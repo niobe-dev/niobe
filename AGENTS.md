@@ -851,7 +851,10 @@ reviewers that encode both, for an agent working in this tree.
   agents, and such a document an argument holds whole, shown key by key as a profile's `settings`
   file is, every hook, server and variable in it — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
-  with the files their commands run, and, where the user's own config lets the CLI schedule or a
+  with the files their commands run, the directories of agents, skills and commands under
+  `.claude/` (`config::ITEM_DIRS`), each with every Markdown file under it by its path, the
+  `name`, `permissionMode`, `hooks`, `mcpServers` and `allowed-tools` its frontmatter sets as
+  written and each `` !`…` `` or ```` ```! ```` shell block its body holds, and, where the user's own config lets the CLI schedule or a
   settings file a repository hands it names `CLAUDE_CODE_DISABLE_CRON` in its `env`, the
   prompts it fires turns with by itself, `.claude/scheduled_tasks.json` — each task with its
   schedule, its prompt and every other key — and `.claude/loop.md` as written, read for no
@@ -888,8 +891,8 @@ reviewers that encode both, for an agent working in this tree.
   directory `--add-dir` takes up to the next flag among them — whose `.claude/settings.json` and
   `settings.local.json`, from which the CLI takes the `enabledPlugins`, unchecked in a `-p`
   session such as Niobe's, and the `extraKnownMarketplaces` at launch, are read for what they run
-  and agreed to by what they hold, as a file an argument names is, the skills, commands and agents
-  under its `.claude/` being no more than the repository's own `.claude/` hands the CLI — as the trust record
+  and agreed to by what they hold, as a file an argument names is, and the skills, commands and
+  agents under its `.claude/` by everything under them, as the repository's own are — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
   not, and one through the reading process's own places leaving no manifest — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
@@ -962,7 +965,8 @@ reviewers that encode both, for an agent working in this tree.
   a change to the user's settings or the repository's `.claude/settings.json` or
   `.claude/settings.local.json` mid-session — which it watches, a file that was not there when
   it started among them, and applies hooks, permission rules and environment and all — and which
-  blocks every change to a settings file, and what it cannot read or does not know, by exiting
+  blocks every change to a settings file, every reload of the skills, commands and agents the CLI
+  watches (its `skills` source, the user's own among them), and what it cannot read or does not know, by exiting
   with 2 and printing `{"decision":"block"}` — its command ending `|| exit 2`, so a binary gone
   blocks where `sh` runs it, though not through a shell prefix that is that binary — so a
   running CLI stays on what it started with and the next start's check decides the rest;
@@ -988,7 +992,17 @@ reviewers that encode both, for an agent working in this tree.
   checkout's `.claude/settings.local.json`, which the CLI reads there as its local settings over
   the worktree's own (`main_local_settings`), under the path it reads it from and any other a
   reading that follows links finds, judged as the worktree's own is and read for what stops the
-  gate after it, or refused where the `.git` file leaves it unknown — any of them that sets anything, and every
+  gate after it, or refused where the `.git` file leaves it unknown — and the agents, skills and
+  commands the CLI loads with them from `.claude/agents`, `.claude/skills` and `.claude/commands`
+  (`ITEM_DIRS`), the root's, each main checkout's in a linked worktree, every `.claude/skills`
+  below the root — which the CLI loads as the agent touches a file under it — that `git ls-files
+  --cached --others --exclude-standard` lists (`repo::delivered`), or, in no git repository or
+  where git cannot list them, that a walk bounded at 100,000 entries finds, withheld where that
+  cannot say, those of a repository
+  profile's `--add-dir` directories, and, where the root is in no git repository, those above it
+  short of the home directory, never agreed to, each agreed to by its directory's manifest, one
+  holding nothing asking nothing and one holding a link out of the repository refused, and
+  snapshotted as the CLI's own settings are — any of them that sets anything, and every
   script its commands run, asked about whether or not there is a config, one holding an empty
   object, or none there, asking nothing; one of those files, or what it names, that cannot be
   agreed to as it stands — the repository's root on a server's path — keeps the CLI off them

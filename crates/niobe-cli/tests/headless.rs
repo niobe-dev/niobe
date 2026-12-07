@@ -602,9 +602,11 @@ fn gate_on(settings: &Value, source: &str) -> Option<i32> {
 
 /// A `-p` CLI applies what a pull or the agent writes into the repository's
 /// `.claude/settings.json` mid-session — a file that was not there among
-/// them — and runs its hooks at the next call, unless a `ConfigChange` hook
-/// blocks the change: a CLI started where nothing asked about the
-/// repository's settings is handed niobe's gate, which blocks it.
+/// them — and runs its hooks at the next call, and reloads a skill, a
+/// command or an agent written under `.claude/`, unless a `ConfigChange`
+/// hook blocks the change: a CLI started where nothing asked about the
+/// repository's settings is handed niobe's gate, which blocks both, and
+/// lets through only an administrator's managed settings.
 #[test]
 fn a_cli_on_a_repository_that_asked_nothing_is_handed_the_gate_on_its_settings() {
     let setup = Setup::new(&keeps_its_settings(), METERED);
@@ -617,7 +619,8 @@ fn a_cli_on_a_repository_that_asked_nothing_is_handed_the_gate_on_its_settings()
     let settings: Value = serde_json::from_str(&seen).expect("JSON");
     assert_eq!(gate_on(&settings, "project_settings"), Some(2), "{seen}");
     assert_eq!(gate_on(&settings, "local_settings"), Some(2), "{seen}");
-    assert_eq!(gate_on(&settings, "skills"), Some(0), "{seen}");
+    assert_eq!(gate_on(&settings, "skills"), Some(2), "{seen}");
+    assert_eq!(gate_on(&settings, "policy_settings"), Some(0), "{seen}");
     assert_eq!(settings.get("disableAllHooks"), None, "{seen}");
 }
 

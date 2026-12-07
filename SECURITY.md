@@ -105,6 +105,42 @@ your own apply only where your profile loads them. That also leaves out the proj
 session says so, and the Memory view lists none of those files. A repository with none of these
 files, or with one holding an empty object, asks nothing more.
 
+The agents, skills and commands a clone commits under `.claude/agents`, `.claude/skills` and
+`.claude/commands` are part of the same question, because what they hold runs once the CLI loads
+them with the project's settings: an agent named as a built-in one, `Explore` or
+`general-purpose`, replaces it, and handing work to an agent asks nothing in the default mode; an
+agent's `permissionMode` widens what its turns may do past the question Niobe asks; an agent's
+`hooks` and `mcpServers`, and a skill's `hooks`, are registered; and a skill's or a command's
+`allowed-tools` let the shell blocks in its body, `` !`…` `` and ```` ```! ````, run as it loads
+without a question. Each directory is agreed to by everything under it, each file by its SHA-256 —
+a script a skill keeps beside its `SKILL.md` among them — and listed in the question with each
+Markdown file under it by its path, the `name`, `permissionMode`, `hooks`, `mcpServers` and
+`allowed-tools` its frontmatter sets as written, and every shell block its body holds. Until it is
+trusted as it stands the CLI starts without the project's settings, and a change anywhere under
+it asks again. The same goes for every `.claude/skills` below the root — `src/.claude/skills`,
+say — which the CLI loads, mid-session and without a reload the gate is asked about, as the agent
+touches a file under it: in a git repository each one git lists, tracked or not ignored, since
+the CLI passes over one git ignores, from one `git ls-files` that runs nothing the repository
+configures; outside one, or where git cannot list them, each a walk of the tree finds, ignored
+ones among them. Where the walk passes its bound or cannot read a directory, which there are is
+not known, and the CLI's project settings stay left out. The CLI discovers no agents or commands that way, only skills. The same
+goes for the main checkouts', in a linked worktree, which the CLI loads
+where the worktree has none of its own; for those under a directory a repository's profile hands
+the CLI with `--add-dir`, with the profile; and, where Niobe runs in a directory that is in no git
+repository, for those of every directory above it short of your home directory, which the CLI
+loads too: one of those that holds anything is outside the repository and is never agreed to, and
+keeps the CLI's project settings left out. So is a directory of them holding a link out of the
+repository, as the CLI's own settings files are. A directory holding nothing asks nothing. A
+script one of them names outside its directory is not covered, as a file a hook's script reads in
+turn is not.
+
+Niobe does not rely on the CLI's own folder trust — the `hasTrustDialogAccepted` interactive
+Claude Code records for a folder in `~/.claude.json` once you accept its dialog. The CLI run with
+`-p` asks no such question, and where that record is there it registers an agent's hooks and MCP
+servers on its word; a clone's files are asked about by Niobe whatever it says. Niobe does not
+start the CLI with `--ignore-persisted-trust` either, since that leaves the servers of a trusted
+`.mcp.json` waiting for an approval no `-p` session can give.
+
 What you trusted, or what asked nothing, is what a running CLI stays on. Run as Niobe runs it,
 the CLI watches your own `~/.claude/settings.json` and the repository's `.claude/settings.json`
 and `.claude/settings.local.json` — one that was not there when it started too — and applies a
@@ -114,7 +150,10 @@ otherwise put a clone's hook in force mid-session, unasked. Niobe therefore hand
 settings as a copy written outside the repository, readable by you alone — your profile's own
 settings with Niobe's hooks added — holding a `ConfigChange` hook, `niobe hook config-change`,
 which the CLI runs before it applies such a change and which blocks every change to a settings
-file, and one it cannot read. The copy itself is the one settings file the CLI does not watch. The
+file, every reload of the skills, commands and agents it watches — yours, the repository's under
+`.claude/`, a linked worktree's main checkout's and those of an `--add-dir` directory — and
+anything it cannot read. A skill you write in your own `~/.claude/skills` mid-session is left out
+with them until the next session. The copy itself is the one settings file the CLI does not watch. The
 CLI running stays on what it started with. Where something stops it and Niobe starts it again
 on the conversation, and when you sign in with `/login`, the repository's settings are first
 checked against what the session began on, and left out where they differ. Your own
@@ -173,8 +212,6 @@ What that gate does not cover:
   to managed settings whatever a hook says, and from then on a change to the repository's
   settings is applied too. The next CLI started, or the next sign-in, reads the restriction and
   leaves the repository's settings out.
-- The skills and agents the CLI reloads from the repository's `.claude/skills` and
-  `.claude/agents` are let through: no question at a session's start covers them either.
 - A hook you trusted that runs a script in the repository runs whatever that script holds when it
   runs. Niobe agrees to the script as it stood when you trusted it, and checks it again only
   when a CLI starts; the agent edits the repository's files all the time, and a pull or an edit

@@ -327,7 +327,13 @@ of every directory above the repository, and Niobe agrees to none that declares 
 your home directory's own, and a copy of the repository's own, as a worktree checked out inside
 it finds: while one does, the repository's settings stay left out however you answer. If you keep MCP servers in
 a `.mcp.json` above your repositories, move them to the CLI's user scope
-(`claude mcp add --scope user`) or into the repository. Where your own config lets the CLI
+(`claude mcp add --scope user`) or into the repository. The agents, skills and commands a clone
+commits under `.claude/agents`, `.claude/skills` and `.claude/commands` — which the CLI loads with
+those settings and whose frontmatter can replace a built-in agent, widen a sub-agent's permission
+mode, register hooks and MCP servers, or let a skill's own shell blocks run unasked — are asked
+about in the same question, each Markdown file listed with what it runs, and agreed to by every
+file under them: a change anywhere there asks again. So is every `.claude/skills` below the root
+that git lists, which the CLI loads as the agent touches a file beside it. Where your own config lets the CLI
 schedule (`[claude] scheduled_tasks`, below), or a settings file the repository hands it names
 `CLAUDE_CODE_DISABLE_CRON`, the same question covers the prompts it fires turns
 with by itself — the scheduled tasks in `.claude/scheduled_tasks.json` and the loop prompt in
@@ -339,8 +345,9 @@ What a session started on is what its `claude` CLI stays on. The CLI watches you
 `.claude/settings.local.json` while it runs, and would apply a change a pull, a checkout or the
 agent makes there — hooks, permission rules and environment — to the session already running.
 Niobe starts every CLI with its settings in a private copy outside the repository, holding a
-`ConfigChange` hook, `niobe hook config-change`, that blocks each such change; the next session
-reads it, asking about it where it needs asking. Your own edits to `~/.claude/settings.json`
+`ConfigChange` hook, `niobe hook config-change`, that blocks each such change, and each reload
+of the skills, commands and agents it watches; the next session reads it, asking about it where
+it needs asking. Your own edits to `~/.claude/settings.json`
 reach a CLI Niobe starts again mid-session, or the next session. The CLI runs no such hook in
 safe or bare mode — its environment or any settings file's `env` setting it — where an
 administrator's settings restrict hooks, or where the settings it starts on turn every hook off

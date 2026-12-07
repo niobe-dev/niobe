@@ -2555,12 +2555,24 @@ fn the_settings_gate_blocks_a_change_to_the_repositorys_settings() {
     assert!(said.contains("settings it began on"), "{said}");
 }
 
+/// A skill, a command or an agent a pull writes under the repository's
+/// `.claude/` reaches the CLI as a `skills` reload, which would put its
+/// hooks, allowed tools and shell blocks in force unasked: the gate blocks
+/// it as it blocks a settings file, and lets only an administrator's
+/// managed settings through, which the CLI applies whatever it says.
 #[test]
-fn the_settings_gate_lets_skills_through_and_blocks_what_it_cannot_read() {
+fn the_settings_gate_blocks_skills_and_what_it_cannot_read_and_lets_managed_settings_through() {
     let skills = config_change_gate(br#"{"hook_event_name":"ConfigChange","source":"skills"}"#);
-    assert!(skills.status.success());
-    assert!(skills.stdout.is_empty());
-    assert!(skills.stderr.is_empty());
+    assert_eq!(skills.status.code(), Some(2), "exit 2 blocks the reload");
+    let printed: serde_json::Value =
+        serde_json::from_slice(&skills.stdout).expect("the gate prints JSON");
+    assert_eq!(printed["decision"], "block");
+
+    let managed =
+        config_change_gate(br#"{"hook_event_name":"ConfigChange","source":"policy_settings"}"#);
+    assert!(managed.status.success());
+    assert!(managed.stdout.is_empty());
+    assert!(managed.stderr.is_empty());
 
     let garbled = config_change_gate(b"\xff\xfe not json");
     assert_eq!(garbled.status.code(), Some(2));

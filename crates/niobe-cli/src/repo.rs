@@ -2424,31 +2424,46 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 /// include: past [`LISTING_DEADLINE`] git is killed and nothing is listed,
 /// so every file is walked, which is the direction that cannot hide one.
 pub(crate) fn ignored_untracked(root: &Path) -> Option<Vec<u8>> {
-    listed_within(root, LISTING_DEADLINE)
+    listed_within(root, LISTING_DEADLINE, &IGNORED_UNTRACKED)
 }
 
-/// How long git may take to list what it ignores before trust is decided
-/// without its answer.
+/// What `ls-files` is asked for to list what git ignores and does not track,
+/// a directory ignored whole once.
+const IGNORED_UNTRACKED: [&str; 4] = ["--others", "--ignored", "--exclude-standard", "--directory"];
+
+/// Every file git in `root` tracks, and every one it does not track and
+/// does not ignore, as `ls-files -z` lists them — each a path from `root` —
+/// or nothing where `root` is not in a work tree, git cannot say in time, or
+/// the listing passes [`LISTING_BYTES`]: what a pull or a checkout can put
+/// there, and what the claude CLI does not pass over as ignored.
+///
+/// Asked before anyone has trusted the repository, as [`ignored_untracked`]
+/// is, and on the same terms; nothing listed is for the caller to read as
+/// what it cannot know.
+pub(crate) fn delivered(root: &Path) -> Option<Vec<u8>> {
+    listed_within(
+        root,
+        LISTING_DEADLINE,
+        &["--cached", "--others", "--exclude-standard"],
+    )
+}
+
+/// How long git may take to list what it ignores, or what it would deliver,
+/// before trust is decided without its answer.
 const LISTING_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The most of a listing read: past it, git's answer is not used.
 const LISTING_BYTES: u64 = 64 * 1024 * 1024;
 
-fn listed_within(root: &Path, deadline: Duration) -> Option<Vec<u8>> {
+fn listed_within(root: &Path, deadline: Duration, which: &[&str]) -> Option<Vec<u8>> {
     use std::io::Read as _;
 
     // `reading` and not `guarded`: `ls-files --others` reads no file's
     // content, so no filter runs, and asking for the filters is a second git
     // that a FIFO in the config would hold up as well.
     let mut child = reading(root)
-        .args([
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-        ])
+        .args(["ls-files", "-z"])
+        .args(which)
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
@@ -2703,7 +2718,7 @@ mod tests {
         assert!(status.success());
 
         let started = Instant::now();
-        let listing = listed_within(repo.path(), Duration::from_millis(300));
+        let listing = listed_within(repo.path(), Duration::from_millis(300), &IGNORED_UNTRACKED);
 
         assert_eq!(listing, None);
         assert!(

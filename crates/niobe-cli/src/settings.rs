@@ -27,8 +27,10 @@
 //! `project_settings`, `local_settings`, `policy_settings` or `skills` — and
 //! the `file_path`, and leaves the change out where one blocks it, by exiting
 //! with 2 or printing `{"decision":"block"}`; so this one is `niobe hook
-//! config-change`, which blocks every change to a settings file
-//! ([`verdict`]). The CLI running stays on what it was started with. One
+//! config-change`, which blocks every change to a settings file, and every
+//! reload of the skills, commands and agents the CLI watches — a directory
+//! of them appearing among it, which it asks the hook about before it
+//! watches it ([`verdict`]). The CLI running stays on what it was started with. One
 //! started again — after something stopped the one before — and the
 //! sign-in check the repository's settings against what the session began on
 //! first, and leave them out, or start nothing, where they differ; the
@@ -666,11 +668,18 @@ pub enum Verdict {
 /// The gate: what to answer the change the CLI wrote to `input`.
 ///
 /// A change to a settings file — the user's, the repository's or its local
-/// one — is blocked. So is anything the gate cannot read or does not know,
-/// since a source the CLI adds is one more it would otherwise apply. An
-/// administrator's managed settings, which the CLI applies whatever a hook
-/// says, and the skills it reloads, which no question at the session's start
-/// covers either, are let through.
+/// one — is blocked, and so is a change to the skills: the CLI's `skills`
+/// source is every directory of skills, commands and agents it watches —
+/// the user's own, the repository's under `.claude/`, a linked worktree's
+/// main checkout's and those of each directory `--add-dir` hands it — and a
+/// pull that writes one there would have the CLI load what it runs, its
+/// hooks, its `allowed-tools` and its shell blocks, unasked
+/// ([`crate::config::ITEM_DIRS`]). One the operator writes in their own
+/// directory mid-session is left out with it, until the next session. So is
+/// anything the gate cannot read or does not know, since a source the CLI
+/// adds is one more it would otherwise apply. Only an administrator's
+/// managed settings, which the CLI applies whatever a hook says, are let
+/// through.
 pub fn verdict(input: impl Read) -> Verdict {
     let mut bytes = Vec::new();
     let read = input
@@ -683,7 +692,7 @@ pub fn verdict(input: impl Read) -> Verdict {
         .ok()
         .and_then(|change| change.get("source")?.as_str().map(str::to_owned));
     match source.as_deref() {
-        Some("policy_settings" | "skills") => Verdict::Apply,
+        Some("policy_settings") => Verdict::Apply,
         _ => Verdict::Block,
     }
 }
@@ -768,9 +777,17 @@ mod tests {
         .to_string()
     }
 
+    /// A skill, a command or an agent a pull writes under the repository's
+    /// `.claude/` reaches the CLI as a `skills` change, and runs what its
+    /// frontmatter and shell blocks say once applied.
     #[test]
-    fn a_change_to_any_settings_file_is_blocked() {
-        for source in ["user_settings", "project_settings", "local_settings"] {
+    fn a_change_to_any_settings_file_or_to_the_skills_is_blocked() {
+        for source in [
+            "user_settings",
+            "project_settings",
+            "local_settings",
+            "skills",
+        ] {
             assert_eq!(
                 verdict(change(source).as_bytes()),
                 Verdict::Block,
@@ -780,14 +797,11 @@ mod tests {
     }
 
     #[test]
-    fn managed_settings_and_skills_are_let_through() {
-        for source in ["policy_settings", "skills"] {
-            assert_eq!(
-                verdict(change(source).as_bytes()),
-                Verdict::Apply,
-                "{source}"
-            );
-        }
+    fn managed_settings_are_let_through() {
+        assert_eq!(
+            verdict(change("policy_settings").as_bytes()),
+            Verdict::Apply
+        );
     }
 
     /// A source the CLI adds later, or an input the gate cannot read, is one

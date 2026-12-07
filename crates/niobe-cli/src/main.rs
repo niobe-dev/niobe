@@ -2234,10 +2234,12 @@ fn trust(yes: bool) -> Result<(), String> {
         return Err(format!(
             "no config to trust: {} does not exist, and neither the repository nor a \
              directory above it holds any of the claude CLI's own settings ({}, and in a \
-             linked worktree the main checkout's .claude/settings.local.json), or, where \
-             the CLI's scheduler may run, the prompts it fires by itself ({})",
+             linked worktree the main checkout's .claude/settings.local.json), its agents, \
+             skills or commands ({}), or, where the CLI's scheduler may run, the prompts it \
+             fires by itself ({})",
             path.display(),
             settings.join(", "),
+            config::ITEM_DIRS.join(", "),
             prompts.join(", ")
         ));
     }
