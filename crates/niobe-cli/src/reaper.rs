@@ -121,10 +121,12 @@ impl Reaper {
         self.tell(&format!("!{leader}\n"));
     }
 
-    /// Tells the reaper the `sh` leading the command group `leader` has ended
-    /// and been reaped. The group is still watched, for what that `sh` put in
-    /// the background; the number is no longer killed as a process, since
-    /// once the group empties it can be given to anyone's.
+    /// Tells the reaper the `sh` leading the command group `leader` has ended,
+    /// told while it is still a zombie holding its number and before it is
+    /// reaped. The group is still watched, for what that `sh` put in the
+    /// background; the number is no longer killed as a process, since once
+    /// the zombie is reaped and the group empties it can be given to
+    /// anyone's.
     pub fn shell_ended(&self, leader: u32) {
         self.tell(&format!("={leader}\n"));
     }
