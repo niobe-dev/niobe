@@ -3888,10 +3888,12 @@ impl Translator {
     /// reporting none of them: the first bill of a resumed session whose
     /// earlier spend is unknown. See [`Translator::resuming`].
     ///
-    /// A bill holding a cost no bill can be is no base to measure from, so it
-    /// is passed over and the next bill is taken as the base instead: the
-    /// turn between goes uncounted, as the first one does, and the session's
-    /// figure stays the floor it already is.
+    /// A bill holding a cost no bill can be, or stating none for a model, is
+    /// no base to measure from, so it is passed over and the next bill is
+    /// taken as the base instead: the turn between goes uncounted, as the
+    /// first one does, and the session's figure stays the floor it already
+    /// is. Taking a missing cost as nothing would make the next running
+    /// total, which holds the earlier spend, this session's.
     fn take_as_reported(&mut self, outcome: &wire::Outcome, out: &mut Vec<Event>) {
         let costs = outcome
             .model_usage
@@ -3901,14 +3903,16 @@ impl Translator {
             .model_usage
             .is_empty()
             .then_some(("the session", outcome.total_cost_usd.as_ref()));
-        let unmeant: Vec<Event> = costs
-            .chain(session)
+        let stated: Vec<(&str, Option<&wire::Cost>)> = costs.chain(session).collect();
+        let missing = stated.iter().any(|(_, cost)| cost.is_none());
+        let unmeant: Vec<Event> = stated
+            .into_iter()
             .filter_map(|(what, cost)| match cost {
                 Some(wire::Cost::Unmeant(text)) => Some(unmeant_cost(what, text)),
                 Some(wire::Cost::Said(_)) | None => None,
             })
             .collect();
-        if !unmeant.is_empty() {
+        if !unmeant.is_empty() || missing {
             out.extend(unmeant);
             self.restored_unknown = true;
             return;
@@ -7033,6 +7037,43 @@ mod tests {
             matches!(events.first(), Some(Event::Notice { .. })),
             "{events:?}"
         );
+        assert_eq!(warnings(&events), Vec::<String>::new());
+    }
+
+    /// A first bill that states no cost for a model is no base to measure the
+    /// earlier, unknown spend from: it is passed over as one that states a
+    /// cost no bill can be is, and the next bill is the base, so the earlier
+    /// session is not billed again.
+    #[test]
+    fn a_resumed_first_bill_stating_no_cost_does_not_bill_the_earlier_session_again() {
+        let mut translator =
+            Translator::new("max").resuming(&Spent::unknown("cannot read s-1.jsonl"));
+        let events: Vec<Event> = [
+            INIT_FAMILY,
+            MAIN_START,
+            &delta(40, 4),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":40,"output_tokens":4},"modelUsage":{"opus-5":{"inputTokens":140,"outputTokens":14}},"total_cost_usd":0.7}"#,
+            MAIN_START,
+            &delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5":{"inputTokens":150,"outputTokens":15,"costUSD":0.75}},"total_cost_usd":0.75}"#,
+            MAIN_START,
+            &delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5":{"inputTokens":160,"outputTokens":16,"costUSD":0.8}},"total_cost_usd":0.8}"#,
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        let totals = niobe_core::session::SessionState::replay(&events)
+            .totals()
+            .clone();
+
+        assert_eq!((totals.input, totals.output), (60, 6));
+        assert!(
+            (totals.reported_cost_usd - 0.05).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
         assert_eq!(warnings(&events), Vec::<String>::new());
     }
 
