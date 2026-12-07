@@ -230,9 +230,22 @@ impl Watched {
 struct Group {
     id: ToolCallId,
     leader: u32,
-    /// Whether `sh` has ended and been reaped. Until then its group cannot be
-    /// empty, and is the command's own.
+    /// Whether `sh` has been reaped: from then on `leader` is never signalled
+    /// as a process, since once the group empties the number can be given to
+    /// anyone's. Set as soon as the wait returns, before its output is read.
+    reaped: bool,
+    /// Whether the command's end has been read — `sh` reaped and its output
+    /// read as far as it will be. Until then its group cannot be empty, and
+    /// is the command's own, still to be stopped as the call's.
     ended: bool,
+}
+
+impl Group {
+    /// Whether the leader's number is still `sh`'s, and so may be signalled
+    /// as a process.
+    fn shell_running(&self) -> bool {
+        !self.reaped
+    }
 }
 
 impl Commands {
@@ -390,6 +403,7 @@ impl Commands {
             groups.push(Group {
                 id: id.clone(),
                 leader,
+                reaped: false,
                 ended: false,
             });
         }
@@ -404,13 +418,20 @@ impl Commands {
         let occupied = self.occupied;
         let lag = self.lag;
         std::thread::spawn(move || {
-            let ran = wait(id, &mut child, printed, lag);
+            let shell_reaped = || {
+                if let Ok(mut groups) = groups.lock() {
+                    for group in groups.iter_mut().filter(|group| group.leader == leader) {
+                        group.reaped = true;
+                    }
+                    if let Some(reaper) = &reaper {
+                        reaper.shell_ended(leader);
+                    }
+                }
+            };
+            let ran = wait(id, &mut child, printed, lag, shell_reaped);
             if let Ok(mut groups) = groups.lock() {
                 for group in groups.iter_mut().filter(|group| group.leader == leader) {
                     group.ended = true;
-                }
-                if let Some(reaper) = &reaper {
-                    reaper.shell_ended(leader);
                 }
                 let_go_of_the_empty(&mut groups, reaper.as_ref(), occupied);
             }
@@ -423,15 +444,9 @@ impl Commands {
 
     /// [`Shell::stop`].
     fn stop_group(&mut self, id: &ToolCallId) {
-        let Some(leader) = still_running(&self.groups, id) else {
+        let Some(leader) = ask_to_end(&self.groups, id) else {
             return;
         };
-        // The line's own shell is ended outright, and first: one that has a
-        // trap on the signal, or defers it while it waits on a step, would
-        // otherwise go on to the next step of the line once the one it
-        // stopped has ended. What it started is asked and given the grace.
-        end_the_shell(leader);
-        stop(leader);
         let groups = Arc::clone(&self.groups);
         let reaper = self.reaper.clone();
         let occupied = self.occupied;
@@ -506,7 +521,7 @@ impl Commands {
         if let Ok(mut groups) = self.groups.lock() {
             let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
             for group in groups.iter() {
-                if !group.ended {
+                if group.shell_running() {
                     end_the_shell(group.leader);
                 }
                 stop(group.leader);
@@ -581,13 +596,25 @@ fn let_go_of_the_empty(
     });
 }
 
-/// The group the command recorded as `id` leads, while its `sh` runs.
-fn still_running(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
+/// Asks the group the command recorded as `id` leads to end, while its end
+/// has not been read, and hands back its leader.
+///
+/// The line's own shell is ended outright, and first: one that has a trap on
+/// the signal, or defers it while it waits on a step, would otherwise go on
+/// to the next step of the line once the one it stopped has ended. What it
+/// started is asked and given the grace. Under the lock, so that a shell
+/// reaped meanwhile, whose number may already be another process's, is not
+/// signalled as one.
+fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
     let groups = groups.lock().ok()?;
-    groups
+    let group = groups
         .iter()
-        .find(|group| group.id == *id && !group.ended)
-        .map(|group| group.leader)
+        .find(|group| group.id == *id && !group.ended)?;
+    if group.shell_running() {
+        end_the_shell(group.leader);
+    }
+    stop(group.leader);
+    Some(group.leader)
 }
 
 /// Starts `command` under `sh`, in `cwd`, with `env` set over niobe's own.
@@ -699,7 +726,16 @@ fn detached(sh: &mut Command) {
 /// with `sh`, however late the reader runs, and with what it printed up to
 /// then where something it put in the background holds the output open
 /// ([`LINGER`]) or keeps writing to it ([`STILL_WRITING`]).
-fn wait(id: ToolCallId, child: &mut Child, printed: Option<ChildStdout>, lag: Duration) -> Ran {
+///
+/// `reaped` is called as soon as `sh` has been reaped, before its output is
+/// read: from then on its number is no longer its own.
+fn wait(
+    id: ToolCallId,
+    child: &mut Child,
+    printed: Option<ChildStdout>,
+    lag: Duration,
+    reaped: impl FnOnce(),
+) -> Ran {
     let tail = Arc::new(Mutex::new(Tail::default()));
     let ended = Arc::new(OnceLock::new());
     let (read, all_read) = channel::<bool>();
@@ -718,6 +754,7 @@ fn wait(id: ToolCallId, child: &mut Child, printed: Option<ChildStdout>, lag: Du
         Ok(status) => (status.code(), signalled(status)),
         Err(error) => (None, Some(format!("cannot wait for it: {error}"))),
     };
+    reaped();
     let _ = ended.set(Instant::now());
     let finished = read_to_the_end(&all_read);
     let (kept, bytes) = tail.lock().map(|tail| tail.end()).unwrap_or_default();
@@ -1087,6 +1124,36 @@ mod tests {
     /// Well past [`LINGER`]: a reader first run this late finds the output
     /// already at its end where it closed with the shell.
     const LATE: Duration = Duration::from_millis(500);
+
+    /// Once `sh` is reaped its number can be given to any process, so from
+    /// then on it is never signalled as one — not only once its output has
+    /// been read, which can take [`STILL_WRITING`] or, on a loaded machine,
+    /// as long as the reader is late. The reader here is late by far longer
+    /// than the test looks.
+    #[test]
+    fn a_reaped_shell_is_not_signalled_as_a_process_while_its_output_is_still_read() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut commands = Commands::at(dir.path()).read_late(PATIENCE * 2);
+        commands
+            .run(&ToolCallId::new("t"), "exit 0")
+            .expect("sh starts");
+
+        let until = Instant::now() + PATIENCE;
+        let shell_running = || {
+            commands.groups.lock().map_or(true, |groups| {
+                groups.iter().any(|group| group.shell_running())
+            })
+        };
+        while Instant::now() < until && shell_running() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(!shell_running(), "a reaped sh is still signalled as itself");
+        assert!(
+            commands.drain().is_empty(),
+            "its output is still being read"
+        );
+    }
 
     #[test]
     fn a_command_read_late_still_ends_with_all_it_printed() {
