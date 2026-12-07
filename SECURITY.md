@@ -121,8 +121,10 @@ it asks again. The same goes for every `.claude/skills` below the root — `src/
 say — which the CLI loads, mid-session and without a reload the gate is asked about, as the agent
 touches a file under it: in a git repository each one git lists, tracked or not ignored, since
 the CLI passes over one git ignores, from one `git ls-files` that runs nothing the repository
-configures; outside one, or where git cannot list them, each a walk of the tree finds, ignored
-ones among them. Where the walk passes its bound or cannot read a directory, which there are is
+configures, and each a walk finds inside a submodule or a repository nested in the tree, whose
+files git lists none of and the CLI passes over none of; outside one, or where git cannot list
+them, each a walk of the tree finds, ignored ones among them. Either way `.Claude/Skills` counts as
+`.claude/skills`, as a case-insensitive volume finds it. Where the walk passes its bound or cannot read a directory, which there are is
 not known, and the CLI's project settings stay left out. The CLI discovers no agents or commands that way, only skills. The same
 goes for the main checkouts', in a linked worktree, which the CLI loads
 where the worktree has none of its own; for those under a directory a repository's profile hands
@@ -141,7 +143,8 @@ servers on its word; a clone's files are asked about by Niobe whatever it says. 
 start the CLI with `--ignore-persisted-trust` either, since that leaves the servers of a trusted
 `.mcp.json` waiting for an approval no `-p` session can give.
 
-What you trusted, or what asked nothing, is what a running CLI stays on. Run as Niobe runs it,
+What you trusted, or what asked nothing, is what a running CLI stays on — all but a `.claude/skills`
+below the root, which no gate holds back (below). Run as Niobe runs it,
 the CLI watches your own `~/.claude/settings.json` and the repository's `.claude/settings.json`
 and `.claude/settings.local.json` — one that was not there when it started too — and applies a
 change to the session already running: its hooks, which the next tool call runs, its permission
@@ -154,7 +157,7 @@ file, every reload of the skills, commands and agents it watches — yours, the 
 `.claude/`, a linked worktree's main checkout's and those of an `--add-dir` directory — and
 anything it cannot read. A skill you write in your own `~/.claude/skills` mid-session is left out
 with them until the next session. The copy itself is the one settings file the CLI does not watch. The
-CLI running stays on what it started with. Where something stops it and Niobe starts it again
+CLI running stays on what it started with, but for a nested skill (below). Where something stops it and Niobe starts it again
 on the conversation, and when you sign in with `/login`, the repository's settings are first
 checked against what the session began on, and left out where they differ. Your own
 `~/.claude/settings.json` is read as it is then — an edit the gate kept from the CLI before
@@ -193,6 +196,15 @@ asks about them as they stand where they need asking.
 
 What that gate does not cover:
 
+- A `.claude/skills` below the root that a pull, a checkout or the agent writes mid-session — one
+  the session did not begin with, or one changed before the agent first touches its directory —
+  which the CLI loads the first time the agent touches a file under the directory it is in, with
+  no `ConfigChange` the gate is asked about. What stands between it and the agent is the
+  permission question: in `ask` mode the model's call to the `Skill` tool is asked about, naming
+  the skill, unless a standing rule of your own allows it — a repository's rules answer nothing
+  until trusted. Where the CLI is started again or you sign in, the repository's settings are
+  first checked against what the session began on, the nested skills directories among them, so
+  a new one leaves them out; the next session asks about it.
 - It is a process the CLI runs, and one that ends with any status but 2, or that the CLI gives
   up waiting on, lets the change through. Its command ends `|| exit 2`, so a Niobe binary moved
   or removed while the session runs, or one that dies, still blocks — but only where the CLI runs

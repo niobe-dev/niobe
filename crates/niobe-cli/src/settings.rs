@@ -30,7 +30,9 @@
 //! config-change`, which blocks every change to a settings file, and every
 //! reload of the skills, commands and agents the CLI watches — a directory
 //! of them appearing among it, which it asks the hook about before it
-//! watches it ([`verdict`]). The CLI running stays on what it was started with. One
+//! watches it ([`verdict`]). The CLI running stays on what it was started with,
+//! but for a `.claude/skills` below the root, which it loads as the agent
+//! touches a file under it and asks no hook about. One
 //! started again — after something stopped the one before — and the
 //! sign-in check the repository's settings against what the session began on
 //! first, and leave them out, or start nothing, where they differ; the
@@ -680,6 +682,11 @@ pub enum Verdict {
 /// adds is one more it would otherwise apply. Only an administrator's
 /// managed settings, which the CLI applies whatever a hook says, are let
 /// through.
+///
+/// A `.claude/skills` below the root reaches no gate: the CLI loads one as
+/// the agent touches a file under it, under no `ConfigChange` at all, so one
+/// a pull delivers mid-session is held back only by the question the
+/// `Skill` call asks and by the check of a CLI started again.
 pub fn verdict(input: impl Read) -> Verdict {
     let mut bytes = Vec::new();
     let read = input

@@ -333,14 +333,15 @@ those settings and whose frontmatter can replace a built-in agent, widen a sub-a
 mode, register hooks and MCP servers, or let a skill's own shell blocks run unasked — are asked
 about in the same question, each Markdown file listed with what it runs, and agreed to by every
 file under them: a change anywhere there asks again. So is every `.claude/skills` below the root
-that git lists, which the CLI loads as the agent touches a file beside it. Where your own config lets the CLI
+that git lists or that is in a submodule, in any case, which the CLI loads as the agent touches a file beside it. Where your own config lets the CLI
 schedule (`[claude] scheduled_tasks`, below), or a settings file the repository hands it names
 `CLAUDE_CODE_DISABLE_CRON`, the same question covers the prompts it fires turns
 with by itself — the scheduled tasks in `.claude/scheduled_tasks.json` and the loop prompt in
 `.claude/loop.md`, which it reads whatever its setting sources — shown whole. The CLI rewrites the
 schedule as tasks are kept, fire or are deleted, and the next session asks again.
 
-What a session started on is what its `claude` CLI stays on. The CLI watches your own
+What a session started on is what its `claude` CLI stays on, all but a `.claude/skills` below the
+root, which the CLI loads as the agent first touches a file there. The CLI watches your own
 `~/.claude/settings.json` and the repository's `.claude/settings.json` and
 `.claude/settings.local.json` while it runs, and would apply a change a pull, a checkout or the
 agent makes there — hooks, permission rules and environment — to the session already running.

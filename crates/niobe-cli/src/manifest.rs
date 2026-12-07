@@ -504,7 +504,13 @@ impl Walk<'_> {
                 walked: walked.to_path_buf(),
             });
         }
-        if (is(path, "md") || is(walked, "md"))
+        // Shown in any case: a row for a file the CLI passes over costs
+        // less than a file it loads that the question leaves out.
+        let markdown = |at: &Path| {
+            at.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        };
+        if (markdown(path) || markdown(walked))
             && let Ok(real) = std::fs::canonicalize(path)
         {
             self.manifest.markdown.push(Markdown {

@@ -6,7 +6,7 @@
 //! Read here rather than in the TUI, which has no business touching the
 //! filesystem.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -2448,6 +2448,32 @@ pub(crate) fn delivered(root: &Path) -> Option<Vec<u8>> {
     )
 }
 
+/// The submodules git in `root` tracks, each by its path from `root`, as
+/// `ls-files -z --stage` lists them with the gitlink's mode, `160000` —
+/// whose files the superproject lists none of — or nothing where git cannot
+/// say, on the terms [`delivered`] lists on.
+pub(crate) fn gitlinks(root: &Path) -> Option<BTreeSet<PathBuf>> {
+    listed_within(root, LISTING_DEADLINE, &["--stage"]).map(|listing| gitlinks_in(&listing))
+}
+
+/// The paths of the entries of `ls-files -z --stage`'s `listing` that are
+/// gitlinks: each entry the mode, the object, the stage and a tab before the
+/// path, every entry cached and so in that form, a conflicted one more than
+/// once.
+fn gitlinks_in(listing: &[u8]) -> BTreeSet<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    listing
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let rest = entry.strip_prefix(b"160000 ")?;
+            let tab = rest.iter().position(|byte| *byte == b'\t')?;
+            let path = rest.get(tab + 1..).filter(|path| !path.is_empty())?;
+            Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        })
+        .collect()
+}
+
 /// How long git may take to list what it ignores, or what it would deliver,
 /// before trust is decided without its answer.
 const LISTING_DEADLINE: Duration = Duration::from_secs(5);
@@ -2654,6 +2680,21 @@ fn failed(args: &[&str], stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an entry of the gitlink's mode is a submodule, once however
+    /// many stages a conflict leaves of it.
+    #[test]
+    fn the_submodules_a_staged_listing_names_are_its_gitlinks() {
+        let listing = b"100644 aceeb0f49c3de246ac85b1f86b9a73f0d6e3ab0c 0\t.gitmodules\0\
+            160000 75fcff52fbe322c22659fdf14f35443883766aea 1\tvendor/a b\0\
+            160000 75fcff52fbe322c22659fdf14f35443883766aea 2\tvendor/a b\0\
+            120000 75fcff52fbe322c22659fdf14f35443883766aea 0\tlink\0";
+
+        assert_eq!(
+            gitlinks_in(listing),
+            BTreeSet::from([PathBuf::from("vendor/a b")])
+        );
+    }
 
     #[test]
     fn a_read_whose_files_are_the_last_reads_keeps_its_index_and_another_is_indexed_anew() {

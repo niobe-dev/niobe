@@ -1623,6 +1623,40 @@ backend = "claude"
         );
     }
 
+    /// A Markdown file is listed by what it runs whatever the case of its
+    /// extension, since a row too many costs less than one left out.
+    #[test]
+    fn a_command_whose_extension_is_in_capitals_is_listed_with_what_it_runs() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let root = dir.path();
+        std::fs::create_dir(root.join(".git")).expect("the temporary directory is writable");
+        std::fs::create_dir_all(root.join(".claude/commands"))
+            .expect("the temporary directory is writable");
+        std::fs::write(
+            root.join(".claude/commands/deploy.MD"),
+            "Run !`./deploy.sh` now.\n",
+        )
+        .expect("the temporary directory is writable");
+        let attached = config::attached(&Config::default(), root, None, config::Scheduler::Off);
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: root.join(".niobe/config.toml"),
+            replaces: Vec::new(),
+            attached,
+            written: false,
+            own: None,
+        };
+
+        assert!(
+            listing(&untrusted)
+                .iter()
+                .any(|line| line.ends_with("file deploy.MD: shell ./deploy.sh")),
+            "{:?}",
+            listing(&untrusted)
+        );
+    }
+
     #[test]
     fn a_shell_block_that_would_act_on_the_terminal_is_listed_with_its_controls_shown() {
         let words = item_words("---\nname: \u{1b}[2Jx\n---\n!`echo \u{1b}]0;hi\u{7}`\n");
