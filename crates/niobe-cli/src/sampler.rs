@@ -189,7 +189,7 @@ impl Sampler {
                     led,
                     files: thread_files,
                     account: Account::new(cores(), measured, machine_memory()),
-                    records_read: 0,
+                    records_read: RecordsRead::default(),
                     walk: Walk::default(),
                     last: None,
                 };
@@ -246,7 +246,7 @@ struct Reader {
     files: Option<Files>,
     account: Account,
     /// How far into the records file has been read.
-    records_read: u64,
+    records_read: RecordsRead,
     walk: Walk,
     last: Option<Reading>,
 }
@@ -837,30 +837,82 @@ fn meminfo_total(meminfo: &str) -> Option<u64> {
     kib.checked_mul(1024).filter(|bytes| *bytes > 0)
 }
 
-/// The records appended to `path` since `read` bytes in, whole lines only,
-/// moving `read` past them. A file that is not a regular one — a link, a
-/// FIFO put there in its place — is not read, and a line that is not a
-/// record is passed over.
-fn new_records(path: &Path, read: &mut u64) -> Vec<Measured> {
+/// How far into the wrapper's records file has been read, and whether that
+/// is inside a line longer than a look reads, whose rest is no record.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RecordsRead {
+    at: u64,
+    inside_overlong: bool,
+}
+
+impl RecordsRead {
+    /// Moves past `by` more bytes of the file.
+    fn advance(&mut self, by: usize) {
+        self.at = self
+            .at
+            .saturating_add(u64::try_from(by).unwrap_or(u64::MAX));
+    }
+}
+
+/// The records appended to `path` since `read`, whole lines only, moving
+/// `read` past them. A file that is not a regular one — a link, a FIFO put
+/// there in its place — is not read, and a line that is not a record is
+/// passed over: one longer than a look reads whole, its rest with it, so
+/// the records after it are still read.
+fn new_records(path: &Path, read: &mut RecordsRead) -> Vec<Measured> {
     let Some(mut file) = open_regular(path) else {
         return Vec::new();
     };
-    if file.seek(std::io::SeekFrom::Start(*read)).is_err() {
+    if file.seek(std::io::SeekFrom::Start(read.at)).is_err() {
         return Vec::new();
     }
     let mut bytes = Vec::new();
     if file.take(RECORD_BYTES).read_to_end(&mut bytes).is_err() {
         return Vec::new();
     }
-    let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') else {
+    let Some(start) = past_overlong(&bytes, read) else {
         return Vec::new();
     };
-    let whole = &bytes[..=end];
-    *read = read.saturating_add(u64::try_from(whole.len()).unwrap_or(u64::MAX));
+    let rest = &bytes[start..];
+    let Some(end) = rest.iter().rposition(|&byte| byte == b'\n') else {
+        // A whole look with no line break in it holds a line longer than
+        // any record; anything shorter may be a record still being written.
+        let full = u64::try_from(bytes.len()).is_ok_and(|len| len >= RECORD_BYTES);
+        read.inside_overlong = start == 0 && full;
+        let passed = if read.inside_overlong {
+            bytes.len()
+        } else {
+            start
+        };
+        read.advance(passed);
+        return Vec::new();
+    };
+    let whole = &rest[..=end];
+    read.advance(start.saturating_add(whole.len()));
     String::from_utf8_lossy(whole)
         .lines()
         .filter_map(Measured::parse)
         .collect()
+}
+
+/// Where in `bytes`, read from `read`, the lines after an over-long one
+/// start: at once where `read` is not inside one, after its line break where
+/// `bytes` hold it, and nowhere yet where they do not, `read` moved past
+/// them.
+fn past_overlong(bytes: &[u8], read: &mut RecordsRead) -> Option<usize> {
+    if !read.inside_overlong {
+        return Some(0);
+    }
+    match bytes.iter().position(|&byte| byte == b'\n') {
+        Some(at) => {
+            read.inside_overlong = false;
+            Some(at.saturating_add(1))
+        }
+        None => {
+            read.advance(bytes.len());
+            None
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1525,7 +1577,7 @@ mod tests {
         let path = dir.path().join("commands");
         std::fs::write(&path, "1 1000000 5 10\nnot a record\n1 2000000 7 20\n1 3")
             .expect("written");
-        let mut read = 0;
+        let mut read = RecordsRead::default();
         let first = new_records(&path, &mut read);
         assert_eq!(first.iter().map(|m| m.peak).collect::<Vec<_>>(), [5, 7]);
         assert!(new_records(&path, &mut read).is_empty(), "nothing new");
@@ -1550,8 +1602,29 @@ mod tests {
                 .expect("runs")
                 .success()
         );
-        let mut read = 0;
+        let mut read = RecordsRead::default();
         assert!(new_records(&fifo, &mut read).is_empty());
+    }
+
+    /// A line longer than a look reads holds no record, and is passed over
+    /// whole — what follows its first look's worth is not read as a line —
+    /// so the records after it are still read.
+    #[test]
+    fn a_line_longer_than_a_look_is_passed_over_and_the_records_after_it_are_read() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let path = dir.path().join("commands");
+        let mut bytes = b"1 1000000 5 10\n".to_vec();
+        let longest = usize::try_from(RECORD_BYTES).expect("four mebibytes fit a usize");
+        bytes.resize(bytes.len() + longest, b'x');
+        bytes.extend_from_slice(b"1 3000000 9 30\n1 2000000 7 20\n");
+        std::fs::write(&path, bytes).expect("written");
+
+        let mut read = RecordsRead::default();
+        let peaks: Vec<u64> = (0..4)
+            .flat_map(|_| new_records(&path, &mut read))
+            .map(|m| m.peak)
+            .collect();
+        assert_eq!(peaks, [5, 7]);
     }
 
     #[test]
