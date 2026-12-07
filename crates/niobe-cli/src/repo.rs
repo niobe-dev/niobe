@@ -1593,16 +1593,42 @@ fn whole_records(numstat: &str, cut: bool) -> &str {
 /// whether it printed more than [`SHOWN_BYTES`], past which it is cut off and
 /// not waited on.
 fn bounded_git(root: &Path, args: &[&str]) -> Result<(String, bool), String> {
-    use std::io::Read as _;
+    bounded_git_unless(root, args, &|| false)
+}
 
-    let mut child = guarded(root)?
+/// What [`bounded_git`] does, but for as long as `superseded` says nobody
+/// wants the answer any more: then git is killed and reaped, and what it
+/// printed is not read.
+fn bounded_git_unless(
+    root: &Path,
+    args: &[&str],
+    superseded: &dyn Fn() -> bool,
+) -> Result<(String, bool), String> {
+    let mut command = guarded(root)?;
+    command
         .args(args)
         // A date git words itself — a weekday, a month — in the words the
         // rest of the shell is in, whatever the machine's language. `LC_ALL`
         // would win over it, so it goes, and the rest of what git says is in
         // whatever `LANG` and the other `LC_` settings name.
         .env_remove("LC_ALL")
-        .env("LC_TIME", "C")
+        .env("LC_TIME", "C");
+    bounded_unless(command, args, superseded)
+}
+
+/// What `command`, a `git` run with `args` and its output piped, printed, as
+/// [`bounded_git_unless`] reads it: what it prints is read on a thread of its
+/// own, so that `superseded` is asked every [`SUPERSEDED_LOOK`] while git
+/// runs, and git is ended as soon as it says yes rather than left to print
+/// for nobody.
+fn bounded_unless(
+    mut command: Command,
+    args: &[&str],
+    superseded: &dyn Fn() -> bool,
+) -> Result<(String, bool), String> {
+    use std::io::Read as _;
+
+    let mut child = command
         .spawn()
         .map_err(|e| format!("cannot run git: {e}"))?;
     // Read on a thread of its own, so a git that fills the pipe it reports
@@ -1614,16 +1640,40 @@ fn bounded_git(root: &Path, args: &[&str]) -> Result<(String, bool), String> {
             said
         })
     });
-    let mut printed = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let bound = u64::try_from(SHOWN_BYTES)
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
-        stdout
-            .take(bound)
-            .read_to_end(&mut printed)
-            .map_err(|e| format!("cannot read git: {e}"))?;
-    }
+    let printed = match child.stdout.take() {
+        Some(stdout) => {
+            let (read, reading) = channel();
+            let started = std::thread::Builder::new()
+                .name("git output".to_owned())
+                .spawn(move || {
+                    let bound = u64::try_from(SHOWN_BYTES)
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1);
+                    let mut printed = Vec::new();
+                    let done = stdout.take(bound).read_to_end(&mut printed);
+                    // Nobody waiting is a search given up, whose git is ended.
+                    let _ = read.send(done.map(|_| printed));
+                });
+            match started {
+                Ok(_) => unless_superseded(&reading, superseded),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        None => Some(Ok(Vec::new())),
+    };
+    let mut printed = match printed {
+        Some(Ok(printed)) => printed,
+        unread => {
+            // Not yet reaped, so the number is still git's own. The readers
+            // are not waited for: each ends once git's end of its pipe closes.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(match unread {
+                Some(Err(e)) => format!("cannot read git: {e}"),
+                _ => "git was ended: its answer is no longer wanted".to_owned(),
+            });
+        }
+    };
     let cut = printed.len() > SHOWN_BYTES;
     if cut {
         // What is left is not read, and a git writing it would wait on the
@@ -1639,6 +1689,23 @@ fn bounded_git(root: &Path, args: &[&str]) -> Result<(String, bool), String> {
     }
     printed.truncate(SHOWN_BYTES);
     Ok((String::from_utf8_lossy(&printed).into_owned(), cut))
+}
+
+/// How often a git whose answer may stop being wanted is looked in on: a
+/// search superseded ends its git within this.
+const SUPERSEDED_LOOK: Duration = Duration::from_millis(20);
+
+/// What `reading` hands over, or `None` once `superseded` says it is no
+/// longer wanted — asked every [`SUPERSEDED_LOOK`] until it comes — or where
+/// nothing will come.
+fn unless_superseded<T>(reading: &Receiver<T>, superseded: &dyn Fn() -> bool) -> Option<T> {
+    loop {
+        match reading.recv_timeout(SUPERSEDED_LOOK) {
+            Ok(read) => return Some(read),
+            Err(RecvTimeoutError::Timeout) if !superseded() => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// What the working tree did to each file git tracks, against the tree
@@ -2302,7 +2369,14 @@ pub(crate) const MOST_FOUND: usize = 1_000;
 /// configures runs — no converter — and the query is handed over as a fixed
 /// string, never a pattern or an option. A line git found that the rule
 /// does not match — git folds the case of more than ASCII — is not listed.
-pub(crate) fn search(root: &Path, query: &str) -> Result<(Vec<Found>, bool), String> {
+///
+/// Once `superseded` says nobody wants the answer — a newer search began —
+/// git is ended where it is still running, and nothing is answered.
+pub(crate) fn search(
+    root: &Path,
+    query: &str,
+    superseded: &dyn Fn() -> bool,
+) -> Result<(Vec<Found>, bool), String> {
     if query.is_empty() || query.contains(['\n', '\r', '\0']) {
         return Err("a search is for some text on one line".to_owned());
     }
@@ -2321,7 +2395,7 @@ pub(crate) fn search(root: &Path, query: &str) -> Result<(Vec<Found>, bool), Str
         args.push("-i");
     }
     args.extend(["-e", query]);
-    let (printed, cut) = match bounded_git(root, &args) {
+    let (printed, cut) = match bounded_git_unless(root, &args, superseded) {
         Ok(printed) => printed,
         // git grep says it found nothing by failing with nothing on its error
         // output, which reads as a bare failure.
@@ -3980,6 +4054,7 @@ mod tests {
 
     #[test]
     fn a_search_finds_every_line_of_tracked_and_new_files_by_the_literal_rule() {
+        let search = |work: &Path, query: &str| search(work, query, &|| false);
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         let work = dir.path();
         run(work, &["init", "--initial-branch=main", "."]);
@@ -4018,6 +4093,38 @@ mod tests {
         );
         assert_eq!(search(work, "nowhere"), Ok((Vec::new(), false)));
         assert!(search(work, "").is_err());
+    }
+
+    /// A search on a huge tree runs for as long as git takes: one a newer
+    /// search has superseded ends its git, rather than leave it running
+    /// beside the next, however many are asked for in a row. The stand-in
+    /// never ends by itself, so an answer at all is its end.
+    #[test]
+    fn a_superseded_search_ends_the_git_still_running() {
+        let wanted = std::sync::Arc::new(());
+        let held = std::sync::Arc::downgrade(&wanted);
+        let (answered, answer) = channel();
+        std::thread::spawn(move || {
+            let mut stand_in = Command::new("sh");
+            stand_in
+                .args(["-c", "printf found; exec sleep 600"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let superseded = || held.strong_count() == 0;
+            let _ = answered.send(bounded_unless(stand_in, &["grep"], &superseded));
+        });
+        assert!(
+            answer.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a search still wanted is waited on"
+        );
+
+        drop(wanted);
+
+        let ended = answer
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the superseded search's git is ended");
+        assert!(ended.is_err(), "nothing of it is answered: {ended:?}");
     }
 
     /// A read says which commit it counted the tree against, so that two

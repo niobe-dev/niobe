@@ -50,6 +50,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
 use niobe_config::inside::{self, Found, Replaced};
@@ -86,6 +87,11 @@ pub struct Reader {
     /// long one holds up no file being opened.
     found: Receiver<Searched>,
     finds: Sender<Searched>,
+    /// Held for the newest search alone, which holds it weakly: a search
+    /// whose hold is gone — a newer one began, or the shell closed — ends
+    /// its git, and nobody is answered, since the shell passes over every
+    /// answer but the newest's.
+    wanted: Arc<()>,
     /// What became of each file a replacement was asked for.
     replaced: Option<Receiver<niobe_tui::Replaced>>,
     /// Saves answered without writing, where no thread could start.
@@ -158,6 +164,7 @@ impl Reader {
             heads: None,
             found,
             finds,
+            wanted: Arc::new(()),
             replaced: None,
             unsaved: VecDeque::new(),
             unreplaced: VecDeque::new(),
@@ -302,11 +309,16 @@ impl Files for Reader {
     fn search(&mut self, search: Search) {
         let root = self.root.clone();
         let finds = self.finds.clone();
+        // The search before, wherever it is, is given up with its hold.
+        self.wanted = Arc::new(());
+        let wanted = Arc::downgrade(&self.wanted);
         let started = std::thread::Builder::new()
             .name("search".to_owned())
             .spawn(move || {
-                // Nobody waits on it once the shell has closed.
-                let _ = finds.send(searched(&root, search));
+                if let Some(found) = searched(&root, search, &|| superseded(&wanted)) {
+                    // Nobody waits on it once the shell has closed.
+                    let _ = finds.send(found);
+                }
             });
         if let Err(error) = started {
             let _ = self.finds.send(Searched {
@@ -459,29 +471,47 @@ fn version_of(bytes: &[u8]) -> Version {
     Version::new(read::digest_of(bytes))
 }
 
+/// Whether the search that holds `wanted` has been given up.
+fn superseded(wanted: &Weak<()>) -> bool {
+    wanted.strong_count() == 0
+}
+
 /// What `search` finds in the repository at `root`, and the version of each
 /// file it found the query in, read after the search: where a file changed
 /// between the two, its lines are of the version before and a replacement
 /// over the one after finds nothing it showed.
-fn searched(root: &Path, search: Search) -> Searched {
-    let (found, cut) = match crate::repo::search(root, &search.query) {
+///
+/// Nothing, once `superseded` says a newer search began: git is not started,
+/// or is ended where it runs, and no more files are read.
+fn searched(root: &Path, search: Search, superseded: &dyn Fn() -> bool) -> Option<Searched> {
+    if superseded() {
+        return None;
+    }
+    let searching = crate::repo::search(root, &search.query, superseded);
+    if superseded() {
+        return None;
+    }
+    let (found, cut) = match searching {
         Ok(found) => found,
         Err(why) => {
-            return Searched {
+            return Some(Searched {
                 id: search.id,
                 matches: Err(why),
                 files: Vec::new(),
                 cut: false,
-            };
+            });
         }
     };
     let mut files: Vec<(String, Option<Version>)> = Vec::new();
     for (path, ..) in &found {
+        if superseded() {
+            return None;
+        }
         if files.last().is_none_or(|(last, _)| last != path) {
             files.push((path.clone(), read_version(root, path)));
         }
     }
-    Searched {
+    Some(Searched {
         id: search.id,
         matches: Ok(found
             .into_iter()
@@ -489,7 +519,7 @@ fn searched(root: &Path, search: Search) -> Searched {
             .collect()),
         files,
         cut,
-    }
+    })
 }
 
 /// The version of the file at `path`, read whole by the directories on the
@@ -877,6 +907,31 @@ mod tests {
                 Some(version_of(b"one beta\ntwo\nbeta three\n"))
             )]
         );
+    }
+
+    /// Each search holds what the reader keeps for the newest alone: a newer
+    /// search, or the shell closing, gives the one before up, which then
+    /// ends its git ([`crate::repo::search`]) and answers nobody.
+    #[test]
+    fn a_newer_search_gives_the_one_still_running_up() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut reader = Reader::at(dir.path().to_path_buf());
+        let ask = |id| Search {
+            id,
+            query: "beta".to_owned(),
+        };
+        reader.search(ask(1));
+        let first = Arc::downgrade(&reader.wanted);
+        assert!(!superseded(&first), "the newest search is wanted");
+
+        reader.search(ask(2));
+        let second = Arc::downgrade(&reader.wanted);
+        assert!(superseded(&first), "a newer search gives it up");
+        assert!(!superseded(&second));
+
+        drop(reader);
+        assert!(superseded(&second), "nobody waits once the shell closed");
+        assert_eq!(searched(dir.path(), ask(3), &|| true), None);
     }
 
     #[test]
