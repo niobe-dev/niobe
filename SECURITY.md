@@ -83,6 +83,81 @@ your own apply only where your profile loads them. That also leaves out the proj
 session says so, and the Memory view lists none of those files. A repository with none of these
 files, or with one holding an empty object, asks nothing more.
 
+What you trusted, or what asked nothing, is what a running CLI stays on. Run as Niobe runs it,
+the CLI watches your own `~/.claude/settings.json` and the repository's `.claude/settings.json`
+and `.claude/settings.local.json` — one that was not there when it started too — and applies a
+change to the session already running: its hooks, which the next tool call runs, its permission
+rules and its environment. So a `git pull`, a `gh pr checkout` or the agent itself could
+otherwise put a clone's hook in force mid-session, unasked. Niobe therefore hands every CLI its
+settings as a copy written outside the repository, readable by you alone — your profile's own
+settings with Niobe's hooks added — holding a `ConfigChange` hook, `niobe hook config-change`,
+which the CLI runs before it applies such a change and which blocks every change to a settings
+file, and one it cannot read. The copy itself is the one settings file the CLI does not watch. The
+CLI running stays on what it started with. Where something stops it and Niobe starts it again
+on the conversation, and when you sign in with `/login`, the repository's settings are first
+checked against what the session began on, and left out where they differ. Your own
+`~/.claude/settings.json` is read as it is then — an edit the gate kept from the CLI before
+takes effect there — and the check below is made again of it.
+`crates/niobe-cli/src/settings.rs` has the tests, and `crates/niobe-cli/tests/headless.rs` runs
+the gate the CLI is handed.
+
+The CLI runs that hook only where it runs a settings file's hooks at all, and where it does not it
+still applies the rest of such a change — permission rules, environment, helpers. It runs none in
+safe mode (`CLAUDE_CODE_SAFE_MODE` or `--safe-mode`) or bare mode (`CLAUDE_CODE_SIMPLE` or
+`--bare`) — the variable set in its environment or in the `env` of any settings file it loads,
+yours, your profile's, an administrator's or the repository's — where an administrator's settings turn every hook off, allow only theirs or restrict
+hooks to plugins (`disableAllHooks`, `allowManagedHooksOnly`, `strictPluginOnlyCustomization`),
+and where the settings it starts on turn every hook off (`disableAllHooks`) — your own
+`~/.claude/settings.json`, your profile's settings, or the repository's own. So wherever one of
+those holds as a CLI is started — at the session's start, started again mid-session, or signed
+in, each read afresh — Niobe starts it without the repository's `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json`, whoever trusted them, and the session says why: a
+repository whose settings say only `{"disableAllHooks":true}`, which reads as harmless, is never
+loaded, and a repository with no settings is not either where your own turn every hook off,
+since a `gh pr checkout` could add some, and a repository whose settings set either mode in
+their `env` is not loaded either. A settings file left out the CLI still watches, but what
+it reads there is not put in force. Niobe reads the modes from your profile's `env` and arguments
+and the environment it was started in, and an administrator's settings from
+`managed-settings.json` and the `.json` files of `managed-settings.d` in
+`/Library/Application Support/ClaudeCode` on macOS or `/etc/claude-code` elsewhere, and from a
+`--managed-settings` your profile hands the CLI; one of those files it cannot read counts as one
+that turns hooks off.
+
+`.mcp.json` is not a file the CLI watches, but reconnecting one of its servers — `r` in the MCP
+view — has the CLI read that server's entry as `.mcp.json` holds it then. So Niobe first reads
+the repository's settings again, off the screen's thread, as it does before starting a CLI
+again, and reconnects only where they, and what your profile runs on, are what the session began
+on; otherwise the reconnect is refused, saying why, and nothing reaches the CLI. A new session
+asks about them as they stand where they need asking.
+
+What that gate does not cover:
+
+- It is a process the CLI runs, and one that ends with any status but 2, or that the CLI gives
+  up waiting on, lets the change through. Its command ends `|| exit 2`, so a Niobe binary moved
+  or removed while the session runs, or one that dies, still blocks — but only where the CLI runs
+  the command in `sh` itself. With `resources` on, as it is by default, the CLI runs every hook
+  through Niobe's binary as its shell prefix, and where that binary is gone the hook cannot start
+  and the change is applied.
+- An administrator's settings Niobe does not read: those an MDM profile or the Windows registry
+  installs, and those an organisation's account serves the CLI from the network (remote managed
+  settings and organisation-wide hook restrictions). Where those turn every hook off, allow only
+  an administrator's or restrict hooks to plugins, the CLI runs no gate, and Niobe, not knowing,
+  still starts it on the repository's settings: a change to them mid-session is applied.
+- While every hook is off — your own `~/.claude/settings.json` turning them off, say — the CLI
+  applies a change to your own settings unasked: they are yours, and Niobe leaves out only the
+  repository's.
+- An administrator's restriction deployed while a CLI runs — every hook off, only theirs allowed,
+  or a mode set in their `env` — turns the gate off in that CLI, since the CLI applies a change
+  to managed settings whatever a hook says, and from then on a change to the repository's
+  settings is applied too. The next CLI started, or the next sign-in, reads the restriction and
+  leaves the repository's settings out.
+- The skills and agents the CLI reloads from the repository's `.claude/skills` and
+  `.claude/agents` are let through: no question at a session's start covers them either.
+- A hook you trusted that runs a script in the repository runs whatever that script holds when it
+  runs. Niobe agrees to the script as it stood when you trusted it, and checks it again only
+  when a CLI starts; the agent edits the repository's files all the time, and a pull or an edit
+  that changes the script mid-session changes what the hook runs.
+
 Nor can the prompts the CLI fires turns with by itself, with nothing typed: the tasks in
 `.claude/scheduled_tasks.json`, each a cron schedule and a prompt, and the prompt a loop fires
 with in `.claude/loop.md`. Run as Niobe runs it, the CLI starts a scheduler that fires every task

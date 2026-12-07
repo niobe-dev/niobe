@@ -14,18 +14,11 @@
 //! output went to, `niobeRawOutputPath`, and its size, which the CLI keeps
 //! in its stream and its transcript beside the rest of the report.
 //!
-//! The CLI takes one `--settings`: given two, it reads the last. A profile
-//! that names a settings file of its own is started with a copy of that file
-//! with the hook added to its `hooks`, so the operator's settings and the
-//! hook both hold.
+//! The hook is added to the settings every CLI a session starts is handed,
+//! the private copy [`crate::settings`] writes ([`hook_entry`]).
 //!
 //! What the hook writes is in [`DIR`] under the repository's `.niobe/`, which
 //! ignores all of it for git: the outputs hold whatever the commands printed.
-//! The copy of the profile's settings is not: the CLI loads it unasked, and a
-//! path in the clone is one a checkout, a pull or the agent can write. It is
-//! kept in a directory of the session's own under the system's temporary
-//! directory, readable by the operator alone and taken away with the session
-//! ([`Copies`]).
 //! A whole output is kept for [`KEEP_DAYS`] days: each one the hook writes
 //! clears out those older than that.
 //!
@@ -44,9 +37,8 @@
 //! hook and is trimmed. What it leaves out is progress and passing tests
 //! only, so every failure, panic and `test result:` line is still there.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -59,10 +51,6 @@ pub const DIR: &str = "trim";
 /// the settings copy was kept beside the outputs, which it no longer is.
 pub const IGNORE: &str = "# Written by niobe: the whole outputs of trimmed commands, and the\n\
 # settings the claude CLI is started with. Not meant to be committed.\n*\n";
-
-/// What the copy of a profile's settings, with the hook added, is named in
-/// the session's [`Copies`], before the profile's name.
-const SETTINGS: &str = "claude-settings-";
 
 /// The most of its input the hook reads: the CLI hands it the command's whole
 /// output, and one past this is handed back untrimmed rather than held.
@@ -78,178 +66,27 @@ const KEEP_DAYS: u64 = 14;
 /// The CLI's shell tool, the one call whose output is trimmed.
 const SHELL_TOOL: &str = "Bash";
 
-/// Where a session's trimmed outputs are kept, where the copy of its
-/// settings is, and the binary the hook runs.
+/// Where a session's trimmed outputs are kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trim {
-    /// This binary, which the CLI runs as the hook.
-    pub exe: PathBuf,
     /// The repository's `.niobe/` [`DIR`].
     pub dir: PathBuf,
-    /// The session's own directory the copy of its settings is written to.
-    pub copies: Arc<Copies>,
 }
 
-/// A directory of the session's own under the system's temporary directory,
-/// readable by the operator alone, that the copy of a profile's settings
-/// with the hook added is written to, and that is taken away with the last
-/// holder of it — the session's backend, which starts the CLI again and
-/// signs it in on that copy for as long as the session runs.
-///
-/// Outside the repository because the CLI loads that file unasked: a path
-/// in the clone, whatever git ignores, is one a checkout or a pull can start
-/// tracking and write over, or the agent can write, between the session's
-/// start and the next time a CLI is started on it.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Copies {
-    dir: PathBuf,
-}
-
-impl Copies {
-    /// Makes a directory for this session under `temp`, new, under a name
-    /// nobody can guess ahead of it: on a `/tmp` other users share, a name
-    /// they could guess is one they could take first and keep every start
-    /// under `trim = true` from being made. A name taken is passed over for
-    /// another, [`NAME_TRIES`] times.
-    pub fn prepare(temp: &Path) -> io::Result<Arc<Self>> {
-        let mut taken = None;
-        for _ in 0..NAME_TRIES {
-            let dir = temp.join(format!(
-                "niobe-settings-{}-{:016x}",
-                std::process::id(),
-                unguessable()
-            ));
-            match create_new_private_dir(&dir) {
-                Ok(()) => return Ok(Arc::new(Self { dir })),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(error),
-                Err(error) => return Err(error),
-            }
-        }
-        Err(taken.unwrap_or_else(|| io::Error::other("no name was tried")))
-    }
-
-    /// Where the copies are.
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-}
-
-/// How many names [`Copies::prepare`] tries before it gives up.
-const NAME_TRIES: usize = 8;
-
-/// A number nobody outside this process can know ahead: a hash keyed by
-/// the random keys the standard library draws from the system for each
-/// process, of a count that differs at every call.
-fn unguessable() -> u64 {
-    use std::hash::BuildHasher;
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    std::collections::hash_map::RandomState::new().hash_one(call)
-}
-
-/// Makes `dir`, readable by the operator alone; one already at the name,
-/// whoever made it, is an error rather than used.
-#[cfg(unix)]
-fn create_new_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().mode(0o700).create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_new_private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir(dir)
-}
-
-impl Drop for Copies {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// The settings the `claude` CLI is started with under `trim`: the own file
-/// at `settings` of the profile named `profile`, where it names one, with the
-/// hook added to it, written into the session's [`Copies`]; the path of that
-/// copy is what is returned. A CLI started again within the session, and the
-/// sign-in, are handed the same copy, which nothing but this writes.
-///
-/// Each profile has a copy of its own, so that no two names meet. An error
-/// says which file could not be read or written, and why.
-pub fn settings(trim: &Trim, profile: &str, settings: Option<&str>) -> Result<String, String> {
-    let mut document = match settings {
-        Some(path) => {
-            let text = niobe_config::read::text(Path::new(path)).map_err(|e| {
-                format!("cannot read the settings file {path} to add the trim hook to it: {e}")
-            })?;
-            serde_json::from_str(&text).map_err(|e| {
-                format!("cannot add the trim hook to the settings file {path}: it is not JSON: {e}")
-            })?
-        }
-        None => json!({}),
-    };
-    add_hook(&mut document, &hook_command(trim)).map_err(|problem| {
-        format!(
-            "cannot add the trim hook to the settings file {}: {problem}",
-            settings.unwrap_or_default()
-        )
-    })?;
-    let path = trim.copies.dir().join(settings_name(profile));
-    let text = serde_json::to_string_pretty(&document)
-        .map_err(|e| format!("cannot write the settings with the trim hook added: {e}"))?;
-    write_private(&path, text.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(path.display().to_string())
-}
-
-/// The name of `profile`'s copy of its settings: the profile's name, with
-/// every byte that is not a letter, a digit or `-` written as `_` and its
-/// two hex digits, so that no name leaves the directory and no two meet.
-fn settings_name(profile: &str) -> String {
-    let mut name = SETTINGS.to_owned();
-    for byte in profile.bytes() {
-        match byte.is_ascii_alphanumeric() || byte == b'-' {
-            true => name.push(char::from(byte)),
-            false => name.push_str(&format!("_{byte:02x}")),
-        }
-    }
-    name.push_str(".json");
-    name
-}
-
-/// The command the CLI runs as the hook: this binary, told where to keep the
-/// whole outputs. Both paths are quoted for the `sh` the CLI runs it with.
-fn hook_command(trim: &Trim) -> String {
-    format!(
+/// The hook's entry under `PostToolUse` in the settings the CLI is started
+/// with ([`crate::settings`]): `exe`, this binary, told where to keep the
+/// whole outputs, both paths quoted for the `sh` the CLI runs it with, on
+/// the shell tool's calls alone.
+pub fn hook_entry(exe: &Path, trim: &Trim) -> Value {
+    let command = format!(
         "{} hook trim --raw {}",
-        quoted(&trim.exe.display().to_string()),
-        quoted(&trim.dir.display().to_string())
-    )
-}
-
-/// `text` as one word to `sh`, whatever is in it.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// Adds the hook to the `PostToolUse` hooks of the settings `document`,
-/// after any it has. Refused where the document's `hooks` are not shaped as
-/// the CLI reads them, since what to keep of them would be a guess.
-fn add_hook(document: &mut Value, command: &str) -> Result<(), &'static str> {
-    let root = document.as_object_mut().ok_or("it is not a JSON object")?;
-    let hooks = root
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("its `hooks` is not an object")?;
-    let post = hooks
-        .entry("PostToolUse")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or("its `hooks.PostToolUse` is not a list")?;
-    post.push(json!({
+        crate::config::quoted(&exe.display().to_string()),
+        crate::config::quoted(&trim.dir.display().to_string())
+    );
+    json!({
         "matcher": SHELL_TOOL,
         "hooks": [{ "type": "command", "command": command }],
-    }));
-    Ok(())
+    })
 }
 
 /// Makes `dir`, readable by the operator alone, and its ignore file, where
@@ -271,7 +108,7 @@ pub fn prepare(dir: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(&ignore) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            write_new(&ignore, IGNORE.as_bytes())
+            crate::settings::write_new(&ignore, IGNORE.as_bytes())
         }
         Err(error) => Err(error),
     }
@@ -289,34 +126,6 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)
-}
-
-/// Writes `bytes` to a new file at `path`, readable by the operator alone.
-/// A file, or a link, already at `path` is an error rather than written
-/// through.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.flush()
-}
-
-/// Replaces the file at `path` with `bytes`: written beside it under a name
-/// of its own, then renamed over it, so a link planted at `path` is replaced
-/// rather than written through, and a reader never sees half of it.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(format!(".{}", std::process::id()));
-    let staged = PathBuf::from(staged);
-    let _stale = std::fs::remove_file(&staged);
-    write_new(&staged, bytes)?;
-    std::fs::rename(&staged, path)
 }
 
 /// The hook: what to print in answer to the call the CLI wrote to `input`,
@@ -350,7 +159,7 @@ pub fn hook(input: impl Read, dir: &Path) -> Option<String> {
     let id = call.get("tool_use_id")?.as_str()?;
     let path = dir.join(format!("{}.txt", file_name(id)?));
     prepare(dir).ok()?;
-    write_new(&path, whole.as_bytes()).ok()?;
+    crate::settings::write_new(&path, whole.as_bytes()).ok()?;
     prune(dir, std::time::SystemTime::now());
 
     let mut updated = report.clone();
@@ -659,156 +468,19 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_is_added_to_a_profiles_own_settings_after_its_hooks() {
-        let scratch = scratch();
-        let root = scratch.path();
-        let own = root.join("own.json");
-        std::fs::write(
-            &own,
-            r#"{"env":{"A":"1"},"hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[]}]}}"#,
-        )
-        .expect("the profile's settings are written");
+    fn the_hooks_entry_runs_this_binary_on_shell_calls_with_both_paths_quoted() {
         let trim = Trim {
-            exe: PathBuf::from("/opt/it's/niobe"),
-            dir: root.join(DIR),
-            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
+            dir: PathBuf::from("/r/.niobe/it's"),
         };
 
-        let path = settings(&trim, "max", own.to_str()).expect("the settings are written");
+        let entry = hook_entry(Path::new("/opt/it's/niobe"), &trim);
 
+        assert_eq!(entry["matcher"], "Bash");
+        assert_eq!(entry["hooks"][0]["type"], "command");
         assert_eq!(
-            path,
-            trim.copies
-                .dir()
-                .join("claude-settings-max.json")
-                .display()
-                .to_string()
+            entry["hooks"][0]["command"],
+            r"'/opt/it'\''s/niobe' hook trim --raw '/r/.niobe/it'\''s'"
         );
-        let written: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("they can be read"))
-                .expect("they are JSON");
-        assert_eq!(written["env"]["A"], "1");
-        let post = written["hooks"]["PostToolUse"].as_array().expect("a list");
-        assert_eq!(post.len(), 2);
-        assert_eq!(post[0]["matcher"], "Edit");
-        assert_eq!(post[1]["matcher"], "Bash");
-        assert_eq!(
-            post[1]["hooks"][0]["command"],
-            format!(
-                r"'/opt/it'\''s/niobe' hook trim --raw '{}'",
-                trim.dir.display()
-            )
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path)
-                .expect("there")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-
-    /// The copy holds whatever the profile's settings do: the operator alone
-    /// reads it, each session has its own, and it goes with the last holder.
-    #[test]
-    fn the_settings_copies_are_the_sessions_own_and_go_with_it() {
-        let scratch = scratch();
-        let copies = Copies::prepare(scratch.path()).expect("the directory is made");
-        let other = Copies::prepare(scratch.path()).expect("the directory is made");
-        assert_ne!(copies.dir(), other.dir());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(copies.dir())
-                .expect("there")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o700);
-        }
-        let trim = Trim {
-            exe: PathBuf::from("/bin/niobe"),
-            dir: scratch.path().join(DIR),
-            copies: copies.clone(),
-        };
-        let path = settings(&trim, "max", None).expect("the settings are written");
-        let dir = copies.dir().to_path_buf();
-
-        drop(copies);
-        assert!(Path::new(&path).exists(), "the session still holds it");
-        drop(trim);
-        assert!(!dir.exists(), "nothing of it outlives the session");
-    }
-
-    /// On a temporary directory other users share, a name taken before the
-    /// session is not used, nor guessed: another is made.
-    #[test]
-    fn a_settings_directory_whose_name_someone_took_is_passed_over() {
-        let scratch = scratch();
-        let first = Copies::prepare(scratch.path()).expect("the directory is made");
-        let second = Copies::prepare(scratch.path()).expect("another is made");
-        let name = |copies: &Copies| {
-            copies
-                .dir()
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        let prefix = format!("niobe-settings-{}-", std::process::id());
-        assert!(name(&first).starts_with(&prefix), "{}", name(&first));
-        assert_ne!(name(&first), name(&second));
-        assert_eq!(name(&first).len(), prefix.len() + 16, "{}", name(&first));
-
-        let taken = first.dir().to_path_buf();
-        drop(first);
-        std::fs::create_dir(&taken).expect("someone takes the name");
-        let made = Copies::prepare(scratch.path()).expect("a name nobody took is made");
-        assert_ne!(made.dir(), taken.as_path());
-    }
-
-    #[test]
-    fn each_profile_has_a_copy_of_its_own_whatever_it_is_called() {
-        assert_eq!(settings_name("work-eu"), "claude-settings-work-eu.json");
-        assert_eq!(settings_name("../x"), "claude-settings-_2e_2e_2fx.json");
-        assert_ne!(settings_name("a_2f"), settings_name("a/"));
-    }
-
-    #[test]
-    fn a_session_with_no_settings_of_its_own_gets_the_hook_alone() {
-        let scratch = scratch();
-        let trim = Trim {
-            exe: PathBuf::from("/bin/niobe"),
-            dir: scratch.path().join(DIR),
-            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
-        };
-
-        let path = settings(&trim, "max", None).expect("the settings are written");
-
-        let written: Value =
-            serde_json::from_str(&std::fs::read_to_string(path).expect("they can be read"))
-                .expect("they are JSON");
-        assert_eq!(written["hooks"]["PostToolUse"][0]["matcher"], "Bash");
-        assert_eq!(written.as_object().map(|o| o.len()), Some(1));
-    }
-
-    #[test]
-    fn settings_the_hook_cannot_be_added_to_are_an_error_naming_the_file() {
-        let scratch = scratch();
-        let root = scratch.path();
-        let trim = Trim {
-            exe: PathBuf::from("/bin/niobe"),
-            dir: root.join(DIR),
-            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
-        };
-        let bad = root.join("bad.json");
-        std::fs::write(&bad, r#"{"hooks":[]}"#).expect("written");
-
-        let error =
-            settings(&trim, "max", bad.to_str()).expect_err("hooks that are a list are refused");
-
-        assert!(error.contains("bad.json"), "{error}");
-        assert!(error.contains("`hooks` is not an object"), "{error}");
     }
 
     #[cfg(unix)]
@@ -820,12 +492,9 @@ mod tests {
         let elsewhere = other.path();
         std::os::unix::fs::symlink(elsewhere, root.join(DIR)).expect("the link is planted");
         let trim = Trim {
-            exe: PathBuf::from("/bin/niobe"),
             dir: root.join(DIR),
-            copies: Copies::prepare(&std::env::temp_dir()).expect("a directory for the copies"),
         };
 
-        settings(&trim, "max", None).expect("the copy is the session's own, not the repository's");
         assert_eq!(
             hook(call("cargo test", &passing_run(), "").as_bytes(), &trim.dir),
             None

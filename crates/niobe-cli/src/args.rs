@@ -154,6 +154,15 @@ pub fn hook_trim(args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
     fits.then(|| PathBuf::from(dir))
 }
 
+/// Whether `args` are exactly `hook config-change`: the gate the `claude`
+/// CLI runs before it applies a change to its settings, which nobody types
+/// and which is answered before the rest of the command line is read.
+pub fn hook_config_change(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter()
+        .map(|word| word.into_string().ok())
+        .eq([Some("hook".to_owned()), Some("config-change".to_owned())])
+}
+
 /// The arguments after the program name, as text, or a sentence for the
 /// operator naming the first that is not UTF-8.
 ///
@@ -877,6 +886,17 @@ mod tests {
         );
         assert_eq!(hook_trim(os(&["hook", "tidy", "--raw", "/d"])), None);
         assert_eq!(hook_trim(os(&["-p", "hook", "trim", "--raw"])), None);
+    }
+
+    #[test]
+    fn the_settings_gate_is_read_only_in_the_one_form_the_cli_is_given() {
+        let os = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+
+        assert!(hook_config_change(os(&["hook", "config-change"])));
+        assert!(!hook_config_change(os(&["hook"])));
+        assert!(!hook_config_change(os(&["hook", "config-change", "x"])));
+        assert!(!hook_config_change(os(&["hook", "trim"])));
+        assert!(!hook_config_change(os(&["-p", "hook", "config-change"])));
     }
 
     #[test]

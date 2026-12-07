@@ -935,7 +935,9 @@ reviewers that encode both, for an agent working in this tree.
   the profile names none, none where it names only the repository's — until those are trusted,
   and, for a CLI started again mid-session, once they differ from what the session began on —
   and a sign-in, decided as it runs, once the CLI running is without them or they differ then,
-  and no sign-in at all, saying why, where a CLI started again would be refused —
+  and no sign-in at all, saying why, where a CLI started again would be refused, and no MCP
+  server reconnected, saying why, unless the same check, run off the draw path, finds
+  everything the session began on unchanged, since the CLI reads `.mcp.json` again to reconnect —
   since a `-p` CLI runs a clone's hooks, MCP servers, helpers and environment without the
   question the interactive CLI asks first, and where the Memory view is told the same sources,
   those of the CLI running as it reads them (`ProjectSettings`).
@@ -943,12 +945,36 @@ reviewers that encode both, for an agent working in this tree.
   CLI runs after a shell call succeeds, which hands back the call's report with its output trimmed
   by `niobe-core`'s `trim.rs`, the whole of it written to `.niobe/trim/` and named in the report
   (`niobeRawOutputPath`) and in a note under what the agent reads, and clears out the whole
-  outputs there older than fourteen days; and the settings the CLI is
-  started with, the profile's own file with the hook added, since the CLI reads only the last
-  `--settings` it is given — written not there but in a directory of the session's own under the
-  system's temporary directory, made new under a name nobody can guess, readable by the operator
-  alone and taken away with the session (`Copies`), since the CLI, a CLI started again and the sign-in load it unasked, and a path in
-  the clone is one a pull, a checkout or the agent can write over. `main` answers the hook before reading anything else.
+  outputs there older than fourteen days; the hook is added to the settings `settings.rs`
+  writes. `main` answers the hook before reading anything else.
+  `settings.rs` is the settings every `claude` CLI a session starts is handed with `--settings`,
+  and the sign-in with it: a copy of what the profile would have had the CLI read — its last
+  `--settings`, file or JSON, which is taken out of its arguments since the CLI reads only the
+  last, or else its `settings` file — with the trim hook added where `trim = true` and, always,
+  `niobe hook config-change`, the `ConfigChange` hook Claude Code 2.1.333 runs before it applies
+  a change to the user's settings or the repository's `.claude/settings.json` or
+  `.claude/settings.local.json` mid-session — which it watches, a file that was not there when
+  it started among them, and applies hooks, permission rules and environment and all — and which
+  blocks every change to a settings file, and what it cannot read or does not know, by exiting
+  with 2 and printing `{"decision":"block"}` — its command ending `|| exit 2`, so a binary gone
+  blocks where `sh` runs it, though not through a shell prefix that is that binary — so a
+  running CLI stays on what it started with and the next start's check decides the rest;
+  and, since the CLI runs no such hook, and still applies the rest of a change, in safe or bare
+  mode (`CLAUDE_CODE_SAFE_MODE`/`--safe-mode`, `CLAUDE_CODE_SIMPLE`/`--bare`, from the profile,
+  niobe's own environment or the `env` of any settings file the CLI loads), where an administrator's settings — `managed-settings.json` and
+  `managed-settings.d/*.json` in the platform's directory, or a profile's `--managed-settings` —
+  set `disableAllHooks`, `allowManagedHooksOnly` or `strictPluginOnlyCustomization`, or one of
+  them cannot be read, and where the settings the CLI starts on turn every hook off
+  (`disableAllHooks`, the last to say deciding), the CLI is started there without the
+  repository's settings whoever trusted them, and the session told why (`gate_stopped`), asked
+  again of the files as they are before each CLI started again and each sign-in, inside the same
+  check as the repository's snapshot (`gated`);
+  written not in the repository but in a
+  directory of the session's own under the system's temporary directory, made new under a name
+  nobody can guess, readable by the operator alone and taken away with the session (`Copies`),
+  since the CLI, a CLI started again and the sign-in load it unasked, and a path in the clone
+  is one a pull, a checkout or the agent can write over; no CLI is started on the repository's
+  settings, nor trims, without it. `main` answers the gate before reading anything else.
   `args.rs` parses the command line by hand; `config.rs` finds the user's and the repository's
   config files, layers them under the trust record — the CLI's own settings in the repository
   (`PROJECT_FILES`) gated with the repository's config, any of them that sets anything, and every
@@ -1141,7 +1167,11 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    trusts — but the home directory's own, one in a CLI's own directory, and a copy of what the
    repository's own `.mcp.json`, itself the clone's, holds, as a worktree checked out under its
    repository finds: the CLI starts on the profile's setting sources less `project` and `local`
-   until then. Nor does Niobe let a task in `.claude/scheduled_tasks.json`, or the loop prompt
+   until then; and a CLI running on them applies no change to them, or to the user's settings,
+   that a pull, a checkout or the agent makes mid-session, and is not started on them where it
+   would run no hook to keep it off one (`niobe-cli/src/settings.rs`) — but where an
+   administrator's settings it cannot read, an MDM profile's or an organisation's served over the
+   network, turn hooks off, which the docs say. Nor does Niobe let a task in `.claude/scheduled_tasks.json`, or the loop prompt
    in `.claude/loop.md`, which the CLI reads whatever its setting sources, rereads while it runs
    and fires as turns nobody typed, fire unless the user's own config turns the CLI's scheduler
    on (`[claude] scheduled_tasks`), which a repository's file, trusted or not, cannot: every CLI

@@ -2516,3 +2516,52 @@ fn the_trim_hook_answers_nothing_for_a_call_it_leaves_alone() {
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
 }
+
+/// Runs `niobe hook config-change` with `input` on standard input, as the
+/// `claude` CLI runs the gate on a change to its settings.
+fn config_change_gate(input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_niobe"))
+        .args(["hook", "config-change"])
+        .env_remove("HOME")
+        .env("XDG_CONFIG_HOME", "/nonexistent-niobe-config")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    child
+        .stdin
+        .take()
+        .expect("standard input is piped")
+        .write_all(input)
+        .expect("the change is written");
+    child.wait_with_output().expect("the gate ends")
+}
+
+/// Claude Code 2.1.333 leaves out a change to its settings where a
+/// `ConfigChange` hook exits with 2 or prints `{"decision":"block"}`: the
+/// gate does both for a settings file the repository holds.
+#[test]
+fn the_settings_gate_blocks_a_change_to_the_repositorys_settings() {
+    let change = br#"{"session_id":"s","cwd":"/r","hook_event_name":"ConfigChange","source":"project_settings","file_path":"/r/.claude/settings.json"}"#;
+
+    let output = config_change_gate(change);
+
+    assert_eq!(output.status.code(), Some(2), "exit 2 blocks the change");
+    let printed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("the gate prints JSON");
+    assert_eq!(printed["decision"], "block");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("settings it began on"), "{said}");
+}
+
+#[test]
+fn the_settings_gate_lets_skills_through_and_blocks_what_it_cannot_read() {
+    let skills = config_change_gate(br#"{"hook_event_name":"ConfigChange","source":"skills"}"#);
+    assert!(skills.status.success());
+    assert!(skills.stdout.is_empty());
+    assert!(skills.stderr.is_empty());
+
+    let garbled = config_change_gate(b"\xff\xfe not json");
+    assert_eq!(garbled.status.code(), Some(2));
+}

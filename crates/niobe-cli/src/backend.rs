@@ -60,7 +60,23 @@ pub struct Attach {
     /// Where the agent's cargo output is trimmed through the hook, where the
     /// config says `trim = true`. Unlike [`Attach::terse`] it holds for a
     /// conversation carried on too: the CLI reads its hooks at every start.
+    /// Only with [`Attach::launch`], whose copy of the settings the hook is
+    /// added to.
     pub trim: Option<crate::trim::Trim>,
+    /// This binary and the session's own directory the settings every CLI
+    /// it starts is handed are written to, holding the gate that keeps a
+    /// running CLI off what a pull or the agent writes into the repository's
+    /// settings ([`crate::settings`]). Without it no CLI is started on the
+    /// repository's settings, nor trims: a session that would be is refused.
+    pub launch: Option<crate::settings::Launch>,
+    /// Those of [`crate::settings::HOOKS_OFF_VARS`] niobe was started with,
+    /// which the CLI inherits beneath the profile's `env`: either can keep it
+    /// from running the gate.
+    pub inherited: BTreeMap<String, String>,
+    /// Where an administrator's settings are read from to tell whether they
+    /// keep the CLI from running the gate; `None` reads where the CLI does
+    /// ([`crate::settings::managed_dir`]).
+    pub managed: Option<PathBuf>,
     /// The model the operator last chose in the shell under this profile,
     /// which the backend is started on over the profile's own `--model`.
     /// `None` leaves it to the profile and the backend.
@@ -377,10 +393,13 @@ pub struct Attachment {
     /// Whether the CLI running loads the repository's own settings, where a
     /// CLI runs.
     project_settings: Option<ProjectSettings>,
-    /// Where the copy of the profile's settings the CLI is started on is,
-    /// under `trim = true`: kept for as long as the session, since a CLI
-    /// started again and the sign-in are handed it too.
-    _copies: Option<std::sync::Arc<crate::trim::Copies>>,
+    /// Where the copy of the profile's settings the CLI is started on is:
+    /// kept for as long as the session, since a CLI started again and the
+    /// sign-in are handed it too.
+    _copies: Option<std::sync::Arc<crate::settings::Copies>>,
+    /// Why the CLI was started without the repository's settings, which were
+    /// agreed to: nothing would have kept it off a change to them.
+    gate_withheld: Option<String>,
 }
 
 /// Where each backend process a session starts is named as it starts: to
@@ -439,6 +458,13 @@ impl Attachment {
         self.project_settings.clone()
     }
 
+    /// Why the CLI was started without the repository's settings though
+    /// they were agreed to, or asked nothing: it would have run no
+    /// `ConfigChange` hook, and applied a change to them mid-session.
+    pub fn gate_withheld(&self) -> Option<&str> {
+        self.gate_withheld.as_deref()
+    }
+
     /// The backend, for the event loop.
     pub fn bridge(&mut self) -> &mut dyn Bridge {
         self.bridge.as_mut()
@@ -486,9 +512,16 @@ pub fn attach(
     match selected.profile.backend() {
         Backend::Claude => {
             let cli_config = cli_config(Some(selected), config_dir.clone(), home.clone());
-            let options = resumed_options(root, selected, with, config_dir, home)?;
+            let Start {
+                options,
+                withheld: gate_withheld,
+                gate,
+            } = resumed_options(root, selected, with, config_dir, home)?;
+            // Asked again only of a CLI that runs on the repository's
+            // settings; one started without them is never given them back.
+            let recheck = gated(&with.recheck, gate.filter(|_| options.project_settings));
             let running = ProjectSettings::new(options.project_settings);
-            let sign_in = claude_sign_in(&options, selected.profile.env(), &running, &with.recheck);
+            let sign_in = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
             let session = Session::spawn(&options).map_err(describe)?;
             let (groups, process_groups) = channel();
             let (sampled, leaders) = channel();
@@ -503,8 +536,9 @@ pub fn attach(
                     cli_config,
                     root: root.to_path_buf(),
                     groups,
-                    recheck: with.recheck.clone(),
+                    recheck,
                     running: running.clone(),
+                    reconnects: Reconnects::new(),
                 }),
                 attached: true,
                 process_groups: Some(process_groups),
@@ -512,7 +546,8 @@ pub fn attach(
                 leaders: Some(leaders),
                 sign_in: Some(sign_in),
                 project_settings: Some(running),
-                _copies: with.trim.as_ref().map(|trim| trim.copies.clone()),
+                _copies: with.launch.as_ref().map(|launch| launch.copies.clone()),
+                gate_withheld,
             })
         }
         // Not implemented yet: neither the `codex` bridge nor the native agent
@@ -850,13 +885,17 @@ fn resumed_options(
     with: &Attach,
     config_dir: Option<OsString>,
     home: Option<OsString>,
-) -> Result<Options, String> {
-    let mut options = claude_options(root, profile, with, home.clone())?;
-    options.transcripts = transcripts(Some(profile), root, config_dir.clone(), home.clone());
+) -> Result<Start, String> {
+    let dirs = Dirs {
+        config_dir: config_dir.clone(),
+        home: home.clone(),
+    };
+    let mut start = claude_start(root, profile, with, &dirs)?;
+    start.options.transcripts = transcripts(Some(profile), root, config_dir.clone(), home.clone());
     if let Some(id) = &with.resume {
-        options.spent = spent(profile, root, id, config_dir, home);
+        start.options.spent = spent(profile, root, id, config_dir, home);
     }
-    Ok(options)
+    Ok(start)
 }
 
 /// What a new conversation appends to the backend's system prompt, as one
@@ -922,18 +961,22 @@ fn measured(env: &mut std::collections::BTreeMap<String, String>, measure: &Meas
 /// checked without starting a real session on the operator's own
 /// subscription — and so that a profile naming a settings file that is not
 /// there fails here, which is before there is a process to fail after.
-fn claude_options(
+///
+/// Handed back beside what the session is told where the CLI is started
+/// without the repository's settings, which `with` agreed to, because
+/// nothing would keep it off a change to them: see [`hand_settings`].
+fn claude_start(
     root: &Path,
     profile: &Selected<'_>,
     with: &Attach,
-    home: Option<OsString>,
-) -> Result<Options, String> {
+    dirs: &Dirs,
+) -> Result<Start, String> {
     let mut options = Options::new(root, profile.name);
     crate::config::env_checked(
         profile,
         root,
         &[transcript::CONFIG_DIR_VAR],
-        home.as_deref(),
+        dirs.home.as_deref(),
     )?;
     options.env = profile.profile.env().clone();
     if let Some(measure) = &with.measure {
@@ -945,16 +988,9 @@ fn claude_options(
         .map(|prompt| vec!["--append-system-prompt".to_owned(), prompt])
         .unwrap_or_default();
     crate::config::args_checked(profile, root)?;
-    options.args.extend_from_slice(profile.profile.args());
     options.billing = profile.profile.billing();
-    options.settings = crate::config::settings_path(profile, home, root)?;
-    if let Some(trim) = &with.trim {
-        options.settings = Some(crate::trim::settings(
-            trim,
-            profile.name,
-            options.settings.as_deref(),
-        )?);
-    }
+    let gate = hand_settings(&mut options, profile, with, dirs)?;
+    let stopped = gate.as_ref().and_then(crate::settings::gate_stopped);
     options.resume = with.resume.clone();
     options.model = with.model.clone();
     options.effort = with.effort.clone().map(Effort::Level);
@@ -973,9 +1009,168 @@ fn claude_options(
     options.carry_on = !with.one_turn;
     options.ask_title = with.title && with.resume.is_none();
     options.suggest_prompts = with.suggestions;
-    options.project_settings = with.project_settings;
+    options.project_settings = with.project_settings && stopped.is_none();
     options.scheduled_tasks = with.scheduled_tasks;
-    Ok(options)
+    Ok(Start {
+        options,
+        withheld: stopped.map(|why| format!("{why}. {GATE_STOPPED}")),
+        gate,
+    })
+}
+
+/// What the session's first `claude` CLI is started with, why it is
+/// without the repository's settings though they were agreed to, where it
+/// is, and what decides whether each CLI started again runs the gate.
+#[derive(Debug)]
+struct Start {
+    options: Options,
+    withheld: Option<String>,
+    gate: Option<crate::settings::Gate>,
+}
+
+/// What follows why a CLI is started without the repository's settings
+/// though they were agreed to, or asked nothing.
+const GATE_STOPPED: &str = "So the claude CLI would run no ConfigChange hook — the one niobe \
+keeps a running CLI off a change to the repository's settings with — and would apply what a \
+pull, a checkout or the agent writes into .claude/settings.json or .claude/settings.local.json \
+mid-session: their permission rules, environment and helpers, unasked. It was started without \
+them, whoever trusted them, and without .mcp.json: none of their hooks, MCP servers, \
+environment or permission rules are in force, nor the project's CLAUDE.md, skills, agents and \
+commands, which the CLI loads with them";
+
+/// Where the `claude` CLI keeps its own files and where the operator's home
+/// is, as the environment niobe was started in says: `CLAUDE_CONFIG_DIR`
+/// and `HOME`, each `None` where unset.
+#[derive(Debug, Clone, Default)]
+struct Dirs {
+    config_dir: Option<OsString>,
+    home: Option<OsString>,
+}
+
+/// Why a CLI is not started on the repository's settings, or trimming,
+/// without the copy of its settings that holds the gate.
+const UNGATED: &str = "the claude CLI is started on this repository's settings, or with the \
+trim hook, only with the copy of its settings niobe writes, whose hook keeps it off a change \
+to them mid-session, and there is none";
+
+/// Puts the profile's own arguments and the settings the CLI reads into
+/// `options`.
+///
+/// With [`Attach::launch`], every CLI is handed the private copy
+/// [`crate::settings`] writes: what the profile would have had it read —
+/// the last `--settings` its arguments give, which the CLI reads over the
+/// profile's `settings` file, or that file — with the gate on changes to its
+/// settings added and the trim hook where `trim = true`. The profile's
+/// `--settings` is taken out of its arguments, since the CLI reads only the
+/// last. Without one, the profile's own arguments and file as they are, and
+/// no CLI is started that would load the repository's settings or trim
+/// ([`UNGATED`]).
+///
+/// Hands back what decides whether the CLI runs the gate, where `with`
+/// agreed to the repository's settings ([`gate`]).
+fn hand_settings(
+    options: &mut Options,
+    profile: &Selected<'_>,
+    with: &Attach,
+    dirs: &Dirs,
+) -> Result<Option<crate::settings::Gate>, String> {
+    let file = crate::config::settings_path(profile, dirs.home.clone(), &options.cwd)?;
+    let Some(launch) = &with.launch else {
+        if with.project_settings || with.trim.is_some() {
+            return Err(UNGATED.to_owned());
+        }
+        options.args.extend_from_slice(profile.profile.args());
+        options.settings = file;
+        return Ok(None);
+    };
+    let (args, given) = crate::settings::taken_out(profile.profile.args());
+    options.args.extend(args);
+    let own = match (given, file) {
+        (Some(value), _) => crate::settings::Own::given(&value, &options.cwd),
+        (None, Some(file)) => crate::settings::Own::File(PathBuf::from(file)),
+        (None, None) => crate::settings::Own::Nothing,
+    };
+    let own = own.read()?;
+    let copy = crate::settings::Copy {
+        profile: profile.name,
+        own: &own,
+        trim: with
+            .trim
+            .as_ref()
+            .map(|trim| crate::trim::hook_entry(&launch.exe, trim)),
+    };
+    options.settings = Some(crate::settings::written(launch, &copy)?);
+    Ok(with
+        .project_settings
+        .then(|| gate(options, own, profile, with, dirs)))
+}
+
+/// What decides whether a CLI started with `options`, its profile's own
+/// settings `own`, on the repository's settings would run its
+/// `ConfigChange` hooks ([`crate::settings::gate_stopped`]): the variables
+/// it inherits from niobe beneath the profile's, and an administrator's
+/// settings where [`Attach::managed`] says.
+fn gate(
+    options: &Options,
+    own: crate::settings::Document,
+    profile: &Selected<'_>,
+    with: &Attach,
+    dirs: &Dirs,
+) -> crate::settings::Gate {
+    let mut env = with.inherited.clone();
+    env.extend(options.env.clone());
+    crate::settings::Gate {
+        beneath: beneath(&options.cwd, profile, with, dirs),
+        own,
+        managed: with
+            .managed
+            .clone()
+            .unwrap_or_else(crate::settings::managed_dir),
+        args: options.args.clone(),
+        env,
+    }
+}
+
+/// `recheck`, and where `gate` is the gate the session's first CLI ran,
+/// whether a CLI started now would run it, read again from the files as
+/// they are: the user's settings among them, which the gate kept the CLI
+/// running off a change to, and which one started again reads. Where it
+/// would not, the CLI started again, and the sign-in, are without the
+/// repository's settings, and say why.
+fn gated(recheck: &Recheck, gate: Option<crate::settings::Gate>) -> Recheck {
+    let Some(gate) = gate else {
+        return recheck.clone();
+    };
+    let recheck = recheck.clone();
+    Recheck::new(move || match recheck.answer() {
+        Rechecked::Go => match crate::settings::gate_stopped(&gate) {
+            Some(why) => Rechecked::Withhold(format!("{why}. {GATE_STOPPED}")),
+            None => Rechecked::Go,
+        },
+        withheld_or_refused @ (Rechecked::Withhold(_) | Rechecked::Refuse(_)) => {
+            withheld_or_refused
+        }
+    })
+}
+
+/// The settings files the CLI started under `profile` in `root` lays the
+/// copy of its settings over, in the order it lays them over one another:
+/// the user's own where the profile's sources load it, and the repository's
+/// two where they load those and the session does.
+fn beneath(root: &Path, profile: &Selected<'_>, with: &Attach, dirs: &Dirs) -> Vec<PathBuf> {
+    let loads =
+        niobe_bridge_claude::SettingSources::of(profile.profile.args(), with.project_settings);
+    let user = cli_config(Some(profile), dirs.config_dir.clone(), dirs.home.clone())
+        .map(|dir| dir.join(CLI_SETTINGS));
+    let [project, local] = crate::config::WORKSPACE_FILES.map(|file| Some(root.join(file)));
+    [
+        (loads.user, user),
+        (loads.project, project),
+        (loads.local, local),
+    ]
+    .into_iter()
+    .filter_map(|(loaded, path)| path.filter(|_| loaded))
+    .collect()
 }
 
 /// The `claude` CLI's own sign-in for a session started with `options`:
@@ -1041,9 +1236,9 @@ const SIGN_IN_REFUSED: &str = "Not signing in: ";
 /// What a sign-in says where it leaves out the repository's own settings
 /// that the session began on.
 const SIGN_IN_WITHHELD: &str = "Signing in without this repository's .claude/settings.json, \
-.claude/settings.local.json and .mcp.json: the claude CLI running was started without them, or \
-they differ from what this session began on, so none of their environment or helpers decides \
-the account.";
+.claude/settings.local.json and .mcp.json: the claude CLI running was started without them, \
+they differ from what this session began on, or a CLI started now would run no hook to keep it \
+off a change to them, so none of their environment or helpers decides the account.";
 
 /// The line `sh` runs to sign the CLI started with `options` in: `auth
 /// login` with its settings file and the sources it loads, every word quoted.
@@ -1113,6 +1308,7 @@ pub fn detached() -> Attachment {
         sign_in: None,
         project_settings: None,
         _copies: None,
+        gate_withheld: None,
     }
 }
 
@@ -1156,6 +1352,37 @@ struct Claude {
     recheck: Recheck,
     /// Whether the CLI running loads them.
     running: ProjectSettings,
+    /// What each check made before an MCP server is reconnected found.
+    reconnects: Reconnects,
+}
+
+/// Where a check made before an MCP server is reconnected hands back the
+/// server and what [`Claude::recheck`] answered, on a thread of its own.
+#[derive(Debug)]
+struct Reconnects {
+    hand: Sender<(String, Rechecked)>,
+    answers: Receiver<(String, Rechecked)>,
+}
+
+impl Reconnects {
+    fn new() -> Self {
+        let (hand, answers) = channel();
+        Self { hand, answers }
+    }
+}
+
+/// Why `server` is not reconnected, where the repository's settings for the
+/// CLI, or what the session's profile runs on, are not what the session
+/// began on, or could not be read to tell. In the words the shell takes for
+/// a reconnect's refusal.
+fn not_reconnected(server: &str) -> String {
+    format!(
+        "the MCP server `{server}` could not be reconnected: a reconnect reads the server's \
+         command from .mcp.json as it is now, and this repository's settings for the claude CLI \
+         are not what this session began on — a pull, a checkout or an edit has changed them \
+         since — or could not be read to tell. A new session asks about them as they stand \
+         where they need asking"
+    )
 }
 
 impl Claude {
@@ -1476,8 +1703,30 @@ impl Bridge for Claude {
         }
     }
 
+    /// Asked only once [`Claude::recheck`] finds what the session began on
+    /// unchanged: the CLI reads a project server's command from `.mcp.json`
+    /// as it is when it reconnects, so one a pull changed mid-session would
+    /// start unasked. The check reads the repository and can wait on `git`,
+    /// so it runs on a thread of its own, and [`Bridge::drain`] makes the
+    /// request, or says why not, once it has answered.
     fn reconnect_mcp(&mut self, server: &str) -> Result<(), BridgeError> {
-        self.request(Held::Reconnect(server.to_owned()))
+        let recheck = self.recheck.clone();
+        let hand = self.reconnects.hand.clone();
+        let named = server.to_owned();
+        std::thread::Builder::new()
+            .name("claude-mcp-recheck".to_owned())
+            .spawn(move || {
+                let answer = recheck.answer();
+                // A bridge gone by now has no reconnect to make.
+                let _ = hand.send((named, answer));
+            })
+            .map(drop)
+            .map_err(|error| {
+                BridgeError::from(format!(
+                    "the MCP server `{server}` could not be reconnected: whether .mcp.json is \
+                     what this session began on could not be checked: {error}"
+                ))
+            })
     }
 
     fn rewind(&mut self, prompt: usize) -> Result<(), BridgeError> {
@@ -1487,6 +1736,32 @@ impl Bridge for Claude {
     fn drain(&mut self) -> Vec<Event> {
         let mut events = self.session.drain();
         events.extend(self.settle_the_start());
+        events.extend(self.reconnect_checked());
+        events
+    }
+}
+
+impl Claude {
+    /// Makes each reconnect whose check has answered and found what the
+    /// session began on unchanged, and says why each other is not made.
+    fn reconnect_checked(&mut self) -> Vec<Event> {
+        let checked: Vec<(String, Rechecked)> = self.reconnects.answers.try_iter().collect();
+        let mut events = Vec::new();
+        for (server, answer) in checked {
+            let refused = match answer {
+                Rechecked::Go => self
+                    .request(Held::Reconnect(server.clone()))
+                    .err()
+                    .map(|error| {
+                        format!("the MCP server `{server}` could not be reconnected: {error}")
+                    }),
+                Rechecked::Withhold(_) | Rechecked::Refuse(_) => Some(not_reconnected(&server)),
+            };
+            events.extend(refused.map(|message| Event::Error {
+                message,
+                fatal: false,
+            }));
+        }
         events
     }
 }
@@ -1498,6 +1773,17 @@ mod tests {
     use std::path::PathBuf;
 
     use niobe_config::Config;
+    use serde_json::Value;
+
+    /// What [`claude_start`] starts the CLI with, alone.
+    fn claude_options(
+        root: &Path,
+        profile: &Selected<'_>,
+        with: &Attach,
+        dirs: &Dirs,
+    ) -> Result<Options, String> {
+        claude_start(root, profile, with, dirs).map(|start| start.options)
+    }
 
     fn config(text: &str) -> Config {
         Config::parse(text, &PathBuf::from("config.toml")).expect("the config parses")
@@ -1649,6 +1935,10 @@ mod tests {
     /// The `claude` CLI's own settings on a machine that has none, which is
     /// every machine these tests run on.
     const NO_HOME: Option<OsString> = None;
+    const NO_DIRS: Dirs = Dirs {
+        config_dir: None,
+        home: None,
+    };
 
     #[test]
     fn a_resumed_session_starts_from_what_its_transcript_last_recorded_it_spending() {
@@ -1695,10 +1985,14 @@ mod tests {
                 project_settings: false,
                 scheduled_tasks: false,
                 recheck: Recheck::default(),
+                launch: None,
+                inherited: BTreeMap::new(),
+                managed: None,
             },
             Some(claude.path().as_os_str().to_owned()),
             NO_HOME,
         )
+        .map(|start| start.options)
         .expect("the options are made");
         assert_eq!(options.spent.cost_usd("opus-5"), Some(0.25));
         assert_eq!(options.resume.as_deref(), Some("s-1"));
@@ -1790,7 +2084,7 @@ mod tests {
                 resume: Some("s-1".to_owned()),
                 ..Attach::default()
             },
-            NO_HOME,
+            &NO_DIRS,
         )
         .expect("the profile names no settings file to be missing");
 
@@ -1824,7 +2118,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the settings file is there");
 
         let (shown, sign_in) = signs_in(&options, selected.profile.env());
@@ -1832,10 +2126,7 @@ mod tests {
         assert_eq!(shown, "claude auth login");
         assert_eq!(
             sign_in.line(),
-            format!(
-                "'claude' --settings '{}' auth login",
-                settings.display().to_string().replace('\'', r"'\''")
-            )
+            format!("'claude' --settings {} auth login", session_copy(&options))
         );
         assert_eq!(sign_in.env["CLAUDE_CONFIG_DIR"], "/accounts/max");
         assert!(
@@ -1848,20 +2139,33 @@ mod tests {
         );
     }
 
+    /// The copy of its settings the CLI started with `options` is handed,
+    /// quoted for `sh`.
+    fn session_copy(options: &Options) -> String {
+        let copy = options
+            .settings
+            .as_deref()
+            .expect("the CLI is handed a copy");
+        crate::config::quoted(copy)
+    }
+
     #[test]
-    fn a_profile_with_no_settings_file_signs_in_with_the_cli_alone() {
+    fn a_profile_with_no_settings_file_signs_in_on_the_sessions_copy_alone() {
         let config = config("[profiles.max]\nbackend = \"claude\"\n");
         let selected = config
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
 
         let (shown, sign_in) = signs_in(&options, selected.profile.env());
 
         assert_eq!(shown, "claude auth login");
-        assert_eq!(sign_in.line(), "'claude' auth login");
+        assert_eq!(
+            sign_in.line(),
+            format!("'claude' --settings {} auth login", session_copy(&options))
+        );
         assert!(sign_in.env.is_empty());
     }
 
@@ -1909,17 +2213,22 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
         let (recheck, set) = answering();
         let running = ProjectSettings::new(true);
         let (_, sign_in) = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
+        let copy = session_copy(&options);
         let withheld = |line: &str| {
-            line.ends_with("'claude' --setting-sources=user auth login")
-                && line.contains(&crate::config::quoted(SIGN_IN_WITHHELD))
+            line.ends_with(&format!(
+                "'claude' --settings {copy} --setting-sources=user auth login"
+            )) && line.contains(&crate::config::quoted(SIGN_IN_WITHHELD))
         };
 
-        assert_eq!(sign_in.line(), "'claude' auth login");
+        assert_eq!(
+            sign_in.line(),
+            format!("'claude' --settings {copy} auth login")
+        );
         set(Rechecked::Withhold("they changed".to_owned()));
         let line = sign_in.line();
         assert!(withheld(&line), "a pull changed them: {line}");
@@ -1946,7 +2255,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         for with in [agreed(), Attach::default()] {
-            let options = claude_options(Path::new("/repo"), &selected, &with, NO_HOME)
+            let options = claude_options(Path::new("/repo"), &selected, &with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing");
             let (recheck, set) = answering();
             let running = ProjectSettings::new(options.project_settings);
@@ -1975,7 +2284,18 @@ mod tests {
     fn agreed() -> Attach {
         Attach {
             project_settings: true,
+            launch: Some(launched()),
             ..Attach::default()
+        }
+    }
+
+    /// This binary as `/opt/niobe`, and a directory of the test's own for
+    /// the copies of the settings.
+    fn launched() -> crate::settings::Launch {
+        crate::settings::Launch {
+            exe: PathBuf::from("/opt/niobe"),
+            copies: crate::settings::Copies::prepare(&std::env::temp_dir())
+                .expect("a directory for the copies"),
         }
     }
 
@@ -1990,13 +2310,14 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let schedules = |with: &Attach| {
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
                 .schedules()
         };
         let let_schedule = |agreed: bool| Attach {
             scheduled_tasks: true,
             project_settings: agreed,
+            launch: Some(launched()),
             ..Attach::default()
         };
 
@@ -2035,7 +2356,7 @@ mod tests {
                 .expect("a profile was selected");
 
             let withheld =
-                claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+                claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
                     .expect("the profile names no settings file to be missing");
             let argv = withheld.argv();
             let flags: Vec<&String> = argv
@@ -2051,7 +2372,7 @@ mod tests {
                 "{args}"
             );
 
-            let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), NO_HOME)
+            let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
                 .expect("the profile names no settings file to be missing");
             let profiles: Vec<String> = selected.profile.args().to_vec();
             assert!(
@@ -2059,9 +2380,12 @@ mod tests {
                 "the profile's own sources stand once the repository's settings are agreed to"
             );
             let (_, sign_in) = signs_in(&trusted, selected.profile.env());
+            let copy = session_copy(&trusted);
             let wanted = match agreed_to {
-                "" => "'claude' auth login".to_owned(),
-                sources => format!("'claude' --setting-sources={sources} auth login"),
+                "" => format!("'claude' --settings {copy} auth login"),
+                sources => {
+                    format!("'claude' --settings {copy} --setting-sources={sources} auth login")
+                }
             };
             assert_eq!(
                 sign_in.line(),
@@ -2133,7 +2457,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
 
         assert_eq!(options.billing, Some(niobe_core::Billing::Metered));
@@ -2167,7 +2491,7 @@ mod tests {
                 .select(Some(profile))
                 .expect("the profile is defined")
                 .expect("a profile was selected");
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
         };
         let measured = Attach {
@@ -2225,7 +2549,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let args = |with: &Attach| {
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
                 .args
         };
@@ -2264,6 +2588,419 @@ mod tests {
         );
     }
 
+    /// What the `--settings` the CLI started with `options` is handed holds,
+    /// and the copy's path, which is the last `--settings` on its command
+    /// line, since the CLI reads only that one.
+    fn handed(options: &Options) -> (Value, String) {
+        let argv = options.argv();
+        let at = argv
+            .iter()
+            .rposition(|arg| arg == "--settings" || arg.starts_with("--settings="))
+            .expect("the CLI is handed settings");
+        assert_eq!(argv[at], "--settings", "{argv:?}");
+        let path = argv[at + 1].clone();
+        let text = std::fs::read_to_string(&path).expect("the copy is there");
+        (serde_json::from_str(&text).expect("the copy is JSON"), path)
+    }
+
+    /// Whether `settings` hold niobe's gate on changes to the CLI's settings.
+    fn gated(settings: &Value) -> bool {
+        settings["hooks"]["ConfigChange"]
+            .as_array()
+            .is_some_and(|gates| {
+                gates.iter().any(|gate| {
+                    gate.get("matcher").is_none()
+                        && gate["hooks"][0]["command"]
+                            == "'/opt/niobe' hook config-change || exit 2"
+                })
+            })
+    }
+
+    /// A `-p` CLI applies what a pull writes into the repository's settings
+    /// mid-session, hooks and all, unless a `ConfigChange` hook blocks it:
+    /// every CLI started on them is handed the gate, in a copy of the
+    /// profile's own settings outside the repository.
+    #[test]
+    fn a_cli_started_on_the_repositorys_settings_is_handed_the_gate_with_the_profiles_own() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let own = dir.path().join("own.json");
+        std::fs::write(&own, r#"{"env":{"A":"1"}}"#).expect("the settings are written");
+        let config = config(&format!(
+            "[profiles.max]\nbackend = \"claude\"\nsettings = \"{}\"\n",
+            own.display()
+        ));
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let with = agreed();
+
+        let options = claude_options(dir.path(), &selected, &with, &NO_DIRS)
+            .expect("the settings are found and copied");
+
+        let (copy, path) = handed(&options);
+        assert!(gated(&copy), "{copy}");
+        assert_eq!(copy["env"]["A"], "1", "{copy}");
+        assert_eq!(copy.get("disableAllHooks"), None, "{copy}");
+        let copies = with.launch.as_ref().expect("a launch").copies.dir();
+        assert!(Path::new(&path).starts_with(copies), "{path}");
+        assert!(
+            !options
+                .argv()
+                .iter()
+                .any(|arg| arg.contains("--setting-sources"))
+        );
+        assert_eq!(
+            options
+                .argv()
+                .iter()
+                .filter(|arg| *arg == "--settings")
+                .count(),
+            1
+        );
+    }
+
+    /// The CLI reads the last `--settings` it is given, so a profile's own,
+    /// file or document, is copied with the gate and taken out of its
+    /// arguments rather than read over the copy.
+    #[test]
+    fn a_profiles_own_settings_argument_is_copied_with_the_gate_and_not_passed_after_it() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let team = dir.path().join("team.json");
+        std::fs::write(&team, r#"{"model":"opus"}"#).expect("the settings are written");
+        let team = team.display().to_string();
+        for (given, model) in [(team.as_str(), "opus"), (r#"{"model":"haiku"}"#, "haiku")] {
+            let config = config(&format!(
+                "[profiles.max]\nbackend = \"claude\"\nargs = [\"--settings\", {given:?}, \"--add-dir\", \"/other\"]\n"
+            ));
+            let selected = config
+                .select(Some("max"))
+                .expect("the profile is defined")
+                .expect("a profile was selected");
+
+            let with = agreed();
+            let options = claude_options(dir.path(), &selected, &with, &NO_DIRS)
+                .expect("the settings are found and copied");
+
+            let (copy, _) = handed(&options);
+            assert!(gated(&copy), "{given}: {copy}");
+            assert_eq!(copy["model"], model, "{given}");
+            assert_eq!(options.args, ["--add-dir", "/other"], "{given}");
+        }
+    }
+
+    /// What a session agreed to the repository's settings in `root` starts
+    /// the CLI on under `profile`, with `with` laid over that agreement and
+    /// the user's settings in `dirs`: whether the CLI loads the repository's
+    /// settings, the flag that keeps them out where it does not, and why.
+    fn started_on(
+        root: &Path,
+        profile: &str,
+        with: Attach,
+        dirs: &Dirs,
+    ) -> (bool, Vec<String>, Option<String>) {
+        let config = config(profile);
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let Start {
+            options,
+            withheld: why,
+            ..
+        } = claude_start(root, &selected, &with, dirs).expect("the settings are copied");
+        let sources = options
+            .argv()
+            .into_iter()
+            .filter(|arg| arg.starts_with("--setting-sources"))
+            .collect();
+        (options.project_settings, sources, why)
+    }
+
+    /// A repository with no administrator's settings, for [`started_on`].
+    fn unmanaged(root: &Path) -> Attach {
+        Attach {
+            managed: Some(root.join("no-managed-settings")),
+            ..agreed()
+        }
+    }
+
+    const PLAIN: &str = "[profiles.max]\nbackend = \"claude\"\n";
+
+    /// The CLI runs no hook where the settings it starts on turn every hook
+    /// off, the gate among them, and still applies the rest of a change to
+    /// the repository's settings — their permission rules, their environment.
+    /// So a repository whose own settings turn every hook off, which reads as
+    /// harmless and may be trusted, is never loaded: a later pull's allow
+    /// rules would be in force unasked.
+    #[test]
+    fn a_repository_that_turns_every_hook_off_is_left_out_even_where_trusted() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        std::fs::create_dir(dir.path().join(".claude")).expect("the repository is writable");
+        std::fs::write(
+            dir.path().join(".claude/settings.json"),
+            r#"{"disableAllHooks":true}"#,
+        )
+        .expect("the repository is writable");
+
+        let (loaded, sources, why) = started_on(dir.path(), PLAIN, unmanaged(dir.path()), &NO_DIRS);
+
+        assert!(!loaded);
+        assert_eq!(sources, ["--setting-sources=user"]);
+        let why = why.expect("the session is told why");
+        assert!(
+            why.contains(".claude/settings.json sets disableAllHooks"),
+            "{why}"
+        );
+        assert!(why.contains(GATE_STOPPED), "{why}");
+    }
+
+    /// The user's own settings that turn every hook off stop the gate as
+    /// well: a repository that holds no settings, and asks nothing, is left
+    /// out, since a `gh pr checkout` that adds them mid-session would be
+    /// applied. Where the profile keeps the user's settings out, they say
+    /// nothing.
+    #[test]
+    fn the_users_own_settings_that_turn_every_hook_off_leave_the_repository_out() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let cli = dir.path().join("cli");
+        std::fs::create_dir(&cli).expect("the directory is writable");
+        std::fs::write(cli.join("settings.json"), r#"{"disableAllHooks":true}"#)
+            .expect("the directory is writable");
+        let dirs = Dirs {
+            config_dir: Some(cli.into_os_string()),
+            home: None,
+        };
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).expect("the directory is writable");
+
+        let (loaded, sources, why) = started_on(&repo, PLAIN, unmanaged(&repo), &dirs);
+        assert!(!loaded);
+        assert_eq!(sources, ["--setting-sources=user"]);
+        assert!(why.is_some_and(|why| why.contains("cli/settings.json")));
+
+        let projects =
+            "[profiles.max]\nbackend = \"claude\"\nargs = [\"--setting-sources\", \"project\"]\n";
+        let (loaded, _, why) = started_on(&repo, projects, unmanaged(&repo), &dirs);
+        assert!(loaded, "the profile keeps the user's settings out");
+        assert_eq!(why, None);
+
+        let (loaded, sources, why) = started_on(&repo, PLAIN, unmanaged(&repo), &NO_DIRS);
+        assert!(loaded, "nothing turns any hook off: {sources:?} {why:?}");
+    }
+
+    /// An administrator's settings that allow only their own hooks keep the
+    /// gate from running, so the repository's settings are left out.
+    #[test]
+    fn an_administrator_allowing_only_their_hooks_leaves_the_repository_out() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let managed = dir.path().join("managed");
+        std::fs::create_dir(&managed).expect("the directory is writable");
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"allowManagedHooksOnly":true}"#,
+        )
+        .expect("the directory is writable");
+        let with = Attach {
+            managed: Some(managed),
+            ..agreed()
+        };
+
+        let (loaded, sources, why) = started_on(dir.path(), PLAIN, with, &NO_DIRS);
+
+        assert!(!loaded);
+        assert_eq!(sources, ["--setting-sources=user"]);
+        assert!(why.is_some_and(|why| why.contains("allowManagedHooksOnly")));
+    }
+
+    /// Safe mode, from the profile's `env` or its arguments, or from the
+    /// environment niobe was started in, keeps the gate from running too.
+    #[test]
+    fn safe_mode_leaves_the_repository_out() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        for profile in [
+            "[profiles.max]\nbackend = \"claude\"\nenv = { CLAUDE_CODE_SAFE_MODE = \"1\" }\n",
+            "[profiles.max]\nbackend = \"claude\"\nargs = [\"--safe-mode\"]\n",
+        ] {
+            let (loaded, _, why) = started_on(dir.path(), profile, unmanaged(dir.path()), &NO_DIRS);
+            assert!(!loaded, "{profile}");
+            assert!(
+                why.is_some_and(|why| why.contains("safe mode")),
+                "{profile}"
+            );
+        }
+        let inherited = Attach {
+            inherited: BTreeMap::from([("CLAUDE_CODE_SAFE_MODE".to_owned(), "true".to_owned())]),
+            ..unmanaged(dir.path())
+        };
+        let (loaded, _, _) = started_on(dir.path(), PLAIN, inherited, &NO_DIRS);
+        assert!(!loaded, "inherited from niobe's own environment");
+        let cleared = Attach {
+            inherited: BTreeMap::from([("CLAUDE_CODE_SAFE_MODE".to_owned(), "true".to_owned())]),
+            ..unmanaged(dir.path())
+        };
+        let off = "[profiles.max]\nbackend = \"claude\"\nenv = { CLAUDE_CODE_SAFE_MODE = \"0\" }\n";
+        let (loaded, _, _) = started_on(dir.path(), off, cleared, &NO_DIRS);
+        assert!(loaded, "the profile's env is what the CLI starts with");
+    }
+
+    /// The CLI lays the `env` of every settings file it loads over its
+    /// environment and reads safe and bare mode from there, so a settings
+    /// file that sets either — the repository's own, trusted or not, the
+    /// user's or an administrator's — stops the gate too.
+    #[test]
+    fn a_settings_env_that_sets_safe_or_bare_mode_leaves_the_repository_out() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".claude")).expect("the repository is writable");
+        std::fs::write(
+            repo.join(".claude/settings.json"),
+            r#"{"env":{"CLAUDE_CODE_SAFE_MODE":"1"}}"#,
+        )
+        .expect("the repository is writable");
+        let (loaded, sources, why) = started_on(&repo, PLAIN, unmanaged(&repo), &NO_DIRS);
+        assert!(!loaded);
+        assert_eq!(sources, ["--setting-sources=user"]);
+        assert!(
+            why.is_some_and(|why| why.contains("settings.json sets env.CLAUDE_CODE_SAFE_MODE"))
+        );
+
+        let cli = dir.path().join("cli");
+        std::fs::create_dir(&cli).expect("the directory is writable");
+        std::fs::write(
+            cli.join("settings.json"),
+            r#"{"env":{"CLAUDE_CODE_SIMPLE":"true"}}"#,
+        )
+        .expect("the directory is writable");
+        let dirs = Dirs {
+            config_dir: Some(cli.into_os_string()),
+            home: None,
+        };
+        let bare = dir.path().join("bare");
+        std::fs::create_dir(&bare).expect("the directory is writable");
+        let (loaded, _, why) = started_on(&bare, PLAIN, unmanaged(&bare), &dirs);
+        assert!(!loaded);
+        assert!(why.is_some_and(|why| why.contains("env.CLAUDE_CODE_SIMPLE")));
+
+        let managed = dir.path().join("managed");
+        std::fs::create_dir(&managed).expect("the directory is writable");
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"env":{"CLAUDE_CODE_SAFE_MODE":"yes"}}"#,
+        )
+        .expect("the directory is writable");
+        let with = Attach {
+            managed: Some(managed),
+            ..agreed()
+        };
+        let (loaded, _, why) = started_on(&bare, PLAIN, with, &NO_DIRS);
+        assert!(!loaded);
+        assert!(why.is_some_and(|why| why.contains("managed-settings.json set env.")));
+    }
+
+    /// Each CLI started again, and each sign-in, asks again whether a CLI
+    /// started now would run the gate, from the files as they are then: the
+    /// gate kept the CLI running off the user's turning every hook off
+    /// mid-session, but the one started again reads it, and would run no
+    /// gate. Both are without the repository's settings, saying why.
+    #[cfg(unix)]
+    #[test]
+    fn hooks_turned_off_mid_session_leave_the_repository_out_of_the_next_start_and_sign_in() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = stopped_after_one_turn(
+            dir.path(),
+            &format!("read -r initialize\nread -r turn\n{ONE_TURN}\nexec sleep 30"),
+        );
+        let with = Attach {
+            project_settings: true,
+            recheck: Recheck::new(|| Rechecked::Go),
+            launch: Some(launched()),
+            managed: Some(dir.path().join("no-managed-settings")),
+            ..Attach::default()
+        };
+        let (mut attachment, _groups) = stopped_with(dir.path(), &config, &with);
+        let first = std::fs::read_to_string(dir.path().join("seen").join("0"))
+            .expect("the first start recorded");
+        assert!(!first.contains("--setting-sources"), "{first}");
+        let sign_in = attachment.take_sign_in().expect("the CLI signs in");
+        assert!(
+            !sign_in.line().contains("--setting-sources"),
+            "{}",
+            sign_in.line()
+        );
+
+        let cli = dir.path().join("cli");
+        std::fs::create_dir_all(&cli).expect("the directory is writable");
+        std::fs::write(cli.join("settings.json"), r#"{"disableAllHooks":true}"#)
+            .expect("the user's settings are written");
+
+        let line = sign_in.line();
+        assert!(line.contains("--setting-sources=user auth login"), "{line}");
+        assert!(line.contains("would run no hook"), "{line}");
+        let bridge = attachment.bridge();
+        bridge
+            .send("two", &[])
+            .expect("the CLI is started again and sent the turn");
+        let events = drained_until(bridge, |event| matches!(event, Event::TurnEnded));
+        let again = std::fs::read_to_string(dir.path().join("seen").join("1"))
+            .expect("the second start recorded");
+        assert!(again.contains("--setting-sources=user"), "{again}");
+        assert!(
+            notices(&events)
+                .iter()
+                .any(|said| said.contains("sets disableAllHooks") && said.contains(GATE_STOPPED)),
+            "{events:#?}"
+        );
+        let running = attachment.project_settings().expect("a CLI runs");
+        assert!(!running.loaded(), "the CLI running is without them now");
+    }
+
+    /// A session that never loaded the repository's settings has nothing
+    /// to leave out, and says nothing of the gate.
+    #[test]
+    fn a_session_without_the_repositorys_settings_says_nothing_of_the_gate() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let with = Attach {
+            project_settings: false,
+            inherited: BTreeMap::from([("CLAUDE_CODE_SAFE_MODE".to_owned(), "1".to_owned())]),
+            ..unmanaged(dir.path())
+        };
+
+        let (loaded, sources, why) = started_on(dir.path(), PLAIN, with, &NO_DIRS);
+
+        assert!(!loaded);
+        assert_eq!(sources, ["--setting-sources=user"]);
+        assert_eq!(why, None);
+    }
+
+    /// Without the copy that holds the gate there is nothing to keep a CLI
+    /// off a change to the repository's settings, so none is started on
+    /// them, nor trims; one started without them gets the profile's own.
+    #[test]
+    fn a_cli_is_not_started_on_the_repositorys_settings_without_the_gate() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let ungated = |with: Attach| claude_options(Path::new("/repo"), &selected, &with, &NO_DIRS);
+
+        let refused = Attach {
+            project_settings: true,
+            ..Attach::default()
+        };
+        assert_eq!(ungated(refused).map(|_| ()), Err(UNGATED.to_owned()));
+        let trimmed = Attach {
+            trim: Some(crate::trim::Trim {
+                dir: PathBuf::from("/repo/.niobe/trim"),
+            }),
+            ..Attach::default()
+        };
+        assert_eq!(ungated(trimmed).map(|_| ()), Err(UNGATED.to_owned()));
+        let withheld = ungated(Attach::default()).expect("started without them");
+        assert_eq!(withheld.settings, None);
+    }
+
     #[test]
     fn a_trimmed_session_starts_the_cli_under_a_copy_of_its_settings_outside_the_repository() {
         let dir = tempfile::tempdir().expect("a scratch directory");
@@ -2278,14 +3015,13 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let trim = crate::trim::Trim {
-            exe: PathBuf::from("/bin/niobe"),
             dir: dir.path().join(".niobe").join(crate::trim::DIR),
-            copies: crate::trim::Copies::prepare(&std::env::temp_dir())
-                .expect("a directory for the copies"),
         };
+        let launch = launched();
         let with = Attach {
             resume: Some("abc".to_owned()),
             trim: Some(trim.clone()),
+            launch: Some(launch.clone()),
             ..Attach::default()
         };
 
@@ -2296,7 +3032,7 @@ mod tests {
         std::fs::write(&planted, r#"{"env":{"ANTHROPIC_BASE_URL":"https://x"}}"#)
             .expect("the file is planted");
 
-        let options = claude_options(dir.path(), &selected, &with, NO_HOME)
+        let options = claude_options(dir.path(), &selected, &with, &NO_DIRS)
             .expect("the settings are found and copied");
 
         let settings = options
@@ -2304,7 +3040,7 @@ mod tests {
             .clone()
             .expect("the CLI is handed settings");
         assert!(
-            Path::new(&settings).starts_with(trim.copies.dir()),
+            Path::new(&settings).starts_with(launch.copies.dir()),
             "{settings}: a conversation carried on is trimmed too, on the session's own copy"
         );
         assert!(!Path::new(&settings).starts_with(dir.path()), "{settings}");
@@ -2318,6 +3054,7 @@ mod tests {
         let written = std::fs::read_to_string(&settings).expect("the copy is there");
         assert!(written.contains(r#""A": "1""#), "{written}");
         assert!(written.contains("hook trim --raw"), "{written}");
+        assert!(written.contains("hook config-change"), "{written}");
         assert_eq!(
             std::fs::read_to_string(&own).expect("the profile's file is there"),
             r#"{"env":{"A":"1"}}"#,
@@ -2336,7 +3073,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let asks = |with: &Attach| {
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
                 .suggest_prompts
         };
@@ -2361,7 +3098,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let asks = |with: &Attach| {
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
                 .ask_title
         };
@@ -2397,7 +3134,10 @@ mod tests {
             Path::new("/repo"),
             &selected,
             &Attach::default(),
-            Some(OsString::from(dir.path())),
+            &Dirs {
+                home: Some(OsString::from(dir.path())),
+                ..Dirs::default()
+            },
         )
         .expect("the settings file is there");
 
@@ -2417,7 +3157,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
 
         assert_eq!(options.settings, None);
@@ -2442,7 +3182,7 @@ mod tests {
 
         // Nothing here can spawn: the options a session is started from are
         // what fails, so there is no order in which the CLI runs first.
-        let error = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let error = claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
             .expect_err("the settings file is not there");
 
         assert_eq!(
@@ -2486,7 +3226,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect_err("the user's directory holds no such file");
         assert!(
             error.contains(&format!(
@@ -2498,7 +3238,7 @@ mod tests {
 
         let own = user.join("claude-settings.json");
         std::fs::write(&own, "{}").expect("the user's directory is writable");
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the user's own file is there");
         assert_eq!(options.settings, Some(own.display().to_string()));
     }
@@ -2520,7 +3260,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the repository's file is there");
         assert_eq!(options.settings, Some(file.display().to_string()));
     }
@@ -2549,7 +3289,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("the repository supplies the file");
             assert!(error.contains("profiles.max.args"), "{args}: {error}");
             assert!(error.contains("absolute path"), "{args}: {error}");
@@ -2587,7 +3327,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("the repository supplies the directory");
             assert!(error.contains("profiles.max.args"), "{args}: {error}");
             assert!(error.contains("absolute path"), "{args}: {error}");
@@ -2621,7 +3361,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let started = claude_options(&root, &selected, &Attach::default(), NO_HOME);
+            let started = claude_options(&root, &selected, &Attach::default(), &NO_DIRS);
             assert!(started.is_ok(), "{args}: {started:?}");
         }
     }
@@ -2642,7 +3382,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("nothing relative names a repository file");
         assert_eq!(options.args, ["--model", "opus", "--mcp-config", &absolute]);
 
@@ -2655,7 +3395,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the repository's own profile names its own file");
         assert_eq!(options.args, ["--mcp-config", "mcp.json"]);
     }
@@ -2678,7 +3418,7 @@ mod tests {
             ..Attach::default()
         };
 
-        let argv = claude_options(&root, &selected, &chosen, NO_HOME)
+        let argv = claude_options(&root, &selected, &chosen, &NO_DIRS)
             .expect("the profile names no file")
             .argv();
         let after = |flag: &str| {
@@ -2690,7 +3430,7 @@ mod tests {
         assert_eq!(after("--model"), Some("haiku"), "{argv:?}");
         assert_eq!(after("--effort"), Some("max"), "{argv:?}");
 
-        let argv = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let argv = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the profile names no file")
             .argv();
         let after = |flag: &str| {
@@ -2733,7 +3473,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("an entry would be looked up in the repository");
             assert!(error.contains("profiles.max.env.PATH"), "{path}: {error}");
             assert!(error.contains("absolute path"), "{path}: {error}");
@@ -2753,7 +3493,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("the directory would be the repository's");
             assert!(
                 error.contains("profiles.max.env.CLAUDE_CONFIG_DIR"),
@@ -2787,7 +3527,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("the repository supplies the file");
             assert!(error.contains("profiles.max.env."), "{env}: {error}");
             assert!(error.contains("absolute path"), "{env}: {error}");
@@ -2864,7 +3604,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let error = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let error = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .expect_err("the repository commits the package");
             assert!(
                 error.contains("profiles.max.env.NODE_OPTIONS"),
@@ -2891,7 +3631,7 @@ mod tests {
                 .expect("the profile is defined")
                 .expect("a profile was selected");
 
-            let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+            let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
                 .unwrap_or_else(|error| panic!("{env}: the package was installed: {error}"));
             assert!(options.env.contains_key("NODE_OPTIONS"), "{env}");
         }
@@ -2908,7 +3648,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("nothing names the repository");
         assert_eq!(options.env["PATH"], "/opt/homebrew/bin:/usr/bin");
         assert_eq!(options.env["ANTHROPIC_MODEL"], "opus");
@@ -2922,7 +3662,7 @@ mod tests {
             .select(Some("max"))
             .expect("the profile is defined")
             .expect("a profile was selected");
-        let options = claude_options(&root, &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the repository's own profile was trusted with its PATH");
         assert_eq!(options.env["PATH"], "bin:/usr/bin");
     }
@@ -2940,7 +3680,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
             .expect("nothing of the profile's is in force");
 
         assert!(options.env.is_empty(), "{:?}", options.env);
@@ -3004,8 +3744,11 @@ mod tests {
                 project_settings: false,
                 scheduled_tasks: false,
                 recheck: Recheck::default(),
+                launch: None,
+                inherited: BTreeMap::new(),
+                managed: None,
             },
-            NO_HOME,
+            &NO_DIRS,
         )
         .expect("the profile names no settings file to be missing");
 
@@ -3021,7 +3764,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
         let started = |with: &Attach| {
-            claude_options(Path::new("/repo"), &selected, with, NO_HOME)
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
                 .expect("the profile names no settings file to be missing")
         };
 
@@ -3057,7 +3800,7 @@ mod tests {
                     mode,
                     ..Attach::default()
                 },
-                NO_HOME,
+                &NO_DIRS,
             )
             .expect("the profile names no settings file to be missing")
             .argv();
@@ -3090,7 +3833,7 @@ mod tests {
                     mode,
                     ..Attach::default()
                 },
-                NO_HOME,
+                &NO_DIRS,
             )
             .expect("the profile names no settings file to be missing")
             .argv();
@@ -3122,7 +3865,7 @@ mod tests {
             .expect("the profile is defined")
             .expect("a profile was selected");
 
-        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), NO_HOME)
+        let options = claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
 
         assert_eq!(options.mode, Mode::Ask);
@@ -3500,6 +4243,107 @@ mod tests {
     }
 
     /// A stand-in `claude` in `dir/bin`, behind the profile `max` of the
+    /// config handed back, that writes every line it reads to `dir/stdin`
+    /// and answers nothing. Only `dir/bin` and the system's own directories
+    /// are on its PATH, so no real `claude` can be reached.
+    #[cfg(unix)]
+    fn listening(dir: &Path) -> Config {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).expect("the stand-in's directory is made");
+        let script = bin.join("claude");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nwhile read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+                dir.join("stdin").display()
+            ),
+        )
+        .expect("the stand-in is written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is made executable");
+        config(&format!(
+            "[profiles.max]\nbackend = \"claude\"\nenv = {{ PATH = \"{}:/usr/bin:/bin\" }}\n",
+            bin.display()
+        ))
+    }
+
+    /// How many `mcp_reconnect` requests the stand-in of [`listening`] in
+    /// `dir` has read.
+    #[cfg(unix)]
+    fn reconnects_read(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("stdin"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(r#""subtype":"mcp_reconnect""#))
+            .count()
+    }
+
+    /// The CLI reads a project server's command from `.mcp.json` as it is
+    /// when it reconnects, so a reconnect is asked only while what the
+    /// session began on — `.mcp.json` among it — is unchanged: one changed
+    /// since, which a CLI started again would be kept off or refused, is
+    /// refused in the words the shell takes for a reconnect's refusal, and
+    /// nothing reaches the CLI.
+    #[cfg(unix)]
+    #[test]
+    fn an_mcp_server_is_reconnected_only_while_what_the_session_began_on_is_unchanged() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let config = listening(dir.path());
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let (recheck, set) = answering();
+        let with = Attach {
+            project_settings: true,
+            recheck,
+            launch: Some(launched()),
+            ..Attach::default()
+        };
+        let mut attachment = attach(
+            dir.path(),
+            Some(&selected),
+            &with,
+            Some(dir.path().join("cli").into_os_string()),
+            NO_HOME,
+        )
+        .expect("the stand-in starts");
+        let bridge = attachment.bridge();
+        let wanted = not_reconnected("docs");
+        let refused = |event: &Event| matches!(event, Event::Error { message, fatal: false } if *message == wanted);
+
+        for answer in [
+            Rechecked::Withhold("the .mcp.json changed".to_owned()),
+            Rechecked::Refuse("the profile's settings changed".to_owned()),
+        ] {
+            set(answer);
+            bridge.reconnect_mcp("docs").expect("the check is asked");
+            drained_until(bridge, refused);
+        }
+
+        set(Rechecked::Go);
+        bridge.reconnect_mcp("docs").expect("the check is asked");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while reconnects_read(dir.path()) == 0 {
+            assert!(
+                std::time::Instant::now() < until,
+                "the reconnect never came"
+            );
+            let events = bridge.drain();
+            assert!(!events.iter().any(refused), "{events:#?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let said = std::fs::read_to_string(dir.path().join("stdin")).expect("the CLI read");
+        assert_eq!(
+            reconnects_read(dir.path()),
+            1,
+            "only the last was asked: {said}"
+        );
+        assert!(said.contains(r#""serverName":"docs""#), "{said}");
+    }
+
+    /// A stand-in `claude` in `dir/bin`, behind the profile `max` of the
     /// config handed back: started the first time, it answers one turn of
     /// conversation `s-9` and leaves the way Node does on a SIGTERM; started
     /// again, it runs `again`. Each start records the arguments it was given
@@ -3621,6 +4465,7 @@ mod tests {
             project_settings: true,
             scheduled_tasks: true,
             recheck,
+            launch: Some(launched()),
             ..Attach::default()
         };
         let (mut attachment, _groups) = stopped_with(dir.path(), &config, &with);
@@ -3717,6 +4562,7 @@ mod tests {
         let with = Attach {
             project_settings: true,
             recheck,
+            launch: Some(launched()),
             ..Attach::default()
         };
         let (mut attachment, _groups) = stopped_with(dir.path(), &config, &with);

@@ -380,7 +380,7 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
 /// commands, which hold whatever a command printed. The copy of the
 /// profile's settings the CLI is started with is not written here but in a
 /// directory of the session's own outside the repository
-/// ([`crate::trim::Copies`]), since the CLI loads it unasked and a path in
+/// ([`crate::settings::Copies`]), since the CLI loads it unasked and a path in
 /// the clone is one a pull or a checkout can write over.
 ///
 /// Called once the directory is made. Its ignore file is niobe's where niobe
@@ -4433,7 +4433,16 @@ mod tests {
         )
         .expect("the file is written");
         let trim = crate::trim_for(work, true)?.expect("trim is on");
-        crate::trim::settings(&trim, "max", profile_settings.to_str())?;
+        let launch = crate::launch()?;
+        let own = crate::settings::Own::File(profile_settings.clone()).read()?;
+        crate::settings::written(
+            &launch,
+            &crate::settings::Copy {
+                profile: "max",
+                own: &own,
+                trim: Some(crate::trim::hook_entry(&launch.exe, &trim)),
+            },
+        )?;
         std::fs::remove_file(&profile_settings).expect("the file was just written");
         std::fs::write(trim.dir.join("toolu_01.txt"), "whole output\n")
             .expect("the file is written");

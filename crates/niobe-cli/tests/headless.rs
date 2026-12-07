@@ -493,6 +493,69 @@ fn a_clones_own_cli_settings_are_left_out_until_they_are_trusted_as_they_stand()
     );
 }
 
+/// A `claude` that keeps a copy of the file its last `--settings` names as
+/// `settings-seen.json` where it runs, then answers as [`ANSWERS_CLAUDE`]
+/// does: the copy is the session's own and goes with it.
+fn keeps_its_settings() -> String {
+    ANSWERS_CLAUDE.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nprev=\nfor arg in \"$@\"; do [ \"$prev\" = --settings ] && settings=$arg; prev=$arg; done\n\
+         cp \"$settings\" settings-seen.json\n",
+        1,
+    )
+}
+
+/// Runs the `ConfigChange` hook command `settings` hold, through `sh` as
+/// the CLI runs it, on a change of `source`'s file, and gives its status.
+fn gate_on(settings: &Value, source: &str) -> Option<i32> {
+    let gates = settings["hooks"]["ConfigChange"]
+        .as_array()
+        .expect("the settings hold a gate");
+    let [gate] = gates.as_slice() else {
+        panic!("one gate: {settings}");
+    };
+    let command = gate["hooks"][0]["command"].as_str().expect("a command");
+    let mut child = Command::new("sh")
+        .args(["-c", command])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("sh runs the gate");
+    let change = serde_json::json!({
+        "hook_event_name": "ConfigChange",
+        "source": source,
+        "file_path": "/repo/.claude/settings.json",
+    });
+    std::io::Write::write_all(
+        &mut child.stdin.take().expect("piped"),
+        change.to_string().as_bytes(),
+    )
+    .expect("the change is written");
+    child.wait().expect("the gate ends").code()
+}
+
+/// A `-p` CLI applies what a pull or the agent writes into the repository's
+/// `.claude/settings.json` mid-session — a file that was not there among
+/// them — and runs its hooks at the next call, unless a `ConfigChange` hook
+/// blocks the change: a CLI started where nothing asked about the
+/// repository's settings is handed niobe's gate, which blocks it.
+#[test]
+fn a_cli_on_a_repository_that_asked_nothing_is_handed_the_gate_on_its_settings() {
+    let setup = Setup::new(&keeps_its_settings(), METERED);
+
+    let output = setup.run(&["-p", "fix it"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let seen = std::fs::read_to_string(setup.repo().join("settings-seen.json"))
+        .expect("the CLI was handed settings");
+    let settings: Value = serde_json::from_str(&seen).expect("JSON");
+    assert_eq!(gate_on(&settings, "project_settings"), Some(2), "{seen}");
+    assert_eq!(gate_on(&settings, "local_settings"), Some(2), "{seen}");
+    assert_eq!(gate_on(&settings, "skills"), Some(0), "{seen}");
+    assert_eq!(settings.get("disableAllHooks"), None, "{seen}");
+}
+
 /// A `claude` that writes what `CLAUDE_CODE_DISABLE_CRON` was as it started,
 /// or `unset`, to `seen`, then answers as [`ANSWERS_CLAUDE`] does.
 fn says_its_scheduler(seen: &std::path::Path) -> String {

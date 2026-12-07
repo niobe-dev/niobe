@@ -332,6 +332,20 @@ with by itself — the scheduled tasks in `.claude/scheduled_tasks.json` and the
 `.claude/loop.md`, which it reads whatever its setting sources — shown whole. The CLI rewrites the
 schedule as tasks are kept, fire or are deleted, and the next session asks again.
 
+What a session started on is what its `claude` CLI stays on. The CLI watches your own
+`~/.claude/settings.json` and the repository's `.claude/settings.json` and
+`.claude/settings.local.json` while it runs, and would apply a change a pull, a checkout or the
+agent makes there — hooks, permission rules and environment — to the session already running.
+Niobe starts every CLI with its settings in a private copy outside the repository, holding a
+`ConfigChange` hook, `niobe hook config-change`, that blocks each such change; the next session
+reads it, asking about it where it needs asking. Your own edits to `~/.claude/settings.json`
+reach a CLI Niobe starts again mid-session, or the next session. The CLI runs no such hook in
+safe or bare mode — its environment or any settings file's `env` setting it — where an
+administrator's settings restrict hooks, or where the settings it starts on turn every hook off
+(`disableAllHooks`); so wherever that holds as a CLI is started, started again or signed in,
+Niobe starts it without the repository's settings, whoever trusted them, and says why. [SECURITY.md](SECURITY.md) says what that hook does not cover, an
+organisation's settings served over the network among it.
+
 ## Building
 
 ```sh

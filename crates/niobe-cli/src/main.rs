@@ -46,6 +46,7 @@ mod resources;
 mod rules;
 mod sampler;
 mod sessions;
+mod settings;
 mod signals;
 mod stdout;
 mod summary;
@@ -90,6 +91,9 @@ fn main() -> ExitCode {
     }
     if let Some(dir) = args::hook_trim(std::env::args_os().skip(1)) {
         return hook_trim(&dir);
+    }
+    if args::hook_config_change(std::env::args_os().skip(1)) {
+        return hook_config_change();
     }
     // Before the arguments: `--theme` may name one of the user's own.
     themes::register(config::user_file(
@@ -273,11 +277,10 @@ fn asked_of_a_new_conversation(
     }
 }
 
-/// Where a session started under `trim = true` keeps the outputs it trims,
-/// and the binary that trims them; `None` where the config leaves it off.
-/// Refused where `.niobe/` leads out of the repository, since the whole
-/// outputs would be written wherever it leads, and where git would offer what
-/// is written there for a commit.
+/// Where a session started under `trim = true` keeps the outputs it trims;
+/// `None` where the config leaves it off. Refused where `.niobe/` leads out
+/// of the repository, since the whole outputs would be written wherever it
+/// leads, and where git would offer what is written there for a commit.
 fn trim_for(root: &Path, on: bool) -> Result<Option<trim::Trim>, String> {
     if !on {
         return Ok(None);
@@ -286,17 +289,26 @@ fn trim_for(root: &Path, on: bool) -> Result<Option<trim::Trim>, String> {
     repo::writes_inside(root, &dir)?;
     trim::prepare(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     repo::keep_trim_unpublished(root)?;
+    Ok(Some(trim::Trim { dir }))
+}
+
+/// This binary, which every `claude` CLI a session starts runs as the hooks
+/// its settings are handed with, and the session's own directory those
+/// settings are written to ([`settings`]). A session is refused where either
+/// is not to be had: without them a CLI would apply what a pull writes into
+/// the repository's settings mid-session.
+fn launch() -> Result<settings::Launch, String> {
     let exe = std::env::current_exe().map_err(|e| {
-        format!("`trim = true` runs niobe as a hook, and its path is not known: {e}")
+        format!("the claude CLI runs niobe as a hook, and its path is not known: {e}")
     })?;
     let temp = std::env::temp_dir();
-    let copies = trim::Copies::prepare(&temp).map_err(|e| {
+    let copies = settings::Copies::prepare(&temp).map_err(|e| {
         format!(
             "cannot make a directory under {} for the settings the claude CLI is started with: {e}",
             temp.display()
         )
     })?;
-    Ok(Some(trim::Trim { exe, dir, copies }))
+    Ok(settings::Launch { exe, copies })
 }
 
 /// `niobe hook trim --raw <dir>`, which the `claude` CLI runs after each shell
@@ -316,6 +328,29 @@ fn hook_trim(dir: &Path) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+/// `niobe hook config-change`, the gate the `claude` CLI runs before it
+/// applies a change to its settings: the change on standard input, and, for
+/// one it blocks ([`settings::verdict`]), the decision as JSON on standard
+/// output, why on standard error and the status 2, any of which the CLI
+/// reads as blocked.
+///
+/// Answered before anything else is read, and from nothing but its input:
+/// what the repository holds, or the config, has no say in it.
+fn hook_config_change() -> ExitCode {
+    match settings::verdict(io::stdin().lock()) {
+        settings::Verdict::Apply => ExitCode::SUCCESS,
+        settings::Verdict::Block => {
+            // A CLI that stopped reading still reads the status.
+            let _unread = writeln!(io::stdout().lock(), "{}", settings::blocked_json());
+            let _unsaid = writeln!(io::stderr().lock(), "{}", settings::BLOCKED);
+            ExitCode::from(BLOCKS)
+        }
+    }
+}
+
+/// The status the `claude` CLI reads a hook's verdict as blocking by.
+const BLOCKS: u8 = 2;
 
 /// The commands that do not open a shell on a session.
 fn run_other(command: Command, profile: Option<&str>, asked: &Asked) -> Result<(), String> {
@@ -583,6 +618,8 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
+            launch: Some(launch()?),
+            inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
             measure: measure.clone(),
@@ -802,8 +839,13 @@ fn measure_through(files: &sampler::Files) -> Option<backend::Measure> {
 
 /// `app`, told what `backend` lets it do: send prompts where a backend is
 /// listening, and sign the backend in again where it has a sign-in niobe can
-/// run.
+/// run — and why the CLI runs without the repository's settings where they
+/// were agreed to and it does.
 fn attached_to(app: App, backend: &backend::Attachment) -> App {
+    let app = match backend.gate_withheld() {
+        Some(why) => app.with_notice("project settings left out", "", why),
+        None => app,
+    };
     let app = match backend.sign_in_shown() {
         Some(shown) => app.signs_in_with(shown),
         None => app,
@@ -1000,6 +1042,8 @@ fn resume(
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
+            launch: Some(launch()?),
+            inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
             one_turn: false,
@@ -1255,6 +1299,8 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
+            launch: Some(launch()?),
+            inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
             one_turn: false,
@@ -1421,6 +1467,8 @@ fn print_turn(
             decisions: false,
             tap,
             trim: trim_for(&root, loaded.config.trim())?,
+            launch: Some(launch()?),
+            inherited: settings::inherited(),
             // A CLI stopped while the run waits on work it left in the
             // background takes that work with it, and no prompt follows to
             // start it again: its end is the run's.
@@ -1432,6 +1480,9 @@ fn print_turn(
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
         std::env::var_os("HOME"),
     )?;
+    if let Some(why) = backend.gate_withheld() {
+        note(why);
+    }
     if !backend.attached() {
         return Err(
             "the selected profile runs no backend niobe can start yet, so the prompt has \
