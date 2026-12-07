@@ -455,10 +455,10 @@ fn own_group(_command: &mut Command) {}
 /// Whether the check at `check` passes in `work`: `sh` runs it there and
 /// exits 0 within its deadline, and no signal stopped the bench meanwhile.
 ///
-/// The check runs in a process group of its own, which is ended whole once
-/// it is over, however it ended: what it started in the background — a
-/// server its tests talk to, a watcher — would otherwise outlive the bench,
-/// since a deadline kills only its `sh`.
+/// The check runs in a process group of its own, which [`ended_by`] ends
+/// whole once it is over, however it ended: what it started in the
+/// background — a server its tests talk to, a watcher — would otherwise
+/// outlive the bench.
 fn checks(check: &Path, work: &Path, stopped: Stopped) -> bool {
     let mut command = Command::new("sh");
     command
@@ -471,11 +471,7 @@ fn checks(check: &Path, work: &Path, stopped: Stopped) -> bool {
     command
         .spawn()
         .ok()
-        .map(|mut child| {
-            let waited = ended_by(&mut child, CHECK_TIMEOUT, stopped);
-            end_group(&child);
-            waited
-        })
+        .map(|mut child| ended_by(&mut child, CHECK_TIMEOUT, stopped))
         .is_some_and(|waited| match waited {
             Waited::Exited(status) => status.success() && stopped().is_none(),
             Waited::Deadline | Waited::Stopped => false,
@@ -497,6 +493,12 @@ enum Waited {
 /// How `child` ended: by itself, at `timeout`, or on the signal `stopped`
 /// reports, which it is passed.
 ///
+/// `child` leads a process group of its own ([`own_group`]), and whatever is
+/// left in it is ended once `child` has ended, however it ended: a check's
+/// server, a watcher, would otherwise outlive the bench. The group is ended
+/// before `child` is reaped, while its number is still `child`'s own: once
+/// it is reaped and its group empties, the number can be given to anyone's.
+///
 /// A `niobe` killed here takes its backend with it: the reaper it starts ends
 /// every process group it was told of once the pipe the killed process held
 /// to it closes.
@@ -504,46 +506,81 @@ enum Waited {
 /// A `timeout` too long for the clock to hold — `--timeout` takes any whole
 /// number of seconds — is no deadline at all, rather than a panic.
 fn ended_by(child: &mut Child, timeout: Duration, stopped: Stopped) -> Waited {
+    let watched = watched(child, timeout, stopped);
+    let reaped = end_and_reap(child);
+    match (watched, reaped) {
+        (Watched::Ended, Ok(status)) => Waited::Exited(status),
+        (Watched::Stopped, _) => Waited::Stopped,
+        (Watched::Ended | Watched::Deadline, _) => Waited::Deadline,
+    }
+}
+
+/// What became of a process the bench watched, seen without reaping it.
+enum Watched {
+    /// It ended by itself.
+    Ended,
+    /// It ran past its deadline, or could not be looked at.
+    Deadline,
+    /// A signal stopped the bench, which passed it on, and the process was
+    /// given [`STOP_GRACE`] to end on it.
+    Stopped,
+}
+
+/// How `child` came to be over, as [`ended_by`] says, looked at and never
+/// reaped, so that its number is still its own for whatever is sent it next.
+fn watched(child: &mut Child, timeout: Duration, stopped: Stopped) -> Watched {
     let deadline = Instant::now().checked_add(timeout);
     loop {
         if let Some(signal) = stopped() {
             pass_on(child, signal);
-            return match wait_for(child, STOP_GRACE) {
-                Some(_) => Waited::Stopped,
-                None => {
-                    end(child);
-                    Waited::Stopped
-                }
-            };
+            wait_for(child, STOP_GRACE);
+            return Watched::Stopped;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => return Waited::Exited(status),
-            Ok(None) if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
+        match has_ended(child) {
+            Ok(true) => return Watched::Ended,
+            Ok(false) if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
                 std::thread::sleep(POLL)
             }
-            Ok(None) | Err(_) => {
-                end(child);
-                return Waited::Deadline;
-            }
+            Ok(false) | Err(_) => return Watched::Deadline,
         }
     }
 }
 
-/// How `child` ended, where it did within `grace`.
-fn wait_for(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+/// Waits up to `grace` for `child` to end, without reaping it.
+fn wait_for(child: &mut Child, grace: Duration) {
     let until = Instant::now() + grace;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
-            Ok(None) | Err(_) => return None,
-        }
+    while matches!(has_ended(child), Ok(false)) && Instant::now() < until {
+        std::thread::sleep(POLL);
     }
 }
 
-fn end(child: &mut Child) {
+/// Ends what is left of the group `child` leads, and `child` itself where it
+/// has not ended, then reaps it — in that order, since until it is reaped
+/// neither number can be another process's.
+fn end_and_reap(child: &mut Child) -> io::Result<ExitStatus> {
+    end_group(child);
+    // Not yet reaped, which is all `kill` signals: an ended `child` is a
+    // zombie, which a signal does nothing to.
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait()
+}
+
+/// Whether `child` has ended, looked at without reaping it: a zombie keeps
+/// its number, and the number of the group it leads, its own.
+#[cfg(unix)]
+fn has_ended(child: &mut Child) -> io::Result<bool> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let seen = waitid(WaitId::Pid(Pid::from_child(child)), options).map_err(io::Error::from)?;
+    Ok(seen.is_some())
+}
+
+/// Whether `child` has ended. A handle, not a number, names it here, so
+/// nothing can be another process's for its having been reaped.
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
 }
 
 /// Sends `child` the signal that stopped the bench.
@@ -566,7 +603,8 @@ fn pass_on(child: &Child, signal: Stopping) {
 fn pass_on(_child: &Child, _signal: Stopping) {}
 
 /// Kills what is left of the process group `child` leads, which it was
-/// started at the head of. A group that is empty is what was wanted.
+/// started at the head of, while `child` is not yet reaped. A group that is
+/// empty is what was wanted.
 #[cfg(unix)]
 fn end_group(child: &Child) {
     let group = i32::try_from(child.id())
@@ -941,6 +979,40 @@ mod tests {
         assert!(
             matches!(&waited, Waited::Exited(status) if status.success()),
             "{waited:?}"
+        );
+    }
+
+    /// What a process the bench waited on left running in its group is
+    /// ended once it has, and before it is reaped: until then the group's
+    /// number is still its own, and after it, once the group empties, it can
+    /// be anyone's. The sleep left behind holds the pipe, so the pipe's end
+    /// is its end.
+    #[test]
+    fn what_a_process_left_in_its_group_is_ended_with_it() {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 600 & exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        own_group(&mut command);
+        let mut child = command.spawn().expect("`sh` is on every unix PATH");
+        let mut held = child.stdout.take().expect("standard output is piped");
+
+        let waited = ended_by(&mut child, Duration::from_secs(60), &|| None);
+
+        assert!(
+            matches!(&waited, Waited::Exited(status) if status.success()),
+            "{waited:?}"
+        );
+        let (closed, close) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = closed.send(held.read_to_end(&mut Vec::new()).is_ok());
+        });
+        assert_eq!(
+            close.recv_timeout(Duration::from_secs(20)),
+            Ok(true),
+            "the sleep it left is still running"
         );
     }
 
