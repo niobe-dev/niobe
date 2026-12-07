@@ -1375,11 +1375,16 @@ impl Reconnects {
 /// CLI, or what the session's profile runs on, are not what the session
 /// began on, or could not be read to tell. In the words the shell takes for
 /// a reconnect's refusal.
-fn not_reconnected(server: &str, why: &str) -> String {
+// The check's own reasons are worded for a CLI being started again, and a
+// reconnect starts none: the CLI running keeps what it began on, so this
+// says only what a reconnect would read and why it is not read.
+fn not_reconnected(server: &str) -> String {
     format!(
         "the MCP server `{server}` could not be reconnected: a reconnect reads the server's \
-         command from .mcp.json as it is now, and that is not what this session can load as it \
-         began. {why}"
+         command from .mcp.json as it is now, and the repository's settings for the claude CLI \
+         have changed since this session began, could not be read to tell, or would now be read \
+         with no gate on what changes them. The CLI running keeps what it began on; a new \
+         session asks about them where they need asking"
     )
 }
 
@@ -1708,6 +1713,11 @@ impl Bridge for Claude {
     /// so it runs on a thread of its own, and [`Bridge::drain`] makes the
     /// request, or says why not, once it has answered.
     fn reconnect_mcp(&mut self, server: &str) -> Result<(), BridgeError> {
+        // A CLI running without the repository's settings reads no project
+        // server's command from `.mcp.json`: there is nothing to check.
+        if !self.running.loaded() {
+            return self.request(Held::Reconnect(server.to_owned()));
+        }
         let recheck = self.recheck.clone();
         let hand = self.reconnects.hand.clone();
         let named = server.to_owned();
@@ -1753,9 +1763,7 @@ impl Claude {
                     .map(|error| {
                         format!("the MCP server `{server}` could not be reconnected: {error}")
                     }),
-                Rechecked::Withhold(why) | Rechecked::Refuse(why) => {
-                    Some(not_reconnected(&server, &why))
-                }
+                Rechecked::Withhold(_) | Rechecked::Refuse(_) => Some(not_reconnected(&server)),
             };
             events.extend(refused.map(|message| Event::Error {
                 message,
@@ -4316,8 +4324,11 @@ mod tests {
         };
 
         for why in ["the .mcp.json changed", "the profile's settings changed"] {
-            let wanted = not_reconnected("docs", why);
-            let said_why = |event: &Event| matches!(event, Event::Error { message, fatal: false } if *message == wanted);
+            let wanted = not_reconnected("docs");
+            let said_why = |event: &Event| {
+                matches!(event, Event::Error { message, fatal: false }
+                    if *message == wanted && !message.contains("started again"))
+            };
             let answer = match why.contains("profile") {
                 true => Rechecked::Refuse(why.to_owned()),
                 false => Rechecked::Withhold(why.to_owned()),
