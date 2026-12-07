@@ -11016,9 +11016,13 @@ impl App {
             return;
         }
         // The composer is not on screen in the Editor, and nothing pasted
-        // goes into what cannot be seen.
+        // goes into what cannot be seen. What was left out is said as it is
+        // of a prompt, unless the Editor refused the paste, which it says.
         if self.screen == crate::screen::Screen::Editor && self.overlay().is_none() {
             self.editor_listed().on_paste(&text);
+            if left_out.count > 0 {
+                self.hint = Some(left_out.said());
+            }
             self.hear_editor();
             return;
         }
@@ -25534,6 +25538,41 @@ mod tests {
             app.on_key(key(KeyCode::Down));
         }
         app.on_key(key(KeyCode::Enter));
+    }
+
+    /// A paste into a file is held to what the composer takes: what would
+    /// draw as nothing, or act on a terminal, is left out of the file, and
+    /// the bar says so as it does for a prompt.
+    #[test]
+    fn a_paste_into_a_file_leaves_its_control_characters_out_and_says_so() {
+        let mut app = editor_unsaved();
+
+        app.on_paste("ab\x1b[31mred\x07");
+
+        let held = app.editor.unsaved_texts();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert!(
+            String::from_utf8_lossy(&held[0].bytes).contains("ab[31mred"),
+            "{held:?}"
+        );
+        assert_eq!(
+            app.hint(),
+            Some("2 control characters were left out of the paste")
+        );
+    }
+
+    /// The Editor's own refusal of a paste is what the bar says, rather than
+    /// what was left out of a paste that went nowhere.
+    #[test]
+    fn a_paste_into_a_file_being_read_says_it_is_read_only() {
+        let mut app = editor_with(&["a.rs"], "a.rs", "one\n");
+
+        app.on_paste("ab\x07");
+
+        assert_eq!(
+            app.hint(),
+            Some("The file is open to read: e edits it, and Esc goes back to reading it")
+        );
     }
 
     #[test]
