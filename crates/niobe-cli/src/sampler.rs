@@ -507,9 +507,10 @@ impl Account {
     /// parent is in that group. A process deeper down that leads one left
     /// its command's group with `setsid`, as a build tool's server does, and
     /// has asked to outlive what started it: the CLI's own way out leaves
-    /// it, and so does the session's. A stdio MCP server runs in the CLI's
-    /// group, though, so a group one of its processes starts with `setsid`
-    /// is named, and ended with the session. Nor is a leader found by the
+    /// it, and so does the session's. Whatever the CLI runs in its own
+    /// group, though — a stdio MCP server, a launcher, git, a plugin's
+    /// language server — has a group one of its processes starts with
+    /// `setsid` named, and ended with the session. Nor is a leader found by the
     /// group it is in, which may be one the session itself or the
     /// operator's shell leads.
     fn note_led(&mut self, listed: &[Process]) {
