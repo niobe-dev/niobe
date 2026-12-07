@@ -579,6 +579,9 @@ fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path?)
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
+        // A relative entry of `PATH` names a program from where niobe runs,
+        // and the probe runs it from the root.
+        .map(|found| std::path::absolute(&found).unwrap_or(found))
 }
 
 fn version_of(path: &Path) -> Result<String, String> {
@@ -1251,5 +1254,31 @@ mod tests {
             Some(first.join("claude"))
         );
         assert_eq!(find_on_path("claude", None), None);
+    }
+
+    /// The probe runs a CLI from the root, so one a relative entry of `PATH`
+    /// finds is named from where niobe runs, as the shell found it.
+    #[test]
+    fn a_cli_a_relative_path_entry_finds_is_named_from_where_niobe_runs() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(dir.path().join("claude"), "").expect("a file is written");
+        let here = std::env::current_dir().expect("the tests run somewhere");
+        let up = "../".repeat(here.components().count().saturating_sub(1));
+        let relative = PathBuf::from(format!(
+            "{up}{}",
+            dir.path()
+                .strip_prefix("/")
+                .expect("a temporary directory is absolute")
+                .display()
+        ));
+        assert!(relative.is_relative());
+
+        let found = find_on_path("claude", Some(relative.as_os_str())).expect("it is found");
+
+        assert!(found.is_absolute(), "{}", found.display());
+        assert_eq!(
+            found.canonicalize().ok(),
+            dir.path().join("claude").canonicalize().ok()
+        );
     }
 }
