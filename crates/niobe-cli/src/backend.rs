@@ -1375,13 +1375,11 @@ impl Reconnects {
 /// CLI, or what the session's profile runs on, are not what the session
 /// began on, or could not be read to tell. In the words the shell takes for
 /// a reconnect's refusal.
-fn not_reconnected(server: &str) -> String {
+fn not_reconnected(server: &str, why: &str) -> String {
     format!(
         "the MCP server `{server}` could not be reconnected: a reconnect reads the server's \
-         command from .mcp.json as it is now, and this repository's settings for the claude CLI \
-         are not what this session began on — a pull, a checkout or an edit has changed them \
-         since — or could not be read to tell. A new session asks about them as they stand \
-         where they need asking"
+         command from .mcp.json as it is now, and that is not what this session can load as it \
+         began. {why}"
     )
 }
 
@@ -1755,7 +1753,9 @@ impl Claude {
                     .map(|error| {
                         format!("the MCP server `{server}` could not be reconnected: {error}")
                     }),
-                Rechecked::Withhold(_) | Rechecked::Refuse(_) => Some(not_reconnected(&server)),
+                Rechecked::Withhold(why) | Rechecked::Refuse(why) => {
+                    Some(not_reconnected(&server, &why))
+                }
             };
             events.extend(refused.map(|message| Event::Error {
                 message,
@@ -4310,16 +4310,21 @@ mod tests {
         )
         .expect("the stand-in starts");
         let bridge = attachment.bridge();
-        let wanted = not_reconnected("docs");
-        let refused = |event: &Event| matches!(event, Event::Error { message, fatal: false } if *message == wanted);
+        let refused = |event: &Event| {
+            matches!(event, Event::Error { message, fatal: false }
+                if message.starts_with("the MCP server `docs` could not be reconnected"))
+        };
 
-        for answer in [
-            Rechecked::Withhold("the .mcp.json changed".to_owned()),
-            Rechecked::Refuse("the profile's settings changed".to_owned()),
-        ] {
+        for why in ["the .mcp.json changed", "the profile's settings changed"] {
+            let wanted = not_reconnected("docs", why);
+            let said_why = |event: &Event| matches!(event, Event::Error { message, fatal: false } if *message == wanted);
+            let answer = match why.contains("profile") {
+                true => Rechecked::Refuse(why.to_owned()),
+                false => Rechecked::Withhold(why.to_owned()),
+            };
             set(answer);
             bridge.reconnect_mcp("docs").expect("the check is asked");
-            drained_until(bridge, refused);
+            drained_until(bridge, said_why);
         }
 
         set(Rechecked::Go);

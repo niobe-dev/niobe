@@ -460,7 +460,10 @@ fn env_mode(settings: &Value) -> Option<&'static str> {
             .any(|(_, value)| match value {
                 Value::String(text) => truthy(text),
                 Value::Bool(on) => *on,
-                Value::Number(number) => truthy(&number.to_string()),
+                // JavaScript prints `1.0` and `1e0` as `1`, which serde
+                // prints otherwise: any number but zero counts, so none the
+                // CLI reads as true is missed.
+                Value::Number(number) => number.as_f64().is_none_or(|n| n != 0.0),
                 Value::Null => false,
                 Value::Array(_) | Value::Object(_) => true,
             });
@@ -469,9 +472,11 @@ fn env_mode(settings: &Value) -> Option<&'static str> {
 }
 
 /// Whether the CLI reads `value` as true: `1`, `true`, `yes` or `on`, in
-/// any case, with the space about it trimmed.
+/// any case, with the space about it trimmed as JavaScript's `trim` trims
+/// it — the byte order mark among it, which Rust's `trim` leaves.
 fn truthy(value: &str) -> bool {
-    ["1", "true", "yes", "on"].contains(&value.trim().to_lowercase().as_str())
+    let trimmed = value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    ["1", "true", "yes", "on"].contains(&trimmed.to_lowercase().as_str())
 }
 
 /// What of an administrator's settings — those in `dir`, and the documents
@@ -1115,6 +1120,28 @@ mod tests {
     /// reads safe and bare mode from there: any settings it loads that set
     /// either stop the gate, by the CLI's own reading of true, named in any
     /// case, and a value whose reading is not known counts.
+    /// The CLI reads an `env` value by JavaScript's `String` and `trim`:
+    /// `1.0` prints as `1`, and a byte order mark is trimmed. Neither may
+    /// pass for false here.
+    #[test]
+    fn a_mode_written_as_a_float_or_behind_a_byte_order_mark_stops_the_gate() {
+        for value in [
+            serde_json::json!(1.0),
+            serde_json::json!(10e-1),
+            serde_json::json!("\u{feff}1"),
+            serde_json::json!("\u{feff} on "),
+        ] {
+            let settings = serde_json::json!({ "env": { "CLAUDE_CODE_SAFE_MODE": value } });
+            assert_eq!(
+                env_mode(&settings),
+                Some("CLAUDE_CODE_SAFE_MODE"),
+                "{settings}"
+            );
+        }
+        let zero = serde_json::json!({ "env": { "CLAUDE_CODE_SAFE_MODE": 0.0 } });
+        assert_eq!(env_mode(&zero), None);
+    }
+
     #[test]
     fn a_settings_env_that_sets_safe_or_bare_mode_stops_the_gate() {
         let scratch = scratch();
