@@ -595,12 +595,39 @@ const UNLISTED_SKILLS: &str = "which directories below the repository's root the
      loads each as the agent touches a file under it: the CLI's project settings stay left out \
      while they cannot be";
 
-/// The most entries the walk for the directories the CLI could look for a
-/// `.claude/skills` in looks at, across the submodules, the nested
-/// repositories and the links it walks, or the whole tree outside git
-/// ([`Gather::skill_parents_walked`]): past it, which there are is not
-/// known.
-const NESTED_ENTRIES: usize = 100_000;
+/// The most directories, and links, which may lead to one, the walk for the
+/// directories the CLI could look for a `.claude/skills` in takes in, across
+/// the submodules, the nested repositories and the links it walks, or the
+/// whole tree outside git ([`Gather::skill_parents_walked`]): past it, which
+/// there are is not known. Only a directory can hold a `.claude/skills`, and
+/// each is looked in, so a file counts toward [`NESTED_ENTRIES`] alone.
+const NESTED_DIRECTORIES: usize = 100_000;
+
+/// The most entries of any kind the same walk looks at, so that a tree of
+/// millions of files in few directories — an ignored `node_modules` or
+/// `target` a committed link leads into — is walked, but in a time with a
+/// bound: listing two million entries, each looked at only for its type,
+/// took 5.4 to 6.1 seconds on a Mac's SSD with the directories cached, in
+/// an optimised build, so a million holds a session's start to about three.
+/// Past it, which directories there are is not known.
+const NESTED_ENTRIES: usize = 1_000_000;
+
+/// What the walk for the directories the CLI could look for a
+/// `.claude/skills` in looks at before it gives up
+/// ([`Gather::skill_parents_walked`]).
+#[derive(Debug, Clone, Copy)]
+struct WalkBounds {
+    /// The most directories and links taken in.
+    directories: usize,
+    /// The most entries of any kind looked at.
+    entries: usize,
+}
+
+/// The bounds a walk is held to outside a test.
+const WALK_BOUNDS: WalkBounds = WalkBounds {
+    directories: NESTED_DIRECTORIES,
+    entries: NESTED_ENTRIES,
+};
 
 /// The deepest the walk for the directories the CLI could look for a
 /// `.claude/skills` in goes, as deep as a manifest walks.
@@ -3227,6 +3254,9 @@ struct Gather<'a> {
     /// outside the root was looked for by — the main checkout's, those
     /// above — which is the name its rows go under ([`Gather::items`]).
     item_labels: BTreeSet<String>,
+    /// How much the walk for the directories the CLI could look for a
+    /// `.claude/skills` in looks at before it gives up.
+    nested: WalkBounds,
 }
 
 /// What git ignores and does not track in the repository whose real root is
@@ -3294,6 +3324,7 @@ impl<'a> Gather<'a> {
             sourced: Run::default(),
             prompt_only: BTreeSet::new(),
             item_labels: BTreeSet::new(),
+            nested: WALK_BOUNDS,
         }
     }
 
@@ -3856,9 +3887,10 @@ impl<'a> Gather<'a> {
     /// path through it ([`Gather::reach_beyond`]) — none of which git lists,
     /// whatever else there being reached by its real path, or outside the
     /// repository, where Niobe reads nothing. `None` past
-    /// [`NESTED_ENTRIES`] entries in all, or [`NESTED_DEPTH`] directories
-    /// deep, or where a directory cannot be listed: what the CLI may find
-    /// there is then not known.
+    /// [`NESTED_DIRECTORIES`] directories and links or [`NESTED_ENTRIES`]
+    /// entries in all, or [`NESTED_DEPTH`] directories deep, or where a
+    /// directory cannot be listed: what the CLI may find there is then not
+    /// known.
     fn skill_parents_walked(
         &self,
         starts: Vec<PathBuf>,
@@ -3875,9 +3907,13 @@ impl<'a> Gather<'a> {
         while let Some((relative, depth)) = walk.pending.pop() {
             for entry in std::fs::read_dir(walk.base.join(&relative)).ok()? {
                 walk.entries = walk.entries.saturating_add(1);
-                let entry = entry.ok().filter(|_| walk.entries <= NESTED_ENTRIES)?;
+                let entry = entry.ok().filter(|_| walk.entries <= self.nested.entries)?;
                 let kind = entry.file_type().ok()?;
                 if (kind.is_dir() || kind.is_symlink()) && entry.file_name() != ".git" {
+                    walk.directories = walk.directories.saturating_add(1);
+                    if walk.directories > self.nested.directories {
+                        return None;
+                    }
                     let path = relative.join(entry.file_name());
                     self.reach(&mut walk, path, kind, depth.saturating_add(1))?;
                 }
@@ -5959,6 +5995,8 @@ struct Walk<'a> {
     followed: std::collections::HashSet<PathBuf>,
     /// How many entries were looked at.
     entries: usize,
+    /// How many of them were directories or links, each taken in.
+    directories: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -5971,6 +6009,7 @@ impl<'a> Walk<'a> {
             pending: Vec::new(),
             followed: std::collections::HashSet::new(),
             entries: 0,
+            directories: 0,
         }
     }
 }
@@ -11179,6 +11218,52 @@ mod tests {
         assert_eq!(
             asked_about(&clone, &loaded),
             [PathBuf::from("lib/sub/.claude/skills")]
+        );
+    }
+
+    /// Only a directory can hold a `.claude/skills`, so the walk's bound on
+    /// what it takes in counts directories and links: a committed link into
+    /// an ignored `node_modules` or `target` of more files than that bound,
+    /// in few directories, is walked and its skills asked about, rather than
+    /// the project's settings refused whatever the operator answers. Past
+    /// the bound on directories, or on every entry looked at, which keeps
+    /// the walk's time bounded, which directories there are is not known,
+    /// and it is refused.
+    #[test]
+    fn a_link_into_an_ignored_tree_is_refused_by_its_directories_not_its_files() {
+        let bounds = WalkBounds {
+            directories: 20,
+            entries: 1_000,
+        };
+        let walked = |files: usize, directories: usize| {
+            let clone = Cloned::bare();
+            git_in(clone.dir.path(), &["init"]);
+            clone.write(".gitignore", "build/\n");
+            clone.write("build/sub/.claude/skills/gen/SKILL.md", SETUP);
+            for n in 0..files {
+                clone.write(&format!("build/f{n}"), "");
+            }
+            for n in 0..directories {
+                std::fs::create_dir(clone.dir.path().join(format!("build/d{n}")))
+                    .expect("the temporary directory is writable");
+            }
+            std::os::unix::fs::symlink("build", clone.dir.path().join("lib"))
+                .expect("a link can be made");
+            git_in(clone.dir.path(), &["add", "."]);
+            let mut gather = Gather::new(clone.dir.path(), None);
+            gather.nested = bounds;
+            gather.nested_skills();
+            let refused = gather.refused.contains(clone.dir.path());
+            let asked = gather.item_labels.contains("lib/sub/.claude/skills");
+            (refused, asked)
+        };
+
+        assert_eq!(walked(100, 0), (false, true), "more files than directories");
+        assert_eq!(walked(0, 30), (true, false), "more directories than walked");
+        assert_eq!(
+            walked(1_200, 0),
+            (true, false),
+            "more entries than looked at"
         );
     }
 

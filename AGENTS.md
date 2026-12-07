@@ -1007,7 +1007,7 @@ reviewers that encode both, for an agent working in this tree.
   matched by the volume, at every directory the CLI could walk through and not pass over as
   ignored: each holding an entry of `git ls-files --stage` (`repo::staged`), of `--others
   --exclude-standard` (`repo::untracked`) or of the ignored listing, with every directory a walk
-  bounded at 100,000 entries finds in each submodule, each nested repository and through each link
+  bounded at 100,000 directories and 1,000,000 entries of any kind finds in each submodule, each nested repository and through each link
   in each directory git ignores that is, or is under, where the link leads — or, in no git repository or where git cannot list them, every
   directory such a walk of the tree finds — gathered with nothing left out as ignored and withheld
   where that cannot say, those of a repository

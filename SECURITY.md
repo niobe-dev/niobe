@@ -138,8 +138,9 @@ ignores that is where the link leads or under it — `lib` committed as a link t
 than pass a directory over. A directory git
 ignores whole is not among them, as the CLI passes it over. Outside a repository, or where git
 cannot list them, they are every directory a walk of the tree finds, ignored ones among them,
-links not walked into. Where the walk passes its bound or cannot read a directory, which there are is
-not known, and the CLI's project settings stay left out. A skills directory reached through a link
+links not walked into. Where the walk passes its bounds — 100,000 directories, or 1,000,000 entries
+of any kind looked at, files among them — or cannot read a directory, which there are is not known,
+and the CLI's project settings stay left out. A skills directory reached through a link
 that leads out of the repository is not agreed to, but for one in a CLI's own directory, which is
 yours and asks nothing; what lies further down such a link is not looked for, since Niobe reads
 nothing of yours outside the repository. The CLI discovers no agents or commands that way, only skills. The same
