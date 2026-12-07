@@ -112,10 +112,15 @@ fn recovered_from(base: &Path, root: &Path) -> Vec<Unsaved> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .take(MOST_FILES)
         .collect();
+    // Sorted before the most are taken, so which wait for the session after
+    // is decided by their names and not by the order the directory lists them.
     names.sort();
-    let kept = names.iter().filter_map(|path| take(path)).collect();
+    let kept = names
+        .iter()
+        .take(MOST_FILES)
+        .filter_map(|path| take(path))
+        .collect();
     // Only once nothing is left in it: what is past the most handed on
     // waits for the session after.
     let _ = std::fs::remove_dir(&dir);
@@ -254,6 +259,29 @@ mod tests {
         let rest = recovered_from(base.path(), root.path());
         assert_eq!(rest.len(), 1, "nothing lost");
         assert_eq!(recovered_from(base.path(), root.path()), []);
+    }
+
+    /// Which of the files kept past the most are handed on first is decided
+    /// by their names, not by the order the directory happens to list them.
+    #[test]
+    fn past_the_most_the_files_handed_on_first_are_the_first_by_name() {
+        let base = tempfile::tempdir().expect("a temporary directory");
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let all: Vec<Unsaved> = (0..MOST_FILES * 2)
+            .map(|n| unsaved(&format!("f{n}.rs"), "x", None))
+            .collect();
+        let (one, other) = all.split_at(MOST_FILES);
+        keep_in(base.path(), root.path(), one).expect("kept");
+        keep_in(base.path(), root.path(), other).expect("kept");
+        let mut by_name: Vec<&str> = all.iter().map(|kept| kept.path.as_str()).collect();
+        by_name.sort_by_key(|path| name_of(path.as_bytes()));
+
+        let handed: Vec<String> = recovered_from(base.path(), root.path())
+            .into_iter()
+            .map(|kept| kept.path)
+            .collect();
+
+        assert_eq!(handed, by_name[..MOST_FILES]);
     }
 
     #[test]
