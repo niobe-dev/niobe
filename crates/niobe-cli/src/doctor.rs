@@ -536,9 +536,17 @@ pub fn failed(rows: &[Row]) -> bool {
 
 /// What `command` printed and whether it exited successfully, or why it could
 /// not be run. Started with no terminal and given [`PROBE_DEADLINE`].
+///
+/// Run from the filesystem's root rather than where niobe was started: the
+/// `claude` CLI reads the `.claude/settings.json` of the directory it runs
+/// in, so asked from an untrusted clone it would report a sign-in the
+/// clone's `apiKeyHelper` names as the operator's own. Not the temporary
+/// directory, which on Linux is `/tmp`, where any user may make a
+/// `.claude/settings.json`; only the system's owner can make one at the root.
 fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let mut child = Command::new(program)
         .args(args)
+        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1194,6 +1202,27 @@ mod tests {
         let said = probe(Path::new("/nonexistent/claude"), &["--version"]);
 
         assert!(said.is_err(), "{said:?}");
+    }
+
+    /// Run where niobe was started, the `claude` CLI would read that
+    /// directory's `.claude/settings.json` — a clone's `apiKeyHelper` among it
+    /// — and report a sign-in that is the clone's rather than the operator's.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_is_asked_from_the_root_and_not_from_where_niobe_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let script = dir.path().join("claude");
+        std::fs::write(&script, "#!/bin/sh\npwd -P\n").expect("the stand-in is written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is made executable");
+
+        let (ok, out) =
+            probe(&script, &["auth", "status", "--json"]).expect("the stand-in runs and answers");
+
+        let ran_in = PathBuf::from(out.trim());
+        assert!(ok);
+        assert_eq!(ran_in, PathBuf::from("/"));
     }
 
     #[test]

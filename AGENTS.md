@@ -1112,8 +1112,9 @@ reviewers that encode both, for an agent working in this tree.
   copy kept, as a table or as `--json` in the shape `schema/bench.schema.json` publishes, and
   with `--ab terse` the suite without the technique and then with it, side by side;
   `doctor.rs` is what `niobe doctor` prints — one row each for
-  the CLIs found on `PATH`, whether each is signed in (asked of the CLI's own status command, never
-  read from its files), the config files and whether the repository's is trusted, and the terminal,
+  the CLIs found on `PATH`, whether each is signed in (asked of the CLI's own status command, run
+  from the filesystem's root so that a clone's settings cannot answer for the operator's
+  sign-in, never read from its files), the config files and whether the repository's is trusted, and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home
   directory beyond `~`; `summary.rs` is what `niobe replay` and
   `--resume` print where standard output is not a terminal, a cost left a floor by a session
