@@ -84,18 +84,18 @@ pub struct Commands {
     /// How long what is still running when the session ends is given to end
     /// on SIGTERM before it is killed: [`QUIT_GRACE`], but for a test.
     grace: Duration,
-    /// The process groups the backend has led, and those the processes
-    /// descending from it lead, while the reaper is told of them, until each
-    /// is seen empty, when the reaper is told so, as of a command's. They are
-    /// the bridge's and the CLI's to stop while the session runs; what is
-    /// still in them when the commands are dropped — after the backend, which
-    /// a CLI that was killed, or never left, did not end them on its way out
-    /// of — is stopped with the commands.
+    /// The process groups the backend has led, and those its own commands
+    /// lead — its children that lead one — while the reaper is told of them,
+    /// until each is seen empty, when the reaper is told so, as of a
+    /// command's. They are the bridge's and the CLI's to stop while the
+    /// session runs; what is still in them when the commands are dropped —
+    /// after the backend, which a CLI that was killed, or never left, did
+    /// not end them on its way out of — is stopped with the commands.
     backend: Arc<Mutex<Vec<u32>>>,
     /// Where word of each group the backend leads comes from: the one it
     /// started in, one for each time it is started again, and one for each
-    /// group a process descending from it is seen leading. Handed to the
-    /// lookout once it starts.
+    /// group one of its children is seen leading. Handed to the lookout once
+    /// it starts, and taken back from it by the quit.
     backend_groups: Option<Receiver<u32>>,
     /// Whether anyone is left in the group a leader leads: [`occupied`], but
     /// for a test.
@@ -472,9 +472,11 @@ impl Drop for Commands {
     /// killed, outright or past its own grace, when they would run on with
     /// nobody to see them, a server holding its port.
     ///
-    /// What is stopped is what is still in a command's process group. A
-    /// process that calls `setsid` leaves it for a session and a group of its
-    /// own, whose number nothing here is told, and is left running: a group
+    /// What is stopped is what is still in a command's process group, the
+    /// CLI's commands' among them. A process that calls `setsid` leaves it
+    /// for a session and a group of its own, whose number nothing here is
+    /// told, and is left running — a build tool's server that a command the
+    /// CLI ran started so among them: a group
     /// is the most that can be signalled without walking every process on
     /// the machine, and a command that daemonises itself has asked to
     /// outlive what started it.
@@ -492,7 +494,7 @@ impl Drop for Commands {
         }
         self.ask_everything_to_end();
         let until = Instant::now() + self.grace;
-        while Instant::now() < until && !self.nothing_left() {
+        while Instant::now() < until && !self.nothing_left(until) {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.kill_what_is_left();
@@ -520,12 +522,26 @@ impl Commands {
         }
     }
 
-    /// Whether every group asked to end has emptied.
-    fn nothing_left(&self) -> bool {
-        none_running(&self.groups)
-            && self.backend.lock().map_or(true, |backend| {
-                backend.iter().all(|&group| !(self.occupied)(group))
-            })
+    /// Whether every command has ended and been reaped and every group asked
+    /// to end has emptied, as far as can be told by `until`.
+    ///
+    /// Each group is looked at only while there is time left: one look can
+    /// take half a second on a Mac whose processes something else is
+    /// walking, and the quit waits on these looks for nothing but to stop
+    /// waiting sooner. Past `until` what is left is called not yet empty,
+    /// for the looks the kill makes before it signals to decide.
+    fn nothing_left(&self, until: Instant) -> bool {
+        let emptied = |leader: u32| Instant::now() < until && !(self.occupied)(leader);
+        let commands = self.groups.lock().map_or(true, |groups| {
+            groups
+                .iter()
+                .all(|group| group.ended && emptied(group.leader))
+        });
+        commands
+            && self
+                .backend
+                .lock()
+                .map_or(true, |backend| backend.iter().all(|&group| emptied(group)))
     }
 
     /// Kills every group still occupied. Under the lock, as in `stop`, and
@@ -565,16 +581,6 @@ fn let_go_of_the_empty(
         }
         kept
     });
-}
-
-/// Whether every command has ended and been reaped, and nothing any of them
-/// started is still running.
-fn none_running(groups: &Mutex<Vec<Group>>) -> bool {
-    groups.lock().map_or(true, |groups| {
-        groups
-            .iter()
-            .all(|group| group.ended && !occupied(group.leader))
-    })
 }
 
 /// The group the command recorded as `id` leads, while its `sh` runs.
@@ -1498,6 +1504,159 @@ mod tests {
         assert!(untouched, "a group seen empty was signalled at the quit");
     }
 
+    /// The groups the backend leads, as the sampler names them, reaped and
+    /// looked at by the stand-in `occupied`.
+    fn reaping_the_backend_by(dir: &Path, occupied: fn(u32) -> bool) -> (Commands, Sender<u32>) {
+        let (started, groups) = channel();
+        let commands = Commands::at(dir)
+            .reaped_by(Reaper::start().expect("sh starts"))
+            .reaping_the_backend(groups)
+            .occupied_by(occupied);
+        (commands, started)
+    }
+
+    /// The sampler names a group up to a reading after it starts, so one
+    /// can arrive after the lookout's last look, as the quit begins: it is
+    /// the session's all the same, and is ended with the rest. The stand-in
+    /// counts the lookout's looks, so the group is named just after one,
+    /// a tenth of a second before the next.
+    #[test]
+    fn a_backend_group_named_after_the_last_look_is_ended_when_the_session_ends() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn counted(leader: u32) -> bool {
+            LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            occupied(leader)
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (mut first, _) = a_backend_command(dir.path(), &dir.path().join("first"), "");
+        let (mut late, child) = a_backend_command(dir.path(), &dir.path().join("late"), "");
+        let (mut commands, started) = reaping_the_backend_by(dir.path(), counted);
+        started.send(first.id()).expect("the receiver is held");
+        commands.drain();
+        let looked = LOOKS.load(std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + PATIENCE;
+        while LOOKS.load(std::sync::atomic::Ordering::SeqCst) == looked && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        started.send(late.id()).expect("the receiver is held");
+        drop(commands);
+
+        gone(
+            child,
+            "a group named as the quit began outlived the session",
+        );
+        let _ = late.wait();
+        let _ = first.wait();
+    }
+
+    /// A group can empty between the lookout's last look and the quit, and
+    /// its number is then anyone's: the quit looks again before it asks it
+    /// to end. The stand-in calls the test's own group empty once the quit
+    /// has begun, while it still runs, so only a signal could end it.
+    #[test]
+    fn a_backend_group_that_empties_as_the_quit_begins_is_not_signalled() {
+        static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn until_the_quit(leader: u32) -> bool {
+            !QUITTING.load(std::sync::atomic::Ordering::SeqCst) && occupied(leader)
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (mut led, child) = a_backend_command(dir.path(), &dir.path().join("emptied"), "");
+        let (mut commands, started) = reaping_the_backend_by(dir.path(), until_the_quit);
+        started.send(led.id()).expect("the receiver is held");
+        assert_eq!(backend_groups(&mut commands, &[led.id()]), [led.id()]);
+
+        QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(commands);
+
+        std::thread::sleep(Duration::from_millis(500));
+        let untouched = led.try_wait().expect("sh can be waited on").is_none();
+        let group = rustix::process::Pid::from_child(&led);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = led.wait();
+        gone(child, "the test's own kill missed the group");
+        assert!(
+            untouched,
+            "a group seen empty as the quit began was signalled"
+        );
+    }
+
+    /// A group that empties while the quit waits is let go of rather than
+    /// killed once the wait is over. The stand-in calls the test's own group,
+    /// which ignores SIGTERM, empty a tenth of a second into the quit, while
+    /// it still runs, so only the kill could end it.
+    #[test]
+    fn a_backend_group_that_empties_while_the_quit_waits_is_not_killed() {
+        static QUIT: OnceLock<Instant> = OnceLock::new();
+        fn emptied_in_the_grace(leader: u32) -> bool {
+            QUIT.get()
+                .is_none_or(|at| at.elapsed() < Duration::from_millis(100))
+                && occupied(leader)
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (mut led, child) =
+            a_backend_command(dir.path(), &dir.path().join("ignoring"), "trap '' TERM; ");
+        let (commands, started) = reaping_the_backend_by(dir.path(), emptied_in_the_grace);
+        let mut commands = commands.with_grace(PATIENCE);
+        started.send(led.id()).expect("the receiver is held");
+        assert_eq!(backend_groups(&mut commands, &[led.id()]), [led.id()]);
+
+        QUIT.set(Instant::now()).expect("set once");
+        drop(commands);
+
+        std::thread::sleep(Duration::from_millis(500));
+        let untouched = led.try_wait().expect("sh can be waited on").is_none();
+        let group = rustix::process::Pid::from_child(&led);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = led.wait();
+        gone(child, "the test's own kill missed the group");
+        assert!(untouched, "a group seen empty after the grace was killed");
+    }
+
+    /// One look at a group can take half a second on a loaded Mac, so the
+    /// quit's wait stops looking once its grace is out rather than finish a
+    /// round of looks. The stand-in takes 50 ms a look and counts the quit's
+    /// own: the three groups are occupied when it asks them to end and empty
+    /// after, so a round of the wait looks at all three, and so does the
+    /// kill before it lets them go. A grace of 60 ms has room for two looks
+    /// of the wait, not the round.
+    #[test]
+    fn the_quit_stops_looking_at_the_groups_once_its_grace_is_out() {
+        static QUITTING: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn slow(_leader: u32) -> bool {
+            std::thread::sleep(Duration::from_millis(50));
+            let quitting = QUITTING
+                .lock()
+                .is_ok_and(|id| *id == Some(std::thread::current().id()));
+            !quitting || LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut led: Vec<Child> = ["a", "b", "c"]
+            .iter()
+            .map(|name| a_backend_command(dir.path(), &dir.path().join(name), "").0)
+            .collect();
+        let (commands, started) = reaping_the_backend_by(dir.path(), slow);
+        let commands = commands.with_grace(Duration::from_millis(60));
+        for group in &led {
+            started.send(group.id()).expect("the receiver is held");
+        }
+
+        *QUITTING.lock().expect("nothing else holds it") = Some(std::thread::current().id());
+        // Dropped while every `sh` is this test's own and unreaped, so each
+        // group the quit signals on the stand-in's word is still its own.
+        drop(commands);
+
+        let looks = LOOKS.load(std::sync::atomic::Ordering::SeqCst);
+        for group in &mut led {
+            let _ = group.wait();
+        }
+        assert!(
+            looks < 3 + 3 + 3,
+            "the quit's wait made a whole round of looks past its grace: {looks}"
+        );
+    }
+
     /// The shell's loop drains the commands on every pass, between one frame
     /// and the next, and asking the kernel whether a group has anyone left in
     /// it waited up to half a second on a Mac whose process table something
@@ -1525,7 +1684,10 @@ mod tests {
         }
         let took = began.elapsed();
 
-        backend.kill().expect("sleep is killed");
+        // Dropped while `sleep` is still this test's own and unreaped, so the
+        // group the quit signals on the stand-in's word is still its own.
+        drop(commands);
+        let _ = backend.kill();
         backend.wait().expect("sleep is reaped");
         assert!(
             took < Duration::from_millis(250),

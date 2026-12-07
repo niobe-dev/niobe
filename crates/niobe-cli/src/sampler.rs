@@ -162,11 +162,12 @@ impl Sampler {
     /// `files` is where the wrapper's records are and the reading is
     /// published; `measured` whether the wrapper is in front of the CLI, so
     /// that the records hold every command. `led`, where given, is told each
-    /// process group a process descending from a backend process is first
-    /// seen leading — each shell command and hook the CLI runs leads one, in
-    /// a session of its own — for what ends those groups when the session
-    /// cannot. A group is named up to a reading after it starts, and so a
-    /// session killed in that time leaves it unnamed.
+    /// process group a child of a backend process is first seen leading —
+    /// each shell command and hook the CLI runs leads one, in a session of
+    /// its own — for the quit and the reaper to end. A process further down
+    /// that left its command's group with `setsid`, a daemon, is not named,
+    /// and is left running. A group is named up to a reading after it
+    /// starts, and so a session killed in that time leaves it unnamed.
     pub fn start(
         root: PathBuf,
         leaders: Receiver<u32>,
@@ -491,17 +492,22 @@ impl Account {
         self.leaders.push(leader);
     }
 
-    /// Notes each process group a process descending from a backend
-    /// process among `listed` leads that it has not been seen leading
-    /// before: never a backend process's own, which is named as it starts.
+    /// Notes each process group a child of a backend process among `listed`
+    /// leads that it has not been seen leading before: never a backend
+    /// process's own, which is named as it starts.
     ///
-    /// Only a leader found by descent: a process found by the group it is
-    /// in may be in a group the session itself or the operator's shell
-    /// leads, which a CLI's descendant can join, and its leader is then not
-    /// the agent's.
+    /// The CLI starts each shell command and hook — or the wrapper in front
+    /// of it, in whose group the shell runs — in a session of its own, so
+    /// its own commands are its children that lead a group. A process
+    /// deeper down that leads one left its command's group with `setsid`, as
+    /// a build tool's server does, and has asked to outlive what started it:
+    /// the CLI's own way out leaves it, and so does the session's. Nor is a
+    /// leader found by the group it is in, which may be one the session
+    /// itself or the operator's shell leads.
     fn note_led(&mut self, listed: &[Process]) {
-        for process in descendants(listed, &self.leaders).into_values() {
-            if process.pid == process.group
+        for process in listed {
+            if self.leaders.contains(&process.parent)
+                && process.pid == process.group
                 && process.group > 1
                 && !self.leaders.contains(&process.pid)
                 && self.led.insert(process.group)
@@ -1075,6 +1081,29 @@ mod tests {
             start + Duration::from_secs(2),
         );
         assert_eq!(account.take_led(), Vec::<u32>::new());
+    }
+
+    /// A daemon a command only passed through — a build tool's client that
+    /// starts its server with `setsid`, as Node's `detached: true` does — has
+    /// asked to outlive what started it, as the CLI's own way out leaves it.
+    /// Only the groups the CLI's own commands lead are named, for the quit
+    /// and the reaper to end.
+    #[test]
+    fn a_daemon_a_command_started_in_a_session_of_its_own_is_not_named() {
+        let mut account = Account::new(1, true, None);
+        account.lead(100);
+        let listed = [
+            at(100, 10, 100, 0),  // the CLI
+            at(200, 100, 200, 0), // a command's wrapper, leading its group
+            at(201, 200, 200, 0), // its shell
+            at(202, 201, 200, 0), // a build tool's client
+            at(300, 202, 300, 0), // the server it started with setsid
+            at(301, 300, 300, 0), // a worker of that server
+            at(400, 201, 400, 0), // a `setsid` the shell itself ran
+        ];
+        account.read(whole_listing(&listed), Vec::new(), Instant::now());
+
+        assert_eq!(account.take_led(), [200]);
     }
 
     /// A group named once is named again only after a whole listing found it

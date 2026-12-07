@@ -16,8 +16,9 @@
 //! anything.
 //!
 //! So a `sh` of its own, in a process group of its own, is told each group
-//! the session starts — and each group a process descending from the CLI is
-//! seen leading, up to a reading of [`crate::sampler`] after it starts —
+//! the session starts — and each group a command the CLI runs, a child of
+//! the CLI's, is seen leading, up to a reading of [`crate::sampler`] after
+//! it starts, but no daemon such a command started with `setsid` —
 //! and each it has seen end, and holds a pipe from the
 //! session whose other end nothing else has. The pipe closes when the session
 //! has gone however it went; `sh` reads the end of it, kills each `!`

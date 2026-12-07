@@ -434,8 +434,9 @@ impl Attachment {
         self.process_groups.take()
     }
 
-    /// Where a process group that a process descending from a backend
-    /// process leads is named, into what [`Attachment::take_process_groups`]
+    /// Where a process group that a child of a backend process leads — one
+    /// of its own commands, never a daemon one of them started — is named,
+    /// into what [`Attachment::take_process_groups`]
     /// hands out, for whatever finds those groups. The `claude` CLI runs
     /// each shell command and hook in a session of its own, outside its
     /// group, and a session killed outright leaves the CLI no way to end
