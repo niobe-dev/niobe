@@ -2226,7 +2226,8 @@ fn trust(yes: bool) -> Result<(), String> {
             .partition(|name| config::Prompts::named(name).is_some());
         return Err(format!(
             "no config to trust: {} does not exist, and neither the repository nor a \
-             directory above it holds any of the claude CLI's own settings ({}), or, where \
+             directory above it holds any of the claude CLI's own settings ({}, and in a \
+             linked worktree the main checkout's .claude/settings.local.json), or, where \
              the CLI's scheduler may run, the prompts it fires by itself ({})",
             path.display(),
             settings.join(", "),
@@ -2941,7 +2942,9 @@ TRUST:
     niobe profiles names what trusting would put in force.
 
     The claude CLI's own settings a clone commits — .claude/settings.json,
-    .claude/settings.local.json and .mcp.json — are asked about the same way,
+    .claude/settings.local.json and .mcp.json, and in a linked worktree the
+    main checkout's .claude/settings.local.json, which the CLI loads there —
+    are asked about the same way,
     with every script their commands run, config or no config: run without
     a terminal, the CLI runs their hooks, MCP servers, helpers and
     environment without asking. Until they are trusted the CLI starts with

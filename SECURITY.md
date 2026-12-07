@@ -66,7 +66,19 @@ it is through every pull of the superproject, which changes the hooks, servers a
 the CLI loads, and Niobe reads no file of the CLI's own outside the repository to agree to it. That
 holds for a link of your own too, such as a git worktree's `.claude/settings.local.json` linked to
 the main checkout's: its project settings stay left out whatever you answer, so copy the file
-instead. A link at one of them that leads nowhere is not taken for absent, since the CLI may find something
+instead. A linked worktree needs no such link: the CLI started in one reads its local settings
+from the main checkout's `.claude/settings.local.json`, with the worktree's own laid under it, so
+a worktree with no `.claude` of its own still runs the main checkout's hooks, helpers and
+environment. Niobe finds the main checkout as the CLI does — the worktree's `.git` file, the
+`commondir` beside the directory it names, and the directory above the common one — and asks
+about that file with the worktree's own settings, under the path the CLI reads it from, shown key
+by key and agreed to by what it holds, on the terms the worktree's own file is: a link there that
+leads out of the main checkout is refused unread. It is read for what keeps the gate below from
+running too, a `disableAllHooks` there winning over the worktree's own. The CLI leaves the main
+checkout's file alone where that checkout, its `.git` or its `.claude` is another user's, or it
+is your home directory; Niobe asks about it all the same, except at your home directory, which is
+yours. The CLI reads the worktree's own `.claude/settings.json` and `.mcp.json`, never the main
+checkout's. A link at one of them that leads nowhere is not taken for absent, since the CLI may find something
 there, and is refused the same way. Either keeps the CLI's project settings left out, and the
 session and `niobe trust` name the file and why; one that leads into a CLI's own directory, or
 into the home directory a repository at it holds, or a link that stands in either, is yours and

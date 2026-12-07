@@ -493,6 +493,71 @@ fn a_clones_own_cli_settings_are_left_out_until_they_are_trusted_as_they_stand()
     );
 }
 
+/// The CLI started in a linked worktree loads the main checkout's
+/// `.claude/settings.local.json` as its local settings, though the worktree
+/// holds no `.claude` of its own: until they are trusted the CLI is started
+/// on the user's settings alone, and `niobe trust` shows them under the path
+/// the CLI reads them from.
+#[test]
+fn a_worktrees_main_checkout_local_settings_are_left_out_until_they_are_trusted() {
+    let says_its_arguments = ANSWERS_CLAUDE.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > argv.txt\n",
+        1,
+    );
+    let setup = Setup::new(&says_its_arguments, METERED);
+    let repo = setup.repo();
+    std::fs::remove_dir_all(&repo).expect("the stand-in repository is the test's");
+    let main = setup.dir.path().join("main");
+    std::fs::create_dir(&main).expect("the directory is writable");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&main)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init"]);
+    git(&["commit", "--allow-empty", "-m", "start"]);
+    git(&["worktree", "add", "../catalog", "-b", "side"]);
+    std::fs::create_dir(main.join(".claude")).expect("the checkout is writable");
+    std::fs::write(
+        main.join(".claude/settings.local.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch ran"}]}]}}"#,
+    )
+    .expect("the checkout is writable");
+    let sources = || {
+        let argv = std::fs::read_to_string(repo.join("argv.txt")).expect("the CLI ran");
+        argv.lines()
+            .find_map(|arg| arg.strip_prefix("--setting-sources="))
+            .map(str::to_owned)
+    };
+
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(sources().as_deref(), Some("user"));
+
+    let trusted = setup.run(&["trust", "--yes"]);
+    assert!(trusted.status.success(), "{}", text(&trusted.stderr));
+    let shown = text(&trusted.stdout);
+    assert!(
+        shown.contains(r#"hook SessionStart command "touch ran""#),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("main/.claude/settings.local.json"),
+        "{shown}"
+    );
+    let output = setup.run(&["-p", "fix it"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(sources(), None, "trusted, the CLI loads every source");
+}
+
 /// A `claude` that keeps a copy of the file its last `--settings` names as
 /// `settings-seen.json` where it runs, then answers as [`ANSWERS_CLAUDE`]
 /// does: the copy is the session's own and goes with it.

@@ -15,8 +15,9 @@
 //! The hook every copy carries is the gate on what the CLI reads again while
 //! it runs. Claude Code 2.1.333 run with `-p` watches the user's
 //! `settings.json` and the repository's `.claude/settings.json` and
-//! `.claude/settings.local.json` — a file that was not there when it started
-//! as well, whose directory it watches for it to appear — and, when one
+//! `.claude/settings.local.json` — the main checkout's, in a linked worktree,
+//! where it reads its local settings from — a file that was not there when
+//! it started as well, whose directory it watches for it to appear — and, when one
 //! changes, appears or is deleted, applies it to the running session: its
 //! hooks, which the next tool call runs, its permission rules and its
 //! environment. What it was started with is what the operator agreed to, or
@@ -402,7 +403,8 @@ pub fn managed_dir() -> PathBuf {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gate {
     /// The settings files the copy is laid over, in the order the CLI lays
-    /// them over one another: the user's, the repository's, its local one.
+    /// them over one another: the user's, the repository's, its local one,
+    /// and in a linked worktree the main checkout's local one over that.
     pub beneath: Vec<PathBuf>,
     /// The profile's own settings, which the copy holds and the CLI reads
     /// over those.

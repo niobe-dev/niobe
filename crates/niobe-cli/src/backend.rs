@@ -1156,17 +1156,22 @@ fn gated(recheck: &Recheck, gate: Option<crate::settings::Gate>) -> Recheck {
 /// The settings files the CLI started under `profile` in `root` lays the
 /// copy of its settings over, in the order it lays them over one another:
 /// the user's own where the profile's sources load it, and the repository's
-/// two where they load those and the session does.
+/// two where they load those and the session does — and, where `root` is a
+/// linked worktree, the main checkout's local settings, which the CLI reads
+/// as its local source over the worktree's own
+/// ([`crate::config::main_local_settings`]).
 fn beneath(root: &Path, profile: &Selected<'_>, with: &Attach, dirs: &Dirs) -> Vec<PathBuf> {
     let loads =
         niobe_bridge_claude::SettingSources::of(profile.profile.args(), with.project_settings);
     let user = cli_config(Some(profile), dirs.config_dir.clone(), dirs.home.clone())
         .map(|dir| dir.join(CLI_SETTINGS));
     let [project, local] = crate::config::WORKSPACE_FILES.map(|file| Some(root.join(file)));
+    let mains = crate::config::main_local_settings(root);
     [
         (loads.user, user),
         (loads.project, project),
         (loads.local, local),
+        (loads.local, mains),
     ]
     .into_iter()
     .filter_map(|(loaded, path)| path.filter(|_| loaded))
@@ -2761,6 +2766,53 @@ mod tests {
             "{why}"
         );
         assert!(why.contains(GATE_STOPPED), "{why}");
+    }
+
+    /// In a linked worktree the CLI loads the main checkout's
+    /// `.claude/settings.local.json` as its local settings, over the
+    /// worktree's own: so where it turns every hook off, or sets safe mode in
+    /// its `env`, the gate does not run, and the repository's settings are
+    /// left out whoever trusted them.
+    #[test]
+    fn a_main_checkouts_local_settings_that_stop_the_gate_leave_a_worktree_out() {
+        for (settings, says) in [
+            (
+                r#"{"disableAllHooks":true}"#,
+                "settings.local.json sets disableAllHooks",
+            ),
+            (
+                r#"{"env":{"CLAUDE_CODE_SAFE_MODE":"1"}}"#,
+                "settings.local.json sets env.CLAUDE_CODE_SAFE_MODE",
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a scratch directory");
+            let main = dir.path().join("main");
+            std::fs::create_dir(&main).expect("the directory is writable");
+            git_in(&main, &["init"]);
+            let commit = [
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "s",
+            ];
+            git_in(&main, &commit);
+            git_in(&main, &["worktree", "add", "../wt", "-b", "side"]);
+            std::fs::create_dir(main.join(".claude")).expect("the checkout is writable");
+            std::fs::write(main.join(".claude/settings.local.json"), settings)
+                .expect("the checkout is writable");
+            let worktree = dir.path().join("wt");
+
+            let (loaded, sources, why) =
+                started_on(&worktree, PLAIN, unmanaged(&worktree), &NO_DIRS);
+
+            assert!(!loaded, "{settings}");
+            assert_eq!(sources, ["--setting-sources=user"], "{settings}");
+            let why = why.expect("the session is told why");
+            assert!(why.contains(says), "{settings}: {why}");
+            assert!(why.contains("main/.claude/"), "{settings}: {why}");
+        }
     }
 
     /// The user's own settings that turn every hook off stop the gate as

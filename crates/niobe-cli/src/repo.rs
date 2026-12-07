@@ -616,6 +616,34 @@ fn git_dir(dot_git: &Path) -> Option<PathBuf> {
     Some(dot_git.parent()?.join(target))
 }
 
+/// The main checkout of the linked worktree rooted at `root`, by its real
+/// path, where `root` is one and the main checkout is elsewhere: what the
+/// `claude` CLI, 2.1.333, started in a worktree takes for the repository's
+/// root when it looks for its local settings, as it finds it — the `gitdir:`
+/// line of the worktree's `.git` file, the `commondir` file in the directory
+/// that names, and the directory above the common directory that names.
+///
+/// The CLI also checks the back-reference git keeps from that directory to
+/// the worktree, and keeps to the worktree where the main checkout, its
+/// `.git` or its `.claude` is another user's or the main checkout is the
+/// home directory. Neither is weighed here: a main checkout found where the
+/// CLI would find none only has its settings asked about.
+///
+/// `None` in an ordinary clone, whose `.git` is a directory, and in a
+/// submodule, whose git directory holds no `commondir`.
+pub fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let dir = git_dir(&dot_git)?;
+    let common = niobe_config::read::text(&dir.join("commondir")).ok()?;
+    let common = dir.join(common.trim_end());
+    let main = std::fs::canonicalize(common).ok()?.parent()?.to_path_buf();
+    let here = std::fs::canonicalize(root).ok()?;
+    (main != here).then_some(main)
+}
+
 /// The checked-out branch, read from the `HEAD` of the nearest repository.
 ///
 /// Parsed rather than shelled out to: `git` may not be installed, and a
@@ -4278,6 +4306,48 @@ mod tests {
     #[test]
     fn a_directory_outside_a_repository_has_no_branch() {
         assert_eq!(git_branch(Path::new("/")), None);
+    }
+
+    /// A linked worktree names its main checkout by the real path, as the
+    /// CLI finds it, wherever the worktree was made — beside the main
+    /// checkout or under its `.claude/worktrees/` — and the main checkout,
+    /// a directory in no repository and a submodule name none.
+    #[test]
+    fn a_linked_worktree_names_its_main_checkout() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let main = dir.path().join("main");
+        std::fs::create_dir(&main).expect("the temporary directory is writable");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "protocol.file.allow=always",
+                ])
+                .args(args)
+                .current_dir(&main)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init"]);
+        git(&["commit", "--allow-empty", "-m", "start"]);
+        git(&["worktree", "add", "../wt", "-b", "side"]);
+        git(&["worktree", "add", ".claude/worktrees/inner", "-b", "inner"]);
+        let real = std::fs::canonicalize(&main).expect("the main checkout is there");
+
+        assert_eq!(main_checkout(&dir.path().join("wt")), Some(real.clone()));
+        let inner = main.join(".claude/worktrees/inner");
+        assert_eq!(main_checkout(&inner), Some(real));
+        assert_eq!(main_checkout(&main), None);
+        assert_eq!(main_checkout(dir.path()), None);
+
+        git(&["submodule", "add", "--quiet", "./", "sub"]);
+        assert_eq!(main_checkout(&main.join("sub")), None);
     }
 
     /// The layout `git worktree add` leaves behind: the checkout's `.git` is a
