@@ -5,8 +5,10 @@
 //! cannot answer.
 //!
 //! A session stops the processes it started on its way out: the CLI and its
-//! process group, every `!` command's group, and the group of a `gh` asked
-//! for the pull requests. SIGKILL gives it no way out
+//! process group, every `!` command's group, the group of a `gh` asked for
+//! the pull requests, and — once the CLI is gone, which ends them itself
+//! unless it was killed — each group a command the CLI ran still holds
+//! ([`crate::commands::Commands`]'s drop). SIGKILL gives it no way out
 //! to take, and the groups it started are left running with nobody to see
 //! them end. The CLI notices its standard input closing and leaves, but not
 //! what it started — each shell command and hook it runs leads a group of
@@ -21,8 +23,10 @@
 //! has gone however it went; `sh` reads the end of it, kills each `!`
 //! command's own `sh` that is still running, asks every group it still knows
 //! of to end, and kills what is left a second later. A session
-//! that ends by its own way out kills that `sh` first, so the groups it has
-//! already stopped are not signalled again.
+//! that ends by its own way out has stopped every group it still knows of,
+//! each looked at before it was signalled, by the time the last [`Reaper`]
+//! is let go of, and kills that `sh` first, so that a group already stopped
+//! — whose number, once empty, can be anyone's — is not signalled again.
 
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -423,6 +427,12 @@ mod tests {
         let _ = started.wait();
     }
 
+    /// By the time the last clone is dropped on a session's own way out, the
+    /// commands have stopped every group still occupied and let go of every
+    /// group seen empty, whose number can then be anyone's: what the reaper
+    /// still lists is stopped or not the session's, and it signals none of
+    /// it. The group here stands for one of those; that the quit stops what
+    /// is still running is the commands' tests' to show.
     #[test]
     fn dropping_the_last_reaper_returns_promptly_and_signals_nothing() {
         let reaper = Reaper::start().expect("sh starts");

@@ -85,9 +85,12 @@ pub struct Commands {
     /// on SIGTERM before it is killed: [`QUIT_GRACE`], but for a test.
     grace: Duration,
     /// The process groups the backend has led, and those the processes
-    /// descending from it lead, while the reaper is told of them. They are
-    /// the bridge's and the CLI's to stop; they are kept here only so that
-    /// the reaper is told when each is seen empty, as a command's is.
+    /// descending from it lead, while the reaper is told of them, until each
+    /// is seen empty, when the reaper is told so, as of a command's. They are
+    /// the bridge's and the CLI's to stop while the session runs; what is
+    /// still in them when the commands are dropped — after the backend, which
+    /// a CLI that was killed, or never left, did not end them on its way out
+    /// of — is stopped with the commands.
     backend: Arc<Mutex<Vec<u32>>>,
     /// Where word of each group the backend leads comes from: the one it
     /// started in, one for each time it is started again, and one for each
@@ -163,7 +166,7 @@ struct Lookout {
     /// Dropped to end the thread, which it does at once unless it is in the
     /// middle of a look.
     ending: Sender<()>,
-    thread: std::thread::JoinHandle<()>,
+    thread: std::thread::JoinHandle<Watched>,
 }
 
 impl Lookout {
@@ -176,7 +179,7 @@ impl Lookout {
                 watched.look();
                 match ended.recv_timeout(LOOK) {
                     Err(RecvTimeoutError::Timeout) => {}
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return watched,
                 }
             }
         });
@@ -184,10 +187,12 @@ impl Lookout {
     }
 
     /// Ends the thread and waits for it: it holds the reaper, which is to be
-    /// let go of with the commands.
-    fn stop(self) {
+    /// let go of with the commands. Hands back where word of the backend's
+    /// groups comes from, so that a group named since the last look is
+    /// still ended with the session.
+    fn stop(self) -> Option<Receiver<u32>> {
         drop(self.ending);
-        let _ = self.thread.join();
+        self.thread.join().ok()?.backend_groups
     }
 }
 
@@ -461,6 +466,12 @@ impl Drop for Commands {
     /// outright first, as [`Shell::stop`] ends it, so that a line whose shell
     /// traps the signal does not go on to its next step while the quit waits.
     ///
+    /// The backend's groups still occupied are stopped the same way, in the
+    /// same grace: the commands are dropped after the backend, whose CLI
+    /// ends the commands it ran on its way out — but not where it was
+    /// killed, outright or past its own grace, when they would run on with
+    /// nobody to see them, a server holding its port.
+    ///
     /// What is stopped is what is still in a command's process group. A
     /// process that calls `setsid` leaves it for a session and a group of its
     /// own, whose number nothing here is told, and is left running: a group
@@ -470,9 +481,28 @@ impl Drop for Commands {
     fn drop(&mut self) {
         // First: the lookout holds the reaper, which is let go of with the
         // commands, and the looks made here are the last.
-        if let Some(lookout) = self.lookout.take() {
-            lookout.stop();
+        let named = match self.lookout.take() {
+            Some(lookout) => lookout.stop(),
+            None => self.backend_groups.take(),
+        };
+        if let Some(named) = &named
+            && let Ok(mut backend) = self.backend.lock()
+        {
+            watch_the_backends_new_groups(named, self.reaper.as_ref(), &mut backend);
         }
+        self.ask_everything_to_end();
+        let until = Instant::now() + self.grace;
+        while Instant::now() < until && !self.nothing_left() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.kill_what_is_left();
+    }
+}
+
+impl Commands {
+    /// Asks every group still occupied to end, a command's own `sh` killed
+    /// outright first.
+    fn ask_everything_to_end(&self) {
         if let Ok(mut groups) = self.groups.lock() {
             let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
             for group in groups.iter() {
@@ -482,17 +512,37 @@ impl Drop for Commands {
                 stop(group.leader);
             }
         }
-        let until = Instant::now() + self.grace;
-        while Instant::now() < until && !none_running(&self.groups) {
-            std::thread::sleep(Duration::from_millis(5));
+        if let Ok(mut backend) = self.backend.lock() {
+            let_go_of_the_backend_once_empty(&mut backend, self.reaper.as_ref(), self.occupied);
+            for &group in backend.iter() {
+                stop(group);
+            }
         }
-        // Under the lock, as in `stop`, and looked at again first: a group
-        // that emptied while this waited is let go of rather than killed, so a
-        // group killed here is still the command's own.
+    }
+
+    /// Whether every group asked to end has emptied.
+    fn nothing_left(&self) -> bool {
+        none_running(&self.groups)
+            && self.backend.lock().map_or(true, |backend| {
+                backend.iter().all(|&group| !(self.occupied)(group))
+            })
+    }
+
+    /// Kills every group still occupied. Under the lock, as in `stop`, and
+    /// looked at again first: a group that emptied while the quit waited is
+    /// let go of rather than killed, so a group killed here is still the
+    /// session's own.
+    fn kill_what_is_left(&self) {
         if let Ok(mut groups) = self.groups.lock() {
             let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
             for group in groups.iter() {
                 kill(group.leader);
+            }
+        }
+        if let Ok(mut backend) = self.backend.lock() {
+            let_go_of_the_backend_once_empty(&mut backend, self.reaper.as_ref(), self.occupied);
+            for &group in backend.iter() {
+                kill(group);
             }
         }
     }
@@ -1350,6 +1400,102 @@ mod tests {
         again.kill().expect("sleep is killed");
         again.wait().expect("sleep is reaped");
         assert!(backend_groups(&mut commands, &[]).is_empty());
+    }
+
+    /// A command the CLI runs, in a session of its own as the CLI starts
+    /// each, its `sh` running `first` and then writing the pid of the
+    /// `sleep` it put in the background to `marker`: what a CLI that was
+    /// killed leaves running.
+    fn a_backend_command(dir: &Path, marker: &Path, first: &str) -> (Child, i32) {
+        let mut sh = Command::new("sh");
+        sh.args([
+            "-c",
+            &format!("{first}sleep 300 & echo $! > {}; wait", marker.display()),
+        ])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        detached(&mut sh);
+        let led = sh.spawn().expect("sh starts");
+        let child = pid_in(marker);
+        (led, child)
+    }
+
+    /// The CLI ends the commands it runs on its way out, but not when it is
+    /// killed, and each leads a group of its own that the end of the CLI's
+    /// does not reach: a server the agent started would hold its port past
+    /// the quit.
+    #[test]
+    fn a_backend_command_still_running_when_the_session_ends_is_ended_with_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let marker = dir.path().join("left-by-the-cli");
+        let (mut led, child) = a_backend_command(dir.path(), &marker, "");
+        let (started, groups) = channel();
+        started.send(led.id()).expect("the receiver is held");
+        let mut commands = Commands::at(dir.path())
+            .reaped_by(Reaper::start().expect("sh starts"))
+            .reaping_the_backend(groups);
+        commands.drain();
+
+        drop(commands);
+
+        gone(child, "a command the CLI left running outlived the session");
+        let _ = led.wait();
+    }
+
+    /// A command that ignores SIGTERM is killed once the quit's grace is
+    /// out. An ignored signal stays ignored across exec, so `sleep` ignores
+    /// it too, and so does `sh`.
+    #[test]
+    fn a_backend_command_that_will_not_end_when_the_session_does_is_killed() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let marker = dir.path().join("ignoring");
+        let (mut led, child) = a_backend_command(dir.path(), &marker, "trap '' TERM; ");
+        let (started, groups) = channel();
+        started.send(led.id()).expect("the receiver is held");
+        let mut commands = Commands::at(dir.path())
+            .reaped_by(Reaper::start().expect("sh starts"))
+            .reaping_the_backend(groups);
+        commands.drain();
+        let quit = Instant::now();
+
+        drop(commands);
+
+        let held = quit.elapsed();
+        assert!(held < PATIENCE, "the quit was held up for {held:?}");
+        gone(child, "a command the CLI left running ignored the quit");
+        let _ = led.wait();
+    }
+
+    /// A group seen empty may already be someone else's number, so the quit
+    /// sends it nothing. The stand-in says every group is empty while the
+    /// test's own still runs, which only a signal could end.
+    #[test]
+    fn a_backend_group_seen_empty_is_not_signalled_when_the_session_ends() {
+        fn empty(_leader: u32) -> bool {
+            false
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let marker = dir.path().join("seen-empty");
+        let (mut led, child) = a_backend_command(dir.path(), &marker, "");
+        let (started, groups) = channel();
+        started.send(led.id()).expect("the receiver is held");
+        let mut commands = Commands::at(dir.path())
+            .reaped_by(Reaper::start().expect("sh starts"))
+            .reaping_the_backend(groups)
+            .occupied_by(empty);
+        commands.drain();
+
+        drop(commands);
+
+        std::thread::sleep(Duration::from_millis(500));
+        let untouched = led.try_wait().expect("sh can be waited on").is_none();
+        let group = rustix::process::Pid::from_child(&led);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = led.wait();
+        gone(child, "the test's own kill missed the group");
+        assert!(untouched, "a group seen empty was signalled at the quit");
     }
 
     /// The shell's loop drains the commands on every pass, between one frame

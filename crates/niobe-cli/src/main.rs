@@ -773,6 +773,12 @@ fn desktop_for(root: &Path) -> desktop::System {
 /// then is the reaper behind the commands, told of those groups, so it has
 /// to outlive the wait: let go of first, it is killed as a session ending
 /// by its own way out kills it, and the groups are left running.
+///
+/// The commands next: a CLI killed — by something else, or here past its
+/// grace — has ended none of its commands, each in a group of its own that
+/// the end of the CLI's does not reach, and letting go of the commands asks
+/// every such group still occupied to end, and kills it after a short grace,
+/// before the reaper goes with them.
 struct Started {
     backend: backend::Attachment,
     commands: commands::Commands,
