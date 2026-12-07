@@ -616,6 +616,37 @@ fn git_dir(dot_git: &Path) -> Option<PathBuf> {
     Some(dot_git.parent()?.join(target))
 }
 
+/// Whether the CLI's walk for its git root stops at `dot_git`, the `.git`
+/// of the root Niobe found: where there is none, no worktree; where it is a
+/// directory or a regular file, reached through no link or a link whose
+/// text is UTF-8, the walk stops there as Niobe's did. Anything else — a
+/// FIFO, a socket, a device, a link to one, a link whose text is not UTF-8
+/// — the CLI's walk passes over and takes a directory above for its root,
+/// reading that one's local settings, which Niobe never found: where it
+/// looks is unknown, and that is said rather than taken for a clone.
+fn walk_stops_at(dot_git: &Path) -> Result<bool, String> {
+    let Ok(own) = std::fs::symlink_metadata(dot_git) else {
+        return Ok(false);
+    };
+    let unknown = || {
+        Err(format!(
+            "{} is neither a directory nor a regular file the claude CLI stops at, so which \
+             directory it takes for the repository is not known",
+            dot_git.display()
+        ))
+    };
+    if own.file_type().is_symlink() {
+        let readable = std::fs::read_link(dot_git).is_ok_and(|text| text.to_str().is_some());
+        if !readable {
+            return unknown();
+        }
+    }
+    match std::fs::metadata(dot_git) {
+        Ok(found) if found.is_dir() || found.is_file() => Ok(true),
+        Ok(_) | Err(_) => unknown(),
+    }
+}
+
 /// The main checkouts of the linked worktree rooted at `root`, where `root`
 /// is one and a main checkout is elsewhere: where the `claude` CLI, 2.1.333,
 /// started in a worktree looks for its local settings, as it finds it, and
@@ -646,6 +677,9 @@ fn git_dir(dot_git: &Path) -> Option<PathBuf> {
 /// `commondir`.
 pub fn main_checkouts(root: &Path) -> Result<Vec<PathBuf>, String> {
     let dot_git = root.join(".git");
+    if !walk_stops_at(&dot_git)? {
+        return Ok(Vec::new());
+    }
     if !dot_git.is_file() {
         return Ok(Vec::new());
     }
@@ -4668,6 +4702,41 @@ mod tests {
             .expect("the worktree's directory is writable");
         let why = main_checkouts(&wt).expect_err("a commondir that is not text");
         assert!(why.contains("commondir"), "{why}");
+    }
+
+    /// A `.git` that is neither a directory nor a regular file — a FIFO, a
+    /// link to `/dev/null`, a link whose text is not UTF-8 — is one the CLI's
+    /// walk for its git root passes over, taking a directory above for the
+    /// root and reading that one's local settings: where it looks is
+    /// unknown, and said so, never taken for an ordinary clone.
+    #[test]
+    fn a_git_the_clis_walk_passes_over_leaves_the_main_checkout_unlocated() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let root = dir.path().join("app");
+        std::fs::create_dir_all(&root).expect("the temporary directory is writable");
+
+        std::os::unix::fs::symlink("/dev/null", root.join(".git")).expect("a link can be made");
+        let why = main_checkouts(&root).expect_err("a .git leading to a device");
+        assert!(why.contains(".git"), "{why}");
+
+        std::fs::remove_file(root.join(".git")).expect("the link was made");
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(".git"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        main_checkouts(&root).expect_err("a .git that is a FIFO");
+
+        std::fs::remove_file(root.join(".git")).expect("the FIFO was made");
+        std::fs::create_dir_all(dir.path().join("real")).expect("the directory is writable");
+        let odd = std::ffi::OsStr::from_bytes(b"real\xff/../real");
+        std::os::unix::fs::symlink(odd, root.join(".git")).expect("a link can be made");
+        main_checkouts(&root).expect_err("a .git linked by text that is not UTF-8");
+
+        std::fs::remove_file(root.join(".git")).expect("the link was made");
+        std::fs::create_dir_all(root.join(".git")).expect("the directory is writable");
+        assert_eq!(main_checkouts(&root), Ok(Vec::new()), "an ordinary clone");
     }
 
     /// The layout `git worktree add` leaves behind: the checkout's `.git` is a
