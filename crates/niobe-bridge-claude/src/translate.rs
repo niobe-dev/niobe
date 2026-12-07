@@ -4160,6 +4160,14 @@ impl Translator {
         }
         let model = self.model.clone().unwrap_or_default();
         self.reported.entry(model.clone()).or_default().cost_usd += spent;
+        // While a model's earlier spend is unknown, a total naming no model
+        // holds it beside this session's, and no part of the difference can
+        // be told from it: it is the base and nothing of it is counted, the
+        // session left the floor it is, rather than that spend billed again.
+        if !self.unbased.is_empty() {
+            self.short.insert(model);
+            return;
+        }
         out.push(self.cost_record(model, Counts::default(), spent));
     }
 
@@ -7327,6 +7335,32 @@ mod tests {
 
         assert!(whole.cost_fully_reported(), "{whole:?}");
         assert!(!short.cost_fully_reported(), "{short:?}");
+    }
+
+    /// A total naming no model holds the earlier spend of a model the
+    /// restored totals stated no cost for, which no part of it can be told
+    /// from: it is taken as the base and nothing of it counted, the session
+    /// left a floor, rather than that spend billed again.
+    #[test]
+    fn a_session_total_beside_an_unstated_restored_model_is_no_spend_of_this_session() {
+        let restored = r#"{"opus-5":{"inputTokens":140,"outputTokens":14,"costUSD":0.7},"haiku-5":{"inputTokens":5,"outputTokens":1}}"#;
+        let events = resumed_from(
+            restored,
+            &[
+                INIT_FAMILY,
+                MAIN_START,
+                &delta(10, 1),
+                &running_totals("{}", 0.78),
+            ],
+        );
+        let totals = totals_of(&events);
+
+        assert!(
+            totals.reported_cost_usd.abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
     }
 
     fn totals_of(events: &[Event]) -> niobe_core::session::Totals {

@@ -1848,11 +1848,13 @@ impl Session {
     /// from the CLI's transcript, which is the caller's to find.
     pub fn next(&self) -> Option<Options> {
         self.stopped_between_turns.then(|| Options {
+            // A lock a panic left holds the set all the same, and one read
+            // as empty would read the figure as whole.
             short: self
                 .short
                 .lock()
-                .map(|short| short.clone())
-                .unwrap_or_default(),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             ..self.next.clone()
         })
     }
