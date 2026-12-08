@@ -74,9 +74,11 @@ pub fn remember_then<T>(
     remember_checked_then(path, rule, |_| Ok(()), then)
 }
 
-/// [`remember_then`], with `check` asked of the file's path once the lock on
-/// its directory is held and before anything is read or written, a refusal it
-/// gives refusing the write.
+/// [`remember_then`], with `check` asked of where the file's path leads — the
+/// path resolved, links followed — once the lock on its directory is held and
+/// before anything is read or written, a refusal it gives refusing the write,
+/// and the write refused where the path leads elsewhere than it did when the
+/// lock was asked for.
 ///
 /// For a caller that writes only where the path still leads where it did:
 /// between a check made before the lock and the write, which can wait on the
@@ -123,7 +125,20 @@ fn remember_with<T>(
     let dir = replace::parent(&target);
     std::fs::create_dir_all(dir).map_err(failed)?;
     let _lock = replace::Lock::directory(dir).map_err(failed)?;
-    check(path).map_err(|why| failed(std::io::Error::other(why)))?;
+    // Asked of where the write goes, resolved again under the lock: a path
+    // that led elsewhere when it was first resolved, and leads back by the
+    // time the lock is held, would otherwise pass a check of the path while
+    // the write went where it led before.
+    let now = replace::resolved(path).map_err(failed)?;
+    if now != target {
+        return Err(failed(std::io::Error::other(format!(
+            "{} led to {} and now leads to {} while its lock was waited for",
+            path.display(),
+            target.display(),
+            now.display()
+        ))));
+    }
+    check(&target).map_err(|why| failed(std::io::Error::other(why)))?;
 
     let before = match crate::read::text(&target) {
         Ok(text) => Some(text),
@@ -728,6 +743,34 @@ allow = [
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         assert_eq!(left, ["config.toml"], "a failed write left a file behind");
+    }
+
+    /// The check is asked of where the write goes — the path resolved, links
+    /// followed — not of the path as written, so a path through a link is
+    /// judged by the directory it really writes in.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_is_asked_of_where_the_write_goes() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).expect("made");
+        std::fs::write(real.join("config.toml"), "").expect("written");
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).expect("linked");
+        let asked = std::cell::RefCell::new(None);
+
+        remember_checked_then(
+            &dir.path().join("link").join("config.toml"),
+            &Rule::tool("Read"),
+            |path| {
+                asked.replace(Some(path.to_path_buf()));
+                Ok(())
+            },
+            Remembered::clone,
+        )
+        .expect("written");
+
+        let real = real.canonicalize().expect("resolves").join("config.toml");
+        assert_eq!(asked.into_inner(), Some(real));
     }
 
     /// A check refused once the lock is held writes nothing: the file keeps
