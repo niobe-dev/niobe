@@ -3,8 +3,10 @@
 
 //! The signals that ask `niobe -p`, and `niobe doctor` while it probes a CLI,
 //! to stop: SIGTERM, which a CI job's timeout sends before it kills, and
-//! SIGINT, which Ctrl+C sends. The doctor ends the probe's process group,
-//! which the terminal's Ctrl+C does not reach, and starts no more probes.
+//! SIGINT, which Ctrl+C sends — and, for the doctor, SIGHUP, which a terminal
+//! closed under it sends, and SIGQUIT, which Ctrl+\ sends. The doctor ends the
+//! probe's process group, which none of them reaches, and starts no more
+//! probes.
 //!
 //! Left to their default, either ends the run where it stands: the turn's
 //! last events never reach the store, no `--json` is printed and the session
@@ -12,8 +14,8 @@
 //! finish as it would have, and the run then ends by that same signal, so the
 //! shell or job runner that sent it sees what it expects — a `for` loop in
 //! `sh` stops at a child Ctrl+C ended, and a runner reads 143 or 130. A second
-//! signal of either kind does what it would have without any of this, so a
-//! run whose teardown stalls can still be ended at once.
+//! signal of any kind caught does what it would have without any of this, so
+//! a run whose teardown stalls can still be ended at once.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,10 @@ pub enum Stopping {
     Terminated,
     /// SIGINT.
     Interrupted,
+    /// SIGHUP.
+    HungUp,
+    /// SIGQUIT.
+    Quit,
 }
 
 impl Stopping {
@@ -33,6 +39,8 @@ impl Stopping {
         match self {
             Stopping::Terminated => "SIGTERM",
             Stopping::Interrupted => "SIGINT",
+            Stopping::HungUp => "SIGHUP",
+            Stopping::Quit => "SIGQUIT",
         }
     }
 
@@ -41,6 +49,8 @@ impl Stopping {
         match self {
             Stopping::Terminated => signal_hook::consts::SIGTERM,
             Stopping::Interrupted => signal_hook::consts::SIGINT,
+            Stopping::HungUp => signal_hook::consts::SIGHUP,
+            Stopping::Quit => signal_hook::consts::SIGQUIT,
         }
     }
 
@@ -51,45 +61,61 @@ impl Stopping {
     }
 }
 
-/// The two flags the stopping signals set, once registered.
+/// The flags the stopping signals caught set, once registered, in the order
+/// [`Signals::received`] reads them.
 #[derive(Debug)]
 pub struct Signals {
-    terminated: Arc<AtomicBool>,
-    interrupted: Arc<AtomicBool>,
+    caught: Vec<(Stopping, Arc<AtomicBool>)>,
 }
 
 impl Signals {
-    /// Registers the handlers. The default action is registered first and
-    /// runs only once a flag is set, so the first signal sets its flag and a
-    /// later one ends the process as it would have.
+    /// Catches SIGTERM and SIGINT, the signals that stop a run.
     pub fn watch() -> std::io::Result<Self> {
-        let terminated = Arc::new(AtomicBool::new(false));
-        let interrupted = Arc::new(AtomicBool::new(false));
-        for (signal, flag) in [
-            (signal_hook::consts::SIGTERM, &terminated),
-            (signal_hook::consts::SIGINT, &interrupted),
-        ] {
-            for either in [&terminated, &interrupted] {
-                signal_hook::flag::register_conditional_default(signal, Arc::clone(either))?;
-            }
-            signal_hook::flag::register(signal, Arc::clone(flag))?;
-        }
-        Ok(Self {
-            terminated,
-            interrupted,
-        })
+        Self::watch_for(&[Stopping::Terminated, Stopping::Interrupted])
     }
 
-    /// The signal that asked the run to stop, if one has; SIGTERM where both
-    /// have, since it is the one a runner sends before it kills.
-    pub fn received(&self) -> Option<Stopping> {
-        if self.terminated.load(Ordering::SeqCst) {
-            Some(Stopping::Terminated)
-        } else if self.interrupted.load(Ordering::SeqCst) {
-            Some(Stopping::Interrupted)
-        } else {
-            None
+    /// Catches SIGHUP and SIGQUIT as well, which end a process by default
+    /// and which a terminal sends its foreground group alone — as it closes,
+    /// and for Ctrl+\ — so that what runs in a group of its own is ended by
+    /// whoever caught them.
+    pub fn watch_with_the_terminal() -> std::io::Result<Self> {
+        Self::watch_for(&[
+            Stopping::Terminated,
+            Stopping::HungUp,
+            Stopping::Interrupted,
+            Stopping::Quit,
+        ])
+    }
+
+    /// Registers the handlers for `signals`. The default action is
+    /// registered first and runs only once a flag is set, so the first
+    /// signal sets its flag and a later one ends the process as it would
+    /// have.
+    fn watch_for(signals: &[Stopping]) -> std::io::Result<Self> {
+        let caught: Vec<(Stopping, Arc<AtomicBool>)> = signals
+            .iter()
+            .map(|&signal| (signal, Arc::new(AtomicBool::new(false))))
+            .collect();
+        for (signal, flag) in &caught {
+            for (_, either) in &caught {
+                signal_hook::flag::register_conditional_default(
+                    signal.number(),
+                    Arc::clone(either),
+                )?;
+            }
+            signal_hook::flag::register(signal.number(), Arc::clone(flag))?;
         }
+        Ok(Self { caught })
+    }
+
+    /// The signal that asked the run to stop, if one has; of several, the
+    /// first caught in the order they were watched for, SIGTERM first, since
+    /// it is the one a runner sends before it kills.
+    pub fn received(&self) -> Option<Stopping> {
+        self.caught
+            .iter()
+            .find(|(_, flag)| flag.load(Ordering::SeqCst))
+            .map(|(signal, _)| *signal)
     }
 }
 
@@ -108,5 +134,7 @@ mod tests {
     fn a_signalled_run_reports_the_status_a_shell_reads_for_it() {
         assert_eq!(Stopping::Terminated.status(), 143);
         assert_eq!(Stopping::Interrupted.status(), 130);
+        assert_eq!(Stopping::HungUp.status(), 129);
+        assert_eq!(Stopping::Quit.status(), 131);
     }
 }

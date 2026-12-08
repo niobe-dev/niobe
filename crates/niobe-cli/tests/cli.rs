@@ -1414,6 +1414,29 @@ impl Drop for Group {
 #[cfg(unix)]
 #[test]
 fn an_interrupted_doctor_ends_the_cli_it_was_asking() {
+    a_doctor_signalled_ends_the_cli_it_was_asking(rustix::process::Signal::INT, 2);
+}
+
+/// A terminal closed under `niobe doctor` sends it a hangup, which the probe's
+/// own group does not get either: the doctor ends it, then ends by the signal.
+#[cfg(unix)]
+#[test]
+fn a_hung_up_doctor_ends_the_cli_it_was_asking() {
+    a_doctor_signalled_ends_the_cli_it_was_asking(rustix::process::Signal::HUP, 1);
+}
+
+/// Ctrl+\ sends a quit, which the doctor takes as it takes an interrupt.
+#[cfg(unix)]
+#[test]
+fn a_quit_doctor_ends_the_cli_it_was_asking() {
+    a_doctor_signalled_ends_the_cli_it_was_asking(rustix::process::Signal::QUIT, 3);
+}
+
+/// `niobe doctor`, sent `signal` while it waits on a stand-in `claude` that
+/// never answers, ends by that signal, numbered `number`, and the stand-in's
+/// process group with it.
+#[cfg(unix)]
+fn a_doctor_signalled_ends_the_cli_it_was_asking(signal: rustix::process::Signal, number: i32) {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
 
@@ -1460,26 +1483,25 @@ fn an_interrupted_doctor_ends_the_cli_it_was_asking() {
         std::thread::sleep(Duration::from_millis(10));
     };
     let pid = rustix::process::Pid::from_child(&doctor);
-    rustix::process::kill_process(pid, rustix::process::Signal::INT)
-        .expect("the doctor can be interrupted");
+    rustix::process::kill_process(pid, signal).expect("the doctor can be signalled");
     let status = loop {
         if let Some(status) = doctor.try_wait().expect("the doctor can be waited on") {
             break status;
         }
         if Instant::now() >= until {
             let _ = doctor.kill();
-            panic!("the doctor did not end on the interrupt");
+            panic!("the doctor did not end on {signal:?}");
         }
         std::thread::sleep(Duration::from_millis(10));
     };
 
-    assert_eq!(status.signal(), Some(2), "{status}");
+    assert_eq!(status.signal(), Some(number), "{status}");
     let asked = group.0.expect("the group was read");
     let gone = Instant::now() + Duration::from_secs(10);
     while rustix::process::test_kill_process_group(asked) != Err(rustix::io::Errno::SRCH) {
         assert!(
             Instant::now() < gone,
-            "the CLI the doctor was asking outlived the interrupt"
+            "the CLI the doctor was asking outlived {signal:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

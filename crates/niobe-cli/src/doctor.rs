@@ -836,11 +836,12 @@ fn newest_session_errors(root: &Path) -> Option<u64> {
 }
 
 /// The report as a block to paste into an issue, gathered now for the
-/// repository at `root`: the same JSON `niobe doctor --json` prints.
-pub fn block(root: &Path, recorded: impl Fn(&str) -> bool) -> String {
+/// repository at `root`: the same JSON `niobe doctor --json` prints. Once
+/// `stopped` says the session is ending, a CLI being asked is ended, its
+/// group with it, and none is asked after it.
+pub fn block(root: &Path, recorded: impl Fn(&str) -> bool, stopped: &dyn Fn() -> bool) -> String {
     let loaded = crate::config::load(root).ok();
-    // Gathered on the clipboard's thread, which nothing asks to stop.
-    let facts = gather(loaded.as_ref(), root, recorded, &|| false);
+    let facts = gather(loaded.as_ref(), root, recorded, stopped);
     let rows = rows(&facts);
     serde_json::to_string_pretty(&json(&rows, &facts)).unwrap_or_else(|_| "{}".to_owned())
 }

@@ -32,7 +32,9 @@
 //! text and ended within ten seconds has hung, and is ended with what it left
 //! in its group and said, so the copies after it go on. The session's end waits a moment,
 //! two seconds at most, for a copy not yet handed to its copier, which the
-//! process ending would otherwise lose with the thread holding it.
+//! process ending would otherwise lose with the thread holding it, and then
+//! tells a report's diagnostics still being gathered to stop, and waits as
+//! long again for the CLI they were asking to be ended with its group.
 //!
 //! A file to edit is the exception to all of that. It goes to `$VISUAL` or
 //! `$EDITOR` — read into words with its quotes as a shell would, and run with
@@ -51,6 +53,7 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -290,19 +293,15 @@ const SCHEMES: [&str; 2] = ["https://", "http://"];
 /// show it.
 const OPENED_FILES: &str = "toml";
 
-/// Whether `link` may go to the opener: a web link with nothing in it that is
-/// not printable ASCII, so what opens is what was drawn, or the whole path of
-/// a config file that is, now, a regular file and not a link.
-///
-/// The shell hands over only such things, but it looked at a file when the
-/// session started, and the repository can have replaced it since — a branch
-/// switched mid-session can make a committed config file a link to a script.
-/// So it is looked at again here, as it is handed over.
+/// Whether `link` may go to the opener, as far as the link itself says: a
+/// web link with nothing in it that is not printable ASCII, so what opens is
+/// what was drawn, or the whole path of a config file — which
+/// [`still_openable`] looks at on the disk, off the loop's thread.
 fn may_open(link: &str) -> Result<(), String> {
     if !link.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
         return Err("it holds characters a link is not drawn with".to_owned());
     }
-    if SCHEMES.iter().any(|scheme| link.starts_with(scheme)) {
+    if is_web(link) {
         return Ok(());
     }
     let path = std::path::Path::new(link);
@@ -312,7 +311,29 @@ fn may_open(link: &str) -> Result<(), String> {
     if path.extension().and_then(std::ffi::OsStr::to_str) != Some(OPENED_FILES) {
         return Err("only a config file is opened".to_owned());
     }
-    match std::fs::symlink_metadata(path) {
+    Ok(())
+}
+
+/// Whether `link` is a web link, in a scheme of [`SCHEMES`].
+fn is_web(link: &str) -> bool {
+    SCHEMES.iter().any(|scheme| link.starts_with(scheme))
+}
+
+/// Whether `link`, which [`may_open`] let through, may go to the opener
+/// now: a web link, or a config file that is, now, a regular file and not a
+/// link.
+///
+/// The shell hands over only such things, but it looked at a file when the
+/// session started, and the repository can have replaced it since — a branch
+/// switched mid-session can make a committed config file a link to a script.
+/// So it is looked at again as it is handed to the opener, on the thread
+/// that starts it: a look at the disk can wait on a security agent, which
+/// the loop would spend not drawing.
+fn still_openable(link: &str) -> Result<(), String> {
+    if is_web(link) {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(link) {
         Ok(meta) if meta.file_type().is_file() => Ok(()),
         Ok(_) => Err("it is no longer a file, but a link or a directory".to_owned()),
         Err(error) => Err(format!("it cannot be read: {error}")),
@@ -385,9 +406,16 @@ impl Drop for Handed {
 impl Drop for System {
     /// The session is ending, and the process with it: a copy whose thread
     /// has not yet handed the text to its copier would be lost with it, the
-    /// operator having copied and quit at once.
+    /// operator having copied and quit at once. A report's diagnostics still
+    /// being gathered after that are told to stop, and waited for while the
+    /// CLI they were asking is ended, which would otherwise outlive the
+    /// process in a process group of its own.
     fn drop(&mut self) {
         self.handing.settled(HANDING_PATIENCE);
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.ending.store(true, Ordering::SeqCst);
+            diagnostics.making.settled(HANDING_PATIENCE);
+        }
     }
 }
 
@@ -398,11 +426,11 @@ type Failure = (Handoff, String);
 enum Clip {
     /// Text the operator copied.
     Text(String),
-    /// A report of a problem: its diagnostics block, made by `gather` once
-    /// its turn comes, and the form at `link`, opened with `opener` once the
-    /// block is on the clipboard.
+    /// A report of a problem: its diagnostics block, made by `diagnostics`
+    /// once its turn comes, and the form at `link`, opened with `opener` once
+    /// the block is on the clipboard.
     Report {
-        gather: Arc<dyn Fn() -> String + Send + Sync>,
+        diagnostics: Diagnostics,
         opener: Program,
         link: String,
     },
@@ -414,7 +442,7 @@ impl Clip {
     fn text(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
-            Self::Report { gather, .. } => gather(),
+            Self::Report { diagnostics, .. } => diagnostics.gather(),
         }
     }
 
@@ -435,6 +463,9 @@ impl Clip {
         match self {
             Self::Text(_) => {}
             Self::Report { opener, link, .. } => {
+                if still_openable(&link).is_err() {
+                    return;
+                }
                 if let Ok(mut opened) = opener.start(&[&link], false) {
                     // Without a thread to reap it, it is reaped with this
                     // process.
@@ -532,10 +563,31 @@ fn ended_by(copier: &mut Child, until: Instant) -> Result<std::process::ExitStat
 /// that is not reading or has not ended.
 const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
-/// What makes the diagnostics block of a report of a problem. Shared with
-/// the thread that gathers it, since gathering asks the CLIs' own status
-/// commands, which take seconds.
-struct Diagnostics(Arc<dyn Fn() -> String + Send + Sync>);
+/// What makes the diagnostics block of a report of a problem, handed what
+/// says the session is ending. Shared with the thread that gathers it, since
+/// gathering asks the CLIs' own status commands, which take seconds.
+type Gather = dyn Fn(&dyn Fn() -> bool) -> String + Send + Sync;
+
+/// The diagnostics block of a report of a problem: what makes it, and what
+/// tells it, and the session's end, that the other is done.
+#[derive(Clone)]
+struct Diagnostics {
+    make: Arc<Gather>,
+    /// Set as the session ends: a CLI being asked for the block is ended,
+    /// its process group with it, and none is asked after it.
+    ending: Arc<AtomicBool>,
+    /// The blocks being made, which the session's end waits for once it has
+    /// said it is ending, so that no CLI asked outlives the process.
+    making: Handing,
+}
+
+impl Diagnostics {
+    /// The block, made now, until the session says it is ending.
+    fn gather(&self) -> String {
+        let _making = self.making.started();
+        (self.make)(&|| self.ending.load(Ordering::SeqCst))
+    }
+}
 
 impl std::fmt::Debug for Diagnostics {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -561,8 +613,18 @@ impl System {
     /// This desktop, able to put a report's diagnostics on the clipboard:
     /// `diagnostics` makes the block when a report is asked for.
     #[must_use]
-    pub fn reporting(mut self, diagnostics: impl Fn() -> String + Send + Sync + 'static) -> Self {
-        self.diagnostics = Some(Diagnostics(Arc::new(diagnostics)));
+    ///
+    /// `diagnostics` is handed what says the session is ending, after which
+    /// it is to start nothing more and end what it started.
+    pub fn reporting(
+        mut self,
+        diagnostics: impl Fn(&dyn Fn() -> bool) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.diagnostics = Some(Diagnostics {
+            make: Arc::new(diagnostics),
+            ending: Arc::new(AtomicBool::new(false)),
+            making: Handing::default(),
+        });
         self
     }
 
@@ -684,6 +746,7 @@ impl Desktop for System {
         let opener = self.opener.clone();
         let opened = link.to_owned();
         self.off_the_loop(Handoff::Open(link.to_owned()), move || {
+            still_openable(&opened)?;
             let mut child = opener
                 .start(&[&opened], false)
                 .map_err(|error| format!("{} did not start: {error}", opener.name))?;
@@ -707,7 +770,7 @@ impl Desktop for System {
         };
         may_open(link)?;
         let report = Clip::Report {
-            gather: Arc::clone(&diagnostics.0),
+            diagnostics: diagnostics.clone(),
             opener: self.opener.clone(),
             link: link.to_owned(),
         };
@@ -1145,13 +1208,42 @@ mod tests {
         // as a branch switched mid-session can replace it.
         let config = scratch.0.join("config.toml");
         std::os::unix::fs::symlink(&script, &config).expect("a link can be made");
-        assert!(desktop.open(&config.display().to_string()).is_err());
+        assert_eq!(desktop.open(&config.display().to_string()), Ok(()));
+        let (_, refused) = failure(&mut desktop);
+        assert_eq!(refused, "it is no longer a file, but a link or a directory");
         assert!(!out.exists(), "the opener ran");
 
         std::fs::remove_file(&config).expect("the link is removed");
         std::fs::write(&config, "theme = \"cyber\"\n").expect("the scratch directory is writable");
         assert_eq!(desktop.open(&config.display().to_string()), Ok(()));
         assert_eq!(written(&out), config.display().to_string());
+    }
+
+    /// Whether a config file is still a file is looked at on the opener's
+    /// thread, not the caller's — the loop's, where a look at the disk can
+    /// wait a second on a security agent: the open returns before it is
+    /// known, and a refusal is said after, in the words it always had.
+    #[test]
+    fn a_config_file_is_looked_at_off_the_callers_thread_and_refused_after() {
+        let scratch = Scratch::new("looked");
+        let out = scratch.0.join("opened");
+        let mut desktop = System {
+            copiers: Vec::new(),
+            opener: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        };
+        let gone = scratch.0.join("gone.toml").display().to_string();
+
+        assert_eq!(desktop.open(&gone), Ok(()));
+
+        let (handoff, said) = failure(&mut desktop);
+        assert_eq!(handoff, Handoff::Open(gone));
+        assert!(said.starts_with("it cannot be read: "), "{said}");
+        assert!(!out.exists(), "the opener ran");
     }
 
     fn named(program: &Program) -> (String, Vec<String>) {
@@ -1273,6 +1365,54 @@ mod tests {
         assert!(desktop.edit("CLAUDE.md").is_err());
     }
 
+    /// Quitting while a report's diagnostics are gathered ends what gathers
+    /// them: the session's end tells the gathering to stop, and waits for it
+    /// to, so no CLI it asked — in a process group of its own — outlives the
+    /// process.
+    #[test]
+    fn a_report_still_gathering_as_the_session_ends_is_told_to_stop_and_waited_for() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (began, gathering) = std::sync::mpsc::channel::<()>();
+        let began = std::sync::Mutex::new(began);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&stopped);
+        let mut desktop = System {
+            copiers: vec![sh("cat > /dev/null")],
+            opener: sh("true"),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        }
+        .reporting(move |ending| {
+            if let Ok(began) = began.lock() {
+                let _ = began.send(());
+            }
+            // A CLI that never answers, asked until the session ends.
+            let until = Instant::now() + PATIENCE;
+            while !ending() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Ending it takes a moment, which the session's end waits for.
+            std::thread::sleep(Duration::from_millis(100));
+            seen.store(ending(), Ordering::SeqCst);
+            String::new()
+        });
+        assert_eq!(desktop.report("https://example.com/issues/new"), Ok(()));
+        gathering
+            .recv_timeout(PATIENCE)
+            .expect("the diagnostics began to be gathered");
+
+        drop(desktop);
+
+        assert!(
+            stopped.load(Ordering::SeqCst),
+            "the gathering was not told to stop, or not waited for"
+        );
+    }
+
     #[test]
     fn a_report_returns_before_its_diagnostics_are_gathered_and_opens_the_form_once_they_are_copied()
      {
@@ -1301,7 +1441,7 @@ mod tests {
             copying: None,
             handing: Handing::default(),
         }
-        .reporting(move || {
+        .reporting(move |_| {
             let waited = gathering
                 .lock()
                 .map(|gathering| gathering.recv_timeout(Duration::from_secs(5)));
@@ -1334,7 +1474,7 @@ mod tests {
             copying: None,
             handing: Handing::default(),
         }
-        .reporting(|| {
+        .reporting(|_| {
             std::thread::sleep(Duration::from_secs(2));
             "the diagnostics".to_owned()
         });

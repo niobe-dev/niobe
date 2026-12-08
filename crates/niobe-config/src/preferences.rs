@@ -318,6 +318,11 @@ fn said(value: &DeValue<'_>) -> Option<String> {
 /// under, so two sessions choosing at once each keep what the other chose
 /// rather than what both read; a write that fails leaves the file as it was.
 /// A file a link names is written where it lives.
+///
+/// Refused, the file left as it was, where it is there and cannot be read:
+/// written from nothing, it would hold this change alone, and every other
+/// choice in it — every repository's theme and mode, every profile's model —
+/// would be lost to what may be a passing failure.
 pub fn keep(path: &Path, change: Change<'_>) -> Result<(), ConfigError> {
     let failed = |error| ConfigError::Write {
         path: path.to_path_buf(),
@@ -327,7 +332,17 @@ pub fn keep(path: &Path, change: Change<'_>) -> Result<(), ConfigError> {
     let dir = crate::replace::parent(&target);
     std::fs::create_dir_all(dir).map_err(failed)?;
     let _lock = crate::replace::Lock::directory(dir).map_err(failed)?;
-    let text = Saved::read(&target).changed(change).text();
+    let saved = match crate::read::text(&target) {
+        Ok(text) => Saved::parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+        Err(error) => {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                error,
+            });
+        }
+    };
+    let text = saved.changed(change).text();
     crate::replace::replace(&target, text.as_bytes()).map_err(failed)
 }
 
@@ -846,5 +861,37 @@ mod tests {
 
         assert_eq!(Saved::read(&path), Saved::default());
         assert!(keep(&path, theme("neo")).is_err());
+    }
+
+    /// A file there that cannot be read for a moment — a disk error, its
+    /// permissions changed — is not every other choice forgotten: the keep
+    /// is refused, saying why, and the file is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let path = kept(dir.path());
+        keep(&path, theme_in(Path::new("/work/a"), "neo")).expect("kept");
+        keep(&path, theme_in(Path::new("/work/b"), "classic")).expect("kept");
+        let before = std::fs::read(&path).expect("the file is there");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+            .expect("its permissions can be changed");
+        if std::fs::read(&path).is_ok() {
+            // Run as root, whom no permission keeps out: nothing to show.
+            return;
+        }
+
+        let refused = keep(&path, theme("hal"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("its permissions can be changed back");
+        let refused = refused.expect_err("a file that could not be read is not replaced");
+        assert!(
+            refused.to_string().contains(&path.display().to_string()),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&path).expect("the file is there"), before);
     }
 }

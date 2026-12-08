@@ -553,6 +553,8 @@ fn pass_on(child: &Child, signal: Stopping) {
     let signal = match signal {
         Stopping::Terminated => rustix::process::Signal::TERM,
         Stopping::Interrupted => rustix::process::Signal::INT,
+        Stopping::HungUp => rustix::process::Signal::HUP,
+        Stopping::Quit => rustix::process::Signal::QUIT,
     };
     let pid = i32::try_from(child.id())
         .ok()

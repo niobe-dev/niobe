@@ -670,8 +670,10 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
         loaded.config.pull_requests(),
         started.commands.reaper(),
     );
+    let (recovered, taken) = recover::take(&root);
+    let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let ended = niobe_tui::run(
-        app.recovering(recover::recovered(&root)),
+        app.recovering(recovered),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),
@@ -689,10 +691,10 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
-            files: &mut files::Reader::at(root.clone()),
+            files: &mut editor_files,
         },
     );
-    let ended = keepers_settled(ended, rules, choices)?;
+    let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
 
     let next = match ended {
         // There is nothing left to print on: the terminal the shell drew on is
@@ -765,7 +767,8 @@ fn images_for(root: &Path) -> images::Clipboard {
 /// Help › Report a bug is offered in each.
 fn desktop_for(root: &Path) -> desktop::System {
     let root = root.to_path_buf();
-    desktop::System::new().reporting(move || doctor::block(&root, backend::claude_release_recorded))
+    desktop::System::new()
+        .reporting(move |stopped| doctor::block(&root, backend::claude_release_recorded, stopped))
 }
 
 /// The backend a session started and the operator's `!` commands beside it,
@@ -1097,8 +1100,10 @@ fn resume(
         loaded.config.pull_requests(),
         started.commands.reaper(),
     );
+    let (recovered, taken) = recover::take(&root);
+    let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let ended = niobe_tui::run(
-        app.recovering(recover::recovered(&root)),
+        app.recovering(recovered),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),
@@ -1116,10 +1121,10 @@ fn resume(
                 project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
-            files: &mut files::Reader::at(root.clone()),
+            files: &mut editor_files,
         },
     );
-    let ended = keepers_settled(ended, rules, choices)?;
+    let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
     let next = match ended {
         Ended::TerminalGone => return Ok(None),
         Ended::Quit => None,
@@ -1180,12 +1185,15 @@ fn keepers(
 /// a hangup or a loop that failed is as much the end of a session as a quit.
 ///
 /// Each that was not kept, or may not have been — which the shell closed too
-/// soon to say — is said where there is a terminal to say it on, and not
+/// soon to say — and each file of `edits`, whose unsaved edits the Editor
+/// handed over and could not be kept, is said where there is a terminal to
+/// say it on, and not
 /// where it hung up: the line would go to the terminal that has gone.
 fn keepers_settled(
     ended: io::Result<Ended>,
     rules: rules::Background,
     choices: preferences::Background,
+    edits: Vec<recover::Unkept>,
 ) -> Result<Ended, String> {
     let deadline = Instant::now()
         .checked_add(writer::AT_QUIT)
@@ -1197,9 +1205,18 @@ fn keepers_settled(
         Ok(Ended::Quit | Ended::Open(_)) | Err(_) => {
             say_rules_unkept(rules);
             say_choices_unkept(choices);
+            say_edits_unkept(edits);
         }
     }
     ended.map_err(|error| error.to_string())
+}
+
+/// Says each file of `unkept` whose unsaved edits do not reach the next
+/// session, with why.
+fn say_edits_unkept(unkept: Vec<recover::Unkept>) {
+    for recover::Unkept { path, why } in unkept {
+        say!("the unsaved edits to {path} were not kept for the next session: {why}");
+    }
 }
 
 /// Says each rule of `kept` that does not reach the next session, and how
@@ -1474,8 +1491,10 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
         loaded.config.pull_requests(),
         started.commands.reaper(),
     );
+    let (recovered, taken) = recover::take(&root);
+    let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let ended = niobe_tui::run(
-        app.recovering(recover::recovered(&root)),
+        app.recovering(recovered),
         niobe_tui::Around {
             journal: &mut journal,
             backend: started.backend.bridge(),
@@ -1493,10 +1512,10 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                 project_settings,
             ),
             overview: &mut overview::Page::at(root.clone()),
-            files: &mut files::Reader::at(root.clone()),
+            files: &mut editor_files,
         },
     );
-    let ended = keepers_settled(ended, rules, choices)?;
+    let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
 
     let next = match ended {
         Ended::TerminalGone => return Ok(None),
@@ -2510,10 +2529,11 @@ fn print_resources() -> Result<(), String> {
 fn run_doctor(json: bool) -> Result<(), String> {
     let root = repo::root(&cwd()?);
     let loaded = config::load(&root).ok();
-    // Caught, so that Ctrl+C ends the CLI being asked as well as the doctor:
-    // it runs in a process group of its own, which the interrupt does not
-    // reach. The doctor then ends by the signal, as it would have.
-    let signals = signals::Signals::watch().map_err(|error| {
+    // Caught, so that Ctrl+C, Ctrl+\ or the terminal closing ends the CLI
+    // being asked as well as the doctor: it runs in a process group of its
+    // own, which none of them reaches. The doctor then ends by the signal, as
+    // it would have.
+    let signals = signals::Signals::watch_with_the_terminal().map_err(|error| {
         format!("the signals that stop the doctor could not be caught: {error}")
     })?;
     let facts = doctor::gather(

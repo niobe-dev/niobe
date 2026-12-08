@@ -104,6 +104,11 @@ pub struct Reader {
     unread: VecDeque<Opened>,
     /// How the reading thread is started.
     spawn: Spawn,
+    /// The edits the session was handed as it started, held where they
+    /// were taken to until what it still holds unsaved is kept.
+    taken: Option<crate::recover::Taken>,
+    /// Each file's edits that could not be kept as the session ended.
+    unkept: Vec<crate::recover::Unkept>,
 }
 
 /// What the thread is asked: a file read, or a save written.
@@ -171,7 +176,25 @@ impl Reader {
             refreshing: HashSet::new(),
             unread: VecDeque::new(),
             spawn: spawn_named,
+            taken: None,
+            unkept: Vec::new(),
         }
+    }
+
+    /// The reader, holding `taken`, the edits handed to the session as it
+    /// started, until the session keeps what it still holds unsaved; let go
+    /// of only then, so a session that ends before it does leaves them for
+    /// the next.
+    #[must_use]
+    pub fn holding(mut self, taken: Option<crate::recover::Taken>) -> Self {
+        self.taken = taken;
+        self
+    }
+
+    /// Each file's unsaved edits that could not be kept as the session
+    /// ended, with why, for the binary to say once the terminal is its own.
+    pub fn unkept(&mut self) -> Vec<crate::recover::Unkept> {
+        std::mem::take(&mut self.unkept)
     }
 
     /// The thread's end of the queue, started where it is not yet.
@@ -358,8 +381,11 @@ impl Files for Reader {
 
     fn keep(&mut self, unsaved: Vec<niobe_tui::Unsaved>) {
         // The session is over and the terminal is about to be handed back:
-        // there is nobody to tell, and the next session finds what was kept.
-        let _ = crate::recover::keep(&self.root, &unsaved);
+        // what was not kept is said once it has been, by the binary.
+        self.unkept = crate::recover::keep(&self.root, &unsaved);
+        if let Some(taken) = self.taken.take() {
+            taken.release(&self.unkept);
+        }
     }
 }
 
