@@ -159,8 +159,13 @@ pub struct Manifest {
     /// The Markdown files under it, or a link under it reaches, each by the
     /// path under it the walk reached it by and its real path: what the
     /// question shows the frontmatter and shell blocks of, where the
-    /// directory holds the claude CLI's agents, skills or commands.
+    /// directory holds the claude CLI's agents, skills, commands or workflows.
     pub markdown: Vec<Markdown>,
+    /// The JavaScript files under it, or a link under it reaches, each by
+    /// the path under it the walk reached it by: what the question names,
+    /// where the directory holds the claude CLI's workflows, which have no
+    /// frontmatter to show.
+    pub scripts: Vec<String>,
 }
 
 /// A Markdown file a manifest's directory holds, by either name, as a JSON
@@ -388,6 +393,7 @@ pub fn of(
             files: 0,
             json: Vec::new(),
             markdown: Vec::new(),
+            scripts: Vec::new(),
         },
         root: real(root)?,
         walked: BTreeSet::from([dir.clone()]),
@@ -514,17 +520,22 @@ impl Walk<'_> {
         }
         // Shown in any case: a row for a file the CLI passes over costs
         // less than a file it loads that the question leaves out.
-        let markdown = |at: &Path| {
-            at.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        let named = |kind: &str| {
+            [path, walked].into_iter().any(|at| {
+                at.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case(kind))
+            })
         };
-        if (markdown(path) || markdown(walked))
+        if named("md")
             && let Ok(real) = std::fs::canonicalize(path)
         {
             self.manifest.markdown.push(Markdown {
                 shown: shown.to_owned(),
                 real,
             });
+        }
+        if named("js") {
+            self.manifest.scripts.push(shown.to_owned());
         }
         self.line(&["file", shown, &digest]);
         Ok(())

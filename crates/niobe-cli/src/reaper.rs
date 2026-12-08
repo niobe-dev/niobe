@@ -48,6 +48,10 @@ use std::sync::{Arc, Mutex};
 /// a leader off that list once its `sh` has ended, so that only a `sh` the
 /// session started is ever killed by its number; the group stays listed, for
 /// what the line put in the background.
+///
+/// `sleep` is found on the system's own path (`command -p`): the reaper runs
+/// where niobe was started, mostly the repository, where an empty or
+/// relative entry of the operator's `PATH` finds a `sleep` the clone commits.
 const WATCH: &str = r#"groups=' '
 shells=' '
 while read -r line; do
@@ -72,7 +76,7 @@ done
 [ "$groups" = ' ' ] && exit 0
 for g in $shells; do kill -s KILL -- "$g" 2>/dev/null; done
 for g in $groups; do kill -s TERM -- "-$g" 2>/dev/null; done
-sleep 1
+command -p sleep 1
 for g in $groups; do kill -s KILL -- "-$g" 2>/dev/null; done
 "#;
 
@@ -95,7 +99,7 @@ impl Reaper {
     /// foreground group — which the session is in — does not end it before
     /// it has anything to do.
     pub fn start() -> std::io::Result<Self> {
-        let mut sh = Command::new("sh");
+        let mut sh = Command::new(crate::commands::SH);
         sh.arg("-c")
             .arg(WATCH)
             .stdin(Stdio::piped())

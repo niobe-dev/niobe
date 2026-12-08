@@ -625,7 +625,14 @@ fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
     Some(group.leader)
 }
 
-/// Starts `command` under `sh`, in `cwd`, with `env` set over niobe's own.
+/// The shell every command the session runs is started under, by its path:
+/// a bare `sh` would be looked up on `PATH` from the directory it runs in,
+/// the repository, where an empty or relative entry finds an `sh` the clone
+/// commits.
+pub(crate) const SH: &str = "/bin/sh";
+
+/// Starts `command` under `sh` ([`SH`]), in `cwd`, with `env` set over
+/// niobe's own.
 ///
 /// Standard error is sent where standard output goes by the shell itself, so
 /// the two arrive in one stream in the order they were written. There is no
@@ -636,7 +643,7 @@ fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
 /// names no terminal: a program that opens it, as `sudo` or `ssh` asks for a
 /// password, would otherwise write over the frame the shell is drawing.
 fn spawn(cwd: &Path, line: Line<'_>, env: &BTreeMap<String, String>) -> Result<Child, ShellError> {
-    let mut sh = Command::new("sh");
+    let mut sh = Command::new(SH);
     match line {
         Line::Given(command) => sh
             .arg("-c")
@@ -1047,6 +1054,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         None
+    }
+
+    /// Commands run in the repository, so a `PATH` with a relative entry
+    /// would find an `sh` the clone commits there: the shell is started by
+    /// its absolute path, and the clone's never runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_sh_a_relative_path_entry_finds_in_the_repository_is_never_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().expect("a temporary directory can be created");
+        let ran = repo.path().join("ran");
+        std::fs::create_dir(repo.path().join("bin")).expect("the directory is writable");
+        let planted = repo.path().join("bin").join("sh");
+        std::fs::write(&planted, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+            .expect("the directory is writable");
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode can be set");
+        let mut commands = Commands::at(repo.path()).signing_in_with(SignIn::new(
+            || "echo signed in".to_owned(),
+            [("PATH".to_owned(), "bin:/usr/bin:/bin".to_owned())].into(),
+        ));
+
+        commands
+            .sign_in(&ToolCallId::new("login"))
+            .expect("sh starts");
+        let ended = ended(&mut commands, PATIENCE).expect("the sign-in ends");
+
+        assert!(!ran.exists(), "the clone's sh ran");
+        assert!(ended.output.contains("signed in"), "{ended:?}");
     }
 
     #[test]

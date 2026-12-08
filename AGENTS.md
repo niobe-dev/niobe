@@ -658,7 +658,9 @@ reviewers that encode both, for an agent working in this tree.
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that
   arrives while the session's reply streams its text until that text ends, so the reply is drawn
   once — `driver.rs` spawns the
-  binary — with the profile's own `--setting-sources` less `project` and `local`, `user` where it
+  binary — found by its path in a directory `PATH` names by an absolute path, an empty or
+  relative entry passed over, since it starts in the repository, where such an entry finds a
+  `claude` a clone commits — with the profile's own `--setting-sources` less `project` and `local`, `user` where it
   names none, in place of its flag where the caller withholds the repository's settings
   (`project_settings`), read once by `sources.rs`, which the memory lookup is handed too, so the
   files listed as the agent's memory are those the sources it was started on bring, and with
@@ -810,7 +812,9 @@ reviewers that encode both, for an agent working in this tree.
   again whenever the branch or how far it is ahead of its upstream moves and every two minutes
   otherwise, its answer laid over the repository's next read. `gh` is the one entry in
   `NETWORK_PROGRAMS` allowed on one line. `commands.rs` runs the
-  operator's `!` commands, and the backend's sign-in `backend.rs` builds — the CLI's `auth login`
+  operator's `!` commands under `/bin/sh` by its path, never an `sh` `PATH` finds from the
+  repository, and the backend's sign-in `backend.rs` builds — the CLI's `auth login`, naming the
+  file a session would start by its path, or saying there is none,
   with the profile's settings file and its `env` set for that process alone, kept out of what the
   transcript shows, its `sh` started at once and handed the line on its standard input once a
   thread of its own has decided which settings it loads — off the draw path, each in a session of its own so that nothing it runs can write on the terminal the shell draws on, and stops one when the operator asks — killing it if it will not end — and every one when the session ends, killing what has not ended half a second later; whether each command's group and the CLI's has emptied is asked on a thread of its own, never on the draw path, since on macOS that `kill` with no signal waited up to half a second while something else walked the machine's processes; a command is over when its `sh` is, and what it put in the background is still stopped with the session — all but a process that left the command's process group with `setsid`, which nothing is told of and which is left running. `images.rs` fetches the images the operator attaches, off the draw path: the clipboard through `osascript` on macOS and, on Linux, `wl-paste` where `WAYLAND_DISPLAY` is set or `xclip` where `DISPLAY` is, each with no terminal and a deadline, and the clipboard's text the Editor pastes the same way, through `pbpaste`, `wl-paste`, or `xclip` or `xsel`, no more than 16 MiB of it and only as UTF-8, a pasted path from the root or the operator's home, and an image too large to send shrunk with `sips` on macOS before it is refused. `memory.rs` reads the selected profile's backend's memory files for the Memory view, through `backend.rs`, on a thread of its own, so a slow lookup never holds a frame, by the sources of the CLI running at each lookup, so one started again without the repository's settings lists none of their memory. `files.rs` reads the files the Editor opens, on a thread of its own, one after another, only where a path resolves, links followed, to a regular file inside the repository's root, without waiting on it and no further than 16 MiB, past which its size is shown, and reads one asked for again only where its length, its modification time or its inode moved since its last answer, answering nothing otherwise, and once while it waits to be read; the file opened by the directories on the way from the root, none followed where it is a link, so one changed for a link since the path was found is refused, and named by the SHA-256 of its bytes; and writes a file the Editor saves, in the order it was asked, only where the path, links followed, leads inside the root and under no `.git`, no larger than the 16 MiB it reads back, and only where the file still holds the bytes it was edited from, or is still not there where it was not, through `niobe-config`'s `inside.rs`, answering otherwise with what it holds now; where no thread can be started every file is answered as unread and every save refused rather than either done on the loop. Asked to search the repository, it runs `git --literal-pathspecs grep --untracked -I -n -z -F` for the query as a fixed string, on a thread of its own so no file waits behind it, keeps the lines `literal.rs` matches, at most a thousand, and reads the version of each file they are in — a search a newer one supersedes, or that is still running as the shell closes, ending its git and answering nothing; asked to replace, it writes each file, in the order saves are written, only where it is still that version (`repo::search`). Asked which lines of a file the commit checked out does not hold, the same thread runs `git --literal-pathspecs diff -U0 HEAD` for that one path, with no external diff or converter the repository configures, and reads its hunks into the marks the gutter draws (`repo::head_marks`). `measure.rs` is
@@ -858,10 +862,11 @@ reviewers that encode both, for an agent working in this tree.
   agents, and such a document an argument holds whole, shown key by key as a profile's `settings`
   file is, every hook, server and variable in it — and from the `claude` CLI's own settings in the repository,
   `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, each under its own name
-  with the files their commands run, the directories of agents, skills and commands under
-  `.claude/` (`config::ITEM_DIRS`), each with every Markdown file under it by its path, the
+  with the files their commands run, the directories of agents, skills, commands and workflows
+  under `.claude/` (`config::ITEM_DIRS`), each with every Markdown file under it by its path, the
   `name`, `permissionMode`, `hooks`, `mcpServers` and `allowed-tools` its frontmatter sets as
-  written and each `` !`…` `` or ```` ```! ```` shell block its body holds, and, where the user's own config lets the CLI schedule or a
+  written and each `` !`…` `` or ```` ```! ```` shell block its body holds, and each workflow's
+  `.js` script by its path, and, where the user's own config lets the CLI schedule or a
   settings file a repository hands it names `CLAUDE_CODE_DISABLE_CRON` in its `env`, the
   prompts it fires turns with by itself, `.claude/scheduled_tasks.json` — each task with its
   schedule, its prompt and every other key — and `.claude/loop.md` as written, read for no
@@ -999,9 +1004,9 @@ reviewers that encode both, for an agent working in this tree.
   checkout's `.claude/settings.local.json`, which the CLI reads there as its local settings over
   the worktree's own (`main_local_settings`), under the path it reads it from and any other a
   reading that follows links finds, judged as the worktree's own is and read for what stops the
-  gate after it, or refused where the `.git` file leaves it unknown — and the agents, skills and
-  commands the CLI loads with them from `.claude/agents`, `.claude/skills` and `.claude/commands`
-  (`ITEM_DIRS`), the root's, each main checkout's in a linked worktree, every `.claude/skills`
+  gate after it, or refused where the `.git` file leaves it unknown — and the agents, skills,
+  commands and workflows the CLI loads with them from `.claude/agents`, `.claude/skills`,
+  `.claude/commands` and `.claude/workflows` (`ITEM_DIRS`), the root's, each main checkout's in a linked worktree, every `.claude/skills`
   below the root — which the CLI loads as the agent touches a file under it — found as the CLI
   finds it, by `std::fs::metadata` of each directory's `.claude/skills`, links followed and names
   matched by the volume, at every directory the CLI could walk through and not pass over as
@@ -1114,7 +1119,7 @@ reviewers that encode both, for an agent working in this tree.
   copy kept, as a table or as `--json` in the shape `schema/bench.schema.json` publishes, and
   with `--ab terse` the suite without the technique and then with it, side by side;
   `doctor.rs` is what `niobe doctor` prints — one row each for
-  the CLIs found on `PATH`, whether each is signed in (asked of the CLI's own status command, run
+  the CLIs found on `PATH`, its empty and relative entries passed over as the session's are, whether each is signed in (asked of the CLI's own status command, run
   from the filesystem's root so that a clone's settings cannot answer for the operator's
   sign-in, never read from its files), the config files and whether the repository's is trusted, and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home

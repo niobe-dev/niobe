@@ -686,7 +686,10 @@ pub enum Verdict {
 /// A `.claude/skills` below the root reaches no gate: the CLI loads one as
 /// the agent touches a file under it, under no `ConfigChange` at all, so one
 /// a pull delivers mid-session is held back only by the question the
-/// `Skill` call asks and by the check of a CLI started again.
+/// `Skill` call asks and by the check of a CLI started again. Nor do the
+/// workflows the CLI reads again under no `ConfigChange` either
+/// ([`crate::config::WORKFLOWS`]), held back by the question the `Workflow`
+/// call asks and by the same check.
 pub fn verdict(input: impl Read) -> Verdict {
     let mut bytes = Vec::new();
     let read = input

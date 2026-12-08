@@ -460,7 +460,7 @@ fn own_group(_command: &mut Command) {}
 /// background — a server its tests talk to, a watcher — would otherwise
 /// outlive the bench.
 fn checks(check: &Path, work: &Path, stopped: Stopped) -> bool {
-    let mut command = Command::new("sh");
+    let mut command = Command::new(crate::commands::SH);
     command
         .arg(check)
         .current_dir(work)

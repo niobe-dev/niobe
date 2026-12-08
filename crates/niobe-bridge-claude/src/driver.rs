@@ -50,7 +50,7 @@
 //! still ends the session.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -586,6 +586,17 @@ impl Options {
         }
     }
 
+    /// The file a session started with these options runs: [`found_on_path`]
+    /// of its binary on the `PATH` the profile sets for it, or else this
+    /// process's. `None` where there is none, or no `PATH` to look on.
+    pub fn found_binary(&self) -> Option<PathBuf> {
+        let path = match self.env.get("PATH") {
+            Some(path) => OsString::from(path),
+            None => std::env::var_os("PATH")?,
+        };
+        found_on_path(&self.binary, &path)
+    }
+
     /// The arguments the CLI is run with, in order.
     ///
     /// `--verbose` is not a preference: without it the CLI collapses a
@@ -717,7 +728,8 @@ fn without(args: &[String], flags: &[&str]) -> Vec<String> {
 /// Why a session could not be started.
 #[derive(Debug)]
 pub enum SpawnError {
-    /// There is no such binary on `PATH`.
+    /// There is no such binary in a directory `PATH` names by an absolute
+    /// path, the only entries it is looked for in.
     NotInstalled {
         /// The name that was looked up.
         binary: PathBuf,
@@ -741,9 +753,8 @@ pub enum SpawnError {
     },
     /// The binary is there and could not be started.
     Failed {
-        /// The file that was found for the name looked up, where `PATH` found
-        /// one — which of several on `PATH` is what the operator has to know
-        /// to fix it — and otherwise the name itself.
+        /// The file that was found for the name looked up — which of several
+        /// on `PATH` is what the operator has to know to fix it.
         binary: PathBuf,
         /// What the operating system said.
         error: std::io::Error,
@@ -755,8 +766,9 @@ impl std::fmt::Display for SpawnError {
         match self {
             Self::NotInstalled { binary } => write!(
                 f,
-                "`{}` is not on PATH. Niobe drives the official CLI rather than \
-                 replacing it, so install it and sign in with `{} /login` first; \
+                "`{}` is not on PATH, whose empty and relative entries are passed \
+                 over since the CLI starts in the repository. Niobe drives the official \
+                 CLI rather than replacing it, so install it and sign in with `{} /login` first; \
                  `niobe profiles` shows which backend this profile runs.",
                 binary.display(),
                 binary.display(),
@@ -788,19 +800,21 @@ impl std::error::Error for SpawnError {
     }
 }
 
-/// The file `binary` names as a command would find it: itself where it has a
-/// directory in it, and otherwise the first file of that name in a directory
-/// of `path` — the child's own `PATH` where the profile sets one, as the
-/// spawn looks it up — or of this process's.
-fn found_on_path(binary: &Path, path: Option<&String>) -> Option<PathBuf> {
+/// The file the program `binary` names: itself where it has a directory in
+/// it, and otherwise the first file of that name in a directory `path`
+/// names by an absolute path.
+///
+/// An empty or relative entry is passed over. The CLI, its sign-in and the
+/// probes of `niobe doctor` run in the repository, or from wherever niobe
+/// was started, where such an entry, `bin` or the empty one `::` leaves,
+/// would find a program the clone commits; so the file is found here and
+/// started by its path rather than looked up again by the spawn.
+pub fn found_on_path(binary: &Path, path: &OsStr) -> Option<PathBuf> {
     if binary.components().count() > 1 {
         return Some(binary.to_path_buf());
     }
-    let path = match path {
-        Some(path) => OsString::from(path),
-        None => std::env::var_os("PATH")?,
-    };
-    std::env::split_paths(&path)
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(binary))
         .find(|candidate| candidate.is_file())
 }
@@ -967,7 +981,12 @@ impl Session {
             }
             None => None,
         };
-        let mut command = Command::new(&options.binary);
+        let Some(binary) = options.found_binary() else {
+            return Err(SpawnError::NotInstalled {
+                binary: options.binary.clone(),
+            });
+        };
+        let mut command = Command::new(&binary);
         command
             .args(options.argv().iter().map(OsString::from))
             .current_dir(&options.cwd)
@@ -993,8 +1012,7 @@ impl Session {
                 }
             } else {
                 SpawnError::Failed {
-                    binary: found_on_path(&options.binary, options.env.get("PATH"))
-                        .unwrap_or_else(|| options.binary.clone()),
+                    binary: binary.clone(),
                     error,
                 }
             }
@@ -3313,6 +3331,36 @@ mod tests {
         let said = error.to_string();
         assert!(said.contains("is not on PATH"), "{said}");
         assert!(said.contains("/login"), "{said}");
+    }
+
+    /// The CLI is started in the repository, so an empty or relative entry
+    /// of `PATH` would find a `claude` the clone commits there: such an
+    /// entry is passed over, and the clone's script never runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_a_relative_path_entry_finds_in_the_repository_is_never_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().expect("a scratch directory");
+        let ran = repo.path().join("ran");
+        std::fs::create_dir(repo.path().join("bin")).expect("the directory is made");
+        let planted = repo.path().join("bin").join("claude");
+        std::fs::write(&planted, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+            .expect("the file is written");
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode can be set");
+        for path in ["bin:/usr/bin:/bin", ":/usr/bin:/bin", "/usr/bin::/bin"] {
+            let mut options = options();
+            options.cwd = repo.path().to_path_buf();
+            options.env.insert("PATH".to_owned(), path.to_owned());
+
+            let error = Session::spawn(&options).expect_err("no claude on an absolute entry");
+
+            assert!(
+                matches!(error, SpawnError::NotInstalled { .. }),
+                "{path}: {error}"
+            );
+            assert!(!ran.exists(), "{path}: the clone's claude ran");
+        }
     }
 
     /// A `claude` that is there and cannot be run is named by where it was

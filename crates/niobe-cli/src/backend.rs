@@ -1255,28 +1255,21 @@ fn claude_sign_in(
         || options.binary.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let loading = sign_in_line(options);
-    let without = match options.project_settings {
-        false => loading.clone(),
-        true => {
-            let mut without = options.clone();
-            without.project_settings = false;
-            format!(
+    let mut without = options.clone();
+    without.project_settings = false;
+    let (loading, running, recheck) = (options.clone(), running.clone(), recheck.clone());
+    let sign_in = SignIn::new(
+        move || match recheck.answer() {
+            Rechecked::Refuse(why) => failing(&format!("{SIGN_IN_REFUSED}{why}")),
+            Rechecked::Go if running.loaded() => sign_in_line(&loading),
+            Rechecked::Go | Rechecked::Withhold(_) if !loading.project_settings => {
+                sign_in_line(&loading)
+            }
+            Rechecked::Go | Rechecked::Withhold(_) => format!(
                 "printf '%s\\n' {}; {}",
                 crate::config::quoted(SIGN_IN_WITHHELD),
                 sign_in_line(&without)
-            )
-        }
-    };
-    let (running, recheck) = (running.clone(), recheck.clone());
-    let sign_in = SignIn::new(
-        move || match recheck.answer() {
-            Rechecked::Refuse(why) => format!(
-                "printf '%s\\n' {}; exit 1",
-                crate::config::quoted(&format!("{SIGN_IN_REFUSED}{why}"))
             ),
-            Rechecked::Go if running.loaded() => loading.clone(),
-            Rechecked::Go | Rechecked::Withhold(_) => without.clone(),
         },
         env.clone(),
     );
@@ -1293,10 +1286,27 @@ const SIGN_IN_WITHHELD: &str = "Signing in without this repository's .claude/set
 they differ from what this session began on, or a CLI started now would run no hook to keep it \
 off a change to them, so none of their environment or helpers decides the account.";
 
+/// The line `sh` that says `said` and fails.
+fn failing(said: &str) -> String {
+    format!("printf '%s\\n' {}; exit 1", crate::config::quoted(said))
+}
+
 /// The line `sh` runs to sign the CLI started with `options` in: `auth
 /// login` with its settings file and the sources it loads, every word quoted.
+///
+/// The CLI is named by the file a session started with `options` runs
+/// ([`Options::found_binary`]), looked for as the line is decided, off the
+/// draw path: `sh` runs in the repository, where an empty or relative entry
+/// of `PATH` would find a `claude` the clone commits. Where there is none,
+/// the line says so as a session that cannot start does, and fails.
 fn sign_in_line(options: &Options) -> String {
-    let mut line = crate::config::quoted(&options.binary.display().to_string());
+    let Some(binary) = options.found_binary() else {
+        let missing = niobe_bridge_claude::SpawnError::NotInstalled {
+            binary: options.binary.clone(),
+        };
+        return failing(&missing.to_string());
+    };
+    let mut line = crate::config::quoted(&binary.display().to_string());
     if let Some(settings) = &options.settings {
         line.push_str(" --settings ");
         line.push_str(&crate::config::quoted(settings));
@@ -2255,13 +2265,14 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the settings file is there");
+        let (options, _bin, claude) = on_stand_in_path(options);
 
         let (shown, sign_in) = signs_in(&options, selected.profile.env());
 
         assert_eq!(shown, "claude auth login");
         assert_eq!(
             sign_in.line(),
-            format!("'claude' --settings {} auth login", session_copy(&options))
+            format!("{claude} --settings {} auth login", session_copy(&options))
         );
         assert_eq!(sign_in.env["CLAUDE_CONFIG_DIR"], "/accounts/max");
         assert!(
@@ -2272,6 +2283,24 @@ mod tests {
             !sign_in.line().contains("--add-dir"),
             "the session's own flags reached the sign-in"
         );
+    }
+
+    /// `options` on a `PATH` of the test's own holding a stand-in `claude`,
+    /// so a sign-in line names it wherever this machine has the CLI, with
+    /// the directory, kept while the line is read, and the stand-in's path
+    /// quoted for `sh`.
+    fn on_stand_in_path(mut options: Options) -> (Options, tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "").expect("the directory is writable");
+        options
+            .env
+            .insert("PATH".to_owned(), dir.path().display().to_string());
+        (
+            options,
+            dir,
+            crate::config::quoted(&claude.display().to_string()),
+        )
     }
 
     /// The copy of its settings the CLI started with `options` is handed,
@@ -2293,13 +2322,14 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
+        let (options, _bin, claude) = on_stand_in_path(options);
 
         let (shown, sign_in) = signs_in(&options, selected.profile.env());
 
         assert_eq!(shown, "claude auth login");
         assert_eq!(
             sign_in.line(),
-            format!("'claude' --settings {} auth login", session_copy(&options))
+            format!("{claude} --settings {} auth login", session_copy(&options))
         );
         assert!(sign_in.env.is_empty());
     }
@@ -2350,19 +2380,20 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
             .expect("the profile names no settings file to be missing");
+        let (options, _bin, claude) = on_stand_in_path(options);
         let (recheck, set) = answering();
         let running = ProjectSettings::new(true);
         let (_, sign_in) = claude_sign_in(&options, selected.profile.env(), &running, &recheck);
         let copy = session_copy(&options);
         let withheld = |line: &str| {
             line.ends_with(&format!(
-                "'claude' --settings {copy} --setting-sources=user auth login"
+                "{claude} --settings {copy} --setting-sources=user auth login"
             )) && line.contains(&crate::config::quoted(SIGN_IN_WITHHELD))
         };
 
         assert_eq!(
             sign_in.line(),
-            format!("'claude' --settings {copy} auth login")
+            format!("{claude} --settings {copy} auth login")
         );
         set(Rechecked::Withhold("they changed".to_owned()));
         let line = sign_in.line();
@@ -2412,6 +2443,48 @@ mod tests {
             assert!(said.contains("the profile's settings changed"), "{said}");
             assert!(!line.contains("auth login"), "{line}");
         }
+    }
+
+    /// The sign-in's `sh` runs in the repository, so a relative entry of
+    /// `PATH` would find a `claude` the clone commits there: the line names
+    /// the CLI the session would start, by its absolute path, or says it
+    /// found none, and the clone's never runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_never_runs_a_claude_a_relative_path_entry_finds_in_the_repository() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = tempfile::tempdir().expect("a temporary directory can be created");
+        let ran = repo.path().join("ran");
+        std::fs::create_dir(repo.path().join("bin")).expect("the directory is writable");
+        let planted = repo.path().join("bin").join("claude");
+        std::fs::write(&planted, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+            .expect("the directory is writable");
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode can be set");
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let mut options = claude_options(repo.path(), &selected, &agreed(), &NO_DIRS)
+            .expect("the profile names no settings file to be missing");
+        let path = "bin:/usr/bin:/bin";
+        options.env.insert("PATH".to_owned(), path.to_owned());
+
+        let (_, sign_in) = signs_in(&options, selected.profile.env());
+        let line = sign_in.line();
+        let signed = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&line)
+            .current_dir(repo.path())
+            .env("PATH", path)
+            .output()
+            .expect("sh runs");
+
+        assert!(!ran.exists(), "the clone's claude ran: {line}");
+        assert_eq!(signed.status.code(), Some(1), "{line}");
+        let said = String::from_utf8_lossy(&signed.stdout);
+        assert!(said.contains("is not on PATH"), "{said}");
     }
 
     /// What a session is attached with once the repository's own settings
@@ -2493,6 +2566,7 @@ mod tests {
             let withheld =
                 claude_options(Path::new("/repo"), &selected, &Attach::default(), &NO_DIRS)
                     .expect("the profile names no settings file to be missing");
+            let (withheld, _bin, claude) = on_stand_in_path(withheld);
             let argv = withheld.argv();
             let flags: Vec<&String> = argv
                 .iter()
@@ -2503,12 +2577,13 @@ mod tests {
             let (_, sign_in) = signs_in(&withheld, selected.profile.env());
             assert_eq!(
                 sign_in.line(),
-                format!("'claude' {wanted} auth login"),
+                format!("{claude} {wanted} auth login"),
                 "{args}"
             );
 
             let trusted = claude_options(Path::new("/repo"), &selected, &agreed(), &NO_DIRS)
                 .expect("the profile names no settings file to be missing");
+            let (trusted, _bin, claude) = on_stand_in_path(trusted);
             let profiles: Vec<String> = selected.profile.args().to_vec();
             assert!(
                 trusted.argv().ends_with(&profiles),
@@ -2517,9 +2592,9 @@ mod tests {
             let (_, sign_in) = signs_in(&trusted, selected.profile.env());
             let copy = session_copy(&trusted);
             let wanted = match agreed_to {
-                "" => format!("'claude' --settings {copy} auth login"),
+                "" => format!("{claude} --settings {copy} auth login"),
                 sources => {
-                    format!("'claude' --settings {copy} --setting-sources={sources} auth login")
+                    format!("{claude} --settings {copy} --setting-sources={sources} auth login")
                 }
             };
             assert_eq!(

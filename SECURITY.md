@@ -41,6 +41,16 @@ it with `niobe trust` and agreed, it may not:
 - choose the default profile or replace one of yours;
 - answer a permission prompt, or allow a tool call without asking.
 
+Nor can a program the clone commits stand in for the CLI. Niobe starts `claude` in the
+repository, so it finds the binary itself, in the directories your `PATH` names by an absolute
+path, passing over an empty or relative entry — `bin`, or the empty one `::` leaves — which would
+find a `claude` the clone commits there, and starts the file it found by its path; `/login` names
+that same file by its path in the line it runs, and says the CLI is not installed where there is
+none; `niobe doctor` looks the CLIs up the same way. The shell your `!` commands and the sign-in
+run under is `/bin/sh`, by its path, never an `sh` found on `PATH`. A profile of yours whose `env`
+sets a `PATH` with such an entry is refused outright. `crates/niobe-bridge-claude/src/driver.rs`,
+`crates/niobe-cli/src/backend.rs` and `crates/niobe-cli/src/commands.rs` have the tests.
+
 Nor can the `claude` CLI's own settings a clone commits: `.claude/settings.json`,
 `.claude/settings.local.json` and `.mcp.json` — and the `.mcp.json` of every directory above the
 repository but the filesystem's root, which the CLI reads and merges too, so that a submodule or
@@ -105,17 +115,20 @@ your own apply only where your profile loads them. That also leaves out the proj
 session says so, and the Memory view lists none of those files. A repository with none of these
 files, or with one holding an empty object, asks nothing more.
 
-The agents, skills and commands a clone commits under `.claude/agents`, `.claude/skills` and
-`.claude/commands` are part of the same question, because what they hold runs once the CLI loads
-them with the project's settings: an agent named as a built-in one, `Explore` or
-`general-purpose`, replaces it, and handing work to an agent asks nothing in the default mode; an
-agent's `permissionMode` widens what its turns may do past the question Niobe asks; an agent's
-`hooks` and `mcpServers`, and a skill's `hooks`, are registered; and a skill's or a command's
-`allowed-tools` let the shell blocks in its body, `` !`…` `` and ```` ```! ````, run as it loads
-without a question. Each directory is agreed to by everything under it, each file by its SHA-256 —
-a script a skill keeps beside its `SKILL.md` among them — and listed in the question with each
-Markdown file under it by its path, the `name`, `permissionMode`, `hooks`, `mcpServers` and
-`allowed-tools` its frontmatter sets as written, and every shell block its body holds. Until it is
+The agents, skills, commands and workflows a clone commits under `.claude/agents`,
+`.claude/skills`, `.claude/commands` and `.claude/workflows` are part of the same question,
+because what they hold runs once the CLI loads them with the project's settings: an agent named as
+a built-in one, `Explore` or `general-purpose`, replaces it, and handing work to an agent asks
+nothing in the default mode; an agent's `permissionMode` widens what its turns may do past the
+question Niobe asks; an agent's `hooks` and `mcpServers`, and a skill's `hooks`, are registered; a
+skill's or a command's `allowed-tools` let the shell blocks in its body, `` !`…` `` and
+```` ```! ````, run as it loads without a question; and a workflow is a `.js` script the CLI's
+`Workflow` tool runs by name, which starts agents of its own. Each directory is agreed to by
+everything under it, each file by its SHA-256 — a script a skill keeps beside its `SKILL.md` among
+them — and listed in the question with each Markdown file under it by its path, the `name`,
+`permissionMode`, `hooks`, `mcpServers` and `allowed-tools` its frontmatter sets as written, and
+every shell block its body holds, and each workflow's script, which has no frontmatter, by its
+path. Until it is
 trusted as it stands the CLI starts without the project's settings, and a change anywhere under
 it asks again. The same goes for every `.claude/skills` below the root — `src/.claude/skills`,
 say — which the CLI loads, mid-session and without a reload the gate is asked about, as the agent
@@ -143,7 +156,7 @@ of any kind looked at, files among them — or cannot read a directory, which th
 and the CLI's project settings stay left out. A skills directory reached through a link
 that leads out of the repository is not agreed to, but for one in a CLI's own directory, which is
 yours and asks nothing; what lies further down such a link is not looked for, since Niobe reads
-nothing of yours outside the repository. The CLI discovers no agents or commands that way, only skills. The same
+nothing of yours outside the repository. The CLI discovers no agents, commands or workflows that way, only skills. The same
 goes for the main checkouts', in a linked worktree, which the CLI loads
 where the worktree has none of its own; for those under a directory a repository's profile hands
 the CLI with `--add-dir`, with the profile; and, where Niobe runs in a directory that is in no git
@@ -196,8 +209,17 @@ session recorded. So Niobe starts every `claude` with
 say: the CLI adds that to any `--disallowedTools` your profile passes, and does not offer the
 model a tool denied there, whatever a rule or `bypassPermissions` allows. The cost is that an agent
 asked to work in a worktree has no tool to do it with in Niobe. A sub-agent the CLI runs with
-`isolation: "worktree"` still gets one; it works there, but the session's settings are still read
-from where the session started. A session left in a worktree — one carried on from plain Claude
+`isolation: "worktree"` still gets one, and Niobe does not stop it: the `Agent` tool checks it
+out under `.claude/worktrees/` by the same `worktree.baseRef` — from the remote's default branch
+unless that says `head` — so what it holds is not the working tree you agreed to. The session's
+settings, hooks, MCP servers, agents and commands are still the ones read where the session
+started. What the sub-agent's files reach is not: a `.claude/skills` in that worktree is one the
+session did not begin with, which the CLI may load as the sub-agent touches a file beside it, as
+it loads any nested skill (below), and the CLI reads its workflows again from a working directory
+it has not read them from, which the sub-agent's may be. Neither was asked about. What you still
+have is the permission question: in `ask` mode the sub-agent's call to the `Skill` or `Workflow`
+tool is asked about unless a standing rule of yours allows it, and a CLI started again or a
+sign-in is first checked against what the session began on. A session left in a worktree — one carried on from plain Claude
 Code, say — the CLI takes back into that worktree when it resumes it, and reads its settings
 there, so Niobe reads the session's transcript first and resumes one whose last `worktree-state`
 record names a worktree, or whose transcript cannot be read to say, without the repository's
@@ -243,6 +265,12 @@ What that gate does not cover:
   until trusted. Where the CLI is started again or you sign in, the repository's settings are
   first checked against what the session began on, the nested skills directories among them, so
   a new one leaves them out; the next session asks about it.
+- A workflow under `.claude/workflows` that a pull, a checkout or the agent writes or changes
+  mid-session. The CLI watches no workflows directory, so no `ConfigChange` is asked about one;
+  it reads them again where it drops what it loaded — as it refreshes its plugins, say — and from a
+  working directory it has not read them from. What stands between it and the agent is the
+  permission question the `Workflow` call asks in `ask` mode, and the check of a CLI started
+  again, which finds the change and leaves the project's settings out.
 - It is a process the CLI runs, and one that ends with any status but 2, or that the CLI gives
   up waiting on, lets the change through. Its command ends `|| exit 2`, so a Niobe binary moved
   or removed while the session runs, or one that dies, still blocks — but only where the CLI runs

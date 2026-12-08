@@ -573,15 +573,13 @@ fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
     Ok((status.success(), out))
 }
 
-/// The first file named `name` in a directory of `path`, as a shell would find
-/// a command.
+/// The first file named `name` in a directory `path` names by an absolute
+/// path, found as a session finds the CLI it starts
+/// ([`niobe_bridge_claude::found_on_path`]): niobe is mostly started in a
+/// repository, where an empty or relative entry would find a program the
+/// clone commits, which the probe would run.
 fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path?)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        // A relative entry of `PATH` names a program from where niobe runs,
-        // and the probe runs it from the root.
-        .map(|found| std::path::absolute(&found).unwrap_or(found))
+    niobe_bridge_claude::found_on_path(Path::new(name), path?)
 }
 
 fn version_of(path: &Path) -> Result<String, String> {
@@ -1256,10 +1254,12 @@ mod tests {
         assert_eq!(find_on_path("claude", None), None);
     }
 
-    /// The probe runs a CLI from the root, so one a relative entry of `PATH`
-    /// finds is named from where niobe runs, as the shell found it.
+    /// The doctor runs the CLI it finds, and niobe is mostly started in a
+    /// repository, where an empty or relative entry of `PATH` would find a
+    /// `claude` the clone commits: such an entry is passed over, as the
+    /// session's own lookup passes it over, and the next absolute one found.
     #[test]
-    fn a_cli_a_relative_path_entry_finds_is_named_from_where_niobe_runs() {
+    fn a_cli_only_a_relative_or_empty_path_entry_finds_is_not_run() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         std::fs::write(dir.path().join("claude"), "").expect("a file is written");
         let here = std::env::current_dir().expect("the tests run somewhere");
@@ -1272,13 +1272,16 @@ mod tests {
                 .display()
         ));
         assert!(relative.is_relative());
+        assert!(relative.join("claude").is_file(), "the entry finds it");
+        let absolute = tempfile::tempdir().expect("a temporary directory can be created");
+        std::fs::write(absolute.path().join("claude"), "").expect("a file is written");
 
-        let found = find_on_path("claude", Some(relative.as_os_str())).expect("it is found");
-
-        assert!(found.is_absolute(), "{}", found.display());
+        assert_eq!(find_on_path("claude", Some(relative.as_os_str())), None);
+        let path = std::env::join_paths([relative.as_path(), Path::new(""), absolute.path()])
+            .expect("paths join");
         assert_eq!(
-            found.canonicalize().ok(),
-            dir.path().join("claude").canonicalize().ok()
+            find_on_path("claude", Some(&path)),
+            Some(absolute.path().join("claude"))
         );
     }
 }

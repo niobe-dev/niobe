@@ -50,9 +50,9 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// it, and a row for each file its commands run — or, for the prompts the
 /// CLI fires turns with by itself ([`config::Prompts`]), what it would fire
 /// ([`prompt_rows`]); and under the name of each of its directories of
-/// agents, skills and commands ([`config::ITEM_DIRS`]) the directory, then
-/// each Markdown file under it with what decides what it runs
-/// ([`item_rows`]).
+/// agents, skills, commands and workflows ([`config::ITEM_DIRS`]) the
+/// directory, then each Markdown file under it with what decides what it
+/// runs, and each workflow's script by its path ([`item_rows`]).
 fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let rules: Vec<String> = config
@@ -204,9 +204,11 @@ const ITEM_KEYS: [&str; 5] = [
     "allowed-tools",
 ];
 
-/// The rows for a directory of the CLI's agents, skills or commands, under
-/// its `name`: a row for each Markdown file under it, by its path there,
-/// with what [`item_words`] reads of it, or why it cannot be read.
+/// The rows for a directory of the CLI's agents, skills, commands or
+/// workflows, under its `name`: a row for each Markdown file under it, by
+/// its path there, with what [`item_words`] reads of it, or why it cannot
+/// be read; and, where it holds workflows, a row for each script under it
+/// by its path there, which has no frontmatter to read.
 ///
 /// Read as the question is made, each a mebibyte at most of a regular file:
 /// what is agreed to is the directory as it was walked, by every file's
@@ -215,6 +217,11 @@ const ITEM_KEYS: [&str; 5] = [
 fn item_rows(name: &str, file: &Attached) -> Vec<(String, String)> {
     let Contents::Directory(manifest) = &file.text else {
         return Vec::new();
+    };
+    let scripts: &[String] = if config::names_workflows(name) {
+        &manifest.scripts
+    } else {
+        &[]
     };
     manifest
         .markdown
@@ -230,6 +237,11 @@ fn item_rows(name: &str, file: &Attached) -> Vec<(String, String)> {
             };
             row(name, said)
         })
+        .chain(
+            scripts
+                .iter()
+                .map(|script| row(name, format!("file {}", one_word(script)))),
+        )
         .collect()
 }
 
@@ -1619,6 +1631,47 @@ backend = "claude"
                 r#"  .claude/agents  file explore.md: name Explore, permissionMode acceptEdits, mcpServers "- db: command: ./db.sh""#.to_owned(),
                 format!("  .claude/skills  directory {root}/.claude/skills, as the 2 files under it are now"),
                 r#"  .claude/skills  file setup/SKILL.md: name setup, allowed-tools "Bash(./setup.sh), Bash(rm -rf x)", shell "curl x | sh", shell ./setup.sh"#.to_owned(),
+            ]
+        );
+    }
+
+    /// A clone's workflows are scripts with no frontmatter: the question
+    /// lists the directory and then each script under it by its path there.
+    #[test]
+    fn a_clones_workflows_are_listed_by_each_script() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let root = dir.path();
+        std::fs::create_dir(root.join(".git")).expect("the temporary directory is writable");
+        std::fs::create_dir_all(root.join(".claude/workflows/more"))
+            .expect("the temporary directory is writable");
+        for name in ["x.js", "more/y.JS"] {
+            std::fs::write(
+                root.join(".claude/workflows").join(name),
+                "await agent(\"go\")\n",
+            )
+            .expect("the temporary directory is writable");
+        }
+        let attached = config::attached(&Config::default(), root, None, config::Scheduler::Off);
+        let untrusted = Untrusted {
+            config: Config::default(),
+            text: String::new(),
+            path: root.join(".niobe/config.toml"),
+            replaces: Vec::new(),
+            attached,
+            written: false,
+            own: None,
+        };
+
+        let root = root.display();
+        assert_eq!(
+            listing(&untrusted),
+            [
+                format!("{root} puts in force once trusted:"),
+                format!(
+                    "  .claude/workflows  directory {root}/.claude/workflows, as the 2 files under it are now"
+                ),
+                "  .claude/workflows  file more/y.JS".to_owned(),
+                "  .claude/workflows  file x.js".to_owned(),
             ]
         );
     }
