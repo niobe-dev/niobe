@@ -688,6 +688,11 @@ pub struct Translator {
     /// earlier spend is unknown too: each is measured from the first bill
     /// that states its cost, which is no spend of this session's.
     unbased: BTreeSet<String>,
+    /// Whether a resumed session's earlier spend is measured from a bill that
+    /// stated only the session's total: a base for later totals alone, since
+    /// it says nothing of how that spend falls across models, so the first
+    /// bill split by model is the base for each instead.
+    based_on_total: bool,
     /// The message types and system subtypes already reported as unread, so a
     /// shape the CLI repeats is said once rather than after every turn.
     unread_said: BTreeSet<String>,
@@ -884,6 +889,7 @@ impl Translator {
             unknown_spend: None,
             restored_unknown: false,
             unbased: BTreeSet::new(),
+            based_on_total: false,
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
             open_requests: BTreeMap::new(),
@@ -948,6 +954,7 @@ impl Translator {
     /// first bill that states its cost, and reads what was reported of it as
     /// short by what that earlier spend was.
     fn unbased_from(&mut self, spent: &Spent) {
+        self.based_on_total = false;
         self.unbased = spent.unstated.clone();
         self.short.extend(spent.unstated.iter().cloned());
     }
@@ -1014,6 +1021,7 @@ impl Translator {
         }
         self.restored_unknown = false;
         self.unbased.clear();
+        self.based_on_total = false;
     }
 
     /// Takes `bill`, a turn's running totals per model, as what the next one
@@ -2429,6 +2437,7 @@ impl Translator {
         self.carried.clear();
         self.restored_unknown = false;
         self.unbased.clear();
+        self.based_on_total = false;
         // The turn a resumed bill left uncounted belongs to the conversation
         // before the clear; the new one's settlements cover all it spent.
         self.short.clear();
@@ -3829,7 +3838,18 @@ impl Translator {
     /// models that never produced a message of their own, such as the small
     /// model it summarises with — and those are reported here or nowhere.
     fn report_cost(&mut self, outcome: &wire::Outcome, out: &mut Vec<Event>) {
-        if std::mem::take(&mut self.restored_unknown) {
+        let rebased_by_model = self.based_on_total && !outcome.model_usage.is_empty();
+        if rebased_by_model {
+            // The total was put under one model, which a bill split by model
+            // replaces: no other model's share of it is left to measure from.
+            for (model, seen) in &mut self.reported {
+                if !outcome.model_usage.contains_key(model) {
+                    seen.cost_usd = 0.0;
+                }
+            }
+        }
+        if std::mem::take(&mut self.restored_unknown) || rebased_by_model {
+            self.based_on_total = false;
             self.take_as_reported(outcome, out);
             return;
         }
@@ -3983,6 +4003,7 @@ impl Translator {
             let model = self.model.clone().unwrap_or_default();
             self.reported.entry(model.clone()).or_default().cost_usd = total;
             self.short.insert(model);
+            self.based_on_total = true;
         }
     }
 
@@ -7240,6 +7261,48 @@ mod tests {
 
         assert!(
             (totals.reported_cost_usd - 0.16).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
+    }
+
+    /// A resumed first bill stating only the session's total is a base for
+    /// totals alone: the first bill split by model holds every model's earlier
+    /// spend, which no model's share of that total says, so it is the base
+    /// for each and nothing of it is counted, rather than every model but one
+    /// measured from nothing.
+    #[test]
+    fn a_resumed_total_alone_is_no_base_for_a_bill_split_by_model() {
+        let mut translator =
+            Translator::new("max").resuming(&Spent::unknown("cannot read s-1.jsonl"));
+        let events: Vec<Event> = [
+            INIT_FAMILY,
+            MAIN_START,
+            &delta(10, 1),
+            &running_totals("{}", 6.1),
+            MAIN_START,
+            &delta(10, 1),
+            &running_totals(
+                r#"{"opus-5":{"inputTokens":12000,"outputTokens":0,"costUSD":1.2},"sonnet-5":{"inputTokens":50000,"outputTokens":0,"costUSD":5.0}}"#,
+                6.2,
+            ),
+            MAIN_START,
+            &delta(10, 1),
+            &running_totals(
+                r#"{"opus-5":{"inputTokens":13000,"outputTokens":0,"costUSD":1.3},"sonnet-5":{"inputTokens":50000,"outputTokens":0,"costUSD":5.0}}"#,
+                6.3,
+            ),
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        let totals = niobe_core::session::SessionState::replay(&events)
+            .totals()
+            .clone();
+
+        assert!(
+            (totals.reported_cost_usd - 0.1).abs() < 1e-9,
             "{}",
             totals.reported_cost_usd
         );
