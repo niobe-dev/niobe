@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::cost::rfc3339;
+use crate::reaping::{end_and_reap, has_ended};
 use crate::signals::Stopping;
 use crate::summary::grouped;
 
@@ -554,35 +555,6 @@ fn wait_for(child: &mut Child, grace: Duration) {
     }
 }
 
-/// Ends what is left of the group `child` leads, and `child` itself where it
-/// has not ended, then reaps it — in that order, since until it is reaped
-/// neither number can be another process's.
-fn end_and_reap(child: &mut Child) -> io::Result<ExitStatus> {
-    end_group(child);
-    // Not yet reaped, which is all `kill` signals: an ended `child` is a
-    // zombie, which a signal does nothing to.
-    let _ = child.kill();
-    child.wait()
-}
-
-/// Whether `child` has ended, looked at without reaping it: a zombie keeps
-/// its number, and the number of the group it leads, its own.
-#[cfg(unix)]
-fn has_ended(child: &mut Child) -> io::Result<bool> {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    let seen = waitid(WaitId::Pid(Pid::from_child(child)), options).map_err(io::Error::from)?;
-    Ok(seen.is_some())
-}
-
-/// Whether `child` has ended. A handle, not a number, names it here, so
-/// nothing can be another process's for its having been reaped.
-#[cfg(not(unix))]
-fn has_ended(child: &mut Child) -> io::Result<bool> {
-    Ok(child.try_wait()?.is_some())
-}
-
 /// Sends `child` the signal that stopped the bench.
 #[cfg(unix)]
 fn pass_on(child: &Child, signal: Stopping) {
@@ -601,22 +573,6 @@ fn pass_on(child: &Child, signal: Stopping) {
 
 #[cfg(not(unix))]
 fn pass_on(_child: &Child, _signal: Stopping) {}
-
-/// Kills what is left of the process group `child` leads, which it was
-/// started at the head of, while `child` is not yet reaped. A group that is
-/// empty is what was wanted.
-#[cfg(unix)]
-fn end_group(child: &Child) {
-    let group = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw);
-    if let Some(group) = group {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-}
-
-#[cfg(not(unix))]
-fn end_group(_child: &Child) {}
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
     pipe.map(|mut pipe| {

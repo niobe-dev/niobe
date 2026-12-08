@@ -16,9 +16,13 @@
 
 /// Something that copies text, opens links and edits files for the shell.
 ///
-/// A copy and a link are not waited on past starting: the loop has a
-/// terminal to draw on, and a browser that takes a second to come forward
-/// must not freeze it. An edit is, because the editor has the terminal.
+/// A copy and a link are not waited on, not even to start: the loop has a
+/// terminal to draw on, a browser that takes a second to come forward must
+/// not freeze it, and starting a program at all can take a second on a
+/// machine whose security agent looks at each one. What is refused at once
+/// is said by the error returned; a program that then fails to start is said
+/// by [`Desktop::failed`]. An edit is waited on, because the editor has the
+/// terminal.
 pub trait Desktop: std::fmt::Debug {
     /// Puts `text` on the clipboard. An error says why it could not, in
     /// words the operator reads.
@@ -39,14 +43,21 @@ pub trait Desktop: std::fmt::Debug {
     /// operator reads the block and pastes it. An error says why it could
     /// not, in words the operator reads.
     ///
-    /// Not waited on past starting either: the block takes seconds to
-    /// gather, so it is gathered, copied and the page opened after this
-    /// returns, the page only once the block is on the clipboard.
+    /// Not waited on either: the block takes seconds to gather, so it is
+    /// gathered, copied and the page opened after this returns, the page
+    /// only once the block is on the clipboard.
     ///
     /// Refused unless the desktop knows how to make the block, which only the
     /// binary does.
     fn report(&mut self, _link: &str) -> Result<(), String> {
         Err("this session has no diagnostics to put in a report".to_owned())
+    }
+
+    /// What was handed over since the loop last asked and failed after the
+    /// hand-off returned, oldest first, each with why in words the operator
+    /// reads: a copier or an opener that did not start.
+    fn failed(&mut self) -> Vec<(Handoff, String)> {
+        Vec::new()
     }
 }
 

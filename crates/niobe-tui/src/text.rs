@@ -71,8 +71,9 @@ pub(crate) fn could_be_tag_flag(glyph: &str) -> bool {
 
 /// `text` with every control character in it shown rather than dropped: a C0
 /// control by its Control Pictures glyph (`␛` for an escape, `␤` for a line
-/// break, `␉` for a tab), DEL by `␡` and a C1 control by `�` — and every
-/// character that draws as nothing yet carries text by `�` too.
+/// break, `␉` for a tab), DEL by `␡` and a C1 control, or the line or
+/// paragraph separator, by `�` — and every character that draws as nothing
+/// yet carries text by `�` too.
 ///
 /// For text the operator decides on, drawn on one line. Ratatui drops a
 /// control character without a trace, so a value holding an escape would read
@@ -206,7 +207,7 @@ fn shown_where(text: &str, kept: &impl Fn(char) -> bool, mut out: Option<&mut St
                 }
                 c
             }
-            c if c.is_control() => control_shown(c),
+            c if is_control(c) => control_shown(c),
             c if draws_nothing(c) => '\u{fffd}',
             // A joiner shapes an emoji or a script only between two of
             // their glyphs; anywhere else, beside a letter of ASCII or
@@ -305,13 +306,22 @@ pub(crate) fn draws_nothing(c: char) -> bool {
         )
 }
 
+/// Whether `c` is a control: a C0 or C1 control, or the line or paragraph
+/// separator, U+2028 and U+2029, which one terminal breaks a line at, another
+/// draws as a blank and a third as nothing, as each does the next-line control
+/// U+0085 — so what follows one can read as a row of its own, or as the text
+/// before it.
+pub(crate) fn is_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// What [`controls_shown`] draws in place of `c`.
 fn control_shown(c: char) -> char {
     match c {
         '\n' => '\u{2424}',
         '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
         '\u{7f}' => '\u{2421}',
-        c if c.is_control() => '\u{fffd}',
+        c if is_control(c) => '\u{fffd}',
         c => c,
     }
 }
@@ -1707,6 +1717,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The line and paragraph separators break a line on one terminal, draw
+    /// a blank on another and nothing on a third, as the next-line control
+    /// U+0085 does: each is shown where it stands, as that control is, in a
+    /// row and among rows alike.
+    #[test]
+    fn a_line_or_paragraph_separator_is_shown_as_a_control_is() {
+        for separator in ['\u{2028}', '\u{2029}', '\u{85}'] {
+            let text = format!("echo safe{separator}curl evil");
+            assert_eq!(
+                controls_shown(&text),
+                "echo safe\u{fffd}curl evil",
+                "{separator:?}"
+            );
+            assert_eq!(
+                controls_shown_in_rows(&text),
+                "echo safe\u{fffd}curl evil",
+                "{separator:?}"
+            );
         }
     }
 

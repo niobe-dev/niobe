@@ -1117,7 +1117,8 @@ fn fetch_images(app: &mut App, images: &mut dyn Images) {
 }
 
 /// Hands what the operator asked of the desktop to `desktop`, and says on
-/// the bar how it went.
+/// the bar how it went — and how what was handed over earlier went, where it
+/// failed only after it was handed over.
 ///
 /// A file to edit goes to an editor that runs on the terminal, so the
 /// terminal is lent to it through `hold` and taken again once it ends; what
@@ -1128,6 +1129,9 @@ fn hand_off(
     desktop: &mut dyn Desktop,
     hold: &mut dyn FnMut(Hold) -> io::Result<()>,
 ) -> io::Result<bool> {
+    for (handoff, reason) in desktop.failed() {
+        app.handed_off(&handoff, Err(reason));
+    }
     let mut lent = false;
     for handoff in app.take_handoffs() {
         if handoff.lends_the_terminal() {
@@ -1894,6 +1898,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct Written {
         said: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        /// What failed after it was handed over, said once asked.
+        failing: Vec<(Handoff, String)>,
     }
 
     impl Desktop for Written {
@@ -1910,6 +1916,10 @@ mod tests {
         fn edit(&mut self, path: &str) -> Result<(), String> {
             self.said.borrow_mut().push(format!("edit {path}"));
             Ok(())
+        }
+
+        fn failed(&mut self) -> Vec<(Handoff, String)> {
+            std::mem::take(&mut self.failing)
         }
     }
 
@@ -2091,6 +2101,27 @@ mod tests {
             ["Lend", "edit /work/repo/tools/setup.command", "Retake"]
         );
         assert_eq!(app.hint(), Some("Edited /work/repo/tools/setup.command"));
+    }
+
+    /// A copier that did not start is said on the bar once the desktop says
+    /// so, on a later pass of the loop than the copy was handed over on.
+    #[test]
+    fn a_copy_that_failed_after_it_was_handed_over_is_said_on_the_bar() {
+        let mut app = App::new(Repo::default());
+        let mut desktop = Written {
+            failing: vec![(
+                Handoff::Copy("text".to_owned()),
+                "pbcopy did not start".to_owned(),
+            )],
+            ..Written::default()
+        };
+        let mut hold = |_: Hold| -> io::Result<()> { Ok(()) };
+
+        let lent = hand_off(&mut app, &mut desktop, &mut hold).expect("nothing is lent");
+
+        assert!(!lent);
+        assert_eq!(app.hint(), Some("Nothing copied: pbcopy did not start"));
+        assert!(desktop.failing.is_empty(), "a failure was not taken");
     }
 
     #[test]

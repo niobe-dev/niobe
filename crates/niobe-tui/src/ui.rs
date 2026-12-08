@@ -128,7 +128,7 @@ const MENU_GAP: usize = 2;
 /// Draws one frame.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_frame(frame, app);
-    strip_direction_marks(frame.buffer_mut());
+    strip_marks_and_separators(frame.buffer_mut());
 }
 
 /// The characters that reorder the text around them rather than show
@@ -138,21 +138,28 @@ pub(crate) fn is_direction_mark(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
 }
 
-/// Takes every direction mark out of what was drawn.
+/// Takes every direction mark out of what was drawn, and shows each line or
+/// paragraph separator left in it as `�`, as the text layer shows a control.
 ///
 /// ratatui drops control characters as it lays text out but keeps a
 /// zero-width character with the cell before it, so a right-to-left override
 /// in a title, a repository's name or anything a backend said reaches the
-/// terminal and reverses what is drawn after it. Done once over the finished
-/// frame rather than at every place text is drawn, so that no place can be
-/// missed.
-fn strip_direction_marks(buffer: &mut ratatui::buffer::Buffer) {
+/// terminal and reverses what is drawn after it. It keeps U+2028 and U+2029
+/// too, which are no controls to it, and which one terminal breaks a line at
+/// ([`crate::text::is_control`]). Done once over the finished frame rather
+/// than at every place text is drawn, so that no place can be missed.
+fn strip_marks_and_separators(buffer: &mut ratatui::buffer::Buffer) {
+    let acts = |c: char| is_direction_mark(c) || crate::text::is_control(c);
     for cell in &mut buffer.content {
-        if cell.symbol().chars().any(is_direction_mark) {
+        if cell.symbol().chars().any(acts) {
             let kept: String = cell
                 .symbol()
                 .chars()
                 .filter(|c| !is_direction_mark(*c))
+                .map(|c| match crate::text::is_control(c) {
+                    true => '\u{fffd}',
+                    false => c,
+                })
                 .collect();
             cell.set_symbol(if kept.is_empty() { " " } else { &kept });
         }

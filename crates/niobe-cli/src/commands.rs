@@ -2098,6 +2098,54 @@ mod tests {
         assert!(rustix::process::test_kill_process(child).is_ok());
     }
 
+    /// A reaper that has stopped reading holds up nothing that tells it, and
+    /// so not the operator's stop: a command's end tells the reaper while it
+    /// holds the list of commands, which a stop takes.
+    #[test]
+    fn a_stop_is_not_held_up_by_a_reaper_that_stopped_reading() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (reaper, deaf) = Reaper::deaf().expect("sh starts");
+        let mut commands = Commands::at(dir.path()).reaped_by(reaper.clone());
+        let id = ToolCallId::new("t");
+        let ending = dir.path().join("ending");
+        commands
+            .run(&id, &format!("sleep 0.2; : > '{}'", ending.display()))
+            .expect("sh starts");
+        reaper.fill();
+        let until = Instant::now() + PATIENCE;
+        while !ending.exists() {
+            assert!(Instant::now() < until, "the command never ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The command's `sh` ends here and its thread tells the reaper so.
+        std::thread::sleep(Duration::from_millis(500));
+        // Killed only if the stop has not returned by then: until it is
+        // reaped, with the reaper, its number is the reaper's own.
+        let (stopped, watching) = channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            if watching.recv_timeout(Duration::from_secs(10)).is_err() {
+                let deaf = rustix::process::Pid::from_raw(deaf.cast_signed());
+                if let Some(deaf) = deaf {
+                    let _ = rustix::process::kill_process(deaf, rustix::process::Signal::KILL);
+                }
+            }
+        });
+        let asked = Instant::now();
+
+        commands.stop(&id);
+
+        let took = asked.elapsed();
+        let _ = stopped.send(());
+        let _ = watchdog.join();
+        if let Some(deaf) = rustix::process::Pid::from_raw(deaf.cast_signed()) {
+            let _ = rustix::process::kill_process(deaf, rustix::process::Signal::KILL);
+        }
+        assert!(
+            took < Duration::from_secs(10),
+            "the stop waited {took:?} on a reaper that reads nothing"
+        );
+    }
+
     /// Runs `command` on `commands` and waits for it to end.
     fn ran_in(commands: &mut Commands, command: &str) -> Ran {
         let id = ToolCallId::new(command);

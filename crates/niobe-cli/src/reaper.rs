@@ -32,6 +32,7 @@
 
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
 /// What the reaper runs: the groups are kept as a space-separated list, `+`
@@ -83,13 +84,22 @@ for g in $groups; do kill -s KILL -- "-$g" 2>/dev/null; done
 /// The session's end of the reaper: what it is told the session has started,
 /// and what it is told has ended. Cloned to everything that starts a process
 /// group; the reaper ends once the last clone is dropped.
+///
+/// Told through a queue a thread of its own writes to the pipe, in the order
+/// it was told, so that telling it never waits: it is told under the locks
+/// the shell's loop takes to stop a command, and a reaper that stopped
+/// reading would otherwise hold the loop up behind a full pipe. A line still
+/// queued when the session is killed outright is lost with it, which only a
+/// reaper that is not reading leaves for longer than the write takes.
 #[derive(Debug, Clone)]
 pub struct Reaper(Arc<Mutex<Watcher>>);
 
 #[derive(Debug)]
 struct Watcher {
     sh: Child,
-    told: Option<ChildStdin>,
+    /// The queue to the thread writing the pipe, which closes the pipe once
+    /// this is dropped and what was queued before is written.
+    told: Option<Sender<String>>,
 }
 
 impl Reaper {
@@ -107,22 +117,34 @@ impl Reaper {
             .stderr(Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut sh, 0);
-        let mut sh = sh.spawn()?;
-        let told = sh.stdin.take();
+        Self::watching(sh.spawn()?)
+    }
+
+    /// The reaper `sh` is, told through a queue written to its standard input
+    /// by a thread of its own; or why there is no such thread, `sh` killed.
+    fn watching(mut sh: Child) -> std::io::Result<Self> {
+        let told = match sh.stdin.take().map(written_on_a_thread).transpose() {
+            Ok(told) => told,
+            Err(error) => {
+                let _ = sh.kill();
+                let _ = sh.wait();
+                return Err(error);
+            }
+        };
         Ok(Self(Arc::new(Mutex::new(Watcher { sh, told }))))
     }
 
     /// Tells the reaper the session has started the process group `group`
     /// leads.
     pub fn watch(&self, group: u32) {
-        self.tell(&format!("+{group}\n"));
+        self.tell(format!("+{group}\n"));
     }
 
     /// Tells the reaper the session has started the `!` command whose `sh`
     /// leads the process group `leader`: that `sh` is killed outright before
     /// the group is asked to end, so that the line goes no further.
     pub fn watch_command(&self, leader: u32) {
-        self.tell(&format!("!{leader}\n"));
+        self.tell(format!("!{leader}\n"));
     }
 
     /// Tells the reaper the `sh` leading the command group `leader` has ended,
@@ -132,16 +154,16 @@ impl Reaper {
     /// the zombie is reaped and the group empties it can be given to
     /// anyone's.
     pub fn shell_ended(&self, leader: u32) {
-        self.tell(&format!("={leader}\n"));
+        self.tell(format!("={leader}\n"));
     }
 
     /// Tells the reaper the group `group` leads has nobody left in it.
     pub fn forget(&self, group: u32) {
-        self.tell(&format!("-{group}\n"));
+        self.tell(format!("-{group}\n"));
     }
 
-    /// Closes the pipe as a session killed outright does, without killing
-    /// the reaper first.
+    /// Closes the pipe as a session killed outright does, once what was told
+    /// before is written, without killing the reaper first.
     #[cfg(test)]
     pub(crate) fn as_if_killed(&self) {
         if let Ok(mut watcher) = self.0.lock() {
@@ -149,15 +171,55 @@ impl Reaper {
         }
     }
 
-    fn tell(&self, line: &str) {
-        if let Ok(mut watcher) = self.0.lock()
-            && let Some(told) = watcher.told.as_mut()
+    /// A reaper whose `sh` reads nothing, and that `sh`'s process id, for
+    /// what tells a reaper that has stopped reading: once [`Self::fill`] has
+    /// told it more than its pipe holds, whatever is told after it waits to
+    /// be written until the `sh` is killed.
+    #[cfg(test)]
+    pub(crate) fn deaf() -> std::io::Result<(Self, u32)> {
+        let sh = Command::new("sh")
+            .arg("-c")
+            .arg("exec sleep 600")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = sh.id();
+        Ok((Self::watching(sh)?, pid))
+    }
+
+    /// Tells the reaper more than its pipe holds.
+    #[cfg(test)]
+    pub(crate) fn fill(&self) {
+        self.tell("\n".repeat(1 << 20));
+    }
+
+    fn tell(&self, line: String) {
+        if let Ok(watcher) = self.0.lock()
+            && let Some(told) = &watcher.told
         {
             // A reaper that has gone can do nothing for the session either
             // way, and the session's own way out still stops what it started.
-            let _ = told.write_all(line.as_bytes());
+            let _ = told.send(line);
         }
     }
+}
+
+/// A queue whose lines a thread of its own writes to `pipe` in order, until
+/// the queue is dropped or the pipe's reader has gone; or why no thread could
+/// be started.
+fn written_on_a_thread(mut pipe: ChildStdin) -> std::io::Result<Sender<String>> {
+    let (tell, told) = channel::<String>();
+    std::thread::Builder::new()
+        .name("reaper".to_owned())
+        .spawn(move || {
+            for line in told {
+                if pipe.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        })?;
+    Ok(tell)
 }
 
 impl Drop for Watcher {
@@ -165,9 +227,10 @@ impl Drop for Watcher {
     /// own way out, which stops what it started, and the reaper reading the
     /// end of its input would signal those groups again.
     ///
-    /// The pipe is closed before the wait, so that a reaper the kill did not
-    /// reach ends on its own rather than leaving the wait for ever: a `wait`
-    /// holding the write end open is waiting on a `sh` that is waiting on it.
+    /// The queue is closed before the wait, which ends the thread writing the
+    /// pipe and closes it, so that a reaper the kill did not reach ends on its
+    /// own rather than leaving the wait for ever: a `wait` while the write end
+    /// is open is waiting on a `sh` that is waiting on it.
     fn drop(&mut self) {
         let _ = self.sh.kill();
         drop(self.told.take());

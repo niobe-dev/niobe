@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 use niobe_core::image::{Image, MAX_ENCODED_BYTES, MediaType, dimensions, encoded_len};
 use niobe_tui::images::{Fetched, Images, Source};
 
+use crate::reaping::{end_and_reap, has_ended};
+
 /// How long a program reading the clipboard, or shrinking an image, is given
 /// before it is killed and the fetch fails. `osascript` answers in about a
 /// tenth of a second; one that has not answered in this long is waiting on
@@ -524,8 +526,9 @@ fn shrink_to(shrinker: &Reader, input: &Path, edge: u32, patience: Duration) -> 
 ///
 /// Failed after `patience`, counted until its output has closed as well as
 /// until it has ended: something it put in the background can hold the
-/// output open after it ends. Then the whole group is killed, so nothing it
-/// started is left running.
+/// output open after it ends. Then the whole group is killed, before the
+/// program is reaped, so nothing it started is left running and nothing but
+/// its group is signalled.
 fn run(command: &mut Command, patience: Duration) -> std::io::Result<(bool, Vec<u8>)> {
     let mut child = command
         .stdin(Stdio::null())
@@ -552,11 +555,13 @@ fn run(command: &mut Command, patience: Duration) -> std::io::Result<(bool, Vec<
     });
     let deadline = Instant::now() + patience;
     match finish(&mut child, &reading, deadline) {
-        Some(finished) => finished,
+        Some(Ok(bytes)) => Ok((child.wait()?.success(), bytes)),
+        Some(Err(error)) => {
+            let _ = end_and_reap(&mut child);
+            Err(error)
+        }
         None => {
-            kill_group(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = end_and_reap(&mut child);
             Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!("it had not finished after {patience:?}"),
@@ -565,48 +570,37 @@ fn run(command: &mut Command, patience: Duration) -> std::io::Result<(bool, Vec<
     }
 }
 
-/// How `child` ended and what `reading` read of its output, or `None` where
-/// either was still going at `deadline`.
+/// What `reading` read of `child`'s output once `child` has ended, or `None`
+/// where either was still going at `deadline`.
+///
+/// `child` is seen to end without being reaped ([`has_ended`]), so that the
+/// group it leads can still be ended by its number, which until the reap is
+/// no other group's.
 fn finish(
     child: &mut Child,
     reading: &Receiver<std::io::Result<Vec<u8>>>,
     deadline: Instant,
-) -> Option<std::io::Result<(bool, Vec<u8>)>> {
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
+) -> Option<std::io::Result<Vec<u8>>> {
+    loop {
+        match has_ended(child) {
+            Ok(true) => break,
+            Ok(false) => {}
             Err(error) => return Some(Err(error)),
         }
         if Instant::now() >= deadline {
             return None;
         }
         std::thread::sleep(Duration::from_millis(10));
-    };
+    }
     let left = deadline.saturating_duration_since(Instant::now());
     match reading.recv_timeout(left) {
-        Ok(bytes) => Some(bytes.map(|bytes| (status.success(), bytes))),
+        Ok(bytes) => Some(bytes),
         Err(RecvTimeoutError::Timeout) => None,
         Err(RecvTimeoutError::Disconnected) => Some(Err(std::io::Error::other(
             "reading the program's output failed",
         ))),
     }
 }
-
-/// Ends the process group `leader` leads, and everything still in it.
-#[cfg(unix)]
-fn kill_group(leader: u32) {
-    let group = i32::try_from(leader)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw);
-    if let Some(group) = group {
-        // A group that has already gone is what was wanted.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-}
-
-#[cfg(not(unix))]
-fn kill_group(_leader: u32) {}
 
 /// The bytes of the image file at `path`, in words the operator reads where
 /// there are none.

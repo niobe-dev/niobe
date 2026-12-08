@@ -158,7 +158,7 @@ fn rows_of(frame: &str, number: usize) -> Result<Vec<String>, String> {
 /// acts on the terminal, nor a character of no width, which draws nothing
 /// yet changes how what is around it reads.
 fn drawn_in_cells(c: char) -> bool {
-    c.width().is_some_and(|width| width > 0) && !text::draws_nothing(c)
+    c.width().is_some_and(|width| width > 0) && !text::is_control(c) && !text::draws_nothing(c)
 }
 
 /// Draws the frame of `book` up at `millis` into `area`, centred, in the
@@ -343,6 +343,8 @@ mod tests {
             "e\u{301}",
             "A\u{e0041}B",
             "A\u{ad}B",
+            "A\u{2028}B",
+            "A\u{2029}B",
             // Fillers that take a cell or two and draw nothing in it: text
             // spelled in them reads as blank space.
             "A\u{3164}B",

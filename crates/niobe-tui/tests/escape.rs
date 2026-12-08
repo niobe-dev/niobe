@@ -43,10 +43,12 @@ const PAYLOADS: &[(&str, &str)] = &[
     ("ff", "A\x0cB"),
     ("tab", "A\tB"),
     ("nul", "A\0B"),
+    ("lsep", "A\u{2028}B"),
+    ("psep", "A\u{2029}B"),
 ];
 
 fn is_dangerous(c: char) -> bool {
-    c.is_control() && c != '\n'
+    (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) && c != '\n'
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}')
 }
 

@@ -20,8 +20,11 @@
 //! Each runs with no terminal — its output and errors dropped — so nothing it
 //! says can land on the screen the shell draws on, and in a process group of
 //! its own, so a browser it starts is not ended with the session's terminal.
-//! None is waited on: a program that started is taken to do what it is for,
-//! and is reaped on a thread of its own when it ends.
+//! None is started, let alone waited on, on the loop's thread, where starting
+//! a program can take a second while a security agent looks at it: each is
+//! started on a thread of its own, which reaps it when it ends and says,
+//! through [`Desktop::failed`], where it did not start. A program that
+//! started is taken to do what it is for.
 //!
 //! A file to edit is the exception to all of that. It goes to `$VISUAL` or
 //! `$EDITOR` — read into words with its quotes as a shell would, and run with
@@ -40,8 +43,9 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
-use niobe_tui::desktop::Desktop;
+use niobe_tui::desktop::{Desktop, Handoff};
 
 /// A program and the arguments it is run with.
 #[derive(Debug, Clone)]
@@ -312,7 +316,13 @@ pub struct System {
     opener: Program,
     editor: Program,
     diagnostics: Option<Diagnostics>,
+    /// Where the threads that start the programs say which did not start,
+    /// and where the loop reads it.
+    failures: (Sender<Failure>, Receiver<Failure>),
 }
+
+/// What was handed over and did not start, and why, in the operator's words.
+type Failure = (Handoff, String);
 
 /// What makes the diagnostics block of a report of a problem. Shared with
 /// the thread that gathers it, since gathering asks the CLIs' own status
@@ -334,6 +344,7 @@ impl System {
             opener: platform_opener(),
             editor: platform_editor(),
             diagnostics: None,
+            failures: channel(),
         }
     }
 
@@ -345,25 +356,53 @@ impl System {
         self
     }
 
-    /// The first copier that is installed, started with its input piped,
-    /// or why none could be.
-    fn start_copier(&self) -> Result<Child, String> {
-        if self.copiers.is_empty() {
-            return Err(
+    /// The copiers to try, or why there is no clipboard to copy to, which is
+    /// known without starting any.
+    fn copiers(&self) -> Result<Vec<Program>, String> {
+        match self.copiers.is_empty() {
+            true => Err(
                 "neither WAYLAND_DISPLAY nor DISPLAY names a display whose clipboard to copy to"
                     .to_owned(),
-            );
+            ),
+            false => Ok(self.copiers.clone()),
         }
-        for copier in &self.copiers {
-            match copier.start(&[], true) {
-                Ok(child) => return Ok(child),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("{} did not start: {error}", copier.name)),
-            }
-        }
-        let names: Vec<&str> = self.copiers.iter().map(|c| c.name.as_str()).collect();
-        Err(format!("this needs one of {} installed", names.join(", ")))
     }
+
+    /// Does `work` on a thread of its own, saying through [`Desktop::failed`]
+    /// why it failed, as `handoff`, where it does: starting a program can
+    /// take a second where a security agent looks at each one, which the
+    /// loop that asked would spend not drawing.
+    fn off_the_loop(
+        &self,
+        handoff: Handoff,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        let failures = self.failures.0.clone();
+        std::thread::Builder::new()
+            .name("desktop".to_owned())
+            .spawn(move || {
+                if let Err(reason) = work() {
+                    // The session has ended, with nobody left to tell.
+                    let _ = failures.send((handoff, reason));
+                }
+            })
+            .map(drop)
+            .map_err(|error| format!("no thread could be started to do it: {error}"))
+    }
+}
+
+/// The first of `copiers` that is installed, started with its input piped,
+/// or why none could be.
+fn start_copier(copiers: &[Program]) -> Result<Child, String> {
+    for copier in copiers {
+        match copier.start(&[], true) {
+            Ok(child) => return Ok(child),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{} did not start: {error}", copier.name)),
+        }
+    }
+    let names: Vec<&str> = copiers.iter().map(|c| c.name.as_str()).collect();
+    Err(format!("this needs one of {} installed", names.join(", ")))
 }
 
 /// Writes `text` to `copier`'s input, closes it and waits for the copier to
@@ -377,22 +416,27 @@ fn hand_to(mut copier: Child, text: &str) -> bool {
 
 impl Desktop for System {
     fn copy(&mut self, text: &str) -> Result<(), String> {
-        let copier = self.start_copier()?;
+        let copiers = self.copiers()?;
         let text = text.to_owned();
-        // Written on the thread that reaps it, so a copier slow to read
-        // does not hold up the frame.
-        std::thread::spawn(move || hand_to(copier, &text));
-        Ok(())
+        // Started, written to and reaped there, so neither a copier slow to
+        // start nor one slow to read holds up the frame.
+        self.off_the_loop(Handoff::Copy(text.clone()), move || {
+            hand_to(start_copier(&copiers)?, &text);
+            Ok(())
+        })
     }
 
     fn open(&mut self, link: &str) -> Result<(), String> {
         may_open(link)?;
-        let mut child = self
-            .opener
-            .start(&[link], false)
-            .map_err(|error| format!("{} did not start: {error}", self.opener.name))?;
-        std::thread::spawn(move || child.wait());
-        Ok(())
+        let opener = self.opener.clone();
+        let opened = link.to_owned();
+        self.off_the_loop(Handoff::Open(link.to_owned()), move || {
+            let mut child = opener
+                .start(&[&opened], false)
+                .map_err(|error| format!("{} did not start: {error}", opener.name))?;
+            let _ = child.wait();
+            Ok(())
+        })
     }
 
     fn edit(&mut self, path: &str) -> Result<(), String> {
@@ -409,25 +453,31 @@ impl Desktop for System {
             return Err("this session has no diagnostics to put in a report".to_owned());
         };
         may_open(link)?;
-        let copier = self.start_copier().map_err(|reason| {
+        let pasted = |reason: String| {
             format!("{reason}; `niobe doctor --json` prints the same block to paste")
-        })?;
+        };
+        let copiers = self.copiers().map_err(pasted)?;
         let gather = std::sync::Arc::clone(&diagnostics.0);
         let opener = self.opener.clone();
-        let link = link.to_owned();
+        let filed = link.to_owned();
         // Gathered off the draw path: the block asks each CLI for its version
         // and its login, each given seconds to answer, and reads the store.
         // The form is opened only once the block is on the clipboard, since
         // a form the operator cannot paste into asks for the very thing they
         // were not given.
-        std::thread::spawn(move || {
+        self.off_the_loop(Handoff::Report(link.to_owned()), move || {
+            let copier = start_copier(&copiers).map_err(pasted)?;
             if hand_to(copier, &gather())
-                && let Ok(mut opened) = opener.start(&[&link], false)
+                && let Ok(mut opened) = opener.start(&[&filed], false)
             {
                 let _ = opened.wait();
             }
-        });
-        Ok(())
+            Ok(())
+        })
+    }
+
+    fn failed(&mut self) -> Vec<(Handoff, String)> {
+        self.failures.1.try_iter().collect()
     }
 }
 
@@ -499,6 +549,7 @@ mod tests {
             opener: sh("true"),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         assert_eq!(desktop.copy("line one\nline two"), Ok(()));
         assert_eq!(written(&out), "line one\nline two");
@@ -538,6 +589,7 @@ mod tests {
             opener: sh("true"),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         let refused = desktop
             .copy("text")
@@ -546,6 +598,22 @@ mod tests {
         assert!(refused.contains("DISPLAY"), "{refused}");
     }
 
+    /// What `desktop` says failed after it was handed over, waiting a while
+    /// for the thread that starts the program to say it.
+    fn failure(desktop: &mut System) -> (Handoff, String) {
+        let started = Instant::now();
+        while started.elapsed() < PATIENCE {
+            if let Some(failed) = desktop.failed().into_iter().next() {
+                return failed;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nothing was said to have failed");
+    }
+
+    /// The copier is started off the caller's thread, the loop's, where
+    /// starting a program can take a second: the copy returns before it is
+    /// known whether one is installed, and which it needs is said after.
     #[test]
     fn a_clipboard_with_no_copier_installed_says_which_it_needs() {
         let mut desktop = System {
@@ -553,9 +621,36 @@ mod tests {
             opener: sh("true"),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
-        let refused = desktop.copy("text").expect_err("nothing can copy it");
+
+        assert_eq!(desktop.copy("text"), Ok(()));
+
+        let (handoff, refused) = failure(&mut desktop);
+        assert_eq!(handoff, Handoff::Copy("text".to_owned()));
         assert!(refused.contains("niobe-no-such-copier"), "{refused}");
+    }
+
+    /// The opener is started off the caller's thread too, and one that does
+    /// not start is said after.
+    #[test]
+    fn an_opener_that_does_not_start_is_said_after_the_open_returns() {
+        let mut desktop = System {
+            copiers: Vec::new(),
+            opener: Program::new("niobe-no-such-opener", &[]),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+        };
+
+        assert_eq!(desktop.open("https://example.com/"), Ok(()));
+
+        let (handoff, said) = failure(&mut desktop);
+        assert_eq!(handoff, Handoff::Open("https://example.com/".to_owned()));
+        assert!(
+            said.contains("niobe-no-such-opener did not start"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -567,6 +662,7 @@ mod tests {
             opener: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         assert_eq!(desktop.open("https://example.com/a b"), Ok(()));
         assert_eq!(written(&out), "https://example.com/a b");
@@ -579,6 +675,7 @@ mod tests {
             opener: sh("true"),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         assert!(desktop.open("--help").is_err());
     }
@@ -592,6 +689,7 @@ mod tests {
             opener: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         for link in [
             "file:///Applications/Calculator.app",
@@ -622,6 +720,7 @@ mod tests {
             opener: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         };
         let script = scratch.0.join("setup.command");
         std::fs::write(&script, "#!/bin/sh\n").expect("the scratch directory is writable");
@@ -728,6 +827,7 @@ mod tests {
             opener: sh("exit 1"),
             editor: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             diagnostics: None,
+            failures: channel(),
         };
         let path = scratch.0.join("tools").join("setup.command");
         assert_eq!(desktop.edit(&path.display().to_string()), Ok(()));
@@ -745,6 +845,7 @@ mod tests {
             opener: sh("true"),
             editor: sh("exit 3"),
             diagnostics: None,
+            failures: channel(),
         };
         let failed = desktop
             .edit("/work/CLAUDE.md")
@@ -778,6 +879,7 @@ mod tests {
             )),
             editor: sh("true"),
             diagnostics: None,
+            failures: channel(),
         }
         .reporting(move || {
             let waited = gathering

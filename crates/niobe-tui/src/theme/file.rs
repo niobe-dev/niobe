@@ -605,7 +605,7 @@ fn is_a_name(text: &str) -> bool {
 /// Whether `c` acts on the terminal, reorders the text after it or draws
 /// nothing, rather than being read where it stands.
 fn hides_how_a_name_reads(c: char) -> bool {
-    c.is_control() || crate::ui::is_direction_mark(c) || crate::text::draws_nothing(c)
+    crate::text::is_control(c) || crate::ui::is_direction_mark(c) || crate::text::draws_nothing(c)
 }
 
 /// The line of `text` the byte `at` is on, counted from one.
@@ -814,7 +814,7 @@ mod tests {
     fn a_name_holding_a_direction_mark_or_a_mark_that_draws_nothing_is_refused() {
         for mark in [
             '\u{202e}', '\u{200e}', '\u{200f}', '\u{2066}', '\u{61c}', '\u{200b}', '\u{feff}',
-            '\u{ad}',
+            '\u{ad}', '\u{2028}', '\u{2029}',
         ] {
             let said = refused(&format!("name = \"cy{mark}ber\"\n"));
             assert!(said.message().contains("name"), "{mark:?}: {said}");
