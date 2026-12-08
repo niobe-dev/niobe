@@ -16,7 +16,7 @@
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -544,7 +544,7 @@ pub fn failed(rows: &[Row]) -> bool {
 /// directory, which on Linux is `/tmp`, where any user may make a
 /// `.claude/settings.json`; only the system's owner can make one at the root.
 fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
-    let mut child = Command::new(program)
+    let mut child = crate::program::command(program)
         .args(args)
         .current_dir("/")
         .stdin(Stdio::null())
@@ -1236,6 +1236,15 @@ mod tests {
         assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
     }
 
+    /// An empty executable file at `path`, which the lookup takes for a
+    /// program, as it takes only a file that is executable.
+    fn executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "").expect("a file is written");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode can be set");
+    }
+
     #[test]
     fn the_first_file_on_path_wins() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
@@ -1243,7 +1252,7 @@ mod tests {
         let second = dir.path().join("b");
         for d in [&first, &second] {
             std::fs::create_dir(d).expect("a directory is made");
-            std::fs::write(d.join("claude"), "").expect("a file is written");
+            executable(&d.join("claude"));
         }
         let path = std::env::join_paths([&first, &second]).expect("paths join");
 
@@ -1261,7 +1270,7 @@ mod tests {
     #[test]
     fn a_cli_only_a_relative_or_empty_path_entry_finds_is_not_run() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
-        std::fs::write(dir.path().join("claude"), "").expect("a file is written");
+        executable(&dir.path().join("claude"));
         let here = std::env::current_dir().expect("the tests run somewhere");
         let up = "../".repeat(here.components().count().saturating_sub(1));
         let relative = PathBuf::from(format!(
@@ -1274,7 +1283,7 @@ mod tests {
         assert!(relative.is_relative());
         assert!(relative.join("claude").is_file(), "the entry finds it");
         let absolute = tempfile::tempdir().expect("a temporary directory can be created");
-        std::fs::write(absolute.path().join("claude"), "").expect("a file is written");
+        executable(&absolute.path().join("claude"));
 
         assert_eq!(find_on_path("claude", Some(relative.as_os_str())), None);
         let path = std::env::join_paths([relative.as_path(), Path::new(""), absolute.path()])

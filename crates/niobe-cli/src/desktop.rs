@@ -24,7 +24,9 @@
 //! a program can take a second while a security agent looks at it: each is
 //! started on a thread of its own, which reaps it when it ends and says,
 //! through [`Desktop::failed`], where it did not start. A program that
-//! started is taken to do what it is for.
+//! started is taken to do what it is for. The session's end waits a moment,
+//! two seconds at most, for a copy not yet handed to its copier, which the
+//! process ending would otherwise lose with the thread holding it.
 //!
 //! A file to edit is the exception to all of that. It goes to `$VISUAL` or
 //! `$EDITOR` — read into words with its quotes as a shell would, and run with
@@ -42,8 +44,10 @@
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use niobe_tui::desktop::{Desktop, Handoff};
 
@@ -65,7 +69,7 @@ impl Program {
     /// The program, started with no terminal and in a group of its own, with
     /// its input piped where `input` says so and closed otherwise.
     fn start(&self, extra: &[&str], input: bool) -> std::io::Result<Child> {
-        Command::new(&self.name)
+        crate::program::command(&self.name)
             .args(&self.args)
             .args(extra)
             .stdin(if input { Stdio::piped() } else { Stdio::null() })
@@ -78,7 +82,7 @@ impl Program {
     /// The program run on the terminal as it is, with `path` as its last
     /// argument, waited on until it ends.
     fn run_on_the_terminal(&self, path: &str) -> Result<(), String> {
-        let child = Command::new(&self.name)
+        let child = crate::program::command(&self.name)
             .args(&self.args)
             .arg(path)
             .spawn()
@@ -319,6 +323,63 @@ pub struct System {
     /// Where the threads that start the programs say which did not start,
     /// and where the loop reads it.
     failures: (Sender<Failure>, Receiver<Failure>),
+    /// The copies asked for and not yet handed to their copier, which the
+    /// session's end waits a moment for.
+    handing: Handing,
+}
+
+/// How long the session's end waits for the copies not yet handed over. A
+/// copier starts in a few milliseconds, and in more than a second where a
+/// security agent looks at each program started; the end waits only while a
+/// copy is on its way, so a quit with none is not held at all.
+const HANDING_PATIENCE: Duration = Duration::from_secs(2);
+
+/// How many copies are on their way to a copier, shared with the threads
+/// handing them over.
+#[derive(Debug, Default, Clone)]
+struct Handing(Arc<(Mutex<usize>, Condvar)>);
+
+impl Handing {
+    /// One more copy on its way, until what is returned is dropped.
+    fn started(&self) -> Handed {
+        if let Ok(mut count) = self.0.0.lock() {
+            *count = count.saturating_add(1);
+        }
+        Handed(self.clone())
+    }
+
+    /// Waits up to `patience` for every copy on its way to be handed over.
+    fn settled(&self, patience: Duration) {
+        let (count, changed) = &*self.0;
+        if let Ok(count) = count.lock() {
+            // Poisoned or timed out, the session ends all the same.
+            let _ = changed.wait_timeout_while(count, patience, |count| *count > 0);
+        }
+    }
+}
+
+/// A copy on its way to a copier, until dropped: once it has been handed
+/// over, or could not be.
+#[derive(Debug)]
+struct Handed(Handing);
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        let (count, changed) = &*self.0.0;
+        if let Ok(mut count) = count.lock() {
+            *count = count.saturating_sub(1);
+        }
+        changed.notify_all();
+    }
+}
+
+impl Drop for System {
+    /// The session is ending, and the process with it: a copy whose thread
+    /// has not yet handed the text to its copier would be lost with it, the
+    /// operator having copied and quit at once.
+    fn drop(&mut self) {
+        self.handing.settled(HANDING_PATIENCE);
+    }
 }
 
 /// What was handed over and did not start, and why, in the operator's words.
@@ -345,6 +406,7 @@ impl System {
             editor: platform_editor(),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         }
     }
 
@@ -408,20 +470,29 @@ fn start_copier(copiers: &[Program]) -> Result<Child, String> {
 /// Writes `text` to `copier`'s input, closes it and waits for the copier to
 /// end, saying whether it ended successfully.
 fn hand_to(mut copier: Child, text: &str) -> bool {
+    hand_over(&mut copier, text);
+    copier.wait().is_ok_and(|status| status.success())
+}
+
+/// Writes `text` to `copier`'s input and closes it.
+fn hand_over(copier: &mut Child, text: &str) {
     if let Some(mut input) = copier.stdin.take() {
         let _ = input.write_all(text.as_bytes());
     }
-    copier.wait().is_ok_and(|status| status.success())
 }
 
 impl Desktop for System {
     fn copy(&mut self, text: &str) -> Result<(), String> {
         let copiers = self.copiers()?;
         let text = text.to_owned();
+        let handed = self.handing.started();
         // Started, written to and reaped there, so neither a copier slow to
         // start nor one slow to read holds up the frame.
         self.off_the_loop(Handoff::Copy(text.clone()), move || {
-            hand_to(start_copier(&copiers)?, &text);
+            let mut copier = start_copier(&copiers)?;
+            hand_over(&mut copier, &text);
+            drop(handed);
+            let _ = copier.wait();
             Ok(())
         })
     }
@@ -550,9 +621,57 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         assert_eq!(desktop.copy("line one\nline two"), Ok(()));
         assert_eq!(written(&out), "line one\nline two");
+    }
+
+    /// Where the copy that [`a_copy_asked_for_as_the_session_ends_still_reaches_the_copier`]
+    /// runs again goes, naming the file its copier writes.
+    const COPIED_AS_IT_ENDED: &str = "NIOBE_TEST_COPIED_AS_IT_ENDED";
+
+    /// A copy asked for just before the session ends still reaches its
+    /// copier: the copier is started on a thread of its own, which the
+    /// process ending would take with it, so the end waits a moment for a
+    /// copy not yet handed over. Run again as a process of its own, which
+    /// copies and then exits at once, as a quit does.
+    #[test]
+    fn a_copy_asked_for_as_the_session_ends_still_reaches_the_copier() {
+        if let Some(out) = std::env::var_os(COPIED_AS_IT_ENDED) {
+            let out = PathBuf::from(out);
+            let mut desktop = System {
+                copiers: vec![sh(&format!(
+                    "cat > '{0}.part' && mv '{0}.part' '{0}'",
+                    out.display()
+                ))],
+                opener: sh("true"),
+                editor: sh("true"),
+                diagnostics: None,
+                failures: channel(),
+                handing: Handing::default(),
+            };
+            let copied = desktop.copy("copied as the session ended");
+            drop(desktop);
+            std::process::exit(i32::from(copied.is_err()));
+        }
+        let scratch = Scratch::new("ended");
+        let out = scratch.0.join("copied");
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("a test binary knows where it is"),
+        )
+        .args([
+            "--exact",
+            "desktop::tests::a_copy_asked_for_as_the_session_ends_still_reaches_the_copier",
+        ])
+        .env(COPIED_AS_IT_ENDED, &out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the test binary runs again");
+
+        assert!(status.success(), "{status}");
+        assert_eq!(written(&out), "copied as the session ended");
     }
 
     fn copier_names(macos: bool, wayland: Option<&str>, display: Option<&str>) -> Vec<String> {
@@ -590,6 +709,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         let refused = desktop
             .copy("text")
@@ -622,6 +742,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
 
         assert_eq!(desktop.copy("text"), Ok(()));
@@ -641,6 +762,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
 
         assert_eq!(desktop.open("https://example.com/"), Ok(()));
@@ -663,6 +785,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         assert_eq!(desktop.open("https://example.com/a b"), Ok(()));
         assert_eq!(written(&out), "https://example.com/a b");
@@ -676,6 +799,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         assert!(desktop.open("--help").is_err());
     }
@@ -690,6 +814,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         for link in [
             "file:///Applications/Calculator.app",
@@ -721,6 +846,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         let script = scratch.0.join("setup.command");
         std::fs::write(&script, "#!/bin/sh\n").expect("the scratch directory is writable");
@@ -828,6 +954,7 @@ mod tests {
             editor: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         let path = scratch.0.join("tools").join("setup.command");
         assert_eq!(desktop.edit(&path.display().to_string()), Ok(()));
@@ -846,6 +973,7 @@ mod tests {
             editor: sh("exit 3"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         };
         let failed = desktop
             .edit("/work/CLAUDE.md")
@@ -880,6 +1008,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            handing: Handing::default(),
         }
         .reporting(move || {
             let waited = gathering

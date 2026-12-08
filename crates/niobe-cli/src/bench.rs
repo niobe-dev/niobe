@@ -367,7 +367,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 /// would reach out of the copy, and the turn's edits through it with it.
 fn lay_out(from: &Path, to: &Path) -> io::Result<()> {
     copy_tree(from, to)?;
-    let initialised = Command::new("git")
+    let initialised = crate::program::command("git")
         .args(["init", "-q"])
         .current_dir(to)
         .stdin(Stdio::null())
@@ -416,7 +416,7 @@ fn turn(
     timeout: Duration,
     stopped: Stopped,
 ) -> Ended {
-    let mut command = Command::new(exe);
+    let mut command = crate::program::command(exe);
     own_group(&mut command);
     let spawned = command
         .args(["-p", prompt, "--json"])
@@ -461,7 +461,7 @@ fn own_group(_command: &mut Command) {}
 /// background — a server its tests talk to, a watcher — would otherwise
 /// outlive the bench.
 fn checks(check: &Path, work: &Path, stopped: Stopped) -> bool {
-    let mut command = Command::new(crate::commands::SH);
+    let mut command = crate::program::command(crate::commands::SH);
     command
         .arg(check)
         .current_dir(work)

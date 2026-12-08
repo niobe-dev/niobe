@@ -212,11 +212,11 @@ fn command_for(
     login_shell: Option<OsString>,
 ) -> Command {
     if let Some(prefix) = before.filter(|prefix| !prefix.is_empty()) {
-        let mut command = Command::new(prefix);
+        let mut command = crate::program::command(prefix);
         command.arg(script);
         return command;
     }
-    let mut command = Command::new(shell_for(
+    let mut command = crate::program::command(shell_for(
         &script.to_string_lossy(),
         claude_shell,
         login_shell,

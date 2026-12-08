@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -757,7 +757,7 @@ fn ps() -> Option<String> {
 /// [`PS_DEADLINE`] — in a process group of its own, so nothing it starts
 /// is taken for the agent's.
 fn printed(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(program);
+    let mut command = crate::program::command(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -1038,6 +1038,7 @@ fn publish(path: &Path, reading: &Reading, commands: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// `processes` as a listing that holds every process.
     fn whole_listing(processes: &[Process]) -> Option<Listing<'_>> {

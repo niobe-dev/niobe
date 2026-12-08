@@ -2293,6 +2293,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         let claude = dir.path().join("claude");
         std::fs::write(&claude, "").expect("the directory is writable");
+        // Executable, as the lookup takes only a file that is.
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("the mode can be set");
         options
             .env
             .insert("PATH".to_owned(), dir.path().display().to_string());

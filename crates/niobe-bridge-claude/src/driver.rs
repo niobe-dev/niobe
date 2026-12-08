@@ -590,11 +590,17 @@ impl Options {
     /// of its binary on the `PATH` the profile sets for it, or else this
     /// process's. `None` where there is none, or no `PATH` to look on.
     pub fn found_binary(&self) -> Option<PathBuf> {
-        let path = match self.env.get("PATH") {
-            Some(path) => OsString::from(path),
-            None => std::env::var_os("PATH")?,
-        };
-        found_on_path(&self.binary, &path)
+        found_on_path(&self.binary, &self.path()?)
+    }
+
+    /// The `PATH` a session started with these options looks its programs
+    /// up on, before its empty and relative entries are taken out
+    /// ([`hand_path`]): the profile's, or else this process's.
+    fn path(&self) -> Option<OsString> {
+        match self.env.get("PATH") {
+            Some(path) => Some(OsString::from(path)),
+            None => std::env::var_os("PATH"),
+        }
     }
 
     /// The arguments the CLI is run with, in order.
@@ -728,8 +734,8 @@ fn without(args: &[String], flags: &[&str]) -> Vec<String> {
 /// Why a session could not be started.
 #[derive(Debug)]
 pub enum SpawnError {
-    /// There is no such binary in a directory `PATH` names by an absolute
-    /// path, the only entries it is looked for in.
+    /// There is no such executable file in a directory `PATH` names by an
+    /// absolute path, the only entries it is looked for in.
     NotInstalled {
         /// The name that was looked up.
         binary: PathBuf,
@@ -801,14 +807,16 @@ impl std::error::Error for SpawnError {
 }
 
 /// The file the program `binary` names: itself where it has a directory in
-/// it, and otherwise the first file of that name in a directory `path`
-/// names by an absolute path.
+/// it, and otherwise the first executable regular file of that name in a
+/// directory `path` names by an absolute path.
 ///
-/// An empty or relative entry is passed over. The CLI, its sign-in and the
-/// probes of `niobe doctor` run in the repository, or from wherever niobe
-/// was started, where such an entry, `bin` or the empty one `::` leaves,
-/// would find a program the clone commits; so the file is found here and
-/// started by its path rather than looked up again by the spawn.
+/// An empty or relative entry is passed over. Every program Niobe starts by
+/// name — the CLI, its sign-in, `git`, `ps`, a copier — runs in the
+/// repository, or from wherever niobe was started, where such an entry,
+/// `bin` or the empty one `::` leaves, would find a program the clone
+/// commits; so the file is found here and started by its path rather than
+/// looked up again by the spawn. A file that is not executable is passed
+/// over as the shell's own lookup passes over it.
 pub fn found_on_path(binary: &Path, path: &OsStr) -> Option<PathBuf> {
     if binary.components().count() > 1 {
         return Some(binary.to_path_buf());
@@ -816,7 +824,52 @@ pub fn found_on_path(binary: &Path, path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(binary))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| runnable(candidate))
+}
+
+/// Whether `path` leads to a regular file someone may execute.
+fn runnable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && executable(&meta))
+}
+
+#[cfg(unix)]
+fn executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// `path`, a `PATH`, with only its absolute entries, in order; `None` where
+/// it has none.
+fn absolute_entries(path: &OsStr) -> Option<OsString> {
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
+}
+
+/// Hands `command` the `PATH` the program it starts looks others up on:
+/// the absolute entries of `path`, or, where it has none or there is none,
+/// no `PATH` at all, which leaves the system's own default, every entry of
+/// it absolute.
+///
+/// What Niobe starts runs in the repository: the CLI's hooks and its tools'
+/// commands, `git`'s helpers and a `!` command look programs up by name
+/// there, where an empty or relative entry would find one the clone commits.
+/// Set on the command, never on this process, whose environment is shared
+/// with every thread.
+pub fn hand_path(command: &mut Command, path: Option<&OsStr>) {
+    match path.and_then(absolute_entries) {
+        Some(kept) => command.env("PATH", kept),
+        None => command.env_remove("PATH"),
+    };
 }
 
 /// A running `claude` session.
@@ -999,6 +1052,10 @@ impl Session {
         for (name, value) in &options.env {
             command.env(name, value);
         }
+        // After the profile's environment, which may set a `PATH` of its own:
+        // the CLI is handed that one, or this process's, less its empty and
+        // relative entries.
+        hand_path(&mut command, options.path().as_deref());
         // Set after the profile's environment, so that no value of its own
         // turns the scheduler back on.
         if !options.schedules() {
@@ -3363,6 +3420,62 @@ mod tests {
         }
     }
 
+    /// A `claude` earlier on `PATH` that is not executable is passed over for
+    /// the next one that is, as the shell's own lookup passes over it: taken,
+    /// it would stop every session on a file the operator never runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_that_is_not_executable_is_passed_over_for_the_next_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (first, second) = (
+            tempfile::tempdir().expect("a scratch directory"),
+            tempfile::tempdir().expect("a scratch directory"),
+        );
+        for (dir, mode) in [(&first, 0o644), (&second, 0o755)] {
+            let claude = dir.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\n").expect("the file is written");
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(mode))
+                .expect("the mode can be set");
+        }
+        let path = std::env::join_paths([first.path(), second.path()])
+            .expect("the directories make a PATH");
+
+        assert_eq!(
+            found_on_path(Path::new("claude"), &path),
+            Some(second.path().join("claude"))
+        );
+    }
+
+    /// The CLI runs its hooks and its tools' commands by name, in the
+    /// repository: the `PATH` it is handed holds none of the empty or
+    /// relative entries that would find a program the clone commits there.
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_is_handed_a_path_without_its_empty_or_relative_entries() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let seen = scratch.path().join("seen");
+        let (session, _dir) = started_with(
+            &format!(
+                "printf '%s' \"$PATH\" > '{seen}.part'\n\
+                 mv '{seen}.part' '{seen}'\nread -r rest\n",
+                seen = seen.display()
+            ),
+            |options| {
+                options
+                    .env
+                    .insert("PATH".to_owned(), "bin::/usr/bin:.:/bin:".to_owned());
+            },
+        );
+        let deadline = Instant::now() + PATIENCE;
+        while !seen.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(session);
+
+        let path = std::fs::read_to_string(&seen).expect("the stand-in wrote its PATH");
+        assert_eq!(path, "/usr/bin:/bin");
+    }
+
     /// A `claude` that is there and cannot be run is named by where it was
     /// found: the operator has to find the file to fix it, and PATH can hold
     /// several.
@@ -3372,8 +3485,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a scratch directory");
         let found = dir.path().join("claude");
-        std::fs::write(&found, "#!/bin/sh\n").expect("the file is written");
-        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o644))
+        // Executable, so the lookup takes it, and a script whose interpreter
+        // is a directory, which the system refuses to start.
+        std::fs::write(&found, "#!/\n").expect("the file is written");
+        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755))
             .expect("the mode can be set");
         let mut options = options();
         options.cwd = dir.path().to_path_buf();
@@ -3381,7 +3496,7 @@ mod tests {
             .env
             .insert("PATH".to_owned(), dir.path().display().to_string());
 
-        let error = Session::spawn(&options).expect_err("the file is not executable");
+        let error = Session::spawn(&options).expect_err("the file cannot be started");
 
         let said = error.to_string();
         assert!(matches!(error, SpawnError::Failed { .. }), "{said}");

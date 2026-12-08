@@ -161,11 +161,12 @@ pub struct Manifest {
     /// question shows the frontmatter and shell blocks of, where the
     /// directory holds the claude CLI's agents, skills, commands or workflows.
     pub markdown: Vec<Markdown>,
-    /// The JavaScript files under it, or a link under it reaches, each by
-    /// the path under it the walk reached it by: what the question names,
-    /// where the directory holds the claude CLI's workflows, which have no
-    /// frontmatter to show.
-    pub scripts: Vec<String>,
+    /// Every regular file under it, or a link under it reaches, each by the
+    /// path under it the walk reached it by, in the walk's order: what the
+    /// question names, where the directory holds the claude CLI's workflows,
+    /// which have no frontmatter to show and import one another whatever
+    /// their names, so that everything agreed to is shown.
+    pub listed: Vec<String>,
 }
 
 /// A Markdown file a manifest's directory holds, by either name, as a JSON
@@ -393,7 +394,7 @@ pub fn of(
             files: 0,
             json: Vec::new(),
             markdown: Vec::new(),
-            scripts: Vec::new(),
+            listed: Vec::new(),
         },
         root: real(root)?,
         walked: BTreeSet::from([dir.clone()]),
@@ -534,9 +535,7 @@ impl Walk<'_> {
                 real,
             });
         }
-        if named("js") {
-            self.manifest.scripts.push(shown.to_owned());
-        }
+        self.manifest.listed.push(shown.to_owned());
         self.line(&["file", shown, &digest]);
         Ok(())
     }

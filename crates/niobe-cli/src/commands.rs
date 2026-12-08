@@ -8,6 +8,7 @@
 //! starts processes, which the shell may not.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -632,7 +633,8 @@ fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
 pub(crate) const SH: &str = "/bin/sh";
 
 /// Starts `command` under `sh` ([`SH`]), in `cwd`, with `env` set over
-/// niobe's own.
+/// niobe's own, its `PATH` less the empty and relative entries
+/// ([`crate::program::command_on`]).
 ///
 /// Standard error is sent where standard output goes by the shell itself, so
 /// the two arrive in one stream in the order they were written. There is no
@@ -643,7 +645,14 @@ pub(crate) const SH: &str = "/bin/sh";
 /// names no terminal: a program that opens it, as `sudo` or `ssh` asks for a
 /// password, would otherwise write over the frame the shell is drawing.
 fn spawn(cwd: &Path, line: Line<'_>, env: &BTreeMap<String, String>) -> Result<Child, ShellError> {
-    let mut sh = Command::new(SH);
+    // The profile's `PATH` where its `env` sets one, or else niobe's: what
+    // the line runs looks programs up on it in the repository, so it is
+    // handed without its empty and relative entries.
+    let path = env
+        .get("PATH")
+        .map(OsString::from)
+        .or_else(|| std::env::var_os("PATH"));
+    let mut sh = crate::program::command_on(OsStr::new(SH), path.as_deref());
     match line {
         Line::Given(command) => sh
             .arg("-c")
@@ -661,7 +670,7 @@ fn spawn(cwd: &Path, line: Line<'_>, env: &BTreeMap<String, String>) -> Result<C
             .stdin(Stdio::piped()),
     };
     sh.current_dir(cwd)
-        .envs(env)
+        .envs(env.iter().filter(|(name, _)| name.as_str() != "PATH"))
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
         .stdout(Stdio::piped())

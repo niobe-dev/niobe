@@ -31,7 +31,8 @@
 //! — whose number, once empty, can be anyone's — is not signalled again.
 
 use std::io::Write;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -50,9 +51,7 @@ use std::sync::{Arc, Mutex};
 /// session started is ever killed by its number; the group stays listed, for
 /// what the line put in the background.
 ///
-/// `sleep` is found on the system's own path (`command -p`): the reaper runs
-/// where niobe was started, mostly the repository, where an empty or
-/// relative entry of the operator's `PATH` finds a `sleep` the clone commits.
+/// The grace between the two is [`PAUSE`], replaced by [`watch`].
 const WATCH: &str = r#"groups=' '
 shells=' '
 while read -r line; do
@@ -77,9 +76,28 @@ done
 [ "$groups" = ' ' ] && exit 0
 for g in $shells; do kill -s KILL -- "$g" 2>/dev/null; done
 for g in $groups; do kill -s TERM -- "-$g" 2>/dev/null; done
-command -p sleep 1
+@pause@ 1
 for g in $groups; do kill -s KILL -- "-$g" 2>/dev/null; done
 "#;
+
+/// Where [`WATCH`] names the program its grace sleeps with.
+const PAUSE: &str = "@pause@";
+
+/// [`WATCH`], its grace slept by the `sleep` at `sleep`, by its whole path
+/// and quoted, or else by the one on the system's own path (`command -p`).
+///
+/// The reaper runs where niobe was started, mostly the repository, where an
+/// empty or relative entry of the operator's `PATH` finds a `sleep` the clone
+/// commits, so `sleep` is never looked up there. `command -p` looks only in
+/// the system's default directories, which on NixOS or Guix hold no `sleep`,
+/// so it is the fallback for a `PATH` none of whose absolute entries holds
+/// one, and a path that is not UTF-8 is not quoted here.
+fn watch(sleep: Option<&Path>) -> String {
+    let pause = sleep
+        .and_then(Path::to_str)
+        .map_or_else(|| "command -p sleep".to_owned(), crate::config::quoted);
+    WATCH.replace(PAUSE, &pause)
+}
 
 /// The session's end of the reaper: what it is told the session has started,
 /// and what it is told has ended. Cloned to everything that starts a process
@@ -109,9 +127,14 @@ impl Reaper {
     /// foreground group — which the session is in — does not end it before
     /// it has anything to do.
     pub fn start() -> std::io::Result<Self> {
-        let mut sh = Command::new(crate::commands::SH);
+        Self::pausing_with(crate::program::found("sleep").as_deref())
+    }
+
+    /// [`Reaper::start`], its grace slept by the `sleep` at `sleep` ([`watch`]).
+    fn pausing_with(sleep: Option<&Path>) -> std::io::Result<Self> {
+        let mut sh = crate::program::command(crate::commands::SH);
         sh.arg("-c")
-            .arg(WATCH)
+            .arg(watch(sleep))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -177,7 +200,7 @@ impl Reaper {
     /// be written until the `sh` is killed.
     #[cfg(test)]
     pub(crate) fn deaf() -> std::io::Result<(Self, u32)> {
-        let sh = Command::new("sh")
+        let sh = std::process::Command::new("sh")
             .arg("-c")
             .arg("exec sleep 600")
             .stdin(Stdio::piped())
@@ -243,6 +266,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Command;
     use std::process::{ChildStdout, ExitStatus};
     use std::time::{Duration, Instant};
 
@@ -353,6 +377,48 @@ mod tests {
             .expect("sh says the trap is in place");
         assert_eq!(said, "trapped\n");
         (line, printed)
+    }
+
+    /// The grace between the SIGTERM and the SIGKILL is waited out by the
+    /// `sleep` found on an absolute entry of `PATH`, run by its whole path,
+    /// quoted: `command -p` looks only in the system's default directories,
+    /// which on NixOS or Guix hold no `sleep`, and would leave no grace.
+    #[test]
+    fn the_grace_is_waited_out_by_the_sleep_found_on_path_by_its_whole_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let found = dir.path().join("a dir's name").join("sleep");
+        std::fs::create_dir(found.parent().expect("the stand-in has a directory"))
+            .expect("the scratch directory is writable");
+        let slept = dir.path().join("slept");
+        std::fs::write(
+            &found,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\nexec /bin/sleep \"$@\"\n",
+                slept.display()
+            ),
+        )
+        .expect("the scratch directory is writable");
+        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755))
+            .expect("the mode can be set");
+        let reaper = Reaper::pausing_with(Some(&found)).expect("sh starts");
+        let mut started = group();
+        reaper.watch(started.id());
+
+        session_killed(&reaper);
+
+        assert!(
+            ended_within(&mut started, PATIENCE).is_some(),
+            "the group outlived the session"
+        );
+        assert!(
+            reaper_ended_within(&reaper, PATIENCE),
+            "the reaper never ended"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&slept).expect("the sleep found was run"),
+            "1\n"
+        );
     }
 
     #[test]

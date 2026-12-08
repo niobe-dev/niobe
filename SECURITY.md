@@ -41,15 +41,23 @@ it with `niobe trust` and agreed, it may not:
 - choose the default profile or replace one of yours;
 - answer a permission prompt, or allow a tool call without asking.
 
-Nor can a program the clone commits stand in for the CLI. Niobe starts `claude` in the
-repository, so it finds the binary itself, in the directories your `PATH` names by an absolute
-path, passing over an empty or relative entry — `bin`, or the empty one `::` leaves — which would
-find a `claude` the clone commits there, and starts the file it found by its path; `/login` names
-that same file by its path in the line it runs, and says the CLI is not installed where there is
-none; `niobe doctor` looks the CLIs up the same way. The shell your `!` commands and the sign-in
-run under is `/bin/sh`, by its path, never an `sh` found on `PATH`. A profile of yours whose `env`
-sets a `PATH` with such an entry is refused outright. `crates/niobe-bridge-claude/src/driver.rs`,
-`crates/niobe-cli/src/backend.rs` and `crates/niobe-cli/src/commands.rs` have the tests.
+Nor can a program the clone commits stand in for one Niobe runs. Niobe runs in the repository,
+and so does most of what it starts — `git` every few seconds, from before the trust question is
+answered, `ps` and `sysctl` for what the agent's work takes, the clipboard's and the opener's
+programs, `gh`, your editor, the `claude` CLI and its sign-in — so it finds each program itself,
+as an executable file in the directories your `PATH` names by an absolute path, passing over an
+empty or relative entry — `bin`, or the empty one `::` leaves — which would find one the clone
+commits there, and starts the file it found by its path (`crates/niobe-cli/src/program.rs`);
+`/login` names the `claude` it found by its path in the line it runs, and says the CLI is not
+installed where there is none; `niobe doctor` looks the CLIs up the same way. The shell your `!`
+commands and the sign-in run under is `/bin/sh`, by its path, and the reaper's grace sleeps with
+the `sleep` found the same way. What Niobe starts — the CLI, whose hooks and tools' commands look
+programs up by name, the sign-in, your `!` commands, `git` and its helpers — is handed your `PATH`
+with those entries taken out, or none at all where it has no absolute entry, which leaves the
+system's default. A profile of yours whose `env` sets a `PATH` with such an entry is refused
+outright. `crates/niobe-bridge-claude/src/driver.rs`, `crates/niobe-cli/src/program.rs`,
+`crates/niobe-cli/src/backend.rs`, `crates/niobe-cli/src/commands.rs` and
+`crates/niobe-cli/tests/pty.rs` have the tests.
 
 Nor can the `claude` CLI's own settings a clone commits: `.claude/settings.json`,
 `.claude/settings.local.json` and `.mcp.json` — and the `.mcp.json` of every directory above the
@@ -127,8 +135,8 @@ skill's or a command's `allowed-tools` let the shell blocks in its body, `` !`�
 everything under it, each file by its SHA-256 — a script a skill keeps beside its `SKILL.md` among
 them — and listed in the question with each Markdown file under it by its path, the `name`,
 `permissionMode`, `hooks`, `mcpServers` and `allowed-tools` its frontmatter sets as written, and
-every shell block its body holds, and each workflow's script, which has no frontmatter, by its
-path. Until it is
+every shell block its body holds, and every file under `.claude/workflows` by its path, since a
+workflow has no frontmatter and imports the others whatever their names. Until it is
 trusted as it stands the CLI starts without the project's settings, and a change anywhere under
 it asks again. The same goes for every `.claude/skills` below the root — `src/.claude/skills`,
 say — which the CLI loads, mid-session and without a reload the gate is asked about, as the agent

@@ -450,17 +450,18 @@ fn read_with(reader: &Reader, patience: Duration) -> Result<Option<Vec<u8>>, Unr
         .args
         .iter()
         .map(|arg| arg.replace(FILE, &scratch.path().display().to_string()));
-    let (succeeded, stdout) =
-        run(Command::new(&reader.program).args(args), patience).map_err(|error| {
-            match error.kind() {
-                std::io::ErrorKind::NotFound => Unread::NotInstalled,
-                std::io::ErrorKind::TimedOut => Unread::Refused(format!(
-                    "`{}` had not read the clipboard after {patience:?}, and was stopped",
-                    reader.program
-                )),
-                _ => Unread::Failed,
-            }
-        })?;
+    let (succeeded, stdout) = run(
+        crate::program::command(&reader.program).args(args),
+        patience,
+    )
+    .map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Unread::NotInstalled,
+        std::io::ErrorKind::TimedOut => Unread::Refused(format!(
+            "`{}` had not read the clipboard after {patience:?}, and was stopped",
+            reader.program
+        )),
+        _ => Unread::Failed,
+    })?;
     if !succeeded {
         return Ok(None);
     }
@@ -517,7 +518,11 @@ fn shrink_to(shrinker: &Reader, input: &Path, edge: u32, patience: Duration) -> 
             .replace(FILE, &output.path().display().to_string())
             .replace(EDGE, &edge.to_string())
     });
-    let (succeeded, _) = run(Command::new(&shrinker.program).args(args), patience).ok()?;
+    let (succeeded, _) = run(
+        crate::program::command(&shrinker.program).args(args),
+        patience,
+    )
+    .ok()?;
     succeeded.then(|| read_capped(output.path()).ok()).flatten()
 }
 

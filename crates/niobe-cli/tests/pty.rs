@@ -4814,6 +4814,82 @@ fn a_shell_with_no_config_runs_the_claude_on_path_under_the_implied_profile() {
     assert_eq!(profile, "claude");
 }
 
+/// An executable `#!/bin/sh` script at `path` running `body`.
+fn put_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("the script is written");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("the script is made executable");
+}
+
+/// A clone that commits a `bin/git` and a `bin/ps` has neither run by a
+/// session that reads the repository and what its agent's work takes, for an
+/// operator whose `PATH` opens with the relative `bin`: niobe runs in the
+/// repository, and each program is found on an absolute entry instead.
+#[test]
+fn programs_a_relative_path_entry_finds_in_the_repository_are_never_run() {
+    let repo = repo();
+    let planted = repo.path().join("bin");
+    std::fs::create_dir(&planted).expect("a directory for the clone's programs");
+    let tools = tempfile::tempdir().expect("a temporary directory can be created");
+    let ran = tools.path().join("ran.log");
+    for name in ["git", "ps"] {
+        put_script(
+            &planted.join(name),
+            &format!(
+                "touch '{}'\n",
+                repo.path().join(format!("{name}-planted-ran")).display()
+            ),
+        );
+        // Found on the absolute entry, says it ran, and runs the system's.
+        put_script(
+            &tools.path().join(name),
+            &format!(
+                "echo {name} >> '{}'\nPATH=/usr/bin:/bin\nexport PATH\nexec {name} \"$@\"\n",
+                ran.display()
+            ),
+        );
+    }
+    put_script(
+        &tools.path().join("claude"),
+        "while read -r line; do :; done\n",
+    );
+    let home = user_config("default_profile = \"max\"\n\n[profiles.max]\nbackend = \"claude\"\n");
+    let planted_ran = || {
+        ["git", "ps"]
+            .iter()
+            .any(|name| repo.path().join(format!("{name}-planted-ran")).exists())
+    };
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_command(&slave, repo.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env(
+            "PATH",
+            format!("bin:{}:/usr/bin:/bin", tools.path().display()),
+        )
+        .spawn()
+        .expect("the niobe binary runs");
+
+    terminal.shows(OPENING_FRAME);
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline && !planted_ran() {
+        let log = std::fs::read_to_string(&ran).unwrap_or_default();
+        if log.lines().any(|line| line == "git") && log.lines().any(|line| line == "ps") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+
+    assert!(status.success(), "ended with {status}: {drawn}");
+    assert!(!planted_ran(), "a program the clone commits ran");
+    let log = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert!(log.lines().any(|line| line == "git"), "no git ran: {log}");
+    assert!(log.lines().any(|line| line == "ps"), "no ps ran: {log}");
+}
+
 /// With no config and no `claude`, the shell still opens, on a line that says
 /// what is missing and how to get it, and not on an error about a file.
 #[test]

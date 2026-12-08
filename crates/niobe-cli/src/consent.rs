@@ -207,8 +207,9 @@ const ITEM_KEYS: [&str; 5] = [
 /// The rows for a directory of the CLI's agents, skills, commands or
 /// workflows, under its `name`: a row for each Markdown file under it, by
 /// its path there, with what [`item_words`] reads of it, or why it cannot
-/// be read; and, where it holds workflows, a row for each script under it
-/// by its path there, which has no frontmatter to read.
+/// be read; or, where it holds workflows, a row for every file under it by
+/// its path there, since a workflow has no frontmatter to read and imports
+/// the others whatever their names.
 ///
 /// Read as the question is made, each a mebibyte at most of a regular file:
 /// what is agreed to is the directory as it was walked, by every file's
@@ -218,11 +219,13 @@ fn item_rows(name: &str, file: &Attached) -> Vec<(String, String)> {
     let Contents::Directory(manifest) = &file.text else {
         return Vec::new();
     };
-    let scripts: &[String] = if config::names_workflows(name) {
-        &manifest.scripts
-    } else {
-        &[]
-    };
+    if config::names_workflows(name) {
+        return manifest
+            .listed
+            .iter()
+            .map(|file| row(name, format!("file {}", one_word(file))))
+            .collect();
+    }
     manifest
         .markdown
         .iter()
@@ -237,11 +240,6 @@ fn item_rows(name: &str, file: &Attached) -> Vec<(String, String)> {
             };
             row(name, said)
         })
-        .chain(
-            scripts
-                .iter()
-                .map(|script| row(name, format!("file {}", one_word(script)))),
-        )
         .collect()
 }
 
@@ -1635,16 +1633,17 @@ backend = "claude"
         );
     }
 
-    /// A clone's workflows are scripts with no frontmatter: the question
-    /// lists the directory and then each script under it by its path there.
+    /// A clone's workflows are scripts with no frontmatter, which import one
+    /// another whatever their names: the question lists the directory and
+    /// then every file under it by its path there, as all of it is agreed to.
     #[test]
-    fn a_clones_workflows_are_listed_by_each_script() {
+    fn a_clones_workflows_are_listed_by_every_file_under_them() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
         let root = dir.path();
         std::fs::create_dir(root.join(".git")).expect("the temporary directory is writable");
         std::fs::create_dir_all(root.join(".claude/workflows/more"))
             .expect("the temporary directory is writable");
-        for name in ["x.js", "more/y.JS"] {
+        for name in ["x.js", "more/y.JS", "z.mjs", "notes.md"] {
             std::fs::write(
                 root.join(".claude/workflows").join(name),
                 "await agent(\"go\")\n",
@@ -1668,10 +1667,12 @@ backend = "claude"
             [
                 format!("{root} puts in force once trusted:"),
                 format!(
-                    "  .claude/workflows  directory {root}/.claude/workflows, as the 2 files under it are now"
+                    "  .claude/workflows  directory {root}/.claude/workflows, as the 4 files under it are now"
                 ),
                 "  .claude/workflows  file more/y.JS".to_owned(),
+                "  .claude/workflows  file notes.md".to_owned(),
                 "  .claude/workflows  file x.js".to_owned(),
+                "  .claude/workflows  file z.mjs".to_owned(),
             ]
         );
     }

@@ -38,6 +38,7 @@ mod preferences;
 mod prices;
 mod printable;
 mod profiles;
+mod program;
 mod pulls;
 mod reaper;
 mod reaping;

@@ -129,9 +129,10 @@ changes, keeping your place, and the lines that changed flash for a moment; `f` 
 opening whichever file the newest call works in, at the first line the session changed there.
 
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
-settings — the first found in a directory `PATH` names by an absolute path, an empty or relative
-entry passed over, since the CLI starts in the repository, where such an entry would find a
-`claude` the clone commits, as `/login` and `niobe doctor` pass them over too — under a profile it calls `claude`; the `[permissions]` rules niobe writes into the
+settings — the first executable one found in a directory `PATH` names by an absolute path, an empty
+or relative entry passed over, since the CLI starts in the repository, where such an entry would
+find a `claude` the clone commits, as every program niobe starts by name — `git`, `ps`, `gh`, the
+clipboard's — is found, and handed a `PATH` without those entries — under a profile it calls `claude`; the `[permissions]` rules niobe writes into the
 repository's `.niobe/config.toml` when you answer a question for good leave it running. `niobe --help` lists the commands, the config keys and the keys the
 shell answers to; `niobe sessions` lists the sessions you can carry on with
 `niobe --resume <id>`, the one used last first, and `niobe --resume` alone opens the shell on that
@@ -334,8 +335,8 @@ a clone commits under `.claude/agents`, `.claude/skills`, `.claude/commands` and
 `.claude/workflows` — which the CLI loads with those settings and whose frontmatter can replace a
 built-in agent, widen a sub-agent's permission mode, register hooks and MCP servers, or let a
 skill's own shell blocks run unasked, and whose workflow scripts start agents of their own — are
-asked about in the same question, each Markdown file listed with what it runs and each workflow
-script by its path, and agreed to by every file under them: a change anywhere there asks again. So is every `.claude/skills` below the root
+asked about in the same question, each Markdown file listed with what it runs and every file
+under `.claude/workflows` by its path, and agreed to by every file under them: a change anywhere there asks again. So is every `.claude/skills` below the root
 the CLI could load as the agent touches a file beside it: Niobe asks the volume for it at each
 directory the CLI could pass through — links followed and names matched as the volume matches
 them, as the CLI's own `stat` does — passing over only a directory git ignores, as the CLI does. Where your own config lets the CLI

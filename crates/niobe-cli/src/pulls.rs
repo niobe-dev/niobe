@@ -237,7 +237,7 @@ fn gh_pr_list(
     flight: &Mutex<Flight>,
     deadline: Duration,
 ) -> Result<Vec<u8>, String> {
-    let mut command = Command::new(program);
+    let mut command = crate::program::command(program);
     command
         .args(["pr", "list", "--state", "all", "--json"])
         .arg("number,title,state,isDraft")

@@ -2665,7 +2665,7 @@ fn guarded(root: &Path) -> Result<Command, String> {
 /// A `git` in `root` that only reads, set up so that nothing the repository
 /// configures runs a command while it does.
 fn reading(root: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::program::command("git");
     command
         // The repository is only ever read here, and this runs every few
         // seconds beside an operator who is using the same tree: refreshing
