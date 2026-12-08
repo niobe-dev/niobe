@@ -701,6 +701,14 @@ pub struct Translator {
     /// record no cost covers, so the session's figure stays a floor until a
     /// `/clear` starts the conversation over.
     short: BTreeSet<String>,
+    /// The models a request whose cost only the next bill states — a title
+    /// made, a guess at the next prompt — was owed for under since the last
+    /// bill: the session's model as it then stood, or no model where none
+    /// was named. The CLI may bill the request under any model, so the next
+    /// bill that settles a cost settles these too, but not a model it names
+    /// with no cost stated, which cannot say it holds the request's. Emptied
+    /// where the totals start over, which no later bill holds the request in.
+    owed_requests: BTreeSet<String>,
     /// The call each permission prompt the CLI has asked is about, by the
     /// id the CLI asked it under, so that a prompt it withdraws is known.
     open_requests: BTreeMap<String, ToolCallId>,
@@ -892,6 +900,7 @@ impl Translator {
             based_on_total: false,
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
+            owed_requests: BTreeSet::new(),
             open_requests: BTreeMap::new(),
             cut: false,
             turn_follows: None,
@@ -996,6 +1005,11 @@ impl Translator {
             (!restored.beyond(seen.tokens).is_empty()).then(|| model.clone())
         });
         self.short.extend(lost.collect::<Vec<_>>());
+        // A request the ended process was owed for is in the totals it
+        // restored, which count as reported: no bill of this one counts it,
+        // as none does a live session's restarted CLI, whose translator is
+        // new.
+        self.owed_requests.clear();
         self.reported = spent.by_model.clone();
         self.carried = spent.by_model.clone();
         self.restored_unknown = spent.unknown.is_some();
@@ -1575,11 +1589,11 @@ impl Translator {
                 // The guess was a request of its own, billed whether or not
                 // it is one the shell may offer, into the running totals only
                 // the next `result` reports. It is owed for from here: that
-                // `result` settles it with the rest of the model's records,
+                // `result` settles it, whichever model it billed it under,
                 // and where none comes — the shell quit without reading the
                 // output again, or a `/clear` started the totals over — the
                 // figure stays a floor, live and in the store alike.
-                out.push(short_by_unknown(self.model.clone().unwrap_or_default()));
+                self.owe_request(&mut out);
                 out.extend(suggested(suggestion));
             }
             // Only the line a message arrived on says what type it was, so
@@ -1724,7 +1738,7 @@ impl Translator {
             // again, the totals start over or the shell quits, the figure
             // stays a floor rather than reading as whole.
             if outcome.subtype.as_deref() == Some("success") {
-                out.push(short_by_unknown(self.model.clone().unwrap_or_default()));
+                self.owe_request(out);
             }
             if title && let Some(event) = titled(outcome, &mut self.title_refused) {
                 out.push(event);
@@ -2449,6 +2463,9 @@ impl Translator {
         // The turn a resumed bill left uncounted belongs to the conversation
         // before the clear; the new one's settlements cover all it spent.
         self.short.clear();
+        // So does a request owed for before it, which no bill of the new
+        // conversation's running totals holds.
+        self.owed_requests.clear();
         self.unattributed.clear();
         self.turn = Counts::default();
         self.turn_1h = Some(0);
@@ -3863,6 +3880,7 @@ impl Translator {
         }
         let from = out.len();
         self.report_bill(outcome, out);
+        self.settle_requests(outcome, from, out);
         let settled: Vec<String> = out[from..]
             .iter()
             .filter_map(|event| {
@@ -3874,6 +3892,62 @@ impl Translator {
             })
             .collect();
         out.extend(settled.into_iter().map(short_by_unknown));
+    }
+
+    /// Owes for a request whose cost only the next bill states, under the
+    /// session's model as it stands, until [`Translator::settle_requests`]
+    /// finds a bill that holds it.
+    fn owe_request(&mut self, out: &mut Vec<Event>) {
+        let model = self.model.clone().unwrap_or_default();
+        self.owed_requests.insert(model.clone());
+        out.push(short_by_unknown(model));
+    }
+
+    /// Settles each model a request was owed for under since the last bill
+    /// ([`Translator::owed_requests`]) once `out[from..]`, the records of
+    /// `outcome`, settle a cost: those running totals hold the request's
+    /// cost under whichever model the CLI made it with, which need not be
+    /// the one it was owed under — no model, where none was named yet, or
+    /// one a `/model` has since left and no bill may settle again.
+    ///
+    /// A model the bill names with no cost stated, or whose tokens it left
+    /// owed, stays owed until a later bill: its figure may be where the
+    /// request's cost is, and nothing says what it holds. A model the bill
+    /// settled itself needs nothing more.
+    fn settle_requests(&mut self, outcome: &wire::Outcome, from: usize, out: &mut Vec<Event>) {
+        let records = || {
+            out[from..].iter().filter_map(|event| {
+                let Event::Usage(usage) = event else {
+                    return None;
+                };
+                Some(usage)
+            })
+        };
+        let billed = records().any(|usage| {
+            usage.settles_model == Some(true) && usage.cost_usd.is_some_and(|cost| cost > 0.0)
+        });
+        if !billed {
+            return;
+        }
+        let mut covered = Vec::new();
+        for model in std::mem::take(&mut self.owed_requests) {
+            let unstated = outcome
+                .model_usage
+                .get(&model)
+                .is_some_and(|usage| usage.cost_usd.as_ref().and_then(wire::Cost::usd).is_none());
+            let left_owed = records().any(|usage| usage.model == model && usage.cost_usd.is_none());
+            let settled = records().any(|usage| {
+                usage.model == model
+                    && usage.settles_model == Some(true)
+                    && usage.cost_usd.is_some()
+            });
+            if unstated || left_owed {
+                self.owed_requests.insert(model);
+            } else if !settled {
+                covered.push(model);
+            }
+        }
+        out.extend(covered.into_iter().map(covered_elsewhere));
     }
 
     /// [`Translator::report_cost`] for a bill whose running totals hold
@@ -3998,21 +4072,37 @@ impl Translator {
             let seen = self.reported.entry(model.clone()).or_default();
             seen.tokens = Counts::from(usage);
             match usage.cost_usd.as_ref().and_then(wire::Cost::usd) {
-                Some(usd) => seen.cost_usd = usd,
+                // A cost stated is the model's base, so one whose earlier
+                // spend was unknown is measured from it like any other:
+                // left unbased, the next bill would be its base instead and
+                // that turn's cost of it would go uncounted.
+                Some(usd) => {
+                    seen.cost_usd = usd;
+                    self.unbased.remove(model);
+                }
                 None => {
                     self.unbased.insert(model.clone());
                 }
             }
-            self.short.insert(model.clone());
+            self.mark_short(model.clone(), out);
         }
         if outcome.model_usage.is_empty()
             && let Some(total) = outcome.total_cost_usd.as_ref().and_then(wire::Cost::usd)
         {
             let model = self.model.clone().unwrap_or_default();
             self.reported.entry(model.clone()).or_default().cost_usd = total;
-            self.short.insert(model);
+            self.mark_short(model, out);
             self.based_on_total = true;
         }
+    }
+
+    /// Reads what was reported of `model` as short by an amount nobody
+    /// knows, from a bill that counted none of what it holds: owed for at
+    /// once, since no settlement follows that bill for [`Translator::short`]
+    /// to owe after, and the turn's messages may have owed nothing.
+    fn mark_short(&mut self, model: String, out: &mut Vec<Event>) {
+        self.short.insert(model.clone());
+        out.push(short_by_unknown(model));
     }
 
     /// Reports a message's usage under `model`, counted as filed there.
@@ -4198,8 +4288,16 @@ impl Translator {
         // be told from it: it is the base and nothing of it is counted, the
         // session left the floor it is, rather than that spend billed again.
         if !self.unbased.is_empty() {
-            self.short.insert(model);
+            self.mark_short(model, out);
             return;
+        }
+        // A session already short by an amount nobody knows stays so: this
+        // record settles `model`, which may be none the shortfall was owed
+        // under — no model at all, or the window's id beside bills under the
+        // family's — so it is read short too, and owed for after it as every
+        // model in `short` is (see `report_cost`).
+        if !self.short.is_empty() {
+            self.short.insert(model.clone());
         }
         out.push(self.cost_record(model, Counts::default(), spent));
     }
@@ -4290,15 +4388,17 @@ fn covered_elsewhere(model: String) -> Event {
 
 /// A record of nothing under `model` that no cost covers, put after each
 /// settlement of a model whose first resumed bill went uncounted, and as each
-/// guess at the next prompt arrives, whose cost only the next `result`
-/// reports.
+/// guess at the next prompt or title made arrives, whose cost only the next
+/// `result` reports.
 ///
 /// A settlement covers every record of its model folded before it, the
 /// uncounted turn's among them, and would leave the session's figure reading
 /// as whole while it is short by that turn. Owing for one empty record keeps
 /// it a floor until the next settlement, which this follows again. A guess
-/// is owed for the other way round: the next settlement does cover it, and
-/// until one does — or where none ever does — the figure is a floor.
+/// or a title is owed for the other way round: the next bill that settles a
+/// cost does cover it, whatever model it settles (see
+/// [`Translator::settle_requests`]), and until one does — or where none ever
+/// does — the figure is a floor.
 fn short_by_unknown(model: String) -> Event {
     Event::Usage(Usage {
         input: 0,
@@ -7358,6 +7458,80 @@ mod tests {
         assert!(!totals.cost_fully_reported(), "{totals:?}");
     }
 
+    /// A bill split by model after a total alone counts nothing, so the
+    /// session is a floor from that bill on, even where the totals after it
+    /// are booked under a model no bill names: no model named at all, or
+    /// the window's id beside bills under the family's.
+    ///
+    /// The CLI's totals run $1.00, $1.30, $1.50, $1.80, $2.00, $2.40. Counted:
+    /// $1.00, $0.30 more, nothing at the split ($0.20 short), $0.30 more,
+    /// nothing at the split ($0.20 short), $0.40 more: $2.00 of $2.40, never
+    /// above the CLI's own figure. A session billed by totals alone, never
+    /// short, still reads whole.
+    #[test]
+    fn a_split_bill_that_counts_nothing_leaves_a_floor_under_later_totals() {
+        let opus = |tokens: u32, cost: f64| {
+            running_totals(
+                &format!(
+                    r#"{{"opus-5":{{"inputTokens":{tokens},"outputTokens":0,"costUSD":{cost}}}}}"#
+                ),
+                cost,
+            )
+        };
+        let bills = [
+            (opus(100, 1.0), 1.0),
+            (running_totals("{}", 1.3), 1.3),
+            (opus(150, 1.5), 1.5),
+            (running_totals("{}", 1.8), 1.8),
+            (opus(200, 2.0), 2.0),
+            (running_totals("{}", 2.4), 2.4),
+        ];
+        for init in [None, Some(INIT_WINDOW)] {
+            let mut translator = Translator::new("work").billed_as(Billing::Metered);
+            let mut events: Vec<Event> = init
+                .into_iter()
+                .flat_map(|line| translator.line(line))
+                .collect();
+            for (at, (line, truth)) in bills.iter().enumerate() {
+                events.extend(translator.line(line));
+                let totals = totals_of(&events);
+                assert!(
+                    totals.reported_cost_usd <= truth + 1e-9,
+                    "{init:?} bill {at}: {} above {truth}",
+                    totals.reported_cost_usd
+                );
+                assert_eq!(
+                    totals.cost_fully_reported(),
+                    at < 2,
+                    "{init:?} bill {at}: {totals:?}"
+                );
+            }
+            let totals = totals_of(&events);
+            assert!(
+                (totals.reported_cost_usd - 2.0).abs() < 1e-9,
+                "{init:?}: {}",
+                totals.reported_cost_usd
+            );
+        }
+
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let events: Vec<Event> = [
+            INIT_WINDOW.to_owned(),
+            running_totals("{}", 1.0),
+            running_totals("{}", 1.3),
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        let totals = totals_of(&events);
+        assert!(totals.cost_fully_reported(), "{totals:?}");
+        assert!(
+            (totals.reported_cost_usd - 1.3).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+    }
+
     /// What a `cost-state` recorded as `model_usage`, as the binary reads it
     /// out of the CLI's transcript to resume a session from.
     fn spent(model_usage: &str) -> Spent {
@@ -7469,6 +7643,42 @@ mod tests {
 
         assert!(
             totals.reported_cost_usd.abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
+    }
+
+    /// A model restored with no cost stated, whose base a bill split by
+    /// model sets after a total alone, is measured from that base: the
+    /// total's $2.00 and the split bill's $2.50 hold its unknown earlier
+    /// spend and count nothing, and the next bill's $3.00 counts the $0.50
+    /// spent since, rather than being taken as the model's base again. The
+    /// session stays a floor, short by what the first two turns spent.
+    #[test]
+    fn a_model_based_by_a_split_bill_after_a_total_is_counted_from_its_next_bill() {
+        let restored = r#"{"opus-5":{"inputTokens":100,"outputTokens":0}}"#;
+        let bill = |tokens: u32, cost: f64| {
+            running_totals(
+                &format!(
+                    r#"{{"opus-5":{{"inputTokens":{tokens},"outputTokens":0,"costUSD":{cost}}}}}"#
+                ),
+                cost,
+            )
+        };
+        let events = resumed_from(
+            restored,
+            &[
+                INIT_FAMILY,
+                &running_totals("{}", 2.0),
+                &bill(200, 2.5),
+                &bill(300, 3.0),
+            ],
+        );
+        let totals = totals_of(&events);
+
+        assert!(
+            (totals.reported_cost_usd - 0.5).abs() < 1e-9,
             "{}",
             totals.reported_cost_usd
         );
@@ -10382,6 +10592,94 @@ mod tests {
             !late
                 .iter()
                 .any(|event| matches!(event, Event::Titled { .. }))
+        );
+    }
+
+    /// A guess made before any `init` named the session's model is owed
+    /// for under no model, which no bill names: the next bill that settles
+    /// a cost holds the guess's too, so it settles it. Here the bills cost
+    /// $0.10 and then $0.20 in all, and the session reads as a whole $0.20.
+    #[test]
+    fn a_guess_owed_for_under_no_model_is_settled_by_the_next_bill() {
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let bill = |cost: f64, tokens: u32| {
+            running_totals(
+                &format!(
+                    r#"{{"opus-5":{{"inputTokens":{tokens},"outputTokens":1,"costUSD":{cost}}}}}"#
+                ),
+                cost,
+            )
+        };
+        let mut events = translator.line(&bill(0.1, 10));
+        events.extend(translator.line(r#"{"type":"prompt_suggestion","suggestion":"run it"}"#));
+        assert!(!totals_of(&events).cost_fully_reported(), "{events:?}");
+
+        events.extend(translator.line(&bill(0.2, 20)));
+        let totals = totals_of(&events);
+
+        assert!(totals.cost_fully_reported(), "{totals:?}");
+        assert!(
+            (totals.reported_cost_usd - 0.2).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+    }
+
+    /// A title owed for under the model the session was on is settled by
+    /// the next bill whatever model that bill settles, so a `/model` move
+    /// does not leave the session a floor for good; a bill that names the
+    /// model it is owed under with no cost stated cannot say it holds the
+    /// request's cost, and leaves it owed until one that does.
+    ///
+    /// opus-5 is billed $0.10; then sonnet-5 $0.25, $0.35 in all; then
+    /// opus-5 $0.30, $0.20 more, $0.55; then sonnet-5 $0.30, $0.05 more,
+    /// $0.60, which is $0.30 + $0.30, the last bill's running totals.
+    #[test]
+    fn a_title_owed_for_is_settled_by_a_bill_under_another_model() {
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let mut events: Vec<Event> = [
+            INIT_FAMILY.to_owned(),
+            running_totals(
+                r#"{"opus-5":{"inputTokens":10,"outputTokens":1,"costUSD":0.1}}"#,
+                0.1,
+            ),
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+        translator.asked_for_title("niobe-2");
+        events.extend(translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"Etag support"}}}"#,
+        ));
+        events.extend(
+            translator.line(
+                r#"{"type":"system","subtype":"init","session_id":"s-1","model":"sonnet-5"}"#,
+            ),
+        );
+        events.extend(translator.line(&running_totals(
+            r#"{"opus-5":{"inputTokens":10,"outputTokens":1,"costUSD":0.1},"sonnet-5":{"inputTokens":20,"outputTokens":1,"costUSD":0.25}}"#,
+            0.35,
+        )));
+        assert!(totals_of(&events).cost_fully_reported(), "{events:?}");
+
+        events.extend(translator.line(r#"{"type":"prompt_suggestion","suggestion":"run it"}"#));
+        events.extend(translator.line(&running_totals(
+            r#"{"opus-5":{"inputTokens":30,"outputTokens":1,"costUSD":0.3},"sonnet-5":{"inputTokens":20,"outputTokens":1}}"#,
+            0.55,
+        )));
+        assert!(!totals_of(&events).cost_fully_reported(), "{events:?}");
+
+        events.extend(translator.line(&running_totals(
+            r#"{"opus-5":{"inputTokens":30,"outputTokens":1,"costUSD":0.3},"sonnet-5":{"inputTokens":20,"outputTokens":1,"costUSD":0.3}}"#,
+            0.6,
+        )));
+        let totals = totals_of(&events);
+
+        assert!(totals.cost_fully_reported(), "{totals:?}");
+        assert!(
+            (totals.reported_cost_usd - 0.6).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
         );
     }
 
