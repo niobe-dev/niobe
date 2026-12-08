@@ -1710,17 +1710,25 @@ impl Translator {
                 taken: outcome.subtype.as_deref() == Some("success"),
             });
         }
-        if self.answered_title(outcome.request_id.as_deref()) {
-            if let Some(event) = titled(outcome, &mut self.title_refused) {
+        let title = self.answered_title(outcome.request_id.as_deref());
+        let unwanted_title = !title
+            && outcome
+                .request_id
+                .as_deref()
+                .is_some_and(|id| self.unwanted_title_requests.remove(id));
+        if title || unwanted_title {
+            // A title made is a request of its own, billed into the running
+            // totals only the next `result` reports, whenever it is
+            // answered: owed for from here, as a guess at the next prompt
+            // is, so that where no `result` comes before the CLI is started
+            // again, the totals start over or the shell quits, the figure
+            // stays a floor rather than reading as whole.
+            if outcome.subtype.as_deref() == Some("success") {
+                out.push(short_by_unknown(self.model.clone().unwrap_or_default()));
+            }
+            if title && let Some(event) = titled(outcome, &mut self.title_refused) {
                 out.push(event);
             }
-            return;
-        }
-        if outcome
-            .request_id
-            .as_deref()
-            .is_some_and(|id| self.unwanted_title_requests.remove(id))
-        {
             return;
         }
         if outcome.subtype.as_deref() == Some("success") {
@@ -4181,6 +4189,10 @@ impl Translator {
         }
         let model = self.model.clone().unwrap_or_default();
         self.reported.entry(model.clone()).or_default().cost_usd += spent;
+        // The difference is put under one model, though it may be any's: the
+        // next bill split by model measures each from a base none of them
+        // can be told from, so it is every model's base instead.
+        self.based_on_total = true;
         // While a model's earlier spend is unknown, a total naming no model
         // holds it beside this session's, and no part of the difference can
         // be told from it: it is the base and nothing of it is counted, the
@@ -7309,6 +7321,43 @@ mod tests {
         assert!(!totals.cost_fully_reported(), "{totals:?}");
     }
 
+    /// A bill stating only the session's total puts its difference under
+    /// one model, though any may have spent it: the next bill split by model
+    /// is the base for every model and counts nothing, leaving a floor below
+    /// the truth, rather than a sub-agent's share counted twice and read as
+    /// whole.
+    #[test]
+    fn a_bill_split_by_model_after_a_total_alone_counts_no_share_twice() {
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let split = |opus: f64, haiku: f64, tokens: u32| {
+            running_totals(
+                &format!(
+                    r#"{{"opus-5":{{"inputTokens":{tokens},"outputTokens":0,"costUSD":{opus}}},"haiku-5":{{"inputTokens":100,"outputTokens":0,"costUSD":{haiku}}}}}"#
+                ),
+                opus + haiku,
+            )
+        };
+        let lines = [
+            INIT_FAMILY.to_owned(),
+            split(1.0, 0.1, 1000),
+            running_totals("{}", 1.4),
+            split(1.25, 0.2, 1100),
+            split(1.35, 0.2, 1200),
+        ];
+        let events: Vec<Event> = lines
+            .iter()
+            .flat_map(|line| translator.line(line))
+            .collect();
+        let totals = totals_of(&events);
+
+        assert!(
+            (totals.reported_cost_usd - 1.5).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(!totals.cost_fully_reported(), "{totals:?}");
+    }
+
     /// What a `cost-state` recorded as `model_usage`, as the binary reads it
     /// out of the CLI's transcript to resume a session from.
     fn spent(model_usage: &str) -> Spent {
@@ -10252,14 +10301,98 @@ mod tests {
         );
     }
 
+    /// `events` without the usage records among them: what a title answer
+    /// says, beside the record it owes for the request.
+    fn without_usage(events: Vec<Event>) -> Vec<Event> {
+        events
+            .into_iter()
+            .filter(|event| !matches!(event, Event::Usage(_)))
+            .collect()
+    }
+
+    /// A title made is billed into running totals only the next `result`
+    /// reports, so its answer owes for it until then: where none comes, the
+    /// figure stays a floor. A title the CLI refused owes nothing.
+    #[test]
+    fn a_title_made_is_owed_for_until_the_next_bill() {
+        let mut translator = translator();
+        translator.asked_for_title("niobe-2");
+        translator.asked_for_title("niobe-3");
+
+        let made = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"Etag support"}}}"#,
+        );
+        let refused = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"niobe-3","error":"aborted"}}"#,
+        );
+
+        let owed = |events: &[Event]| {
+            events.iter().any(|event| {
+                matches!(event, Event::Usage(usage)
+                    if usage.cost_usd.is_none() && usage.settles_model == Some(false))
+            })
+        };
+        assert!(owed(&made), "{made:?}");
+        assert!(!owed(&refused), "{refused:?}");
+    }
+
+    /// What a title owes is settled by the next bill, which holds its cost,
+    /// so a session whose title was answered between two bills reads as
+    /// whole after the second; one answered after a `/clear` owes too, since
+    /// the CLI still billed it.
+    #[test]
+    fn a_title_owed_for_is_settled_by_the_next_bill() {
+        let mut translator = Translator::new("work").billed_as(Billing::Metered);
+        let bill = |cost: f64, tokens: u32| {
+            running_totals(
+                &format!(
+                    r#"{{"opus-5":{{"inputTokens":{tokens},"outputTokens":1,"costUSD":{cost}}}}}"#
+                ),
+                cost,
+            )
+        };
+        let mut events: Vec<Event> = [INIT_FAMILY.to_owned(), bill(0.1, 10)]
+            .iter()
+            .flat_map(|line| translator.line(line))
+            .collect();
+        translator.asked_for_title("niobe-2");
+        events.extend(translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"Etag support"}}}"#,
+        ));
+        assert!(
+            !totals_of(&events).cost_fully_reported(),
+            "owed until the next bill"
+        );
+
+        events.extend(translator.line(&bill(0.2, 20)));
+        assert!(totals_of(&events).cost_fully_reported(), "{events:?}");
+
+        translator.asked_for_title("niobe-3");
+        translator
+            .line(r#"{"type":"conversation_reset","new_conversation_id":"s-2","trigger":"clear"}"#);
+        let late = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-3","response":{"title":"Rotate the keys"}}}"#,
+        );
+        assert!(
+            late.iter().any(|event| matches!(event, Event::Usage(usage)
+                if usage.cost_usd.is_none() && usage.settles_model == Some(false))),
+            "{late:?}"
+        );
+        assert!(
+            !late
+                .iter()
+                .any(|event| matches!(event, Event::Titled { .. }))
+        );
+    }
+
     #[test]
     fn the_title_the_cli_answers_with_titles_the_session() {
         let mut translator = translator();
         translator.asked_for_title("niobe-2");
 
-        let events = translator.line(
+        let events = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"Static file handler etag support"}}}"#,
-        );
+        ));
 
         assert_eq!(
             events,
@@ -10278,15 +10411,15 @@ mod tests {
             .line(r#"{"type":"conversation_reset","new_conversation_id":"s-2","trigger":"clear"}"#);
         translator.asked_for_title("niobe-5");
 
-        let late = translator.line(
+        let late = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"Rotate the staging keys"}}}"#,
-        );
-        let late_refusal = translator.line(
+        ));
+        let late_refusal = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"niobe-3","error":"aborted"}}"#,
-        );
-        let own = translator.line(
+        ));
+        let own = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-5","response":{"title":"Etag support"}}}"#,
-        );
+        ));
 
         assert!(late.is_empty(), "{late:?}");
         assert!(late_refusal.is_empty(), "{late_refusal:?}");
@@ -10304,12 +10437,12 @@ mod tests {
         translator.asked_for_title("niobe-2");
         translator.asked_for_title("niobe-3");
 
-        let padded = translator.line(
+        let padded = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":"  Etag support\n"}}}"#,
-        );
-        let blank = translator.line(
+        ));
+        let blank = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-3","response":{"title":" \n "}}}"#,
-        );
+        ));
 
         assert_eq!(
             padded,
@@ -10329,12 +10462,12 @@ mod tests {
         translator.asked_for_title("niobe-9");
         translator.asked_for_title("niobe-10");
 
-        let newer = translator.line(
+        let newer = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-10","response":{"title":"Etag support and its test"}}}"#,
-        );
-        let older = translator.line(
+        ));
+        let older = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-9","response":{"title":"Etag support"}}}"#,
-        );
+        ));
 
         assert_eq!(
             newer,
@@ -10530,12 +10663,12 @@ mod tests {
         translator.asked_for_title("niobe-2");
         translator.asked_for_title("niobe-3");
 
-        let none = translator.line(
+        let none = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-2","response":{"title":null}}}"#,
-        );
-        let refused = translator.line(
+        ));
+        let refused = without_usage(translator.line(
             r#"{"type":"control_response","response":{"subtype":"error","request_id":"niobe-3","error":"Unsupported control request subtype: generate_session_title"}}"#,
-        );
+        ));
 
         assert!(none.is_empty(), "{none:?}");
         assert!(
