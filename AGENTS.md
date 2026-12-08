@@ -175,7 +175,8 @@ reviewers that encode both, for an agent working in this tree.
   `parse.rs` walks the spanned TOML document by hand so that an
   invalid file is reported as its key and line; `write.rs` splices one rule into the `allow`
   array at the byte range the parser gives it, so the operator's comments and ordering survive,
-  under a lock on the file's directory so two sessions adding rules at once both keep theirs;
+  under a lock on the file's directory so two sessions adding rules at once both keep theirs,
+  waited for five seconds at most and then refused as held by another process;
   `replace.rs` writes a file Niobe did not create by renaming a flushed copy over it, so a failed
   write or a crash leaves the old file rather than half of the new one; `read.rs` is how every
   config file is read — without waiting on a FIFO, only if it is a regular file and only up to a
@@ -1077,7 +1078,10 @@ reviewers that encode both, for an agent working in this tree.
   repository, `ask` or `auto`, over the profile's `--permission-mode`, or else in `auto` under it;
   `niobe -p` still starts in `ask`, since what it is not asked about no one sees;
   `rules.rs` writes a standing answer into the repository's `.niobe/config.toml`, keeping the
-  operator's trust decision about that file; `prices.rs` is the price table `niobe prices`
+  operator's trust decision about that file; it and `preferences.rs` write on a thread of their
+  own (`writer.rs`), the shell told how each went on a later tick, so the loop never waits on a
+  lock any process in the repository can hold, and the quit waits two seconds at most for what
+  is still being written and says what may not have been; `prices.rs` is the price table `niobe prices`
   prints and the sheet the shell values tokens with, at the rates of the days a session
   spent them — a session read back is priced only where its rates held across those days, and
   a log with no times is a floor; `profiles.rs` and `sessions.rs` are what

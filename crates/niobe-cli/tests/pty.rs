@@ -1308,6 +1308,48 @@ fn a_theme_is_selected_by_the_flag_by_the_config_and_from_the_view_menu_and_kept
     reopened.drained();
 }
 
+/// Another process — the agent's shell, say — holding the lock on the
+/// directory a choice is kept in neither freezes the shell nor holds its quit:
+/// the choice is drawn at once, the transcript says once the writer gives up
+/// that it was not saved, and a quit with another still being written waits
+/// for it only a moment, says so, and hands the terminal back.
+#[test]
+fn the_shell_draws_and_quits_while_another_process_holds_where_its_choices_are_kept() {
+    let repo = repo();
+    let home = user_config("theme = \"neo\"\n");
+    let held = File::open(home.path().join("niobe")).expect("the config directory opens");
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+        .expect("the directory is locked as another process would lock it");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = Reaped(
+        shell_command(&slave, repo.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .spawn()
+            .expect("the niobe binary runs"),
+    );
+    terminal.shows(NEO_MENU);
+
+    choose_theme(&terminal, DOWN);
+    terminal.shows(STELLAR_MENU);
+    terminal.shows("not saved");
+    choose_theme(&terminal, DOWN);
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+
+    assert!(status.success(), "the shell ended with {status}: {drawn}");
+    assert_handed_back(
+        &drawn,
+        cooked,
+        "a quit while the choices' directory was held",
+    );
+    assert!(
+        drawn.contains("still being saved as the session ended"),
+        "the quit did not say a choice may not have been kept: {drawn:?}"
+    );
+    assert!(!home.path().join("niobe").join("choices.toml").exists());
+}
+
 /// A theme picked in one repository is the one it opens in from then on,
 /// whatever is picked elsewhere, and a repository nothing was picked in opens
 /// in the one picked last anywhere, over the config's.

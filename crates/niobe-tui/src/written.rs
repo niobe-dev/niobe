@@ -54,7 +54,7 @@ impl Written {
         self.text[..self.cursor]
             .graphemes(true)
             .next_back()
-            .filter(|glyph| *glyph != "\n")
+            .filter(|glyph| !matches!(*glyph, "\n" | "\r\n"))
             .unwrap_or("")
     }
 
@@ -122,7 +122,7 @@ impl Written {
             return;
         }
         let column = self.column();
-        self.cursor = self.offset_in_line(end + 1, column);
+        self.cursor = self.offset_in_line(self.after_break(end), column);
     }
 
     /// How many glyphs the cursor is into its line.
@@ -146,11 +146,25 @@ impl Written {
         self.text[..at].rfind('\n').map_or(0, |found| found + 1)
     }
 
-    /// Where the line holding `at` ends, before its line break.
+    /// Where the line holding `at` ends, before its line break — before the
+    /// `\r` of a `\r\n`, which is one glyph the cursor never stands inside.
     fn line_end(&self, at: usize) -> usize {
-        self.text[at..]
+        let end = self.text[at..]
             .find('\n')
-            .map_or(self.text.len(), |found| at + found)
+            .map_or(self.text.len(), |found| at + found);
+        match self.text[at..end].ends_with('\r') {
+            true => end - 1,
+            false => end,
+        }
+    }
+
+    /// Where the next line starts, past the line break at `end`, a line's
+    /// end that is not the text's.
+    fn after_break(&self, end: usize) -> usize {
+        match self.text[end..].starts_with("\r\n") {
+            true => end + 2,
+            false => end + 1,
+        }
     }
 
     /// Whether `at`, a character boundary, is a glyph's.
@@ -290,6 +304,39 @@ mod tests {
         assert_eq!(words.glyph_before(), "");
         words.right();
         assert_eq!(words.glyph_before(), "c");
+    }
+
+    /// A pasted Windows line break is one glyph: the cursor stands before
+    /// or after it, never inside it, however it reaches the line's end.
+    #[test]
+    fn the_cursor_never_stands_between_a_carriage_return_and_its_line_feed() {
+        let mut words = written("a\r\nxyz");
+
+        words.up();
+        assert_eq!(
+            words.cursor(),
+            1,
+            "up to a shorter line ends before its break"
+        );
+        words.home();
+        words.end();
+        assert_eq!(words.cursor(), 1, "end of the line is before its break");
+        words.down();
+        assert_eq!(
+            words.cursor(),
+            4,
+            "down from its end goes past the whole break"
+        );
+        assert_eq!(words.glyph_before(), "x");
+        words.home();
+        assert_eq!(
+            words.glyph_before(),
+            "",
+            "the line break is not a glyph of the line"
+        );
+        words.end();
+        words.up();
+        assert_eq!(words.cursor(), 1);
     }
 
     #[test]

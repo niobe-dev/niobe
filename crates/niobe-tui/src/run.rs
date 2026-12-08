@@ -704,12 +704,14 @@ fn hand_commands(app: &mut App, journal: &mut dyn Journal, backend: &mut dyn Bri
 }
 
 /// Hands the choices the operator made to `preferences`, and says in the
-/// transcript of each one not kept that it holds for this session only.
+/// transcript of each one it has since found it could not keep that it holds
+/// for this session only.
 fn keep_preferences(app: &mut App, preferences: &mut dyn Preferences) {
     for preference in app.take_preferences() {
-        if let Err(error) = preferences.keep(&preference) {
-            app.preference_not_kept(&preference, &error.to_string());
-        }
+        preferences.keep(&preference);
+    }
+    for (preference, error) in preferences.failed() {
+        app.preference_not_kept(&preference, &error.to_string());
     }
 }
 
@@ -1050,10 +1052,22 @@ fn send_produced(
         }
     }
 
-    // After the answers, because a rule is made by answering: a rule that
-    // could not be kept is reported under the decision it came from.
+    // After the answers, because a rule is made by answering. Handed over
+    // and not waited on: how each was kept is said once it has been, on this
+    // pass or a later one.
     for rule in app.take_rules() {
-        match rules.remember(&rule) {
+        rules.remember(&rule);
+    }
+    say_how_rules_were_kept(app, rules);
+}
+
+/// Says in the transcript how each rule `rules` has finished keeping since
+/// the last pass went, where the operator needs to know: one kept only until
+/// its file is trusted, and one not kept at all. The rule stood in the
+/// session from the answer that made it, whatever this says.
+fn say_how_rules_were_kept(app: &mut App, rules: &mut dyn Rules) {
+    for (rule, kept) in rules.kept() {
+        match kept {
             Ok(Reach::NextSession) => {}
             Ok(Reach::UntilTrusted) => app.kept_until_trusted(&rule),
             Err(error) => app.not_remembered(&rule, &error.to_string()),
@@ -1396,10 +1410,12 @@ mod tests {
         rules: Vec<Rule>,
         refuse: bool,
         until_trusted: bool,
+        /// How each rule was kept, until the loop asks.
+        answered: Vec<(Rule, crate::rules::Kept)>,
     }
 
-    impl Rules for Remembered {
-        fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
+    impl Remembered {
+        fn keep(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
             if self.refuse {
                 return Err("the config is read-only".into());
             }
@@ -1411,23 +1427,47 @@ mod tests {
         }
     }
 
+    impl Rules for Remembered {
+        fn remember(&mut self, rule: &Rule) {
+            let kept = self.keep(rule);
+            self.answered.push((rule.clone(), kept));
+        }
+
+        fn kept(&mut self) -> Vec<(Rule, crate::rules::Kept)> {
+            std::mem::take(&mut self.answered)
+        }
+    }
+
     /// Keeps choices in order, or refuses every one.
     #[derive(Debug, Default)]
     struct Chosen {
         kept: Vec<crate::preferences::Preference>,
         refuse: bool,
+        /// The choices refused, until the loop asks.
+        refused: Vec<(
+            crate::preferences::Preference,
+            crate::preferences::PreferencesError,
+        )>,
     }
 
     impl Preferences for Chosen {
-        fn keep(
-            &mut self,
-            preference: &crate::preferences::Preference,
-        ) -> Result<(), crate::preferences::PreferencesError> {
-            if self.refuse {
-                return Err("the config directory is read-only".into());
+        fn keep(&mut self, preference: &crate::preferences::Preference) {
+            match self.refuse {
+                true => self.refused.push((
+                    preference.clone(),
+                    "the config directory is read-only".into(),
+                )),
+                false => self.kept.push(preference.clone()),
             }
-            self.kept.push(preference.clone());
-            Ok(())
+        }
+
+        fn failed(
+            &mut self,
+        ) -> Vec<(
+            crate::preferences::Preference,
+            crate::preferences::PreferencesError,
+        )> {
+            std::mem::take(&mut self.refused)
         }
     }
 
@@ -3428,6 +3468,66 @@ mod tests {
                 .contains("`niobe trust` shows what the file sets"),
             "{entry:?}"
         );
+        assert!(app.allowed().allows("Bash", Some("anything")));
+    }
+
+    /// Rules handed over and answered for only when the test says, as a
+    /// writer held up by a lock answers.
+    #[derive(Debug, Default)]
+    struct Unanswered {
+        handed: Vec<Rule>,
+        answered: Vec<(Rule, crate::rules::Kept)>,
+    }
+
+    impl Unanswered {
+        /// Every rule handed over so far is answered for as not kept, `why`.
+        fn refuse_all(&mut self, why: &str) {
+            for rule in self.handed.drain(..) {
+                self.answered.push((rule, Err(why.into())));
+            }
+        }
+    }
+
+    impl Rules for Unanswered {
+        fn remember(&mut self, rule: &Rule) {
+            self.handed.push(rule.clone());
+        }
+
+        fn kept(&mut self) -> Vec<(Rule, crate::rules::Kept)> {
+            std::mem::take(&mut self.answered)
+        }
+    }
+
+    #[test]
+    fn a_rule_the_writer_answers_for_on_a_later_pass_stands_meanwhile_and_is_said_then() {
+        let mut app = app_with_a_prompt(None);
+        let mut rules = Unanswered::default();
+
+        app.answer(Answer::AlwaysTool);
+        send_produced(
+            &mut app,
+            &mut Kept::default(),
+            &mut Attached::default(),
+            &mut rules,
+        );
+        assert_eq!(rules.handed, [Rule::tool("Bash")]);
+        assert!(app.allowed().allows("Bash", Some("anything")));
+        assert!(!app.entries().iter().any(|entry| entry.head == "not saved"));
+
+        rules.refuse_all("another process held the lock on its directory");
+        send_produced(
+            &mut app,
+            &mut Kept::default(),
+            &mut Attached::default(),
+            &mut rules,
+        );
+
+        let entry = app
+            .entries()
+            .iter()
+            .find(|entry| entry.head == "not saved" && entry.meta == "Bash")
+            .expect("the failure names the rule that was not kept");
+        assert!(entry.body.contains("another process"), "{entry:?}");
         assert!(app.allowed().allows("Bash", Some("anything")));
     }
 

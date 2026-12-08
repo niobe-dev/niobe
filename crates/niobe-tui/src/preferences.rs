@@ -8,6 +8,10 @@
 //! The shell touches no filesystem, so it says what it needs, as it does for
 //! a standing answer in [`crate::rules`], and the binary hands it something
 //! that keeps them. A choice that is not kept still holds for this session.
+//!
+//! Keeping one is never waited on, for the reason a rule's keeping is not
+//! ([`crate::rules`]): a choice is handed over, and one that could not be
+//! kept is said on a later tick.
 
 use niobe_core::event::Mode;
 
@@ -48,8 +52,15 @@ impl Preference {
 
 /// Keeps the operator's choices for the next session.
 pub trait Preferences {
-    /// Keeps one choice. Called once, when the operator makes it.
-    fn keep(&mut self, preference: &Preference) -> Result<(), PreferencesError>;
+    /// Hands one choice over to be kept. Called once, when the operator
+    /// makes it, and returns at once: one that could not be kept is said by
+    /// [`Preferences::failed`].
+    fn keep(&mut self, preference: &Preference);
+
+    /// The choices handed over since the loop last asked that could not be
+    /// kept, oldest first, each with why. One still being written is
+    /// answered for on a later call.
+    fn failed(&mut self) -> Vec<(Preference, PreferencesError)>;
 }
 
 /// Choices kept nowhere: a recorded log being looked at rather than
@@ -58,7 +69,9 @@ pub trait Preferences {
 pub struct Unkept;
 
 impl Preferences for Unkept {
-    fn keep(&mut self, _preference: &Preference) -> Result<(), PreferencesError> {
-        Ok(())
+    fn keep(&mut self, _preference: &Preference) {}
+
+    fn failed(&mut self) -> Vec<(Preference, PreferencesError)> {
+        Vec::new()
     }
 }

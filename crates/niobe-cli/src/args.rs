@@ -370,6 +370,11 @@ fn set_aside_prompt<'a>(args: &[&'a str]) -> (Option<&'a str>, Vec<&'a str>) {
     (prompt, rest)
 }
 
+/// Said where `--resume` and `-p` are given together.
+const RESUME_AND_PRINT: &str = "`--resume` and `-p` cannot be used together: `-p` sends one \
+     turn in a new conversation and prints the reply, and `--resume` carries a session on in \
+     the shell";
+
 /// The command `args` ask for, `prompt` being what [`set_aside_prompt`] set
 /// aside from them.
 fn command(args: &[&str], prompt: Option<&str>) -> Result<Command, String> {
@@ -377,6 +382,14 @@ fn command(args: &[&str], prompt: Option<&str>) -> Result<Command, String> {
     // help that was asked for — but in the prompt, which `args` no longer hold.
     if args.iter().any(|arg| matches!(*arg, "-h" | "--help")) {
         return Ok(Command::Help);
+    }
+    // Refused by name wherever either stands: read in order, the `-p` after
+    // `--resume` would be taken for a claude session's id.
+    let resumes = args
+        .iter()
+        .any(|arg| *arg == "--resume" || arg.starts_with("--resume="));
+    if resumes && args.iter().any(|arg| matches!(*arg, "-p" | "--print")) {
+        return Err(RESUME_AND_PRINT.to_owned());
     }
     let command = match args {
         [] => Command::Shell,
@@ -692,6 +705,27 @@ mod tests {
             utf8([OsString::from("replay"), OsString::from("log.jsonl")]),
             Ok(vec!["replay".to_owned(), "log.jsonl".to_owned()])
         );
+    }
+
+    #[test]
+    fn resume_and_print_together_are_refused_saying_why_wherever_either_stands() {
+        for args in [
+            &["--resume", "-p", "fix it"][..],
+            &["--resume", "3", "-p", "fix it"][..],
+            &["--resume=3", "--print", "fix it"][..],
+            &["-p", "fix it", "--resume"][..],
+            &["--json", "-p", "fix it", "--resume", "3"][..],
+        ] {
+            let said = parsed(args).expect_err("a turn of `-p` carries no session on");
+            assert!(
+                said.contains("`--resume` and `-p` cannot be used together"),
+                "{args:?}: {said}"
+            );
+        }
+        assert!(matches!(
+            parsed(&["-p", "--resume"]),
+            Ok(Command::Print { .. })
+        ));
     }
 
     #[test]

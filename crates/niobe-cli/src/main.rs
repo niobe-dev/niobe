@@ -54,6 +54,7 @@ mod stdout;
 mod summary;
 mod themes;
 mod trim;
+mod writer;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -67,6 +68,8 @@ use niobe_store::{Recorder, SessionId, read_dated_log};
 use niobe_tui::app::{App, ConfigFile, Places};
 use niobe_tui::history::{NoHistory, Target};
 use niobe_tui::journal::Unrecorded;
+use niobe_tui::preferences::{Preference, PreferencesError};
+use niobe_tui::rules::{Kept, Reach};
 use niobe_tui::theme::{self, Depth};
 use niobe_tui::{Detached, Ended, Forgotten, NoImages, NoShell, Theme, Unwatched};
 
@@ -198,6 +201,7 @@ fn run(
             std::env::var("TERM_PROGRAM").ok().as_deref(),
             std::env::var("TERM").ok().as_deref(),
             std::env::var("TMUX").ok().as_deref(),
+            std::env::var("STY").ok().as_deref(),
         ),
     };
     let mut next = match command {
@@ -650,7 +654,11 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     };
 
     let mut journal = StoreJournal::pending(root.clone());
-    let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let (mut rules, mut choices) = keepers(
+        &root,
+        loaded.untrusted.is_some(),
+        selected.as_ref().map(|selected| selected.name),
+    );
     let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     // Started with the shell and stopped with it: the thread behind it reads
@@ -668,10 +676,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             journal: &mut journal,
             backend: started.backend.bridge(),
             rules: &mut rules,
-            preferences: &mut preferences::ChoicesFile::for_session(
-                &root,
-                selected.as_ref().map(|selected| selected.name),
-            ),
+            preferences: &mut choices,
             watch: &mut watching,
             resources: &mut started.resources,
             shell: &mut started.commands,
@@ -699,6 +704,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     };
     let finished = journal.finish();
     say_unsaved(&finished);
+    say_unkept(rules, choices);
     if let Some(session) = finished.session {
         say!(
             "session {session} saved in {} — `niobe --resume {session}` continues it",
@@ -1079,7 +1085,11 @@ fn resume(
 
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
-    let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let (mut rules, mut choices) = keepers(
+        &root,
+        loaded.untrusted.is_some(),
+        selected.as_ref().map(|selected| selected.name),
+    );
     let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
@@ -1094,10 +1104,7 @@ fn resume(
             journal: &mut journal,
             backend: started.backend.bridge(),
             rules: &mut rules,
-            preferences: &mut preferences::ChoicesFile::for_session(
-                &root,
-                selected.as_ref().map(|selected| selected.name),
-            ),
+            preferences: &mut choices,
             watch: &mut watching,
             resources: &mut started.resources,
             shell: &mut started.commands,
@@ -1120,6 +1127,7 @@ fn resume(
         Ended::Open(target) => Some(target),
     };
     say_unsaved(&journal.finish());
+    say_unkept(rules, choices);
     Ok(next)
 }
 
@@ -1151,6 +1159,80 @@ fn say_unsaved(finished: &journal::Finished) {
             .as_deref()
             .unwrap_or("the session store stopped")
     );
+}
+
+/// What keeps the standing answers and the choices a session at `root`
+/// makes under `profile`, each on a thread of its own so the shell never waits
+/// on a lock or the disk: the repository's config, which the load withheld
+/// where `withheld` says, and the user's `choices.toml`.
+fn keepers(
+    root: &Path,
+    withheld: bool,
+    profile: Option<&str>,
+) -> (rules::Background, preferences::Background) {
+    (
+        rules::Background::start(ConfigRules::at(root).withheld(withheld)),
+        preferences::Background::start(preferences::ChoicesFile::for_session(root, profile)),
+    )
+}
+
+/// Waits a short while at most ([`writer::AT_QUIT`]) for the standing answers
+/// and choices the session handed over to be written, and says each one that
+/// was not, or may not have been, which the shell closed too soon to say.
+fn say_unkept(rules: rules::Background, choices: preferences::Background) {
+    let deadline = Instant::now()
+        .checked_add(writer::AT_QUIT)
+        .unwrap_or_else(Instant::now);
+    say_rules_unkept(rules.finish(deadline));
+    say_choices_unkept(choices.finish(deadline));
+}
+
+/// Says each rule of `kept` that does not reach the next session, and how
+/// many of them, `unwritten`, were still being written.
+fn say_rules_unkept((kept, unwritten): (Vec<(niobe_core::permission::Rule, Kept)>, usize)) {
+    for (rule, kept) in kept {
+        match kept {
+            Ok(Reach::NextSession) => {}
+            Ok(Reach::UntilTrusted) => say!(
+                "the rule {rule} was kept in the repository's config, which is not trusted: \
+                 the next session does not use it until you trust it with `niobe trust`"
+            ),
+            Err(why) => say!(
+                "the rule {rule} was not written to the config, so its prompt comes back next \
+                 session: {why}"
+            ),
+        }
+    }
+    if unwritten > 0 {
+        let answers = if unwritten == 1 {
+            "answer was"
+        } else {
+            "answers were"
+        };
+        say!(
+            "{unwritten} standing {answers} still being written to the config as the session \
+             ended, and may not have been"
+        );
+    }
+}
+
+/// Says each choice of `failed` that was not saved, with why, and how many
+/// more, `unwritten`, were still being saved.
+fn say_choices_unkept((failed, unwritten): (Vec<(Preference, PreferencesError)>, usize)) {
+    for (preference, why) in failed {
+        say!(
+            "the {} was not saved, so the next session opens without it: {why}",
+            preference.described()
+        );
+    }
+    if unwritten > 0 {
+        let choices = if unwritten == 1 {
+            "choice was"
+        } else {
+            "choices were"
+        };
+        say!("{unwritten} {choices} still being saved as the session ended, and may not have been");
+    }
 }
 
 /// The time each of `events` read from a transcript is dated by: the time
@@ -1359,7 +1441,11 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let imported = recorder.session();
     let mut journal = StoreJournal::open(recorder);
     journal.keep_taking_up(&mut app);
-    let mut rules = ConfigRules::at(&root).withheld(loaded.untrusted.is_some());
+    let (mut rules, mut choices) = keepers(
+        &root,
+        loaded.untrusted.is_some(),
+        selected.as_ref().map(|selected| selected.name),
+    );
     let project_settings = running_on(&backend, &loaded);
     let mut started = Started::beside(&root, backend, files, measure.is_some());
     let mut watching = repo::watch(
@@ -1374,10 +1460,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             journal: &mut journal,
             backend: started.backend.bridge(),
             rules: &mut rules,
-            preferences: &mut preferences::ChoicesFile::for_session(
-                &root,
-                selected.as_ref().map(|selected| selected.name),
-            ),
+            preferences: &mut choices,
             watch: &mut watching,
             resources: &mut started.resources,
             shell: &mut started.commands,
@@ -1402,6 +1485,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     };
     let finished = journal.finish();
     say_unsaved(&finished);
+    say_unkept(rules, choices);
     let newest = finished.session;
     if let Some(recorded) = imported.or(newest) {
         say!(

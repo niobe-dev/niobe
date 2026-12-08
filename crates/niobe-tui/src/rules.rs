@@ -11,11 +11,19 @@
 //! A rule that is not kept is not a failure of the session: the answer still
 //! stands for as long as the shell is open, and the transcript says that it
 //! will not outlive it.
+//!
+//! Keeping one is never waited on. A config is written under a lock any
+//! process in the repository can hold, and flushed to the disk, and the loop
+//! that hands a rule over is the one that draws: so a rule is handed over, and
+//! how it was kept is asked for on a later tick, as [`crate::files`] answers.
 
 use niobe_core::permission::Rule;
 
 /// Why a rule could not be kept. Shown to the operator as it reads.
 pub type RulesError = Box<dyn std::error::Error + Send + Sync>;
+
+/// How one rule handed over was kept: how far it reaches, or why it was not.
+pub type Kept = Result<Reach, RulesError>;
 
 /// How far a rule that was kept reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,9 +38,13 @@ pub enum Reach {
 /// Keeps the standing answers the operator gives, so that the same prompt does
 /// not come back in the next session.
 pub trait Rules {
-    /// Keeps one rule, and says how far it reaches. Called once, when the
-    /// operator makes it.
-    fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError>;
+    /// Hands one rule over to be kept. Called once, when the operator makes
+    /// it, and returns at once: how it was kept is said by [`Rules::kept`].
+    fn remember(&mut self, rule: &Rule);
+
+    /// How each rule handed over since the loop last asked was kept, oldest
+    /// first. One still being written is answered for on a later call.
+    fn kept(&mut self) -> Vec<(Rule, Kept)>;
 }
 
 /// Rules that are kept nowhere: a recorded log being looked at rather than
@@ -41,9 +53,11 @@ pub trait Rules {
 pub struct Forgotten;
 
 impl Rules for Forgotten {
-    /// Says nothing about the rule: a session with nowhere to keep one has
+    fn remember(&mut self, _rule: &Rule) {}
+
+    /// Says nothing about any rule: a session with nowhere to keep one has
     /// no next session to tell the operator about.
-    fn remember(&mut self, _rule: &Rule) -> Result<Reach, RulesError> {
-        Ok(Reach::NextSession)
+    fn kept(&mut self) -> Vec<(Rule, Kept)> {
+        Vec::new()
     }
 }

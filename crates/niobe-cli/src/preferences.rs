@@ -8,9 +8,12 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use niobe_config::preferences::{Change, FILE_NAME, Saved};
 use niobe_tui::preferences::{Preference, Preferences, PreferencesError};
+
+use crate::writer::Writer;
 
 /// Where the choices are kept: [`FILE_NAME`] in the user's config directory,
 /// where `XDG_CONFIG_HOME` or `HOME` names one.
@@ -67,12 +70,15 @@ impl ChoicesFile {
 /// Said where neither variable names a directory to keep choices in.
 const NOWHERE: &str = "neither XDG_CONFIG_HOME nor HOME names a directory to keep it in";
 
-impl Preferences for ChoicesFile {
+impl ChoicesFile {
     /// Keeps `preference`. A model or an effort chosen under no profile is
     /// kept nowhere, and that is not a failure: with no profile there is no
     /// backend, and nothing for the next session to start with it. A mode
     /// chosen in no project is kept nowhere either, since it is a project's.
-    fn keep(&mut self, preference: &Preference) -> Result<(), PreferencesError> {
+    ///
+    /// Waits on the file's lock, and flushes to the disk: the shell is handed
+    /// [`Background`], which does this on a thread of its own.
+    pub fn keep(&mut self, preference: &Preference) -> Result<(), PreferencesError> {
         let change = match (preference, self.profile.as_deref()) {
             (Preference::Theme(theme), _) => Change::Theme {
                 project: self.project.as_deref(),
@@ -97,6 +103,66 @@ impl Preferences for ChoicesFile {
         };
         let path = self.path.as_deref().ok_or(NOWHERE)?;
         niobe_config::preferences::keep(path, change).map_err(Into::into)
+    }
+}
+
+/// How one choice handed over was kept.
+type Kept = (Preference, Result<(), PreferencesError>);
+
+/// A [`ChoicesFile`] written on a thread of its own, as the shell's
+/// [`Preferences`]: the loop hands each choice over and goes on drawing, and
+/// is told of one that could not be kept on a later tick.
+#[derive(Debug)]
+pub struct Background {
+    writer: Writer<Preference, Kept>,
+    /// Choices no thread took, with why, until the loop asks.
+    refused: Vec<(Preference, PreferencesError)>,
+}
+
+impl Background {
+    /// Starts the thread that keeps choices in `choices`.
+    pub fn start(mut choices: ChoicesFile) -> Self {
+        Self {
+            writer: Writer::start("niobe-choices", move |preference: Preference| {
+                let kept = choices.keep(&preference);
+                (preference, kept)
+            }),
+            refused: Vec::new(),
+        }
+    }
+
+    /// Waits until every choice handed over is kept or refused, or until
+    /// `deadline`: each refused that the shell was never told about, and how
+    /// many were still being written when it gave up.
+    pub fn finish(self, deadline: Instant) -> (Vec<(Preference, PreferencesError)>, usize) {
+        let (answered, unanswered) = self.writer.finish(deadline);
+        let mut failed: Vec<_> = answered.into_iter().filter_map(refused).collect();
+        failed.extend(self.refused);
+        (failed, unanswered)
+    }
+}
+
+/// The choice of `kept` with why, where it was not kept.
+fn refused((preference, kept): Kept) -> Option<(Preference, PreferencesError)> {
+    kept.err().map(|why| (preference, why))
+}
+
+impl Preferences for Background {
+    fn keep(&mut self, preference: &Preference) {
+        if let Err((preference, why)) = self.writer.hand(preference.clone()) {
+            self.refused.push((preference, why.into()));
+        }
+    }
+
+    fn failed(&mut self) -> Vec<(Preference, PreferencesError)> {
+        let mut failed: Vec<_> = self
+            .writer
+            .answered()
+            .into_iter()
+            .filter_map(refused)
+            .collect();
+        failed.append(&mut self.refused);
+        failed
     }
 }
 
@@ -191,6 +257,59 @@ mod tests {
         );
         let text = std::fs::read_to_string(&path).expect("written");
         assert!(!text.contains("[[projects]]"), "{text}");
+    }
+
+    /// The loop hands a choice over and goes on drawing while another
+    /// process holds the config directory, and hears later that it was not
+    /// kept and why.
+    #[cfg(unix)]
+    #[test]
+    fn a_choice_handed_over_while_another_process_holds_the_directory_returns_at_once() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let path = path(Some(dir.path().into()), None).expect("an absolute directory");
+        let config = path.parent().expect("the file is in a directory");
+        std::fs::create_dir_all(config).expect("the config directory");
+        let held = std::fs::File::open(config).expect("the directory opens");
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+            .expect("the directory is locked as another process would lock it");
+        let mut choices = Background::start(ChoicesFile::at(Some(path.clone()), None, None));
+
+        let started = Instant::now();
+        Preferences::keep(&mut choices, &Preference::Theme("neo".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (preference, why) = loop {
+            if let Some(failed) = Preferences::failed(&mut choices).pop() {
+                break failed;
+            }
+            assert!(Instant::now() < deadline, "the writer never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(preference, Preference::Theme("neo".to_owned()));
+        assert!(why.to_string().contains("another process"), "{why}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_choice_the_writer_refused_is_said_at_the_finish_where_the_shell_never_asked() {
+        let mut nowhere = Background::start(ChoicesFile::at(path(None, None), None, Some("max")));
+        Preferences::keep(&mut nowhere, &Preference::Theme("neo".to_owned()));
+
+        let (failed, unanswered) =
+            nowhere.finish(Instant::now() + std::time::Duration::from_secs(30));
+
+        assert_eq!(unanswered, 0);
+        let said: Vec<(Preference, String)> = failed
+            .into_iter()
+            .map(|(preference, why)| (preference, why.to_string()))
+            .collect();
+        assert_eq!(
+            said,
+            [(Preference::Theme("neo".to_owned()), NOWHERE.to_owned())]
+        );
     }
 
     #[test]

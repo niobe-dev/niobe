@@ -49,6 +49,9 @@ const INDENT: &str = "    ";
 /// is let go, both read under it: whoever decides whether the new text is
 /// trusted decides about exactly these, and not about whatever a later read
 /// finds once another writer has had its turn.
+///
+/// Waits a few seconds at most for another writer to let go of the file's
+/// directory, and fails saying another process holds it where one still does.
 pub fn remember(path: &Path, rule: &Rule) -> Result<Remembered, ConfigError> {
     remember_then(path, rule, Remembered::clone)
 }
@@ -887,5 +890,31 @@ allow = [
         // span 10..10 -> close = 9, so span.start (10) > close (9)
         let res = splice_into_array(text, &path(), "Read", 10..10, None);
         assert!(res.is_err(), "returns typed error instead of panicking");
+    }
+
+    /// Another process — the agent's shell, say — holding the directory's
+    /// lock must not hold the writer for ever: the session's quit waits on
+    /// it, and a writer that never returns is a rule that never says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_is_refused_saying_so_while_another_process_holds_the_directory() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("config.toml");
+        let held = std::fs::File::open(dir.path()).expect("the directory opens");
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+            .expect("the directory is locked as another process would lock it");
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(remember(&path, &Rule::tool("Read")).map(|_| ()));
+        });
+        let said = finished
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the write gave up rather than wait for ever")
+            .expect_err("the directory is held, so nothing is written")
+            .to_string();
+
+        assert!(said.contains("another process"), "{said}");
+        assert!(!dir.path().join("config.toml").exists());
     }
 }

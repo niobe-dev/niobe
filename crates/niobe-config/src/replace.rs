@@ -20,6 +20,8 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 /// Exclusive hold on the files of one directory, for as long as it lives.
 ///
@@ -32,6 +34,11 @@ use std::path::{Path, PathBuf};
 /// a rule's write holds its config's directory while the trust record is
 /// updated, and where a link makes the two directories one, a second
 /// `flock` on it would wait on the first for ever.
+///
+/// Waited for no longer than [`WAIT`]: any process in the repository — the
+/// agent's shell among them — can lock a directory and never let go, and a
+/// writer waiting on it for ever is a rule or a choice that never says why it
+/// was not kept, and a session whose quit waits on it.
 #[derive(Debug)]
 pub(crate) struct Lock {
     #[cfg(unix)]
@@ -44,8 +51,19 @@ thread_local! {
     static HELD: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// How long a writer waits for another to let go of a directory before it
+/// gives up, saying so. Two sessions' writes each take milliseconds, so only a
+/// hold nobody is about to release lasts this long.
+#[cfg(unix)]
+const WAIT: Duration = Duration::from_secs(5);
+
+/// How often a writer looks again whether the directory is still held.
+#[cfg(unix)]
+const RETRY: Duration = Duration::from_millis(20);
+
 impl Lock {
-    /// Waits until no other writer holds `directory`, then holds it.
+    /// Waits until no other writer holds `directory`, then holds it; fails,
+    /// saying another process holds it, where one still does after [`WAIT`].
     #[cfg(unix)]
     pub(crate) fn directory(directory: &Path) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt as _;
@@ -56,8 +74,7 @@ impl Lock {
         if HELD.with_borrow(|held| held.contains(&id)) {
             return Ok(Self { held: None });
         }
-        rustix::fs::flock(&directory, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(io::Error::from)?;
+        take(&directory, WAIT)?;
         HELD.with_borrow_mut(|held| held.push(id));
         Ok(Self {
             held: Some((directory, id)),
@@ -72,6 +89,41 @@ impl Lock {
     pub(crate) fn directory(_directory: &Path) -> io::Result<Self> {
         Ok(Self {})
     }
+}
+
+/// Takes the exclusive lock on `directory`, asking without waiting and again
+/// every [`RETRY`] until `wait` has passed, so that no `flock` ever blocks: a
+/// blocked one is restarted after every signal and returns only when the
+/// holder lets go.
+#[cfg(unix)]
+fn take(directory: &File, wait: Duration) -> io::Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+    use rustix::io::Errno;
+
+    let started = Instant::now();
+    loop {
+        match flock(directory, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(()),
+            Err(Errno::INTR) => continue,
+            Err(Errno::WOULDBLOCK) if started.elapsed() < wait => std::thread::sleep(RETRY),
+            Err(Errno::WOULDBLOCK) => return Err(held(wait)),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// What a writer says that gave up on a directory another process held for
+/// `wait`.
+#[cfg(unix)]
+fn held(wait: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "another process held the lock on its directory for {} seconds, and it was not \
+             written",
+            wait.as_secs()
+        ),
+    )
 }
 
 #[cfg(unix)]

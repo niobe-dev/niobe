@@ -500,6 +500,15 @@ fn unlisted(members: &[String]) -> Vec<String> {
 fn size() -> Result<u64, String> {
     let env = std::env::var_os(RELEASE_PANIC_VAR).map(|value| value.to_string_lossy().into_owned());
     release_unwinds_wherever_set(&release_profile_files()?, env.as_deref())?;
+    let vars: Vec<(String, String)> = std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    rustflags_vars_unwind(&vars)?;
     cargo(&["build", "--release", "--package", "niobe-cli"])?;
 
     let binary = target_dir().join("release").join("niobe");
@@ -550,14 +559,142 @@ fn unwinds(said_by: &str, setting: Option<&str>) -> Result<(), String> {
 /// each of `files`, a manifest or a cargo config, by its path and its text.
 /// Every one is held to it, whichever cargo would let win, so a setting
 /// nobody meant to win cannot wait for the one over it to go.
+///
+/// A cargo config's `rustflags` are held to it too: `-C panic=abort` handed
+/// the compiler aborts whatever the profile says.
 fn release_unwinds_wherever_set(
     files: &[(PathBuf, String)],
     env: Option<&str>,
 ) -> Result<(), String> {
     unwinds(RELEASE_PANIC_VAR, env)?;
     files.iter().try_for_each(|(path, text)| {
-        release_unwinds(text).map_err(|said| format!("{}: {said}", path.display()))
+        release_unwinds(text)
+            .and_then(|()| flags_unwind("rustflags", &config_rustflags(text)))
+            .map_err(|said| format!("{}: {said}", path.display()))
     })
+}
+
+/// Fails where any of the variables cargo hands the compiler flags from,
+/// each `vars` by its name and value, asks for `panic=abort`.
+fn rustflags_vars_unwind(vars: &[(String, String)]) -> Result<(), String> {
+    vars.iter()
+        .filter(|(name, _)| is_rustflags_var(name))
+        .try_for_each(|(name, value)| {
+            let flags: Vec<&str> = match name.as_str() {
+                // One flag per field, as cargo encodes them, so a flag holding
+                // a space stays one.
+                "CARGO_ENCODED_RUSTFLAGS" => value.split('\x1f').collect(),
+                _ => value.split_whitespace().collect(),
+            };
+            flags_unwind(name, &flags)
+        })
+}
+
+/// Whether cargo hands the compiler flags from the variable `name`:
+/// `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, or a
+/// target's `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`.
+fn is_rustflags_var(name: &str) -> bool {
+    matches!(
+        name,
+        "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
+    ) || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
+}
+
+/// Fails where `flags`, handed the compiler in order by `said_by`, ask for
+/// `panic=abort`.
+fn flags_unwind<S: AsRef<str>>(said_by: &str, flags: &[S]) -> Result<(), String> {
+    match flags_abort(flags) {
+        false => Ok(()),
+        true => Err(format!(
+            "{said_by} hands the compiler -C panic=abort; it must unwind, or a panic leaves the \
+             terminal in raw mode (AGENTS.md §2)"
+        )),
+    }
+}
+
+/// Whether `flags`, a compiler's arguments in order, ask for `panic=abort`:
+/// as `-C panic=abort`, `-Cpanic=abort`, `--codegen panic=abort` or
+/// `--codegen=panic=abort`.
+fn flags_abort<S: AsRef<str>>(flags: &[S]) -> bool {
+    let mut flags = flags.iter().map(|flag| flag.as_ref().trim());
+    while let Some(flag) = flags.next() {
+        let option = match flag {
+            "-C" | "--codegen" => flags.next(),
+            _ => flag
+                .strip_prefix("--codegen=")
+                .or_else(|| flag.strip_prefix("-C")),
+        };
+        if option.is_some_and(|option| option.trim() == "panic=abort") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Every flag the `rustflags` of `[build]`, or of a `[target.…]` table, in
+/// `config`, a cargo config, hands the compiler: an array's strings, or a
+/// string's words, as cargo splits it.
+fn config_rustflags(config: &str) -> Vec<String> {
+    let mut table = String::new();
+    let mut flags = Vec::new();
+    let mut lines = config
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim());
+    while let Some(line) = lines.next() {
+        if let Some(name) = line.strip_prefix('[') {
+            table = dotted(name.trim_end_matches(']'));
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let mut value = value.trim().to_owned();
+        // An array's later lines are its own, not keys: `"panic=abort",`
+        // read as one would be a key named `"panic`.
+        if value.starts_with('[') {
+            while !value.contains(']') {
+                let Some(more) = lines.next() else { break };
+                value.push(' ');
+                value.push_str(more);
+            }
+        }
+        let key = dotted(key);
+        let full = if table.is_empty() {
+            key
+        } else {
+            format!("{table}.{key}")
+        };
+        if full == "build.rustflags"
+            || (full.starts_with("target.") && full.ends_with(".rustflags"))
+        {
+            flags.extend(flags_in(&value));
+        }
+    }
+    flags
+}
+
+/// The flags a `rustflags` value hands the compiler: each string of an
+/// array, or each word of a string.
+fn flags_in(value: &str) -> Vec<String> {
+    let strings = quoted(value);
+    match value.starts_with('[') {
+        true => strings,
+        false => strings
+            .iter()
+            .flat_map(|string| string.split_whitespace())
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+/// The text of each quoted string in `value`, in order, in either quote.
+fn quoted(value: &str) -> Vec<String> {
+    let mut strings = Vec::new();
+    let mut chars = value.chars();
+    while let Some(quote) = chars.by_ref().find(|c| matches!(c, '"' | '\'')) {
+        strings.push(chars.by_ref().take_while(|c| *c != quote).collect());
+    }
+    strings
 }
 
 /// The workspace manifest and every cargo config the release build reads,
@@ -860,6 +997,73 @@ niobe-core v0.12.0 (/repo/crates/niobe-core)
         let said = release_unwinds_wherever_set(&[manifest], Some("abort"))
             .expect_err("an environment that aborts is refused");
         assert!(said.contains("CARGO_PROFILE_RELEASE_PANIC"), "{said}");
+    }
+
+    #[test]
+    fn a_cargo_config_whose_rustflags_abort_is_refused() {
+        let manifest = (
+            PathBuf::from("Cargo.toml"),
+            "[profile.release]\npanic = \"unwind\"\n".to_owned(),
+        );
+        for config in [
+            "[build]\nrustflags = [\"-C\", \"panic=abort\"]\n",
+            "[build]\nrustflags = \"-C target-cpu=native -Cpanic=abort\"\n",
+            "build.rustflags = [\"--codegen=panic=abort\"]\n",
+            "[target.x86_64-unknown-linux-musl]\nrustflags = [\n  \"-C\",\n  \"panic=abort\",\n]\n",
+            "[target.'cfg(target_os = \"macos\")']\nrustflags = [\"--codegen\", \"panic=abort\"]\n",
+        ] {
+            let files = [
+                manifest.clone(),
+                (PathBuf::from(".cargo/config.toml"), config.to_owned()),
+            ];
+            let said = release_unwinds_wherever_set(&files, None)
+                .expect_err(&format!("rustflags that abort are refused: {config}"));
+            assert!(
+                said.contains(".cargo/config.toml") && said.contains("raw mode"),
+                "{said}"
+            );
+        }
+        for config in [
+            "[build]\nrustflags = [\"-C\", \"opt-level=3\", \"-C\", \"panic=unwind\"]\n",
+            "[profile.release]\nopt-level = 3\n# rustflags = [\"-C\", \"panic=abort\"]\n",
+        ] {
+            let files = [
+                manifest.clone(),
+                (PathBuf::from(".cargo/config.toml"), config.to_owned()),
+            ];
+            assert!(
+                release_unwinds_wherever_set(&files, None).is_ok(),
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn rustflags_in_the_environment_that_abort_are_refused() {
+        let var = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
+        for refused in [
+            var("RUSTFLAGS", "-C target-cpu=native -C panic=abort"),
+            var("CARGO_BUILD_RUSTFLAGS", "-Cpanic=abort"),
+            var("CARGO_ENCODED_RUSTFLAGS", "-C\x1fpanic=abort"),
+            var(
+                "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+                "--codegen panic=abort",
+            ),
+        ] {
+            let said = rustflags_vars_unwind(&refused).expect_err("an abort is refused");
+            assert!(
+                said.contains(&refused[0].0) && said.contains("raw mode"),
+                "{said}"
+            );
+        }
+        for allowed in [
+            var("RUSTFLAGS", "-C panic=unwind -D warnings"),
+            var("CARGO_ENCODED_RUSTFLAGS", "-C\x1fopt-level=3"),
+            var("CARGO_PROFILE_RELEASE_OPT_LEVEL", "-C panic=abort"),
+            var("OTHER", "-C panic=abort"),
+        ] {
+            assert!(rustflags_vars_unwind(&allowed).is_ok(), "{allowed:?}");
+        }
     }
 
     #[test]

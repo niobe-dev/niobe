@@ -11,11 +11,14 @@
 //! hand, where it can be seen alongside everything else it covers.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use niobe_config::Remembered;
 use niobe_config::trust::Trusted;
 use niobe_core::permission::Rule;
-use niobe_tui::rules::{Reach, Rules, RulesError};
+use niobe_tui::rules::{Kept, Reach, Rules, RulesError};
+
+use crate::writer::Writer;
 
 /// Writes rules into the config of the repository rooted at a path.
 #[derive(Debug, Clone)]
@@ -127,7 +130,7 @@ impl ConfigRules {
     }
 }
 
-impl Rules for ConfigRules {
+impl ConfigRules {
     /// Adds `rule` to the repository's config, keeping the operator's decision
     /// about that file where they had made one.
     ///
@@ -147,10 +150,59 @@ impl Rules for ConfigRules {
     ///
     /// A file that leads outside the repository is not written: see
     /// [`crate::repo::writes_inside`].
-    fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
+    ///
+    /// Waits on the file's lock, and flushes to the disk: the shell is handed
+    /// [`Background`], which does this on a thread of its own.
+    pub fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
         crate::repo::writes_inside(&self.root, &self.path)?;
         niobe_config::remember_then(&self.path, rule, |remembered| self.keep_trust(remembered))
             .map_err(|error| error.to_string())?
+    }
+}
+
+/// [`ConfigRules`] kept on a thread of their own, as the shell's [`Rules`]:
+/// the loop hands each rule over and goes on drawing, and is told how it was
+/// kept on a later tick.
+#[derive(Debug)]
+pub struct Background {
+    writer: Writer<Rule, (Rule, Kept)>,
+    /// Rules no thread took, with why, until the loop asks.
+    refused: Vec<(Rule, Kept)>,
+}
+
+impl Background {
+    /// Starts the thread that writes rules into `rules`' config.
+    pub fn start(mut rules: ConfigRules) -> Self {
+        Self {
+            writer: Writer::start("niobe-rules", move |rule: Rule| {
+                let kept = rules.remember(&rule);
+                (rule, kept)
+            }),
+            refused: Vec::new(),
+        }
+    }
+
+    /// Waits until every rule handed over is kept or refused, or until
+    /// `deadline`: how each that the shell was never told about went, and how
+    /// many were still being written when it gave up.
+    pub fn finish(self, deadline: Instant) -> (Vec<(Rule, Kept)>, usize) {
+        let (mut answered, unanswered) = self.writer.finish(deadline);
+        answered.extend(self.refused);
+        (answered, unanswered)
+    }
+}
+
+impl Rules for Background {
+    fn remember(&mut self, rule: &Rule) {
+        if let Err((rule, why)) = self.writer.hand(rule.clone()) {
+            self.refused.push((rule, Err(why.into())));
+        }
+    }
+
+    fn kept(&mut self) -> Vec<(Rule, Kept)> {
+        let mut kept = self.writer.answered();
+        kept.append(&mut self.refused);
+        kept
     }
 }
 
@@ -537,6 +589,91 @@ mod tests {
             .expect("the config is written");
 
         assert!(!repo.is_trusted());
+    }
+
+    /// The loop that draws the shell hands a rule over and goes on drawing:
+    /// a lock the agent's shell holds on `.niobe` must not freeze it.
+    ///
+    /// How it went is said once the writer gives up on the lock: the file is
+    /// held by another process, and the rule is not written.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_handed_over_while_another_process_holds_niobe_returns_at_once() {
+        use std::time::Duration;
+
+        let repo = Repo::with_config("");
+        let held =
+            std::fs::File::open(repo.dir.path().join(".niobe")).expect("the directory opens");
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+            .expect("the directory is locked as the agent's shell would lock it");
+        let mut rules = Background::start(repo.rules());
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            Rules::remember(&mut rules, &Rule::tool("Read"));
+            let _ = done.send(rules);
+        });
+        let mut rules = finished
+            .recv_timeout(Duration::from_secs(1))
+            .expect("handing a rule over waits on no lock");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let kept = loop {
+            if let Some(kept) = rules.kept().pop() {
+                break kept;
+            }
+            assert!(Instant::now() < deadline, "the writer never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let (rule, Err(why)) = kept else {
+            panic!("a rule was kept in a directory another process held: {kept:?}");
+        };
+        assert_eq!(rule, Rule::tool("Read"));
+        assert!(why.to_string().contains("another process"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(crate::repo::config_path(repo.dir.path()))
+                .expect("the config reads"),
+            ""
+        );
+    }
+
+    #[test]
+    fn rules_handed_over_are_kept_in_order_and_said_at_the_finish_where_the_shell_never_asked() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut rules = Background::start(ConfigRules {
+            root: dir.path().to_path_buf(),
+            path: crate::repo::config_path(dir.path()),
+            trust: Some(dir.path().join("trusted.list")),
+            withheld: false,
+            text_trusted_when_withheld: false,
+        });
+
+        Rules::remember(&mut rules, &Rule::tool("Read"));
+        Rules::remember(&mut rules, &Rule::targeted("Bash", "cargo test"));
+        let (kept, unanswered) = rules.finish(Instant::now() + std::time::Duration::from_secs(30));
+
+        assert_eq!(unanswered, 0);
+        let kept: Vec<(Rule, Option<Reach>)> = kept
+            .into_iter()
+            .map(|(rule, kept)| (rule, kept.ok()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (Rule::tool("Read"), Some(Reach::NextSession)),
+                (
+                    Rule::targeted("Bash", "cargo test"),
+                    Some(Reach::NextSession)
+                ),
+            ]
+        );
+        let config = niobe_config::Config::read(&crate::repo::config_path(dir.path()))
+            .expect("what was written reads back")
+            .expect("the file is there");
+        assert_eq!(
+            config.allowed().rules(),
+            [Rule::tool("Read"), Rule::targeted("Bash", "cargo test")]
+        );
     }
 
     #[cfg(unix)]
