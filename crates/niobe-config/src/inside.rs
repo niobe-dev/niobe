@@ -306,9 +306,7 @@ fn stage_in(
     let create =
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for _ in 0..crate::replace::STAGING_ATTEMPTS {
-        let mut staged = std::ffi::OsString::from(".");
-        staged.push(name);
-        staged.push(format!(".{}.tmp", crate::replace::random_suffix()));
+        let staged = crate::replace::staging_name(name, &crate::replace::random_suffix());
         match rustix::fs::openat(dir, &staged, create, Mode::from_raw_mode(0o666)) {
             Ok(handle) => return Ok((staged, std::fs::File::from(handle))),
             Err(rustix::io::Errno::EXIST) => {}
@@ -440,6 +438,24 @@ mod tests {
             std::fs::read(dir.path().join("src/a.rs")).expect("read"),
             b"old\n"
         );
+    }
+
+    #[test]
+    fn a_file_whose_name_is_near_the_longest_a_name_can_be_is_replaced() {
+        let dir = repository();
+        let name = format!("{}.rs", "a".repeat(247));
+        assert_eq!(name.len(), 250);
+        let relative = Path::new("src").join(&name);
+        std::fs::write(dir.path().join(&relative), "old\n").expect("written");
+        let done = replace(dir.path(), &relative, b"new\n", 1024, |_| true);
+        assert_eq!(done.expect("written"), Replaced::Written);
+        assert_eq!(
+            std::fs::read(dir.path().join(&relative)).expect("read"),
+            b"new\n"
+        );
+        let mut names = vec!["a.rs".to_owned(), name];
+        names.sort();
+        assert_eq!(listing(&dir.path().join("src")), names);
     }
 
     #[test]

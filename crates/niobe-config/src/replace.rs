@@ -178,10 +178,32 @@ fn staging(path: &Path, suffix: &str) -> io::Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "the path does not name a file")
     })?;
+    Ok(parent(path).join(staging_name(name, suffix)))
+}
+
+/// The most bytes a file's name may hold: Linux file systems count 255
+/// bytes, and macOS 255 characters, which are at least a byte each.
+const NAME_MAX: usize = 255;
+
+/// The hidden name a file named `name` is staged under, with `suffix` in it:
+/// as much of `name` as fits, cut at a character, so that any name that can
+/// be opened can be saved, however near the longest a name can be it is.
+pub(crate) fn staging_name(name: &std::ffi::OsStr, suffix: &str) -> std::ffi::OsString {
+    let tail = format!(".{suffix}.tmp");
+    let room = NAME_MAX.saturating_sub(1 + tail.len());
     let mut staged = std::ffi::OsString::from(".");
-    staged.push(name);
-    staged.push(format!(".{suffix}.tmp"));
-    Ok(parent(path).join(staged))
+    if name.len() <= room {
+        staged.push(name);
+    } else {
+        let whole = name.to_string_lossy();
+        let cut = (0..=room)
+            .rev()
+            .find(|&at| whole.is_char_boundary(at))
+            .unwrap_or(0);
+        staged.push(&whole[..cut]);
+    }
+    staged.push(tail);
+    staged
 }
 
 /// A suffix nobody can predict, so a name cannot be planted ahead of the
@@ -250,6 +272,31 @@ mod tests {
             "new"
         );
         assert_eq!(listing(dir.path()), ["config.toml"]);
+    }
+
+    #[test]
+    fn a_long_name_is_staged_under_one_cut_at_a_character_within_the_limit() {
+        let name = format!("{}a.rs", "\u{e9}".repeat(123));
+        let staged = staging_name(std::ffi::OsStr::new(&name), &random_suffix());
+        let staged = staged.to_str().expect("cut at a character, it is text");
+        assert_eq!(staged.len(), NAME_MAX - 1, "{staged}");
+        assert!(staged.starts_with(&format!(".{}", "\u{e9}".repeat(116))));
+        let short = staging_name(std::ffi::OsStr::new("a.rs"), "0123456789abcdef");
+        assert_eq!(short, ".a.rs.0123456789abcdef.tmp");
+    }
+
+    #[test]
+    fn a_file_whose_name_is_near_the_longest_a_name_can_be_is_replaced() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let name = format!("{}.rs", "a".repeat(247));
+        assert_eq!(name.len(), 250);
+        let file = dir.path().join(&name);
+        std::fs::write(&file, "old").expect("the temporary directory is writable");
+
+        replace(&file, b"new").expect("the file is replaced");
+
+        assert_eq!(std::fs::read(&file).expect("read back"), b"new");
+        assert_eq!(listing(dir.path()), [name]);
     }
 
     #[test]

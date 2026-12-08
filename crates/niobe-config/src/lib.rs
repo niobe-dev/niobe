@@ -168,9 +168,12 @@
 //! expanded, added or dropped, so whatever policy a company account enforces
 //! through its environment reaches the CLI intact.
 //!
-//! Configs are layered: [`Config::load`] reads the user's file, then the
-//! repository's, and a later file overrides an earlier one (see
-//! [`Config::overlay`]). Where the files live is the caller's business; this
+//! Configs are layered: the caller reads the user's file with
+//! [`Config::read`] as the base, then the repository's — through
+//! [`Config::untrusted`] where it has not been trusted — and lays it over
+//! (see [`Config::overlay`]). What only the user's own file may turn on
+//! ([`Config::pull_requests`], [`Config::scheduled_tasks`]) is turned on by
+//! the base alone. Where the files live is the caller's business; this
 //! crate reads the paths it is given and never looks at the environment.
 //!
 //! A repository's file arrives with the clone, so what it may put in front of a
@@ -660,26 +663,6 @@ impl Config {
         }
     }
 
-    /// Reads the config files at `paths`, lowest precedence first, and lays
-    /// each over the ones before it. Files that do not exist are skipped.
-    ///
-    /// The first file read is the base the rest are laid over, as the user's
-    /// is, rather than laid over nothing: what only the user's file may turn
-    /// on ([`Config::pull_requests`], [`Config::scheduled_tasks`]) is turned
-    /// on by it.
-    pub fn load(paths: &[&Path]) -> Result<Self, ConfigError> {
-        let mut config: Option<Self> = None;
-        for path in paths {
-            if let Some(layer) = Self::read(path)? {
-                config = Some(match config {
-                    Some(config) => config.overlay(layer),
-                    None => layer,
-                });
-            }
-        }
-        Ok(config.unwrap_or_default())
-    }
-
     /// This config with `over` laid on top of it.
     ///
     /// A profile `over` defines replaces the profile of the same name whole,
@@ -1103,6 +1086,22 @@ mod tests {
 
     fn parsed(text: &str) -> Config {
         Config::parse(text, &path("user")).expect("the config is valid")
+    }
+
+    /// The files at `paths` read and each laid over the ones before it, the
+    /// first as the base, every one trusted: the layering under test, which
+    /// the binary does with the trust record in hand.
+    fn load(paths: &[&Path]) -> Result<Config, ConfigError> {
+        let mut config: Option<Config> = None;
+        for path in paths {
+            if let Some(layer) = Config::read(path)? {
+                config = Some(match config {
+                    Some(config) => config.overlay(layer),
+                    None => layer,
+                });
+            }
+        }
+        Ok(config.unwrap_or_default())
     }
 
     /// The error for `text`, as the operator reads it.
@@ -2526,7 +2525,7 @@ backend = "codex"
         let missing = dir.path().join(FILE_NAME);
         assert_eq!(Config::read(&missing).expect("absence is fine"), None);
         assert_eq!(
-            Config::load(&[&missing, &missing]).expect("absence is fine"),
+            load(&[&missing, &missing]).expect("absence is fine"),
             Config::default()
         );
     }
@@ -2540,7 +2539,7 @@ backend = "codex"
         std::fs::write(&repo, "[profiles.personal]\nbackend = \"native\"\n")
             .expect("the repo config is written");
 
-        let config = Config::load(&[&user, &repo]).expect("both are valid");
+        let config = load(&[&user, &repo]).expect("both are valid");
 
         let personal = &config.profiles()["personal"];
         assert_eq!(personal.backend(), Backend::Native);
@@ -2585,7 +2584,7 @@ backend = "codex"
         std::fs::write(&user, "[profiles.work]\nbackend = \"clade\"\n")
             .expect("the config is written");
 
-        let error = Config::load(&[&user])
+        let error = load(&[&user])
             .expect_err("an invalid config is an error")
             .to_string();
         assert!(

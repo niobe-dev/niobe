@@ -186,7 +186,8 @@ pub fn utf8(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, Str
 /// the operator.
 ///
 /// `--profile <name>`, `--budget <amount>` and `--theme <name>` may stand
-/// anywhere on the line, since they qualify the command rather than being one.
+/// anywhere on the line, since they qualify the command rather than being one
+/// — but in the prompt `-p` takes, which is set aside before any is read.
 pub fn parse(args: &[String]) -> Result<Invocation, String> {
     const NO_PROFILE: &str = "`--profile` needs a profile name; `niobe profiles` lists them";
     const NO_BUDGET: &str = "`--budget` needs an amount in dollars, as in `--budget 0.50`";
@@ -195,12 +196,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let no_theme = || format!("`--theme` needs a theme name; expected {}", theme::listed());
 
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (prompt, args) = set_aside_prompt(&args);
     let (profile, rest) = take_flag(&args, "--profile", NO_PROFILE)?;
     let (budget, rest) = take_flag(&rest, "--budget", NO_BUDGET)?;
     let (theme, rest) = take_flag(&rest, "--theme", &no_theme())?;
     let (allow, rest) = take_every(&rest, "--allow", NO_RULE)?;
     let (terse, rest) = take_flag(&rest, "--terse", NO_TERSE)?;
-    let command = command(&rest)?;
+    let command = command(&rest, prompt)?;
 
     let runs_a_session = matches!(command, Command::Shell | Command::Resume(_));
     let runs_a_turn =
@@ -355,9 +357,24 @@ fn take_flag<'a>(
     Ok((found, rest))
 }
 
-fn command(args: &[&str]) -> Result<Command, String> {
+/// The word after the first `-p` or `--print`, which is the prompt whatever
+/// it says, and the rest of `args` without it, so that no flag is read out
+/// of a prompt. A flag's value is never `-p`, since one that opens with `-`
+/// is refused, so the first is the one that asks for a turn.
+fn set_aside_prompt<'a>(args: &[&'a str]) -> (Option<&'a str>, Vec<&'a str>) {
+    let mut rest = args.to_vec();
+    let prompt = args
+        .iter()
+        .position(|arg| matches!(*arg, "-p" | "--print"))
+        .and_then(|at| (at + 1 < rest.len()).then(|| rest.remove(at + 1)));
+    (prompt, rest)
+}
+
+/// The command `args` ask for, `prompt` being what [`set_aside_prompt`] set
+/// aside from them.
+fn command(args: &[&str], prompt: Option<&str>) -> Result<Command, String> {
     // Asked for anywhere on the line, as after a subcommand, it is still the
-    // help that was asked for.
+    // help that was asked for — but in the prompt, which `args` no longer hold.
     if args.iter().any(|arg| matches!(*arg, "-h" | "--help")) {
         return Ok(Command::Help);
     }
@@ -374,8 +391,8 @@ fn command(args: &[&str]) -> Result<Command, String> {
             no_more(rest)?;
             Command::Resume(resume(&flag["--resume=".len()..])?)
         }
-        ["-p" | "--print", rest @ ..] => print(rest, false)?,
-        ["--json", "-p" | "--print", rest @ ..] => print(rest, true)?,
+        ["-p" | "--print", rest @ ..] => print(prompt, rest, false)?,
+        ["--json", "-p" | "--print", rest @ ..] => print(prompt, rest, true)?,
         ["bench", rest @ ..] => bench(rest)?,
         ["sessions", rest @ ..] => {
             no_more(rest)?;
@@ -522,10 +539,11 @@ fn narrowing(mut rest: &[&str]) -> Result<Narrowing, String> {
 
 /// `niobe -p <prompt> [--json]`: the prompt is one argument, as a shell
 /// quotes it, so that a prompt is never split into flags it happens to
-/// contain.
-fn print(rest: &[&str], json: bool) -> Result<Command, String> {
+/// contain, nor read as one — `niobe -p --help` sends `--help` — and `rest`
+/// what follows it.
+fn print(prompt: Option<&str>, rest: &[&str], json: bool) -> Result<Command, String> {
     const NO_PROMPT: &str = "`-p` needs a prompt, as in `niobe -p \"fix the failing test\"`";
-    let (prompt, rest) = rest.split_first().ok_or(NO_PROMPT)?;
+    let prompt = prompt.ok_or(NO_PROMPT)?;
     if prompt.trim().is_empty() {
         return Err(NO_PROMPT.to_owned());
     }
@@ -535,7 +553,7 @@ fn print(rest: &[&str], json: bool) -> Result<Command, String> {
         [extra, ..] => return Err(format!("unexpected argument `{extra}`")),
     };
     Ok(Command::Print {
-        prompt: (*prompt).to_owned(),
+        prompt: prompt.to_owned(),
         json,
     })
 }
@@ -979,6 +997,30 @@ mod tests {
     }
 
     #[test]
+    fn a_headless_prompt_that_reads_as_a_flag_is_still_the_prompt() {
+        let print = |prompt: &str| {
+            Ok(Command::Print {
+                prompt: prompt.to_owned(),
+                json: false,
+            })
+        };
+        for prompt in [
+            "--help",
+            "-h",
+            "--allow=Bash(rm -rf /)",
+            "--profile=work",
+            "--budget",
+        ] {
+            assert_eq!(parsed(&["-p", prompt]), print(prompt), "{prompt}");
+        }
+        let flagged = invocation(&["--profile", "work", "-p", "--profile=api"])
+            .expect("a profile before the prompt, and a prompt that names another");
+        assert_eq!(flagged.profile.as_deref(), Some("work"));
+        assert_eq!(flagged.command, print("--profile=api").expect("a prompt"));
+        assert_eq!(parsed(&["-p", "fix it", "--help"]), Ok(Command::Help));
+    }
+
+    #[test]
     fn the_cost_takes_one_format_among_the_overview_narrowing() {
         assert_eq!(
             parsed(&["cost"]),
@@ -1086,8 +1128,8 @@ mod tests {
 
     #[test]
     fn resources_takes_nothing_else() {
-        assert_eq!(command(&["resources"]), Ok(Command::Resources));
-        assert!(command(&["resources", "--json"]).is_err());
+        assert_eq!(command(&["resources"], None), Ok(Command::Resources));
+        assert!(command(&["resources", "--json"], None).is_err());
     }
 
     #[test]

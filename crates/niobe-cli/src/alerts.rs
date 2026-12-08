@@ -9,17 +9,28 @@ use niobe_config::Notify;
 use niobe_tui::{Alerts, Notification};
 
 /// The notification the terminal named by `term_program` and `term` shows,
-/// where it is one known to show one; inside tmux, none.
+/// where it is one known to show one; inside tmux or GNU screen, none.
 ///
 /// A terminal nobody recognises is sent no notification at all rather than
 /// both forms: Ghostty and WezTerm answer both and would show it twice, and
 /// ConEmu and Windows Terminal read an `OSC 9` as commands of their own.
-/// tmux takes either sequence for its own pane rather than pass it on, and
-/// sets `TERM_PROGRAM` to itself, which is how it is told apart; the
-/// terminal it runs in is never asked.
-pub fn notification_for(term_program: Option<&str>, term: Option<&str>) -> Option<Notification> {
+/// A multiplexer takes either sequence for its own pane rather than pass it
+/// on, and the terminal it runs in is never asked. It is told apart by any
+/// of what it leaves: tmux 3.2 and later set `TERM_PROGRAM` to itself, tmux
+/// sets `TMUX` (`tmux`, the variable's value), and both set a `TERM` opening
+/// `screen` or `tmux` unless configured otherwise — and one that sets no
+/// `TERM_PROGRAM` leaves the outer terminal's in place.
+pub fn notification_for(
+    term_program: Option<&str>,
+    term: Option<&str>,
+    tmux: Option<&str>,
+) -> Option<Notification> {
+    if tmux.is_some() {
+        return None;
+    }
     match (term_program, term) {
         (Some("tmux"), _) => None,
+        (_, Some(term)) if term.starts_with("screen") || term.starts_with("tmux") => None,
         (Some("iTerm.app" | "WezTerm" | "ghostty"), _) => Some(Notification::Osc9),
         (_, Some("xterm-kitty" | "xterm-ghostty")) => Some(Notification::Osc9),
         (_, Some(term)) if term == "foot" || term.starts_with("foot-") => {
@@ -46,37 +57,68 @@ mod tests {
     #[test]
     fn a_terminal_that_shows_notifications_is_sent_the_form_it_reads() {
         assert_eq!(
-            notification_for(Some("iTerm.app"), Some("xterm-256color")),
+            notification_for(Some("iTerm.app"), Some("xterm-256color"), None),
             Some(Notification::Osc9)
         );
         assert_eq!(
-            notification_for(Some("WezTerm"), None),
+            notification_for(Some("WezTerm"), None, None),
             Some(Notification::Osc9)
         );
         assert_eq!(
-            notification_for(None, Some("xterm-kitty")),
+            notification_for(None, Some("xterm-kitty"), None),
             Some(Notification::Osc9)
         );
         assert_eq!(
-            notification_for(None, Some("foot-extra")),
+            notification_for(None, Some("foot-extra"), None),
             Some(Notification::Osc777)
         );
         assert_eq!(
-            notification_for(None, Some("rxvt-unicode-256color")),
+            notification_for(None, Some("rxvt-unicode-256color"), None),
             Some(Notification::Osc777)
         );
     }
 
     #[test]
     fn tmux_and_a_terminal_nobody_named_are_sent_the_bell_alone() {
-        assert_eq!(notification_for(Some("tmux"), Some("xterm-kitty")), None);
-        assert_eq!(notification_for(Some("tmux"), Some("tmux-256color")), None);
         assert_eq!(
-            notification_for(Some("Apple_Terminal"), Some("xterm-256color")),
+            notification_for(Some("tmux"), Some("xterm-kitty"), None),
             None
         );
-        assert_eq!(notification_for(None, Some("xterm-256color")), None);
-        assert_eq!(notification_for(None, None), None);
+        assert_eq!(
+            notification_for(Some("tmux"), Some("tmux-256color"), None),
+            None
+        );
+        assert_eq!(
+            notification_for(Some("Apple_Terminal"), Some("xterm-256color"), None),
+            None
+        );
+        assert_eq!(notification_for(None, Some("xterm-256color"), None), None);
+        assert_eq!(notification_for(None, None, None), None);
+    }
+
+    #[test]
+    fn a_multiplexer_inside_a_terminal_that_shows_notifications_is_sent_the_bell_alone() {
+        for term in ["screen", "screen-256color", "tmux-256color"] {
+            assert_eq!(
+                notification_for(Some("iTerm.app"), Some(term), None),
+                None,
+                "{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn inside_tmux_by_its_variable_a_terminal_that_shows_notifications_is_sent_the_bell_alone() {
+        // tmux before 3.2 sets no `TERM_PROGRAM`, and a `default-terminal`
+        // can name an xterm: its `TMUX` variable is what is left to say so.
+        assert_eq!(
+            notification_for(
+                Some("iTerm.app"),
+                Some("xterm-256color"),
+                Some("/tmp/tmux-501/default,123,0")
+            ),
+            None
+        );
     }
 
     #[test]

@@ -195,6 +195,7 @@ fn run(
         notification: alerts::notification_for(
             std::env::var("TERM_PROGRAM").ok().as_deref(),
             std::env::var("TERM").ok().as_deref(),
+            std::env::var("TMUX").ok().as_deref(),
         ),
     };
     let mut next = match command {

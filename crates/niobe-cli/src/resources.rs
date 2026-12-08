@@ -65,10 +65,8 @@ pub fn lines(path: Option<&Path>, now: SystemTime) -> Result<Vec<String>, String
 fn said(read: &serde_json::Value, now: SystemTime) -> Vec<String> {
     let age = read["read_at"]
         .as_u64()
-        .and_then(|at| {
-            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
-            now.duration_since(at).ok()
-        })
+        .and_then(|at| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(at)))
+        .and_then(|at| now.duration_since(at).ok())
         .map_or_else(String::new, |age| format!(", read {}s ago", age.as_secs()));
     let mut lines = vec![format!(
         "What the agent's work has taken from the machine this session{age}:"
@@ -87,9 +85,9 @@ fn said(read: &serde_json::Value, now: SystemTime) -> Vec<String> {
 }
 
 fn cpu_said(read: &serde_json::Value) -> String {
-    let Some(seconds) = read["cpu_seconds"]
+    let Some(time) = read["cpu_seconds"]
         .as_f64()
-        .filter(|s| s.is_finite() && *s >= 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
     else {
         return "— (the processes could not be listed)".to_owned();
     };
@@ -97,7 +95,7 @@ fn cpu_said(read: &serde_json::Value) -> String {
         Some(true) => "at least ",
         _ => "",
     };
-    let time = cpu_time(Duration::from_secs_f64(seconds));
+    let time = cpu_time(time);
     let busy = read["cpu_busy_share"]
         .as_f64()
         .filter(|share| share.is_finite());
@@ -236,6 +234,23 @@ mod tests {
         let mut floor = reading();
         floor.cpu = floor.cpu.map(|cpu| Cpu { floor: true, ..cpu });
         assert!(read_back(&floor)[1].starts_with("cpu      at least 4m 12s"));
+    }
+
+    #[test]
+    fn a_time_or_a_cpu_figure_past_what_a_duration_holds_reads_as_unknown() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let crafted = dir.path().join("reading.json");
+        std::fs::write(
+            &crafted,
+            r#"{"read_at": 18446744073709551615, "cpu_seconds": 1e300}"#,
+        )
+        .expect("written");
+        let said = lines(Some(&crafted), SystemTime::now()).expect("a reading");
+        assert_eq!(
+            said[0],
+            "What the agent's work has taken from the machine this session:"
+        );
+        assert_eq!(said[1], "cpu      — (the processes could not be listed)");
     }
 
     #[test]

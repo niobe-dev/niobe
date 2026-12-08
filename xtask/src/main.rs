@@ -498,9 +498,8 @@ fn unlisted(members: &[String]) -> Vec<String> {
 /// Builds the release binary and returns its size in bytes, failing if it is
 /// over budget.
 fn size() -> Result<u64, String> {
-    let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml"))
-        .map_err(|e| format!("cannot read the workspace manifest: {e}"))?;
-    release_unwinds(&manifest)?;
+    let env = std::env::var_os(RELEASE_PANIC_VAR).map(|value| value.to_string_lossy().into_owned());
+    release_unwinds_wherever_set(&release_profile_files()?, env.as_deref())?;
     cargo(&["build", "--release", "--package", "niobe-cli"])?;
 
     let binary = target_dir().join("release").join("niobe");
@@ -520,6 +519,10 @@ fn size() -> Result<u64, String> {
     Ok(bytes)
 }
 
+/// The variable cargo reads the release profile's `panic` from, over every
+/// file that sets it.
+const RELEASE_PANIC_VAR: &str = "CARGO_PROFILE_RELEASE_PANIC";
+
 /// Fails unless the release profile in `manifest` lets a panic unwind.
 ///
 /// The terminal is restored on a panic by a guard's `Drop`, and by a panic
@@ -527,35 +530,99 @@ fn size() -> Result<u64, String> {
 /// released binary would leave the operator's terminal in raw mode on every
 /// panic while every test still passed.
 fn release_unwinds(manifest: &str) -> Result<(), String> {
-    match release_panic(manifest).as_deref() {
+    unwinds("[profile.release]", release_panic(manifest).as_deref())
+}
+
+/// Fails where `setting`, which `said_by` sets the release profile's
+/// `panic` to, is anything but unwinding.
+fn unwinds(said_by: &str, setting: Option<&str>) -> Result<(), String> {
+    match setting {
         None | Some("unwind") => Ok(()),
         Some(other) => Err(format!(
-            "[profile.release] sets panic = \"{other}\"; it must unwind, or a panic leaves the \
+            "{said_by} sets panic = \"{other}\"; it must unwind, or a panic leaves the \
              terminal in raw mode (AGENTS.md §2)"
         )),
     }
 }
 
-/// The `panic` setting of `[profile.release]` in `manifest`, unquoted, where
-/// it sets one.
+/// Fails unless the release profile unwinds wherever cargo reads its `panic`
+/// from: `env`, the `CARGO_PROFILE_RELEASE_PANIC` cargo is run with, and
+/// each of `files`, a manifest or a cargo config, by its path and its text.
+/// Every one is held to it, whichever cargo would let win, so a setting
+/// nobody meant to win cannot wait for the one over it to go.
+fn release_unwinds_wherever_set(
+    files: &[(PathBuf, String)],
+    env: Option<&str>,
+) -> Result<(), String> {
+    unwinds(RELEASE_PANIC_VAR, env)?;
+    files.iter().try_for_each(|(path, text)| {
+        release_unwinds(text).map_err(|said| format!("{}: {said}", path.display()))
+    })
+}
+
+/// The workspace manifest and every cargo config the release build reads,
+/// each by its path and its text: `.cargo/config.toml` and the older
+/// `.cargo/config` in the workspace root and every directory above it, and
+/// in `CARGO_HOME`, or `~/.cargo` where that is not set. A config that is not
+/// there sets nothing; one that cannot be read fails the check.
+fn release_profile_files() -> Result<Vec<(PathBuf, String)>, String> {
+    let root = std::fs::canonicalize(workspace_root())
+        .map_err(|e| format!("cannot find the workspace root: {e}"))?;
+    let manifest = root.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read the workspace manifest: {e}"))?;
+    let mut files = vec![(manifest, text)];
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let dirs = root.ancestors().map(|dir| dir.join(".cargo")).chain(home);
+    for dir in dirs {
+        for name in ["config.toml", "config"] {
+            let path = dir.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => files.push((path, text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The release profile's `panic` setting in `manifest`, a manifest or a
+/// cargo config, unquoted, where it sets one: under `[profile.release]`, or
+/// as a dotted key reaching it from a table above, `release.panic` under
+/// `[profile]` or `profile.release.panic` before any table.
 fn release_panic(manifest: &str) -> Option<String> {
-    let mut in_release = false;
+    let mut table = String::new();
     for line in manifest.lines() {
         let line = line.split('#').next().unwrap_or_default().trim();
-        if line.starts_with('[') {
-            in_release = line == "[profile.release]";
+        if let Some(name) = line.strip_prefix('[') {
+            table = dotted(name.trim_end_matches(']'));
             continue;
         }
-        if !in_release {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == "panic"
-        {
-            return Some(value.trim().trim_matches('"').to_owned());
+        if let Some((key, value)) = line.split_once('=') {
+            let key = dotted(key);
+            let full = if table.is_empty() {
+                key
+            } else {
+                format!("{table}.{key}")
+            };
+            if full == "profile.release.panic" {
+                return Some(value.trim().trim_matches(['"', '\'']).to_owned());
+            }
         }
     }
     None
+}
+
+/// A TOML key or table name with the space and quotes around its parts
+/// taken out, so `profile . "release"` reads as `profile.release`.
+fn dotted(key: &str) -> String {
+    key.split('.')
+        .map(|part| part.trim().trim_matches(['"', '\'']))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn target_dir() -> PathBuf {
@@ -732,12 +799,67 @@ niobe-core v0.12.0 (/repo/crates/niobe-core)
     }
 
     #[test]
+    fn the_size_check_reads_the_manifest_and_the_workspace_cargo_config() {
+        let files = release_profile_files().expect("the workspace's files are readable");
+        let root = std::fs::canonicalize(workspace_root()).expect("the root resolves");
+        let paths: Vec<&PathBuf> = files.iter().map(|(path, _)| path).collect();
+        assert!(paths.contains(&&root.join("Cargo.toml")), "{paths:?}");
+        assert!(
+            paths.contains(&&root.join(".cargo/config.toml")),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
     fn a_release_profile_that_aborts_is_refused() {
         let manifest = "[profile.dev]\npanic = \"unwind\"\n\n[profile.release]\nlto = \"thin\"\npanic = \"abort\" # smaller\n";
 
         assert_eq!(release_panic(manifest).as_deref(), Some("abort"));
         let said = release_unwinds(manifest).expect_err("abort is refused");
         assert!(said.contains("raw mode"), "{said}");
+    }
+
+    #[test]
+    fn a_release_profile_set_to_abort_by_a_dotted_key_is_refused() {
+        assert_eq!(
+            release_panic("profile.release.panic = \"abort\"\n").as_deref(),
+            Some("abort")
+        );
+        assert_eq!(
+            release_panic("[profile]\nrelease.panic = 'abort'\n").as_deref(),
+            Some("abort")
+        );
+        assert_eq!(
+            release_panic("[profile.release.package.foo]\npanic = \"abort\"\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cargo_config_or_the_environment_that_aborts_is_refused() {
+        let manifest = (
+            PathBuf::from("Cargo.toml"),
+            "[profile.release]\npanic = \"unwind\"\n".to_owned(),
+        );
+        let config = (
+            PathBuf::from(".cargo/config.toml"),
+            "[profile.release]\npanic = \"abort\"\n".to_owned(),
+        );
+        assert!(release_unwinds_wherever_set(std::slice::from_ref(&manifest), None).is_ok());
+        assert!(
+            release_unwinds_wherever_set(std::slice::from_ref(&manifest), Some("unwind")).is_ok()
+        );
+
+        let said = release_unwinds_wherever_set(&[manifest.clone(), config], None)
+            .expect_err("a config that aborts is refused");
+        assert!(
+            said.contains(".cargo/config.toml") && said.contains("raw mode"),
+            "{said}"
+        );
+
+        let said = release_unwinds_wherever_set(&[manifest], Some("abort"))
+            .expect_err("an environment that aborts is refused");
+        assert!(said.contains("CARGO_PROFILE_RELEASE_PANIC"), "{said}");
     }
 
     #[test]
