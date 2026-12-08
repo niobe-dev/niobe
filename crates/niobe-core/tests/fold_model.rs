@@ -122,7 +122,7 @@ fn agent(rng: &mut Rng) -> Option<AgentId> {
 }
 
 /// How many kinds of event [`event`] draws from.
-const KINDS: u64 = 40;
+const KINDS: u64 = 41;
 
 fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
     let call = ToolCallId::new(rng.pick(CALLS));
@@ -279,6 +279,7 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             message: "boom".to_owned(),
             fatal: true,
         },
+        39 => Event::ProcessEnded,
         _ => Event::Cleared,
     }
 }
@@ -459,13 +460,9 @@ impl Model {
                 self.ended.extend(before.running_agents().iter().cloned());
                 self.clear_open = false;
                 self.left |= matches!(event, Event::SessionLeft);
-                self.agent_stranded |= self.agent_unbilled;
-                for (stranded, all) in self.owed.values_mut() {
-                    *stranded = *all;
-                }
-                self.bill_what_waited();
-                self.process_billed = false;
+                self.process_ended();
             }
+            Event::ProcessEnded => self.process_ended(),
             Event::TurnEnded => {
                 self.clear_open = false;
                 self.close_turn_calls();
@@ -539,6 +536,18 @@ impl Model {
                 Event::TurnEnded | Event::SessionLeft | Event::Error { fatal: true, .. }
             );
         }
+    }
+
+    /// The process ended, whether or not the session did: what no bill of
+    /// it reached stays owed past every later bill, and the next process is
+    /// heard from afresh on how it is billed.
+    fn process_ended(&mut self) {
+        self.agent_stranded |= self.agent_unbilled;
+        for (stranded, all) in self.owed.values_mut() {
+            *stranded = *all;
+        }
+        self.bill_what_waited();
+        self.process_billed = false;
     }
 
     /// Bills what the running process spent before it said how it is billed

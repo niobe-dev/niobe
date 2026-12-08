@@ -720,7 +720,10 @@ reviewers that encode both, for an agent working in this tree.
   SIGTERM — the way out it takes with a turn or a background command under way, neither of which the end of its input ends — and kills it only two seconds after that — a CLI that something
   stops with a signal between turns is reported with a notice rather than as the session's end,
   each command it ran in the background said to have stopped with it where it left on the signal
-  and to be perhaps still running where the signal killed it outright,
+  and to be perhaps still running where the signal killed it outright, and its process said to
+  have ended (`ProcessEnded`), which the fold takes as the session leaving for the money alone —
+  what no bill of it had reached, an agent's work or a guess owed for, stays owed past every
+  later bill, since the CLI started again bills from the totals it restores —
   and the binary's bridge starts it again on its conversation, with `--resume`, at the next
   prompt, on a thread of its own, once the binary has read the config again there and compared
   it with what the session began on — not at all, as an error that does not end the session,
@@ -769,7 +772,10 @@ reviewers that encode both, for an agent working in this tree.
   `backward.rs`, a few kilobytes whatever the history before it, so a transcript too long to
   read back still says what it spent; where the file cannot be read, or holds no such record in
   its last gibibyte, that spend is unknown, the session says so and counts nothing of its first
-  bill, rather than bill the earlier session again — and a record the CLI was cut off writing, even inside a character,
+  bill, rather than bill the earlier session again — and a process that ended without its
+  `cost-state` said to have ended (`ProcessEnded`) at the first record stamped once the next one
+  started, as a live session is told when its CLI is stopped between turns, so what it spent stays
+  owed rather than read as covered by the next process's bill — and a record the CLI was cut off writing, even inside a character,
   is left out while the rest still reads, and only a regular file of at most 256 MiB is read,
   so a FIFO or a vast file in the CLI's directory is refused rather than waited on or held in
   memory — and no more than a million records, the session's and its sub-agents' together, the

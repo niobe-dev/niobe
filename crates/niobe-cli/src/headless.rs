@@ -407,8 +407,11 @@ fn run_waiting(
                 },
                 // Named one by one rather than by a wildcard, so that a new
                 // event fails to compile here until someone decides whether
-                // it ends a headless turn.
-                Event::AssistantMessage { .. }
+                // it ends a headless turn. A process ended between turns is
+                // carried on only where the bridge was asked to, which a
+                // one-turn run never asks.
+                Event::ProcessEnded
+                | Event::AssistantMessage { .. }
                 | Event::PermissionRequest { .. }
                 | Event::SessionMeta(_)
                 | Event::UserMessage { .. }

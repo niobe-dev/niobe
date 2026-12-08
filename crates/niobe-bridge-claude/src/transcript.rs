@@ -1380,6 +1380,19 @@ fn prompt(record: &Line) -> Option<String> {
     (!cli_wrote_it).then_some(said)
 }
 
+/// Where the transcript being read stands with a process that ended without
+/// writing its accounting: see [`Fold::say_lost_process_ended`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Lost {
+    /// No message since the last accounting was spent by such a process.
+    #[default]
+    Nothing,
+    /// One was, and no record of the process after it has been read yet.
+    Spending,
+    /// One was, and its end was said where the process after it began.
+    Ended,
+}
+
 /// Folds one transcript into events.
 struct Fold {
     translator: Translator,
@@ -1408,8 +1421,8 @@ struct Fold {
     restored_start: Option<SystemTime>,
     /// Whether a message since the last accounting was counted from its own
     /// usage although another accounting is still ahead, because its process
-    /// ended without writing one.
-    outside_accounting: bool,
+    /// ended without writing one, and whether that end was said yet.
+    lost: Lost,
     /// Whether a message since the operator last spoke was left to an
     /// accounting still ahead to count.
     awaited: bool,
@@ -1488,7 +1501,7 @@ impl Fold {
             replied_at: None,
             restored: Spent::default(),
             restored_start: None,
-            outside_accounting: false,
+            lost: Lost::Nothing,
             awaited: false,
             awaited_before: false,
             counted: BTreeMap::new(),
@@ -1559,10 +1572,29 @@ impl Fold {
         }
         let at = record.at.as_deref().and_then(stamp::parse);
         self.at = at;
+        self.say_lost_process_ended();
         self.fold_record(record.line, parsed.record, agent);
         self.unplace_unordered(start, agent, at);
         self.times.resize(start, None);
         self.times.resize(self.out.len(), at);
+    }
+
+    /// Says that a process which ended without an accounting has ended, at
+    /// the first record stamped once the process the next accounting counts
+    /// had started, as a live session is told when its CLI is stopped
+    /// between turns: what the lost process was still owed for is in no
+    /// running total a later process bills from, so no later bill covers it.
+    /// A record with no stamp says nothing of which process wrote it; the
+    /// accounting itself says it then, where nothing stamped did first.
+    fn say_lost_process_ended(&mut self) {
+        let next_began = match (self.accountings.front(), self.at) {
+            (Some(Some(started)), Some(at)) => at >= *started,
+            _ => false,
+        };
+        if self.lost == Lost::Spending && next_began {
+            self.lost = Lost::Ended;
+            self.out.push(Event::ProcessEnded);
+        }
     }
 
     /// Leaves out where the lines are of each change from `start` on that
@@ -1786,7 +1818,9 @@ impl Fold {
             && first_time
             && !accounted
         {
-            self.outside_accounting |= !self.accountings.is_empty();
+            if self.lost == Lost::Nothing && !self.accountings.is_empty() {
+                self.lost = Lost::Spending;
+            }
             self.fold(wire::Message::StreamEvent(wire::StreamEvent {
                 event: wire::StreamBody::MessageDelta { usage: Some(usage) },
                 parent_tool_use_id: parent,
@@ -2076,7 +2110,11 @@ impl Fold {
         // accounting's, or nothing, and counted on from its own start. Its
         // difference is measured from what it restored, so those messages are
         // not taken off its own spend.
-        if std::mem::take(&mut self.outside_accounting) {
+        let lost = std::mem::take(&mut self.lost);
+        if lost == Lost::Spending {
+            self.out.push(Event::ProcessEnded);
+        }
+        if lost != Lost::Nothing {
             self.translator.restarted_from(&self.restored);
         }
         // A process that restored the last accounting's running totals
@@ -5361,6 +5399,63 @@ mod tests {
         assert!(
             !totals.cost_fully_reported(),
             "the lost process's 43 tokens are in no cost, yet the session reads as whole: {events:#?}"
+        );
+    }
+
+    /// Read back, the process that ended without an accounting ends where the
+    /// next one's first record is stamped, as a live session is told when
+    /// its CLI is stopped between turns: its 3 input and 40 output tokens
+    /// are in neither accounting, so they stay owed for past the next
+    /// process's bill rather than being read as covered by it.
+    #[test]
+    fn a_process_lost_between_two_accountings_ends_before_the_next_and_what_it_spent_stays_owed() {
+        let at = |stamp: &str, record: String| {
+            record.replacen('{', &format!(r#"{{"timestamp":"{stamp}","#), 1)
+        };
+        let events = imported(&[
+            &at("2026-09-30T05:00:00.000Z", prompt("first")),
+            &at(
+                "2026-09-30T05:00:01.000Z",
+                response("msg_1", "claude-opus-5", 2, 10),
+            ),
+            r#"{"type":"cost-state","startTime":1790744390000,"totalCostUSD":0.01,"modelUsage":{"claude-opus-5":{"inputTokens":2,"outputTokens":10,"costUSD":0.01}}}"#,
+            &at("2026-09-30T07:00:00.000Z", prompt("second")),
+            &at(
+                "2026-09-30T07:00:01.000Z",
+                response("msg_2", "claude-opus-5", 3, 40),
+            ),
+            &at("2026-09-30T09:00:30.000Z", prompt("third")),
+            &at(
+                "2026-09-30T09:00:31.000Z",
+                response("msg_3", "claude-opus-5", 5, 7),
+            ),
+            r#"{"type":"cost-state","startTime":1790758820000,"totalCostUSD":0.02,"modelUsage":{"claude-opus-5":{"inputTokens":5,"outputTokens":7,"costUSD":0.02}}}"#,
+        ]);
+
+        let ended: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| **event == Event::ProcessEnded)
+            .map(|(at, _)| at)
+            .collect();
+        let lost = events
+            .iter()
+            .position(|event| matches!(event, Event::Usage(usage) if usage.output == 40))
+            .expect("the lost process's response is counted from its message");
+        let third = events
+            .iter()
+            .position(|event| matches!(event, Event::UserMessage { text } if text == "third"))
+            .expect("the third prompt is read");
+        assert_eq!(ended.len(), 1, "{events:#?}");
+        assert!(lost < ended[0] && ended[0] < third, "{events:#?}");
+
+        let state = niobe_core::SessionState::replay(&events);
+        assert!(state.fatal_error().is_none());
+        let owed = &state.totals().unsettled["claude-opus-5"];
+        assert_eq!(
+            (owed.total().input, owed.total().output),
+            (3, 40),
+            "{events:#?}"
         );
     }
 

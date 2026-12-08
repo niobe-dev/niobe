@@ -876,6 +876,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::SessionMeta(_)
         | Event::Error { .. } => true,
         Event::PromptNotSent { .. }
+        | Event::ProcessEnded
         | Event::EditsHanded { .. }
         | Event::Titled { .. }
         | Event::PromptSuggested { .. }
@@ -1468,6 +1469,12 @@ impl SessionState {
                 self.five_hour_left = true;
                 self.turn_last_ended.five_hour = None;
             }
+
+            // As the session leaving does for the money, and for nothing
+            // else: no turn was running, what ran in the background was said
+            // to have ended before this, and the session goes on in the
+            // process the backend starts on the same conversation.
+            Event::ProcessEnded => self.process_ended(),
 
             Event::PermissionRequest { id, .. } => {
                 bump(&mut self.permission_requests);
@@ -2743,6 +2750,91 @@ mod tests {
         ]);
         assert!(state.totals().agent_work_unbilled);
         assert!(!state.totals().cost_fully_reported());
+    }
+
+    /// The shape `sub-agents.jsonl` recorded, stopped between turns: the
+    /// first bill is $0.1151232 of Sonnet and $0.0460473 of Haiku,
+    /// $0.1611705 in all; the summariser then streams two Haiku messages no
+    /// bill has reached — $0.02234865 by the next bill the recording holds,
+    /// $0.06839595 less $0.0460473 — and the CLI is stopped by a signal with
+    /// no turn running. The CLI that carries the session on restores totals
+    /// that hold that work and bills from them, so its first bill, $0.05 of
+    /// Sonnet, reports the new spend alone: $0.2111705 is a floor, short by
+    /// what the summariser spent.
+    #[test]
+    fn an_agents_work_a_process_stopped_between_turns_left_unbilled_stays_unbilled() {
+        let sonnet = "claude-sonnet-5";
+        let haiku = "claude-haiku-4-5-20251001";
+        let mut events = vec![
+            prompted("first"),
+            settlement(sonnet, 0.115_123_2),
+            settlement(haiku, 0.046_047_3),
+            Event::TurnEnded,
+            agent_said("summarising"),
+            agent_said("summarised"),
+            Event::AgentExit {
+                id: AgentId::new("toolu_agent"),
+                outcome: AgentOutcome::Cancelled,
+            },
+            Event::ProcessEnded,
+            prompted("second"),
+            settlement(sonnet, 0.05),
+            Event::TurnEnded,
+        ];
+
+        let state = SessionState::replay(&events);
+        let totals = state.totals();
+        assert!(
+            (totals.reported_cost_usd - 0.211_170_5).abs() < 1e-9,
+            "{}",
+            totals.reported_cost_usd
+        );
+        assert!(totals.agent_work_unbilled);
+        assert!(!totals.cost_fully_reported());
+
+        // Not an end of the session: no fatal error, no turn cut, and the
+        // next prompt opened a turn of its own that ended.
+        assert!(state.fatal_error().is_none());
+        assert_eq!(state.turns().len(), 2);
+        assert!(!state.turn_running());
+
+        // Without word of the process's end, the same bills read whole.
+        events.retain(|event| *event != Event::ProcessEnded);
+        assert!(SessionState::replay(&events).totals().cost_fully_reported());
+    }
+
+    /// A guess at the next prompt is a request the CLI bills only in the
+    /// next turn's bill, owed for meanwhile as a record of no tokens. The
+    /// process stopped before that bill took it with it: the next process's
+    /// bill covers its own spend, and the guess stays owed for good.
+    #[test]
+    fn a_guess_owed_for_when_its_process_stopped_between_turns_stays_owed() {
+        let state = SessionState::replay(&[
+            prompted("first"),
+            usage(100, 10, None),
+            settlement("opus-5", 0.25),
+            Event::TurnEnded,
+            usage(0, 0, None),
+            Event::ProcessEnded,
+            prompted("second"),
+            usage(300, 30, None),
+            settlement("opus-5", 0.5),
+            Event::TurnEnded,
+            prompted("third"),
+            settlement("opus-5", 0.75),
+            Event::TurnEnded,
+        ]);
+        let totals = state.totals();
+        assert!(!totals.cost_fully_reported());
+        assert_eq!(totals.records_unsettled, 1);
+        let owed = &totals.unsettled["opus-5"];
+        assert!(owed.unmeasured(), "{owed:?}");
+        assert_eq!(owed.total().tokens(), 0);
+
+        // A clear starts the money over, what was left with it.
+        let mut cleared = state.clone();
+        cleared.apply(&Event::Cleared);
+        assert!(cleared.totals().cost_fully_reported());
     }
 
     /// A clear starts the money over, and with it what an agent left

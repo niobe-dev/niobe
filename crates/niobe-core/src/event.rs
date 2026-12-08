@@ -1139,6 +1139,21 @@ pub enum Event {
     /// is the event before this one, since nothing happened in it after that.
     SessionLeft,
 
+    /// The process the session ran in ended between turns, and the session
+    /// goes on in another the backend starts on the same conversation —
+    /// the `claude` CLI stopped by a signal with no turn running, carried on
+    /// with `--resume` at the next prompt, or one a transcript shows ended
+    /// without its accounting before the next took the session up. Not an
+    /// end of the session, nor of a turn: what the process left running in
+    /// the background was said to have ended before this.
+    ///
+    /// It says what [`Event::SessionLeft`] says of the money: a backend's
+    /// bill is a running total of its own process, and the one that carries
+    /// the session on bills from the totals it restored, so whatever no bill
+    /// of the ended process had reached is in no later bill, and the
+    /// session's cost is a floor from here on.
+    ProcessEnded,
+
     /// A tool call is waiting on the operator.
     PermissionRequest {
         /// The call being gated.
@@ -1581,6 +1596,7 @@ impl Event {
             | Event::CompactionEnded
             | Event::Compacted { .. }
             | Event::SessionLeft
+            | Event::ProcessEnded
             | Event::PermissionRequest { .. }
             | Event::PermissionResponse { .. }
             | Event::PermissionWithdrawn { .. }
@@ -1646,6 +1662,7 @@ impl Event {
             | Event::CompactionEnded
             | Event::Compacted { .. }
             | Event::SessionLeft
+            | Event::ProcessEnded
             | Event::PermissionRequest { .. }
             | Event::PermissionResponse { .. }
             | Event::PermissionWithdrawn { .. }

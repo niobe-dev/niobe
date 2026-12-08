@@ -3424,6 +3424,7 @@ impl App {
             | Event::CompactionEnded
             | Event::Compacted { .. }
             | Event::SessionLeft
+            | Event::ProcessEnded
             | Event::PermissionResponse { .. }
             | Event::PermissionWithdrawn { .. }
             | Event::ModeSelected { .. }
@@ -4261,6 +4262,10 @@ impl App {
 
             // A look an earlier release recorded, which nothing reads now.
             Event::Looked => {}
+
+            // The notice after it says the process stopped and the session
+            // carries on; the figures it leaves a floor say so in the panes.
+            Event::ProcessEnded => {}
 
             // A conversation started over is a new session: what the shell
             // drew of the one before it goes, and it opens as a new session
@@ -9158,6 +9163,7 @@ impl App {
             | Event::CommandsHanded { .. }
             | Event::TurnEnded
             | Event::SessionLeft
+            | Event::ProcessEnded
             | Event::AgentSpawn { .. }
             | Event::AgentExit { .. }
             | Event::PermissionRequest { .. }

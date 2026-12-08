@@ -146,6 +146,7 @@ fn one_of_each() -> Vec<Event> {
             after: Some(9_000),
         },
         Event::SessionLeft,
+        Event::ProcessEnded,
         Event::PermissionRequest {
             id: ToolCallId::new("t2"),
             tool: text("Write"),
@@ -345,6 +346,7 @@ fn every_variant_is_listed() {
             Event::CompactionEnded => "compaction_ended",
             Event::Compacted { .. } => "compacted",
             Event::SessionLeft => "session_left",
+            Event::ProcessEnded => "process_ended",
             Event::PermissionRequest { .. } => "permission_request",
             Event::PermissionResponse { .. } => "permission_response",
             Event::PermissionWithdrawn { .. } => "permission_withdrawn",
@@ -377,7 +379,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 52, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 53, "every variant has one value: {seen:?}");
 }
 
 #[test]

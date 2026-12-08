@@ -9091,7 +9091,9 @@ fn spend_rate(app: &App) -> Option<String> {
 /// reported cost covers.
 ///
 /// An em dash where nothing reported the model's cost and nothing prices it —
-/// the model's row still carries its tokens, which are measured.
+/// the model's row still carries its tokens, which are measured — and a floor
+/// at nothing where the backend reported it at nothing and something it has
+/// not billed, a sub-agent's work or a record nothing prices, may be its.
 fn model_cost(totals: &Totals, model: &str, prices: Option<&dyn Prices>) -> String {
     let reported = totals.reported_cost_by_model.get(model).copied();
     let owed = totals.unsettled.get(model);
@@ -9115,7 +9117,12 @@ fn model_cost(totals: &Totals, model: &str, prices: Option<&dyn Prices>) -> Stri
         owed.is_none() && !short,
         valued,
     )
-    .unwrap_or_else(|| "—".to_owned())
+    .unwrap_or_else(|| match reported {
+        // A cost reported as nothing is a measured zero, and what is short of
+        // it a floor at that zero, not a figure nobody has.
+        Some(usd) => format!("≥{}", dollars(usd)),
+        None => "—".to_owned(),
+    })
 }
 
 /// What a model's row says where its tokens were billed under the 1M-window
@@ -10966,6 +10973,39 @@ mod tests {
             model_cost(owed.totals(), "opus-5", Some(&ATenthOfACentPerThousand)),
             "≥~$0.25"
         );
+    }
+
+    /// A model the backend settled at nothing — its spend covered under
+    /// another id, as the CLI settles a family billed under its 1M window —
+    /// has a measured zero, and while a sub-agent's work is unbilled that
+    /// zero is a floor like every other row's, not a figure nobody has.
+    #[test]
+    fn a_model_settled_at_nothing_reads_as_a_floor_at_nothing_while_a_sub_agents_work_is_unbilled()
+    {
+        let settled = |model: &str, cost: f64| {
+            niobe_core::event::Event::Usage(Usage {
+                input: 100,
+                output: 10,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: Some(0),
+                reasoning: 0,
+                model: model.to_owned(),
+                cost_usd: Some(cost),
+                settles_model: Some(true),
+                fast: false,
+            })
+        };
+        let worked = niobe_core::event::Event::AssistantMessage {
+            text: "summarised".to_owned(),
+            agent: Some(niobe_core::event::AgentId::new("toolu_agent")),
+        };
+        let session =
+            SessionState::replay(&[settled("opus-5", 0.75), settled("haiku-4-5", 0.0), worked]);
+
+        assert_eq!(session_cost(&session, None), "≥$0.75");
+        assert_eq!(model_cost(session.totals(), "opus-5", None), "≥$0.75");
+        assert_eq!(model_cost(session.totals(), "haiku-4-5", None), "≥$0.00");
     }
 
     /// The column above the pane is laid out from the height it asks for, so

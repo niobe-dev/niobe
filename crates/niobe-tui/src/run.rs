@@ -1002,6 +1002,7 @@ fn send_produced(
             | SessionEvent::Compacted { .. }
             | SessionEvent::McpServers { .. }
             | SessionEvent::SessionLeft
+            | SessionEvent::ProcessEnded
             | SessionEvent::PermissionRequest { .. }
             | SessionEvent::PermissionWithdrawn { .. }
             | SessionEvent::ModeUnknown

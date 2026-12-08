@@ -106,6 +106,9 @@ impl Attention {
             | Event::PromptTaken
             | Event::EditsHanded { .. }
             | Event::Looked => Self::Routine,
+            // The notice beside it is what tells the operator; this is the
+            // fold's record of where one process gave way to the next.
+            Event::ProcessEnded => Self::Routine,
         }
     }
 }

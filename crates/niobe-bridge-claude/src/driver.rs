@@ -1888,9 +1888,13 @@ impl Session {
     /// the signal, and is said to have stopped with it; where the signal
     /// killed the CLI outright it may still be running, and is said so, its
     /// end meaning only that nothing follows it any more. A command's end is
-    /// told no exit code, since none was read. Nothing where the session
-    /// ends instead, since its end says for itself that nothing it ran is
-    /// followed any more.
+    /// told no exit code, since none was read. Then [`Event::ProcessEnded`]:
+    /// the CLI started again restores running totals that hold whatever no
+    /// bill of this one reached — an agent's work since its last bill, a
+    /// guess or a title it owed for — or, killed outright, totals that never
+    /// held it, and bills from them, so no bill the session hears covers it.
+    /// Nothing where the session ends instead, since its end says for
+    /// itself that nothing it ran is followed any more.
     fn background_work_ended(&mut self) -> Vec<Event> {
         if !self.stopped_between_turns {
             return Vec::new();
@@ -1914,7 +1918,10 @@ impl Session {
                     Event::BackgroundCommandEnded { id },
                 ]
             });
-        agents.chain(commands).collect()
+        agents
+            .chain(commands)
+            .chain(std::iter::once(Event::ProcessEnded))
+            .collect()
     }
 
     /// What to start a CLI with to carry the session on, where the one this
@@ -5979,6 +5986,45 @@ read -r rest
         assert!(session.next().is_some());
     }
 
+    /// A CLI stopped between turns took with it whatever no bill of its had
+    /// reached — the background agent's work, a guess at the next prompt —
+    /// and the CLI started again bills from the totals it restores, so the
+    /// session is told the process ended, after the agents it cancelled and
+    /// before the notice, however the signal stopped it. A session that ends
+    /// instead is told so by its end.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_stopped_between_turns_says_its_process_ended() {
+        for leave in ["kill -TERM $$", "kill -KILL $$"] {
+            let (mut session, mut events, _dir) = carried_on(
+                &format!("read -r initialize\nread -r turn\n{BACKGROUND_AGENT}\n{leave}\n"),
+                true,
+            );
+            events.extend(drained_to_the_end(&mut session));
+
+            let ended: Vec<usize> = events
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| **event == Event::ProcessEnded)
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(ended, [events.len() - 2], "{leave}: {events:#?}");
+            assert!(
+                matches!(&events[ended[0] - 1], Event::AgentExit { .. }),
+                "{leave}: {events:#?}"
+            );
+            let state = niobe_core::session::SessionState::replay(&events);
+            assert!(state.fatal_error().is_none(), "{leave}: {events:#?}");
+        }
+
+        let (mut session, mut events, _dir) = carried_on(
+            &format!("read -r initialize\nread -r turn\n{BACKGROUND_AGENT}\nkill -TERM $$\n"),
+            false,
+        );
+        events.extend(drained_to_the_end(&mut session));
+        assert!(!events.contains(&Event::ProcessEnded), "{events:#?}");
+    }
+
     /// A turn that moves a shell command to the background and ends while it
     /// runs, in the shapes `background-commands.jsonl` recorded from 2.1.309.
     #[cfg(unix)]
@@ -6018,7 +6064,8 @@ read -r rest
                 if message.starts_with("the `claude` CLI was stopped by SIGTERM (exit status 143) while no turn was running.")),
             "{events:#?}"
         );
-        assert_eq!(ended, events.len() - 2, "{events:#?}");
+        assert_eq!(ended, events.len() - 3, "{events:#?}");
+        assert_eq!(events[ended + 1], Event::ProcessEnded, "{events:#?}");
         let state = niobe_core::session::SessionState::replay(&events);
         assert!(state.background_commands().is_empty(), "{events:#?}");
         assert!(session.next().is_some());
