@@ -87,14 +87,19 @@ impl ConfigRules {
         Trusted::read(record).is_ok_and(|trusted| trusted.trusts(&self.path, text))
     }
 
-    /// Records the file, holding exactly `text`, as trusted.
-    fn retrust(&self, text: &str) -> Result<(), RulesError> {
+    /// Records the file, holding exactly `text`, as trusted: the rule
+    /// reaches the next session, or, where the record could not be brought
+    /// up to date — its lock held past the wait, a disk that refused it — the
+    /// file is asked about again. The rule is in the file either way, and
+    /// saying it was not would be false.
+    fn retrust(&self, text: &str) -> Reach {
         let Some(record) = &self.trust else {
-            return Ok(());
+            return Reach::NextSession;
         };
-        Trusted::update(record, |trusted| trusted.trust(&self.path, text))
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        match Trusted::update(record, |trusted| trusted.trust(&self.path, text)) {
+            Ok(_) => Reach::NextSession,
+            Err(error) => Reach::TrustNotRecorded(error.to_string()),
+        }
     }
 
     /// Keeps the operator's decision about the file across a rule Niobe
@@ -112,21 +117,20 @@ impl ConfigRules {
     /// in the repository, which nobody trusted — since it is laid on with
     /// them and trusted with them: recorded here, it would read to the next
     /// rule as one the operator had trusted since.
-    fn keep_trust(&self, remembered: &Remembered) -> Result<Reach, RulesError> {
+    fn keep_trust(&self, remembered: &Remembered) -> Reach {
         let Some(before) = &remembered.before else {
             if self.withheld {
-                return Ok(Reach::UntilTrusted);
+                return Reach::UntilTrusted;
             }
-            self.retrust(&remembered.after)?;
-            return Ok(Reach::NextSession);
+            return self.retrust(&remembered.after);
         };
         if !self.trusted(before) {
-            return Ok(Reach::UntilTrusted);
+            return Reach::UntilTrusted;
         }
         if before != &remembered.after {
-            self.retrust(&remembered.after)?;
+            return self.retrust(&remembered.after);
         }
-        Ok(Reach::NextSession)
+        Reach::NextSession
     }
 }
 
@@ -156,7 +160,7 @@ impl ConfigRules {
     pub fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
         crate::repo::writes_inside(&self.root, &self.path)?;
         niobe_config::remember_then(&self.path, rule, |remembered| self.keep_trust(remembered))
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string().into())
     }
 }
 
@@ -394,9 +398,11 @@ mod tests {
             remembered.after
         );
         std::fs::write(&path, &slipped_in).expect("another writer's turn");
-        rules
-            .keep_trust(&remembered)
-            .expect("the record is written");
+        assert_eq!(
+            rules.keep_trust(&remembered),
+            Reach::NextSession,
+            "the record is written"
+        );
 
         let record = Trusted::read(&repo.record).expect("the record reads");
         assert!(
@@ -578,6 +584,39 @@ mod tests {
         .remember(&Rule::tool("Read"))
         .expect("the temporary directory is writable");
         assert_eq!(created, Reach::NextSession);
+    }
+
+    /// The rule is in the file once the write is done: a record of trust
+    /// that could not be brought up to date with it leaves the file asked
+    /// about again, and the answer says that rather than that the rule was
+    /// lost.
+    #[test]
+    fn a_rule_written_where_the_trust_record_cannot_be_updated_says_the_config_is_asked_about_again()
+     {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, "").expect("a file stands where the record's directory would");
+        let mut rules = ConfigRules {
+            root: dir.path().to_path_buf(),
+            path: crate::repo::config_path(dir.path()),
+            trust: Some(blocker.join("trusted.list")),
+            withheld: false,
+            text_trusted_when_withheld: false,
+        };
+
+        let reach = rules
+            .remember(&Rule::tool("Read"))
+            .map_err(|error| error.to_string())
+            .expect("the rule is written whatever becomes of the record");
+
+        let Reach::TrustNotRecorded(why) = reach else {
+            panic!("the record could not be updated, and the answer said {reach:?}");
+        };
+        assert!(!why.is_empty());
+        let config = niobe_config::Config::read(&crate::repo::config_path(dir.path()))
+            .expect("what was written reads back")
+            .expect("the file is there");
+        assert_eq!(config.allowed().rules(), [Rule::tool("Read")]);
     }
 
     #[test]

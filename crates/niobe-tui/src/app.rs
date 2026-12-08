@@ -5658,6 +5658,29 @@ impl App {
         });
     }
 
+    /// Says in the transcript that a rule the operator just made was written
+    /// into the repository's config, but the record that the operator trusts
+    /// that file could not be brought up to date with it, `why`: the next
+    /// session asks about the file again, rather than losing the rule.
+    pub fn kept_but_trust_not_recorded(&mut self, rule: &Rule, why: &str) {
+        self.say(Entry {
+            queued: false,
+            attention: Attention::Notable,
+            kind: EntryKind::Notice,
+            head: "trust not recorded".to_owned(),
+            meta: rule.to_string(),
+            body: format!(
+                "The rule holds for this session and was kept in the repository's config, but \
+                 the trust record could not be updated, so the next session asks about the \
+                 repository's config again: {why}"
+            ),
+            streaming: false,
+            at: self.at,
+            calls: Vec::new(),
+            agent: None,
+        });
+    }
+
     /// Says in the transcript that a decision never reached the backend, so a
     /// turn that is still waiting is not read as one that was answered.
     pub fn not_answered(&mut self, error: &str) {

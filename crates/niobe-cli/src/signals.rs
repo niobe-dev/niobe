@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The signals that ask `niobe -p` to stop: SIGTERM, which a CI job's timeout
-//! sends before it kills, and SIGINT, which Ctrl+C sends.
+//! The signals that ask `niobe -p`, and `niobe doctor` while it probes a CLI,
+//! to stop: SIGTERM, which a CI job's timeout sends before it kills, and
+//! SIGINT, which Ctrl+C sends. The doctor ends the probe's process group,
+//! which the terminal's Ctrl+C does not reach, and starts no more probes.
 //!
 //! Left to their default, either ends the run where it stands: the turn's
 //! last events never reach the store, no `--json` is printed and the session

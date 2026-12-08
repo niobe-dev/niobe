@@ -539,8 +539,13 @@ pub fn failed(rows: &[Row]) -> bool {
 
 /// What `command` printed and whether it exited successfully, or why it could
 /// not be run. Started with no terminal, in a process group of its own that
-/// is ended whole once it has answered or [`PROBE_DEADLINE`] has passed, and
-/// its output read no later than that deadline.
+/// is ended whole once it has answered, [`PROBE_DEADLINE`] has passed or
+/// `stopped` says whoever asked was told to stop, and its output read no
+/// later than that deadline.
+///
+/// Its own group is out of reach of the interrupt a terminal sends its
+/// foreground group, which `niobe doctor` is in: so the doctor, asked to
+/// stop, ends it here rather than leaving it running.
 ///
 /// Run from the filesystem's root rather than where niobe was started: the
 /// `claude` CLI reads the `.claude/settings.json` of the directory it runs
@@ -548,7 +553,14 @@ pub fn failed(rows: &[Row]) -> bool {
 /// clone's `apiKeyHelper` names as the operator's own. Not the temporary
 /// directory, which on Linux is `/tmp`, where any user may make a
 /// `.claude/settings.json`; only the system's owner can make one at the root.
-fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
+fn probe(
+    program: &Path,
+    args: &[&str],
+    stopped: &dyn Fn() -> bool,
+) -> Result<(bool, String), String> {
+    if stopped() {
+        return Err(STOPPED.to_owned());
+    }
     let mut command = crate::program::command(program);
     command
         .args(args)
@@ -560,13 +572,17 @@ fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let until = Instant::now() + PROBE_DEADLINE;
     let printed = pieces_of(child.stdout.take());
-    let ended = ended_by(&mut child, until);
+    let ended = ended_by(&mut child, until, stopped);
     // Ended or not, nothing it started outlives the probe: something left in
     // the background holding its output would hold the read up until it
     // ended, which a server or a `sleep` never does.
     let reaped = end_and_reap(&mut child);
     if !ended.map_err(|error| error.to_string())? {
-        return Err("it did not answer in time".to_owned());
+        return Err(match stopped() {
+            true => STOPPED,
+            false => "it did not answer in time",
+        }
+        .to_owned());
     }
     let status = reaped.map_err(|error| error.to_string())?;
     let out = String::from_utf8(read_by(&printed, until)).unwrap_or_default();
@@ -577,13 +593,22 @@ fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
 /// short, and anything past a mebibyte is not one.
 const PRINTED_BYTES: u64 = 1 << 20;
 
-/// Whether `child` has ended by `until`, looked at without reaping it.
-fn ended_by(child: &mut Child, until: Instant) -> std::io::Result<bool> {
+/// Said of a probe not made, or given up on, because whoever asked for it
+/// was told to stop.
+const STOPPED: &str = "the doctor was asked to stop";
+
+/// Whether `child` has ended by `until`, or before `stopped` says to stop
+/// waiting, looked at without reaping it.
+fn ended_by(
+    child: &mut Child,
+    until: Instant,
+    stopped: &dyn Fn() -> bool,
+) -> std::io::Result<bool> {
     loop {
         if has_ended(child)? {
             return Ok(true);
         }
-        if Instant::now() >= until {
+        if Instant::now() >= until || stopped() {
             return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -623,15 +648,26 @@ fn send_pieces(mut output: impl Read, send: &Sender<Vec<u8>>) {
 }
 
 /// The pieces `pieces` brings until its sender is gone or `until` comes,
-/// whichever is first: what left the program's group can hold its output
-/// open after everything in the group is ended.
+/// whichever is first, and never less than [`SETTLE`] from now: what left the
+/// program's group can hold its output open after everything in the group is
+/// ended, and a program that ended right at the deadline printed its answer
+/// into a pipe the reading thread may not have read yet.
 fn read_by(pieces: &Receiver<Vec<u8>>, until: Instant) -> Vec<u8> {
+    let until = Instant::now()
+        .checked_add(SETTLE)
+        .map_or(until, |settled| until.max(settled));
     let mut read = Vec::new();
     while let Ok(piece) = pieces.recv_timeout(until.saturating_duration_since(Instant::now())) {
         read.extend(piece);
     }
     read
 }
+
+/// How long a probe's output is still read for once it is asked for: what is
+/// in the pipe already is read in a moment, and a group ended whole leaves
+/// nothing holding the pipe open, so only output held from outside the group
+/// waits this long.
+const SETTLE: Duration = Duration::from_millis(250);
 
 /// The first file named `name` in a directory `path` names by an absolute
 /// path, found as a session finds the CLI it starts
@@ -642,8 +678,8 @@ fn find_on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     niobe_bridge_claude::found_on_path(Path::new(name), path?)
 }
 
-fn version_of(path: &Path) -> Result<String, String> {
-    match probe(path, &["--version"])? {
+fn version_of(path: &Path, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    match probe(path, &["--version"], stopped)? {
         (true, out) => out
             .lines()
             .next()
@@ -657,8 +693,8 @@ fn version_of(path: &Path) -> Result<String, String> {
 /// The `claude` CLI's own account of how it is signed in, from
 /// `claude auth status`, which names a method and a provider and nothing a
 /// person is called by.
-fn claude_login(path: &Path) -> Login {
-    match probe(path, &["auth", "status", "--json"]) {
+fn claude_login(path: &Path, stopped: &dyn Fn() -> bool) -> Login {
+    match probe(path, &["auth", "status", "--json"], stopped) {
         Err(why) => Login::Unknown(why),
         Ok((_, out)) => match serde_json::from_str::<Value>(&out) {
             Err(_) => Login::Unknown("its status was not JSON".to_owned()),
@@ -687,8 +723,8 @@ fn claude_login(path: &Path) -> Login {
 }
 
 /// `codex login status`, which exits successfully only where signed in.
-fn codex_login(path: &Path) -> Login {
-    match probe(path, &["login", "status"]) {
+fn codex_login(path: &Path, stopped: &dyn Fn() -> bool) -> Login {
+    match probe(path, &["login", "status"], stopped) {
         Err(why) => Login::Unknown(why),
         Ok((true, _)) => Login::SignedIn("as the CLI reports".to_owned()),
         Ok((false, _)) => Login::SignedOut,
@@ -697,11 +733,14 @@ fn codex_login(path: &Path) -> Login {
 
 /// What this machine and this repository say, gathered once. `config` is the
 /// config as it loaded, or `None` where it did not, which is reported as a row
-/// that fails rather than in place of the report.
+/// that fails rather than in place of the report. Once `stopped` says the
+/// gathering was asked to stop, a CLI being asked is ended and none is asked
+/// after it.
 pub fn gather(
     config: Option<&crate::config::Loaded>,
     root: &Path,
     recorded: impl Fn(&str) -> bool,
+    stopped: &dyn Fn() -> bool,
 ) -> Facts {
     let searched = match config {
         Some(loaded) => loaded.searched.clone(),
@@ -709,14 +748,14 @@ pub fn gather(
     };
     let path_var = std::env::var_os("PATH");
     let claude = find_on_path("claude", path_var.as_deref()).map(|path| {
-        let version = version_of(&path);
+        let version = version_of(&path, stopped);
         // The version line reads `2.1.296 (Claude Code)`.
         let recorded = version
             .as_ref()
             .ok()
             .and_then(|line| line.split_whitespace().next())
             .map(&recorded);
-        let login = claude_login(&path);
+        let login = claude_login(&path, stopped);
         Tool {
             path,
             version,
@@ -725,9 +764,9 @@ pub fn gather(
         }
     });
     let codex = find_on_path("codex", path_var.as_deref()).map(|path| Tool {
-        version: version_of(&path),
+        version: version_of(&path, stopped),
         recorded: None,
-        login: codex_login(&path),
+        login: codex_login(&path, stopped),
         path,
     });
     Facts {
@@ -800,7 +839,8 @@ fn newest_session_errors(root: &Path) -> Option<u64> {
 /// repository at `root`: the same JSON `niobe doctor --json` prints.
 pub fn block(root: &Path, recorded: impl Fn(&str) -> bool) -> String {
     let loaded = crate::config::load(root).ok();
-    let facts = gather(loaded.as_ref(), root, recorded);
+    // Gathered on the clipboard's thread, which nothing asks to stop.
+    let facts = gather(loaded.as_ref(), root, recorded, &|| false);
     let rows = rows(&facts);
     serde_json::to_string_pretty(&json(&rows, &facts)).unwrap_or_else(|_| "{}".to_owned())
 }
@@ -1260,7 +1300,7 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_exist_is_a_reason_and_not_a_panic() {
-        let said = probe(Path::new("/nonexistent/claude"), &["--version"]);
+        let said = probe(Path::new("/nonexistent/claude"), &["--version"], &|| false);
 
         assert!(said.is_err(), "{said:?}");
     }
@@ -1278,8 +1318,8 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in is made executable");
 
-        let (ok, out) =
-            probe(&script, &["auth", "status", "--json"]).expect("the stand-in runs and answers");
+        let (ok, out) = probe(&script, &["auth", "status", "--json"], &|| false)
+            .expect("the stand-in runs and answers");
 
         let ran_in = PathBuf::from(out.trim());
         assert!(ok);
@@ -1290,10 +1330,26 @@ mod tests {
     fn a_program_that_never_answers_is_stopped_at_the_deadline() {
         let started = Instant::now();
 
-        let said = probe(Path::new("/bin/sleep"), &["60"]);
+        let said = probe(Path::new("/bin/sleep"), &["60"], &|| false);
 
         assert_eq!(said, Err("it did not answer in time".to_owned()));
         assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
+    }
+
+    /// A program that ended right at the deadline printed its answer before
+    /// it ended, into a pipe the reading thread may not have read yet: what
+    /// is read in the moment after is the answer, and not nothing.
+    #[test]
+    fn what_was_printed_by_a_program_that_ended_at_the_deadline_is_still_read() {
+        let (send, pieces) = channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = send.send(b"1.0\n".to_vec());
+        });
+
+        let read = read_by(&pieces, Instant::now());
+
+        assert_eq!(read, b"1.0\n");
     }
 
     /// A stand-in CLI in `dir` running `body`.
@@ -1345,7 +1401,7 @@ mod tests {
         );
         let started = Instant::now();
 
-        let said = probe(&script, &["--version"]);
+        let said = probe(&script, &["--version"], &|| false);
 
         assert_eq!(said, Ok((true, "1.0\n".to_owned())));
         assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
@@ -1390,7 +1446,7 @@ mod tests {
         );
         let started = Instant::now();
 
-        let said = probe(&script, &["--version"]);
+        let said = probe(&script, &["--version"], &|| false);
 
         let took = started.elapsed();
         let _ = rustix::process::kill_process(written_pid(&escaped), rustix::process::Signal::KILL);

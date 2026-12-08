@@ -1350,6 +1350,42 @@ fn the_shell_draws_and_quits_while_another_process_holds_where_its_choices_are_k
     assert!(!home.path().join("niobe").join("choices.toml").exists());
 }
 
+/// A choice still being written as the terminal hangs up is waited for, as a
+/// quit waits for it, rather than lost with the process: the hangup leaves
+/// nothing to say anything on, but the write was the operator's.
+#[test]
+fn a_choice_still_being_written_as_the_terminal_hangs_up_is_kept() {
+    let repo = repo();
+    let home = user_config("theme = \"neo\"\n");
+    let held = File::open(home.path().join("niobe")).expect("the config directory opens");
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive)
+        .expect("the directory is locked as another process would lock it");
+    let (terminal, slave) = Terminal::open();
+    let mut shell = Reaped(
+        shell_command(&slave, repo.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .spawn()
+            .expect("the niobe binary runs"),
+    );
+    terminal.shows(NEO_MENU);
+    choose_theme(&terminal, DOWN);
+    terminal.shows(STELLAR_MENU);
+
+    signal(&shell, Signal::HUP);
+    // Let go of well inside the quit's wait, and after a shell that waited
+    // for nothing would have ended.
+    std::thread::sleep(Duration::from_millis(1000));
+    drop(held);
+    let (_, status) = ended(&mut shell);
+    let (drawn, cooked) = released(terminal, slave);
+
+    assert!(status.success(), "a hangup ended the shell with {status}");
+    assert_handed_back(&drawn, cooked, "a hangup while a choice was being kept");
+    let kept = std::fs::read_to_string(home.path().join("niobe").join("choices.toml"))
+        .expect("the choice was written once the directory was let go of");
+    assert!(kept.contains("theme = \"STELLAR\""), "{kept}");
+}
+
 /// A theme picked in one repository is the one it opens in from then on,
 /// whatever is picked elsewhere, and a repository nothing was picked in opens
 /// in the one picked last anywhere, over the config's.

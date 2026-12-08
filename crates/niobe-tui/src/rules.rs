@@ -26,13 +26,18 @@ pub type RulesError = Box<dyn std::error::Error + Send + Sync>;
 pub type Kept = Result<Reach, RulesError>;
 
 /// How far a rule that was kept reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
     /// It answers the same prompt in the next session too.
     NextSession,
     /// It is kept where the next session reads it, but that session will not
     /// use it until the operator has trusted the file it is kept in.
     UntilTrusted,
+    /// It is kept in a file the operator trusted, but the record of that
+    /// trust could not be brought up to date with the new text, for the
+    /// reason given: the next session asks about the file again, and uses
+    /// the rule once the operator trusts it.
+    TrustNotRecorded(String),
 }
 
 /// Keeps the standing answers the operator gives, so that the same prompt does

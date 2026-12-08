@@ -475,6 +475,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             send_produced(app, journal, backend, rules);
             hand_commands(app, journal, backend);
             keep_preferences(app, preferences);
+            say_what_was_not_kept(app, rules, preferences);
             // An editor drew on the screen while it had the terminal, and a draw
             // sends only what changed since the last frame: a resize to the same
             // size forgets that frame, as after a stop.
@@ -703,15 +704,12 @@ fn hand_commands(app: &mut App, journal: &mut dyn Journal, backend: &mut dyn Bri
     app.apply(&said);
 }
 
-/// Hands the choices the operator made to `preferences`, and says in the
-/// transcript of each one it has since found it could not keep that it holds
-/// for this session only.
+/// Hands the choices the operator made to `preferences`. One it could not
+/// keep is said before a frame ([`say_what_was_not_kept`]): it holds for this
+/// session only.
 fn keep_preferences(app: &mut App, preferences: &mut dyn Preferences) {
     for preference in app.take_preferences() {
         preferences.keep(&preference);
-    }
-    for (preference, error) in preferences.failed() {
-        app.preference_not_kept(&preference, &error.to_string());
     }
 }
 
@@ -1053,23 +1051,38 @@ fn send_produced(
     }
 
     // After the answers, because a rule is made by answering. Handed over
-    // and not waited on: how each was kept is said once it has been, on this
-    // pass or a later one.
+    // and not waited on: how each was kept is said once it has been, before
+    // a frame ([`say_what_was_not_kept`]).
     for rule in app.take_rules() {
         rules.remember(&rule);
     }
+}
+
+/// Says in the transcript how each rule `rules` has finished keeping, and
+/// each choice `preferences` could not keep, since the last frame was drawn.
+///
+/// Asked only just before a frame, so what it says is drawn: an answer taken
+/// after the last frame would be an entry nobody reads. Left untaken once the
+/// loop has drawn its last, it is said by whoever ends the session, which
+/// asks the keepers how everything handed to them went.
+fn say_what_was_not_kept(app: &mut App, rules: &mut dyn Rules, preferences: &mut dyn Preferences) {
     say_how_rules_were_kept(app, rules);
+    for (preference, error) in preferences.failed() {
+        app.preference_not_kept(&preference, &error.to_string());
+    }
 }
 
 /// Says in the transcript how each rule `rules` has finished keeping since
-/// the last pass went, where the operator needs to know: one kept only until
-/// its file is trusted, and one not kept at all. The rule stood in the
-/// session from the answer that made it, whatever this says.
+/// the last frame went, where the operator needs to know: one kept only until
+/// its file is trusted, or whose trust was not recorded, and one not kept at
+/// all. The rule stood in the session from the answer that made it, whatever
+/// this says.
 fn say_how_rules_were_kept(app: &mut App, rules: &mut dyn Rules) {
     for (rule, kept) in rules.kept() {
         match kept {
             Ok(Reach::NextSession) => {}
             Ok(Reach::UntilTrusted) => app.kept_until_trusted(&rule),
+            Ok(Reach::TrustNotRecorded(why)) => app.kept_but_trust_not_recorded(&rule, &why),
             Err(error) => app.not_remembered(&rule, &error.to_string()),
         }
     }
@@ -1500,6 +1513,7 @@ mod tests {
         };
         pick_last_theme(&mut app);
         keep_preferences(&mut app, &mut refusing);
+        say_what_was_not_kept(&mut app, &mut Forgotten, &mut refusing);
         let said = app.entries().last().expect("the refusal is said");
         assert_eq!(said.head, "not saved");
         assert!(said.body.contains("read-only"), "{}", said.body);
@@ -3457,6 +3471,8 @@ mod tests {
             &mut remembered,
         );
 
+        say_what_was_not_kept(&mut app, &mut remembered, &mut Unkept);
+
         let entry = app
             .entries()
             .iter()
@@ -3468,6 +3484,48 @@ mod tests {
                 .contains("`niobe trust` shows what the file sets"),
             "{entry:?}"
         );
+        assert!(app.allowed().allows("Bash", Some("anything")));
+    }
+
+    /// The rule is in the file: a trust record that could not catch up with
+    /// it is what the next session trips on, and that is what is said.
+    #[test]
+    fn a_rule_kept_where_the_trust_record_could_not_be_updated_says_the_config_is_asked_about_again()
+     {
+        let mut app = app_with_a_prompt(None);
+        let mut rules = Unanswered::default();
+
+        app.answer(Answer::AlwaysTool);
+        send_produced(
+            &mut app,
+            &mut Kept::default(),
+            &mut Attached::default(),
+            &mut rules,
+        );
+        for rule in rules.handed.drain(..) {
+            rules.answered.push((
+                rule,
+                Ok(Reach::TrustNotRecorded(
+                    "another process held the lock on the trust record".to_owned(),
+                )),
+            ));
+        }
+        say_what_was_not_kept(&mut app, &mut rules, &mut Unkept);
+
+        let entry = app
+            .entries()
+            .iter()
+            .find(|entry| entry.head == "trust not recorded" && entry.meta == "Bash")
+            .expect("the notice names the rule whose trust was not recorded");
+        assert!(
+            entry.body.contains("was kept in the repository's config")
+                && entry
+                    .body
+                    .contains("asks about the repository's config again")
+                && entry.body.contains("another process held the lock"),
+            "{entry:?}"
+        );
+        assert!(!entry.body.contains("comes back"), "{entry:?}");
         assert!(app.allowed().allows("Bash", Some("anything")));
     }
 
@@ -3510,6 +3568,7 @@ mod tests {
             &mut Attached::default(),
             &mut rules,
         );
+        say_what_was_not_kept(&mut app, &mut rules, &mut Unkept);
         assert_eq!(rules.handed, [Rule::tool("Bash")]);
         assert!(app.allowed().allows("Bash", Some("anything")));
         assert!(!app.entries().iter().any(|entry| entry.head == "not saved"));
@@ -3522,6 +3581,8 @@ mod tests {
             &mut rules,
         );
 
+        say_what_was_not_kept(&mut app, &mut rules, &mut Unkept);
+
         let entry = app
             .entries()
             .iter()
@@ -3529,6 +3590,48 @@ mod tests {
             .expect("the failure names the rule that was not kept");
         assert!(entry.body.contains("another process"), "{entry:?}");
         assert!(app.allowed().allows("Bash", Some("anything")));
+    }
+
+    /// What a session's close hands over is kept, and how it went is left
+    /// with whoever keeps it: no frame is drawn after the close, so an entry
+    /// made of it would be one nobody reads, and the binary that asks once
+    /// the shell has gone could not say it either.
+    #[test]
+    fn what_was_not_kept_is_left_unsaid_by_the_close_for_whoever_ends_the_session() {
+        use crate::preferences::Preference;
+
+        let mut app = app_with_a_prompt(None);
+        let mut rules = Unanswered::default();
+        app.answer(Answer::AlwaysTool);
+        send_produced(
+            &mut app,
+            &mut Kept::default(),
+            &mut Attached::default(),
+            &mut rules,
+        );
+        rules.refuse_all("another process held the lock on its directory");
+        let mut chosen = Chosen {
+            refuse: true,
+            ..Chosen::default()
+        };
+        chosen.keep(&Preference::Theme("neo".to_owned()));
+
+        close_out(
+            &mut app,
+            &mut Running::default(),
+            &mut Unwatched,
+            &mut Kept::default(),
+            &mut Attached::default(),
+            &mut rules,
+        );
+        keep_preferences(&mut app, &mut chosen);
+
+        assert!(
+            !app.entries().iter().any(|entry| entry.head == "not saved"),
+            "a failure was said in a transcript no frame draws again"
+        );
+        assert_eq!(rules.kept().len(), 1, "the rule's failure was taken");
+        assert_eq!(chosen.failed().len(), 1, "the choice's failure was taken");
     }
 
     #[test]
@@ -3546,6 +3649,8 @@ mod tests {
             &mut Attached::default(),
             &mut remembered,
         );
+
+        say_what_was_not_kept(&mut app, &mut remembered, &mut Unkept);
 
         let entry = app
             .entries()

@@ -1393,6 +1393,98 @@ fn doctor_without_claude_on_path_fails_with_the_fix_and_the_json_says_the_same()
     assert_eq!(claude["status"], serde_json::json!("fail"));
 }
 
+/// A process group killed whole when dropped, so that a test that fails with
+/// a stand-in still running leaves nothing behind.
+#[cfg(unix)]
+struct Group(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Ctrl+C on `niobe doctor` reaches the CLI it is asking too. The probe runs
+/// in a process group of its own, so that whatever it leaves running can be
+/// ended whole, and the interrupt the terminal sends its foreground group
+/// does not reach it: the doctor ends it, then ends by the signal.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_doctor_ends_the_cli_it_was_asking() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    let setup = Configured::new("", "");
+    let bin = setup.repo.path().join("bin");
+    std::fs::create_dir(&bin).expect("a directory for the stand-in");
+    let written = setup.repo.path().join("group");
+    let script = bin.join("claude");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > '{0}.new'; /bin/mv '{0}.new' '{0}'\n/bin/sleep 60\n",
+            written.display()
+        ),
+    )
+    .expect("the stand-in is written");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in is made executable");
+    let mut doctor = niobe_command(
+        setup.repo.path(),
+        setup.user.path(),
+        &setup.repo.path().join("c"),
+        &["doctor"],
+    )
+    .env("PATH", &bin)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("the niobe binary runs");
+
+    let until = Instant::now() + Duration::from_secs(60);
+    let group = loop {
+        if let Some(pid) = std::fs::read_to_string(&written)
+            .ok()
+            .and_then(|read| read.trim().parse().ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            break Group(Some(pid));
+        }
+        assert!(
+            Instant::now() < until,
+            "the doctor never asked the stand-in"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let pid = rustix::process::Pid::from_child(&doctor);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT)
+        .expect("the doctor can be interrupted");
+    let status = loop {
+        if let Some(status) = doctor.try_wait().expect("the doctor can be waited on") {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = doctor.kill();
+            panic!("the doctor did not end on the interrupt");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    assert_eq!(status.signal(), Some(2), "{status}");
+    let asked = group.0.expect("the group was read");
+    let gone = Instant::now() + Duration::from_secs(10);
+    while rustix::process::test_kill_process_group(asked) != Err(rustix::io::Errno::SRCH) {
+        assert!(
+            Instant::now() < gone,
+            "the CLI the doctor was asking outlived the interrupt"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A config file that does not parse is what the doctor is run for: the
 /// report still comes, the file a row that fails, and the rest of the
 /// machine's rows beside it — as JSON too, with nothing of the file's text.

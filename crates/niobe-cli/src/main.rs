@@ -691,8 +691,8 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
         },
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    let ended = keepers_settled(ended, rules, choices)?;
 
     let next = match ended {
         // There is nothing left to print on: the terminal the shell drew on is
@@ -704,7 +704,6 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     };
     let finished = journal.finish();
     say_unsaved(&finished);
-    say_unkept(rules, choices);
     if let Some(session) = finished.session {
         say!(
             "session {session} saved in {} — `niobe --resume {session}` continues it",
@@ -1119,15 +1118,14 @@ fn resume(
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
         },
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    let ended = keepers_settled(ended, rules, choices)?;
     let next = match ended {
         Ended::TerminalGone => return Ok(None),
         Ended::Quit => None,
         Ended::Open(target) => Some(target),
     };
     say_unsaved(&journal.finish());
-    say_unkept(rules, choices);
     Ok(next)
 }
 
@@ -1176,15 +1174,32 @@ fn keepers(
     )
 }
 
-/// Waits a short while at most ([`writer::AT_QUIT`]) for the standing answers
-/// and choices the session handed over to be written, and says each one that
-/// was not, or may not have been, which the shell closed too soon to say.
-fn say_unkept(rules: rules::Background, choices: preferences::Background) {
+/// How the shell ended, once the standing answers and choices it handed over
+/// are written or a short while ([`writer::AT_QUIT`]) has passed, on every
+/// way out: the process ending first would end a write still under way, and
+/// a hangup or a loop that failed is as much the end of a session as a quit.
+///
+/// Each that was not kept, or may not have been — which the shell closed too
+/// soon to say — is said where there is a terminal to say it on, and not
+/// where it hung up: the line would go to the terminal that has gone.
+fn keepers_settled(
+    ended: io::Result<Ended>,
+    rules: rules::Background,
+    choices: preferences::Background,
+) -> Result<Ended, String> {
     let deadline = Instant::now()
         .checked_add(writer::AT_QUIT)
         .unwrap_or_else(Instant::now);
-    say_rules_unkept(rules.finish(deadline));
-    say_choices_unkept(choices.finish(deadline));
+    let rules = rules.finish(deadline);
+    let choices = choices.finish(deadline);
+    match &ended {
+        Ok(Ended::TerminalGone) => {}
+        Ok(Ended::Quit | Ended::Open(_)) | Err(_) => {
+            say_rules_unkept(rules);
+            say_choices_unkept(choices);
+        }
+    }
+    ended.map_err(|error| error.to_string())
 }
 
 /// Says each rule of `kept` that does not reach the next session, and how
@@ -1196,6 +1211,11 @@ fn say_rules_unkept((kept, unwritten): (Vec<(niobe_core::permission::Rule, Kept)
             Ok(Reach::UntilTrusted) => say!(
                 "the rule {rule} was kept in the repository's config, which is not trusted: \
                  the next session does not use it until you trust it with `niobe trust`"
+            ),
+            Ok(Reach::TrustNotRecorded(why)) => say!(
+                "the rule {rule} was kept in the repository's config, but the trust record could \
+                 not be updated, so the next session asks about the repository's config again: \
+                 {why}"
             ),
             Err(why) => say!(
                 "the rule {rule} was not written to the config, so its prompt comes back next \
@@ -1475,8 +1495,8 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             overview: &mut overview::Page::at(root.clone()),
             files: &mut files::Reader::at(root.clone()),
         },
-    )
-    .map_err(|e| e.to_string())?;
+    );
+    let ended = keepers_settled(ended, rules, choices)?;
 
     let next = match ended {
         Ended::TerminalGone => return Ok(None),
@@ -1485,7 +1505,6 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     };
     let finished = journal.finish();
     say_unsaved(&finished);
-    say_unkept(rules, choices);
     let newest = finished.session;
     if let Some(recorded) = imported.or(newest) {
         say!(
@@ -2491,7 +2510,22 @@ fn print_resources() -> Result<(), String> {
 fn run_doctor(json: bool) -> Result<(), String> {
     let root = repo::root(&cwd()?);
     let loaded = config::load(&root).ok();
-    let facts = doctor::gather(loaded.as_ref(), &root, backend::claude_release_recorded);
+    // Caught, so that Ctrl+C ends the CLI being asked as well as the doctor:
+    // it runs in a process group of its own, which the interrupt does not
+    // reach. The doctor then ends by the signal, as it would have.
+    let signals = signals::Signals::watch().map_err(|error| {
+        format!("the signals that stop the doctor could not be caught: {error}")
+    })?;
+    let facts = doctor::gather(
+        loaded.as_ref(),
+        &root,
+        backend::claude_release_recorded,
+        &|| signals.received().is_some(),
+    );
+    if let Some(signal) = signals.received() {
+        signals::end_by(signal);
+        return Err(format!("{} stopped the doctor", signal.name()));
+    }
     let rows = doctor::rows(&facts);
     if json {
         say!("{}", printable::json(&doctor::json(&rows, &facts)));

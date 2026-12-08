@@ -28,7 +28,9 @@
 //! which starts a copier for each in the order they were asked for and reaps
 //! it before the next, so what was copied last is what the clipboard keeps
 //! however slow a copier was to start or a block was to gather. A program that
-//! started is taken to do what it is for. The session's end waits a moment,
+//! started is taken to do what it is for; a copier that has not taken its
+//! text and ended within ten seconds has hung, and is ended with what it left
+//! in its group and said, so the copies after it go on. The session's end waits a moment,
 //! two seconds at most, for a copy not yet handed to its copier, which the
 //! process ending would otherwise lose with the thread holding it.
 //!
@@ -51,7 +53,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use niobe_tui::desktop::{Desktop, Handoff};
 
@@ -460,22 +462,75 @@ type Queued = (Clip, Handed);
 /// starts, and says through `failures` which could not be handed over.
 fn copy_in_turn(copiers: &[Program], clips: &Receiver<Queued>, failures: &Sender<Failure>) {
     for (clip, handed) in clips {
-        match start_copier(copiers) {
-            Ok(mut copier) => {
-                hand_over(&mut copier, &clip.text());
-                drop(handed);
-                if copier.wait().is_ok_and(|status| status.success()) {
-                    clip.taken();
-                }
-            }
+        let copied = match start_copier(copiers) {
+            Ok(mut copier) => copied_by(&mut copier, &clip.text(), handed),
             Err(reason) => {
                 drop(handed);
-                // The session has ended, with nobody left to tell.
+                Err(reason)
+            }
+        };
+        match copied {
+            Ok(true) => clip.taken(),
+            Ok(false) => {}
+            // The session has ended, with nobody left to tell.
+            Err(reason) => {
                 let _ = failures.send(clip.refused(reason));
             }
         }
     }
 }
+
+/// How long a copier is given to take its text and end. `pbcopy` takes a few
+/// milliseconds, and `xclip` and `wl-copy` as long, since each leaves a child
+/// behind to serve the selection and ends; one still at it past this has
+/// hung — on an X server that stopped answering, say — and every copy after
+/// it would wait behind it until the session ended.
+const COPIER_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Hands `text` to `copier` and waits for it to end, both by
+/// [`COPIER_PATIENCE`] from now: whether it said it took the text, or, where
+/// it was still at either by then, why — once it and what it left in its
+/// group have been ended. On time, its group is left alone: what is left in
+/// it is the child serving the selection. `handed` is let go of once the text
+/// is written or given up on.
+fn copied_by(copier: &mut Child, text: &str, handed: Handed) -> Result<bool, String> {
+    let until = Instant::now()
+        .checked_add(COPIER_PATIENCE)
+        .unwrap_or_else(Instant::now);
+    let written = hand_over(copier, text, until);
+    drop(handed);
+    match written.and_then(|()| ended_by(copier, until)) {
+        Ok(status) => Ok(status.success()),
+        Err(reason) => {
+            let _ = crate::reaping::end_and_reap(copier);
+            Err(reason)
+        }
+    }
+}
+
+/// Why a copier was given up on.
+fn gave_up() -> String {
+    format!(
+        "the copier did not take it within {} seconds, and was ended",
+        COPIER_PATIENCE.as_secs()
+    )
+}
+
+/// How `copier` ended, looked at until `until`.
+fn ended_by(copier: &mut Child, until: Instant) -> Result<std::process::ExitStatus, String> {
+    loop {
+        match copier.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(LOOK_AGAIN),
+            Ok(None) => return Err(gave_up()),
+            Err(error) => return Err(format!("the copier could not be waited on: {error}")),
+        }
+    }
+}
+
+/// How long the clipboard's thread waits before it looks again at a copier
+/// that is not reading or has not ended.
+const LOOK_AGAIN: Duration = Duration::from_millis(5);
 
 /// What makes the diagnostics block of a report of a problem. Shared with
 /// the thread that gathers it, since gathering asks the CLIs' own status
@@ -587,11 +642,35 @@ fn start_copier(copiers: &[Program]) -> Result<Child, String> {
     Err(format!("this needs one of {} installed", names.join(", ")))
 }
 
-/// Writes `text` to `copier`'s input and closes it.
-fn hand_over(copier: &mut Child, text: &str) {
-    if let Some(mut input) = copier.stdin.take() {
-        let _ = input.write_all(text.as_bytes());
+/// Writes `text` to `copier`'s input and closes it, giving up at `until`: a
+/// copier that stops reading would otherwise hold the write, and the
+/// clipboard's thread with it, for good. A write the copier refused some
+/// other way, by ending, is left for how it ended to say.
+///
+/// Written without waiting, on this end of the pipe alone: the copier reads
+/// its end as it would have.
+fn hand_over(copier: &mut Child, text: &str, until: Instant) -> Result<(), String> {
+    let Some(input) = copier.stdin.take() else {
+        return Ok(());
+    };
+    rustix::io::ioctl_fionbio(&input, true)
+        .map_err(|error| format!("the copier's input could not be written: {error}"))?;
+    let mut left = text.as_bytes();
+    while !left.is_empty() {
+        match (&input).write(left) {
+            Ok(0) => return Ok(()),
+            Ok(written) => left = left.get(written..).unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= until {
+                    return Err(gave_up());
+                }
+                std::thread::sleep(LOOK_AGAIN);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(()),
+        }
     }
+    Ok(())
 }
 
 impl Desktop for System {
@@ -765,6 +844,67 @@ mod tests {
         assert_eq!(desktop.copy("newer"), Ok(()));
 
         assert_eq!(logged(&log, 2), "older\nnewer\n");
+    }
+
+    /// A copier that hangs — an X server that stopped answering — is given
+    /// up on at a deadline, with what it left in its group, and said: the
+    /// copies after it are not held behind it until the session ends.
+    #[test]
+    fn a_copier_that_hangs_is_ended_and_said_and_the_copies_after_it_go_on() {
+        copies_go_on_past_a_copier_that_hangs("stuck");
+    }
+
+    /// The same, where the text is more than the pipe holds and the copier
+    /// never reads it: the write itself is what is given up on.
+    #[test]
+    fn a_copier_that_never_reads_a_long_text_is_ended_and_said_and_the_copies_after_it_go_on() {
+        copies_go_on_past_a_copier_that_hangs(&"stuck".repeat(1 << 18));
+    }
+
+    /// Copies `stuck` to a copier that hangs without reading it, then another
+    /// text, and checks that the second reaches the clipboard, the first is
+    /// said to have failed, and the hung copier's group is gone.
+    fn copies_go_on_past_a_copier_that_hangs(stuck: &str) {
+        let scratch = Scratch::new("hung");
+        let (first, log, group) = (
+            scratch.0.join("first"),
+            scratch.0.join("log"),
+            scratch.0.join("group"),
+        );
+        let mut desktop = System {
+            copiers: vec![sh(&format!(
+                "if mkdir '{first}' 2>/dev/null; then \
+                 echo $$ > '{group}.new'; mv '{group}.new' '{group}'; sleep 600; fi\n\
+                 cat >> '{log}'; echo >> '{log}'",
+                first = first.display(),
+                group = group.display(),
+                log = log.display()
+            ))],
+            opener: sh("true"),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        };
+
+        assert_eq!(desktop.copy(stuck), Ok(()));
+        assert_eq!(desktop.copy("after"), Ok(()));
+
+        assert_eq!(logged(&log, 1), "after\n");
+        let (handoff, why) = failure(&mut desktop);
+        assert_eq!(handoff, Handoff::Copy(stuck.to_owned()));
+        assert!(why.contains("did not take"), "{why}");
+        let group = std::fs::read_to_string(&group)
+            .ok()
+            .and_then(|read| read.trim().parse().ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .expect("the hung copier wrote its number");
+        assert_eq!(
+            rustix::process::test_kill_process_group(group),
+            Err(rustix::io::Errno::SRCH),
+            "what the hung copier left running outlived it"
+        );
     }
 
     /// Where the copy that [`a_copy_asked_for_as_the_session_ends_still_reaches_the_copier`]
