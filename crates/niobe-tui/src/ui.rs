@@ -9101,11 +9101,21 @@ fn model_cost(totals: &Totals, model: &str, prices: Option<&dyn Prices>) -> Stri
     if owed.is_none() && reported == Some(0.0) && billed_under_its_window(totals, model) {
         return BILLED_UNDER_THE_WINDOW.to_owned();
     }
+    // A sub-agent's work no bill has covered yet may be any model's, and no
+    // row can say whose, so while there is any every row is short of it, as
+    // the session's figure is.
+    let short = totals.agent_work_unbilled;
     let valued = match owed.and_then(|owed| prices?.estimate_owed(owed)) {
+        Some(usd) if short => Valued::Part(usd),
         Some(usd) => Valued::All(usd),
         None => Valued::Nothing,
     };
-    labelled(reported.unwrap_or_default(), owed.is_none(), valued).unwrap_or_else(|| "—".to_owned())
+    labelled(
+        reported.unwrap_or_default(),
+        owed.is_none() && !short,
+        valued,
+    )
+    .unwrap_or_else(|| "—".to_owned())
 }
 
 /// What a model's row says where its tokens were billed under the 1M-window
@@ -10936,6 +10946,26 @@ mod tests {
         assert_eq!(cost(&owed, Some(&NothingIsPriced)), "≥$0.25");
         assert_eq!(cost(&nothing, Some(&NothingIsPriced)), "—");
         assert_eq!(model_cost(reported.totals(), "haiku-4-5", None), "—");
+    }
+
+    /// A sub-agent's work no bill has covered yet may be any model's, so
+    /// while there is any each model's row reads as short of it, as the
+    /// session's figure does, rather than whole beside a session that is not.
+    #[test]
+    fn a_models_cost_reads_as_a_floor_while_a_sub_agents_work_is_unbilled() {
+        let worked = niobe_core::event::Event::AssistantMessage {
+            text: "looked".to_owned(),
+            agent: Some(niobe_core::event::AgentId::new("toolu_agent")),
+        };
+        let reported = SessionState::replay(&[priced(Some(0.75)), worked.clone()]);
+        let owed = SessionState::replay(&[priced(Some(0.25)), priced(None), worked]);
+
+        assert_eq!(model_cost(reported.totals(), "opus-5", None), "≥$0.75");
+        assert_eq!(session_cost(&reported, None), "≥$0.75");
+        assert_eq!(
+            model_cost(owed.totals(), "opus-5", Some(&ATenthOfACentPerThousand)),
+            "≥~$0.25"
+        );
     }
 
     /// The column above the pane is laid out from the height it asks for, so
