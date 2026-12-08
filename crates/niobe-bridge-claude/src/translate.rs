@@ -754,6 +754,14 @@ pub struct Translator {
     /// with no cost stated, which cannot say it holds the request's. Emptied
     /// where the totals start over, which no later bill holds the request in.
     owed_requests: BTreeSet<String>,
+    /// The ids whose messages a bill moved to another id of the same model
+    /// ([`Translator::file_messages_under_their_bill`]), by the ids they went
+    /// to that no bill has counted a cost for since — a cost no bill can be,
+    /// none stated, or the base of a model whose earlier spend is unknown.
+    /// Their records stay owed until every one of those has had a cost
+    /// counted, which holds what the messages spent. Emptied where the totals
+    /// start over, which no later bill holds those messages in.
+    moved_unpaid: BTreeMap<String, BTreeSet<String>>,
     /// The call each permission prompt the CLI has asked is about, by the
     /// id the CLI asked it under, so that a prompt it withdraws is known.
     open_requests: BTreeMap<String, ToolCallId>,
@@ -946,6 +954,7 @@ impl Translator {
             unread_said: BTreeSet::new(),
             short: BTreeSet::new(),
             owed_requests: BTreeSet::new(),
+            moved_unpaid: BTreeMap::new(),
             open_requests: BTreeMap::new(),
             cut: false,
             turn_follows: None,
@@ -1053,8 +1062,9 @@ impl Translator {
         // A request the ended process was owed for is in the totals it
         // restored, which count as reported: no bill of this one counts it,
         // as none does a live session's restarted CLI, whose translator is
-        // new.
+        // new. So are messages moved to an id no bill had counted a cost for.
         self.owed_requests.clear();
+        self.moved_unpaid.clear();
         self.reported = spent.by_model.clone();
         self.carried = spent.by_model.clone();
         self.restored_unknown = spent.unknown.is_some();
@@ -2509,8 +2519,10 @@ impl Translator {
         // before the clear; the new one's settlements cover all it spent.
         self.short.clear();
         // So does a request owed for before it, which no bill of the new
-        // conversation's running totals holds.
+        // conversation's running totals holds, and so do messages moved to an
+        // id no bill had counted a cost for.
         self.owed_requests.clear();
+        self.moved_unpaid.clear();
         self.unattributed.clear();
         self.turn = Counts::default();
         self.turn_1h = Some(0);
@@ -4011,6 +4023,7 @@ impl Translator {
         let mut costs = 0.0;
         let mut unmeant = false;
         let mut settled = Vec::new();
+        let mut uncounted = BTreeSet::new();
         for (model, usage) in &outcome.model_usage {
             if let Some(basis) = &usage.cost_basis
                 && basis != "list"
@@ -4040,6 +4053,9 @@ impl Translator {
             // unknown is its base and no spend of this session's: the turn's
             // tokens are counted with their cost unknown.
             let rebased = cost_now.is_some() && self.unbased.remove(model);
+            if cost_now.is_none() || rebased {
+                uncounted.insert(model.as_str());
+            }
 
             let seen = self.reported.entry(model.clone()).or_default();
             if rebased && let Some(now) = cost_now {
@@ -4061,9 +4077,10 @@ impl Translator {
             }
             out.push(self.cost_record(model.clone(), tokens, spent));
         }
-        for model in moved.into_iter().filter(|model| !settled.contains(model)) {
-            out.push(covered_elsewhere(model));
-        }
+        let paid =
+            |model: &str| outcome.model_usage.contains_key(model) && !uncounted.contains(model);
+        let covered = self.covered_by_moves(moved, paid, &settled);
+        out.extend(covered.into_iter().map(covered_elsewhere));
 
         let total = match &outcome.total_cost_usd {
             Some(wire::Cost::Said(total)) => Some(*total),
@@ -4219,9 +4236,55 @@ impl Translator {
         }
     }
 
+    /// The ids whose messages were moved to another id of the same model —
+    /// `moved` by this bill, and any an earlier bill held — whose every such
+    /// id has now had a cost counted (`paid`), so the money for them is in
+    /// those ids' records, in the order they gave their messages up. One
+    /// that settled a cost of its own (`settled`) needs nothing more; one
+    /// whose messages went to an id no bill has counted a cost for since is
+    /// held ([`Translator::moved_unpaid`]): settled here, its records would
+    /// read as paid by a bill that counted nothing for them.
+    fn covered_by_moves(
+        &mut self,
+        moved: Vec<(String, BTreeSet<String>)>,
+        paid: impl Fn(&str) -> bool,
+        settled: &[String],
+    ) -> Vec<String> {
+        let mut order: Vec<String> = Vec::with_capacity(moved.len());
+        for (source, targets) in moved {
+            self.moved_unpaid
+                .entry(source.clone())
+                .or_default()
+                .extend(targets);
+            order.push(source);
+        }
+        let earlier: Vec<String> = self
+            .moved_unpaid
+            .keys()
+            .filter(|source| !order.contains(source))
+            .cloned()
+            .collect();
+        let mut covered = Vec::new();
+        for source in order.into_iter().chain(earlier) {
+            let Some(targets) = self.moved_unpaid.get_mut(&source) else {
+                continue;
+            };
+            targets.retain(|target| !paid(target));
+            let own = settled.contains(&source);
+            if !own && !targets.is_empty() {
+                continue;
+            }
+            self.moved_unpaid.remove(&source);
+            if !own {
+                covered.push(source);
+            }
+        }
+        covered
+    }
+
     /// Moves what the messages reported under one id to the id the CLI billed
     /// them under, where `modelUsage` says the two are the same model, and
-    /// returns the ids that gave anything up.
+    /// returns the ids that gave anything up, each with the ids it gave to.
     ///
     /// A session on a model with its 1M-token window selected names the model
     /// as the family in every `message_start` — `claude-opus-5` — and bills it
@@ -4247,7 +4310,7 @@ impl Translator {
     fn file_messages_under_their_bill(
         &mut self,
         model_usage: &BTreeMap<String, wire::ModelUsage>,
-    ) -> Vec<String> {
+    ) -> Vec<(String, BTreeSet<String>)> {
         let mut families: BTreeMap<&str, Vec<(&str, Counts)>> = BTreeMap::new();
         for (id, usage) in model_usage {
             let family = usage.canonical_model.as_deref().unwrap_or(id);
@@ -4256,13 +4319,17 @@ impl Translator {
                 .or_default()
                 .push((id, Counts::from(usage)));
         }
-        let mut moved = Vec::new();
-        let mut gave = BTreeSet::new();
+        let mut moved: Vec<(String, BTreeSet<String>)> = Vec::new();
+        let mut gave: BTreeMap<String, usize> = BTreeMap::new();
         for (family, bills) in families {
             for (source, target, take) in self.transfers(family, &bills) {
                 self.shift(source, target, take);
-                if gave.insert(source) {
-                    moved.push(source.to_owned());
+                let at = *gave.entry(source.to_owned()).or_insert_with(|| {
+                    moved.push((source.to_owned(), BTreeSet::new()));
+                    moved.len() - 1
+                });
+                if let Some((_, targets)) = moved.get_mut(at) {
+                    targets.insert(target.to_owned());
                 }
             }
         }
@@ -7183,7 +7250,14 @@ mod tests {
         let (moved, each_filed, left) = read
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("5,000 ids of one model are reconciled within five seconds");
-        assert_eq!(moved, ["x"]);
+        assert_eq!(
+            moved
+                .iter()
+                .map(|(source, _)| source.as_str())
+                .collect::<Vec<_>>(),
+            ["x"]
+        );
+        assert_eq!(moved[0].1.len(), 5_000, "x gave to every id");
         assert!(each_filed, "every id took its one token of each kind");
         assert!(left.is_empty(), "{left:?}");
     }
@@ -8365,6 +8439,83 @@ mod tests {
 
         assert_counted_once(&totals, 150, 0);
         assert!((totals.reported_cost_usd - 0.75).abs() < 1e-9);
+    }
+
+    /// A second turn billed under the window at `cost`, beside the family's
+    /// first turn, which the bill states again.
+    fn second_turn_on_the_window_at(cost: &str) -> String {
+        format!(
+            r#"{{"type":"result","subtype":"success","usage":{{"input_tokens":40,"output_tokens":4}},"modelUsage":{{"opus-5":{{"inputTokens":100,"outputTokens":10,"costUSD":0.5,"canonicalModel":"opus-5"}},"opus-5[1m]":{{"inputTokens":40,"outputTokens":4,"costUSD":{cost},"canonicalModel":"opus-5"}}}},"total_cost_usd":0.8}}"#
+        )
+    }
+
+    /// The session on the family, a second turn billed under the window with
+    /// a cost no bill can be beside the family's: the message moved to the
+    /// window is paid for by nothing read yet, so it stays owed — the figure
+    /// a floor of the first turn's $0.50 — until a bill states the window's
+    /// cost, $0.30, which covers it.
+    #[test]
+    fn a_message_moved_to_a_window_whose_cost_no_bill_can_be_stays_owed_until_one_is() {
+        for odd in UNMEANT_COSTS {
+            let unmeant = second_turn_on_the_window_at(odd);
+            let (first, second) = (delta(100, 10), delta(40, 4));
+            let turns: [&str; 7] = [
+                INIT_FAMILY,
+                MAIN_START,
+                &first,
+                FIRST_TURN_ON_THE_FAMILY,
+                MAIN_START,
+                &second,
+                &unmeant,
+            ];
+            let unpaid = folded(&turns);
+            assert_eq!((unpaid.input, unpaid.output), (140, 14), "{odd}");
+            assert_eq!(unpaid.records_unsettled, 1, "{odd}: {unpaid:?}");
+            assert!(!unpaid.cost_fully_reported(), "{odd}: {unpaid:?}");
+            assert!((unpaid.reported_cost_usd - 0.5).abs() < 1e-9, "{odd}");
+
+            let paid = folded(&[&turns[..], &[SECOND_TURN_ON_THE_WINDOW][..]].concat());
+            assert_counted_once(&paid, 140, 14);
+            assert!((paid.reported_cost_usd - 0.8).abs() < 1e-9, "{odd}");
+        }
+    }
+
+    /// The same message left owed belongs to the conversation a `/clear`
+    /// ended: the new one's bill under the window holds nothing of it, so it
+    /// settles nothing under the family.
+    #[test]
+    fn a_clear_leaves_a_message_moved_to_an_unread_window_owed_by_the_old_conversation() {
+        let mut translator = translator();
+        let lines = [
+            INIT_FAMILY.to_owned(),
+            MAIN_START.to_owned(),
+            delta(100, 10),
+            FIRST_TURN_ON_THE_FAMILY.to_owned(),
+            MAIN_START.to_owned(),
+            delta(40, 4),
+            second_turn_on_the_window_at("-5"),
+            r#"{"type":"conversation_reset","new_conversation_id":"s-2","trigger":"clear"}"#
+                .to_owned(),
+        ];
+        for line in &lines {
+            translator.line(line);
+        }
+
+        let after: Vec<Event> = [
+            INIT_WINDOW.to_owned(),
+            MAIN_START.to_owned(),
+            delta(10, 1),
+            r#"{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":1},"modelUsage":{"opus-5[1m]":{"inputTokens":10,"outputTokens":1,"costUSD":0.05,"canonicalModel":"opus-5"}},"total_cost_usd":0.05}"#.to_owned(),
+        ]
+        .iter()
+        .flat_map(|line| translator.line(line))
+        .collect();
+
+        assert_eq!(
+            billed_models(&after),
+            ["opus-5[1m]", "opus-5[1m]"],
+            "{after:?}"
+        );
     }
 
     fn billed_models(events: &[Event]) -> Vec<String> {

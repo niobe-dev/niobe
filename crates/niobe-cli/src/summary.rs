@@ -96,10 +96,10 @@ fn cost(session: &SessionState, prices: Option<&dyn niobe_tui::Prices>) -> Strin
     };
     let figure = niobe_tui::cost_of(t, prices);
     let label = match billed.qualifier() {
-        Some(qualifier) if t.records > 0 => format!("{qualifier} {figure}"),
+        Some(qualifier) if t.measured() => format!("{qualifier} {figure}"),
         Some(_) | None => figure,
     };
-    if t.records == 0 || t.cost_fully_reported() {
+    if !t.measured() || t.cost_fully_reported() {
         return label;
     }
     let mut owed = label;
@@ -307,6 +307,36 @@ mod tests {
         });
         let summary = lines(&folded(&[owed]));
         assert_eq!(summary[0], "tokens      —");
+    }
+
+    /// The same record measured no cost either: the line is a dash, whatever
+    /// the session is billed as, and not `unpriced` with the record counted
+    /// as one no reported cost covers. Beside a reported cost it leaves that
+    /// cost a floor, and says why.
+    #[test]
+    fn a_session_whose_only_record_owes_for_a_request_shows_a_dash_for_its_cost() {
+        let mut owed = usage(None);
+        if let Event::Usage(usage) = &mut owed {
+            (usage.input, usage.output) = (0, 0);
+        }
+        for billing in [None, Some(Billing::Metered)] {
+            let events: Vec<Event> = billing
+                .map(billed)
+                .into_iter()
+                .chain([owed.clone()])
+                .collect();
+            assert_eq!(lines(&folded(&events))[1], "cost        —", "{billing:?}");
+        }
+
+        let with_a_bill = lines(&folded(&[
+            billed(Billing::Metered),
+            usage(Some(0.25)),
+            owed,
+        ]));
+        assert_eq!(
+            with_a_bill[1],
+            "cost        ≥$0.25 — 1 of 2 usage records no reported cost covers"
+        );
     }
 
     #[test]

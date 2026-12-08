@@ -158,11 +158,11 @@ pub(crate) fn figures(session: &SessionState) -> Map<String, Value> {
         })
     });
     // A session no usage record measured anything of has nothing to give,
-    // so its tokens are null and its models none, as its row in the table is
-    // a dash, not an object of zeros.
-    let measured = t.measured().then_some(t);
-    let models = measured.map_or_else(|| json!({}), |t| json!(t.tokens_by_model));
-    let tokens = measured.map(|t| {
+    // so its tokens are null, as its row in the table is a dash, not an
+    // object of zeros; and a model that spent no token has no entry, as the
+    // Usage pane gives it no row, which leaves a session of none no models.
+    let models: BTreeMap<&str, u64> = t.models_spent().collect();
+    let tokens = t.measured().then(|| {
         json!({
             "input": t.input,
             "output": t.output,
@@ -177,7 +177,7 @@ pub(crate) fn figures(session: &SessionState) -> Map<String, Value> {
     Map::from_iter([
         ("billing".to_owned(), json!(billing(Billed::of(session)))),
         ("tokens".to_owned(), json!(tokens)),
-        ("models".to_owned(), models),
+        ("models".to_owned(), json!(models)),
         ("cost".to_owned(), json!(cost)),
     ])
 }
@@ -574,6 +574,47 @@ mod tests {
             assert_eq!(document["sessions"][session]["tokens"], Value::Null);
             assert_eq!(document["sessions"][session]["models"], json!({}));
         }
+    }
+
+    /// A record of no tokens and no cost, as a request owed for until the
+    /// next bill is.
+    fn owed(model: &str) -> Event {
+        Event::Usage(Usage {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: model.to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        })
+    }
+
+    #[test]
+    fn a_metered_session_of_only_requests_owed_for_has_a_dash_for_its_cost_not_unpriced() {
+        let mut metered = session(1, 1_789_732_800, 0);
+        metered.state.apply(&Event::Billing {
+            billing: niobe_core::Billing::Metered,
+        });
+        let table = lines("repo", &[metered], Narrowing::default(), Format::Table);
+        assert_eq!(
+            table[1],
+            " 1  2026-09-18T12:00:00Z  metered             —  —"
+        );
+    }
+
+    /// The Usage pane gives a model that spent no token no row; the export
+    /// gives it no entry either, and what is left still adds up to the total.
+    #[test]
+    fn the_json_leaves_out_a_model_whose_only_record_owes_for_a_request() {
+        let mut spent = session(1, 1_789_732_800, 1_000);
+        spent.state.apply(&owed("haiku-4-5"));
+        let document = document("repo", &[spent]);
+        assert_eq!(document["sessions"][0]["tokens"]["total"], 1_000);
+        assert_eq!(document["sessions"][0]["models"], json!({"opus-5": 1_000}));
     }
 
     #[test]

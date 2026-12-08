@@ -6404,10 +6404,8 @@ fn models(app: &App) -> Vec<(String, u64)> {
     let mut spent: Vec<(String, u64)> = app
         .session()
         .totals()
-        .tokens_by_model
-        .iter()
-        .filter(|(_, tokens)| **tokens > 0)
-        .map(|(model, tokens)| (model.clone(), *tokens))
+        .models_spent()
+        .map(|(model, tokens)| (model.to_owned(), tokens))
         .collect();
     spent.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     spent
@@ -9016,7 +9014,9 @@ const METERED_PART: &str = "metered part";
 ///   sub-agent has worked since the last bill and nothing is owed that could
 ///   be, so the figure is a floor of reported money only.
 /// * `unpriced` — nothing was reported and nothing could be valued.
-/// * `—` — there is no usage at all. Never a zero.
+/// * `—` — no usage record measured anything: there is none, or each owes
+///   for a request only a later bill states ([`Totals::measured`]). Never a
+///   zero, and never `unpriced`, which says there is something to price.
 ///
 /// Public so that anything else printing a session's cost prints the same
 /// label the Usage pane does.
@@ -9027,7 +9027,7 @@ pub fn session_cost(session: &SessionState, prices: Option<&dyn Prices>) -> Stri
 /// The cost of `totals`, labelled as [`session_cost`] labels a session's:
 /// for a part of a session, such as what of it was billed by use.
 pub fn cost_of(totals: &Totals, prices: Option<&dyn Prices>) -> String {
-    if totals.records == 0 {
+    if !totals.measured() {
         return "—".to_owned();
     }
     labelled(
@@ -9040,10 +9040,10 @@ pub fn cost_of(totals: &Totals, prices: Option<&dyn Prices>) -> String {
 
 /// What `totals` cost, drawn with the label [`cost_of`] gives it, and the
 /// figure behind that label, which is a floor or an estimate wherever the
-/// label says so. `None` where there is no usage, or where nothing was
-/// reported and nothing could be valued.
+/// label says so. `None` where no usage record measured anything, or where
+/// nothing was reported and nothing could be valued.
 pub(crate) fn known_spend(totals: &Totals, prices: Option<&dyn Prices>) -> Option<(String, f64)> {
-    if totals.records == 0 {
+    if !totals.measured() {
         return None;
     }
     let (label, usd) = known_cost(
@@ -9075,7 +9075,7 @@ const RATED: std::time::Duration = std::time::Duration::from_secs(60);
 fn spend_rate(app: &App) -> Option<String> {
     let worked = app.worked().filter(|worked| *worked >= RATED)?;
     let totals = app.session().totals();
-    if totals.records == 0 {
+    if !totals.measured() {
         return None;
     }
     let (label, usd) = known_cost(
@@ -9553,6 +9553,38 @@ mod tests {
 
         let none = SessionState::replay(&[priced(None)]);
         assert_eq!(session_cost(&none, None), "unpriced");
+    }
+
+    /// A request the backend owes for until its next bill — a title, a guess
+    /// at the next prompt — is a record of no tokens and no cost, which
+    /// measured nothing: alone it leaves the cost a dash, as it does the
+    /// tokens, not `unpriced`, which says there is something to price; beside
+    /// a reported cost it leaves that cost a floor.
+    #[test]
+    fn a_cost_of_only_requests_owed_for_is_a_dash_and_beside_a_bill_a_floor() {
+        let owed = niobe_core::event::Event::Usage(Usage {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: "opus-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        });
+        let only = SessionState::replay(std::slice::from_ref(&owed));
+        assert_eq!(session_cost(&only, None), "—");
+        assert_eq!(session_cost(&only, Some(&ATenthOfACentPerThousand)), "—");
+        assert_eq!(session_cost(&only, Some(&NothingIsPriced)), "—");
+
+        let billed = SessionState::replay(&[priced(Some(0.25)), owed]);
+        assert_eq!(session_cost(&billed, None), "≥$0.25");
+        assert_eq!(
+            session_cost(&billed, Some(&ATenthOfACentPerThousand)),
+            "≥$0.25"
+        );
     }
 
     /// A dollar per record, and ten for a record whose input is past 1,500

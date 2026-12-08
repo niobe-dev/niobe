@@ -132,7 +132,7 @@
       ]
     },
     "models": {
-      "description": "The total, per model id as the backend reported it; the values add up to tokens.total. Empty where tokens is null.",
+      "description": "The total, per model id as the backend reported it; the values add up to tokens.total. A model that spent no token has no entry, so it is empty where tokens is null.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/count"

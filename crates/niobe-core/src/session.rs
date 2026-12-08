@@ -235,6 +235,18 @@ impl Totals {
         self.tokens() > 0 || !self.reported_cost_by_model.is_empty()
     }
 
+    /// Each model that spent a token, with what it spent, in the order of
+    /// [`Totals::tokens_by_model`]: a model none of whose records carried one
+    /// — each owing for a request, or stating only a cost — spent no share
+    /// of anything, and is left out rather than given a zero. What is left
+    /// still adds up to [`Totals::tokens`].
+    pub fn models_spent(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.tokens_by_model
+            .iter()
+            .filter(|(_, spent)| **spent > 0)
+            .map(|(model, spent)| (model.as_str(), *spent))
+    }
+
     /// Whether a reported cost covers every usage record, i.e. whether
     /// [`Totals::reported_cost_usd`] is the whole bill and may be shown as a
     /// measurement rather than a floor.
@@ -3366,6 +3378,19 @@ mod tests {
     /// only its next bill states — a title, a guess at the next prompt — and
     /// measures nothing; a record that carries a token or a cost measures
     /// something, even a cost of nothing.
+    #[test]
+    fn a_model_whose_records_carried_no_token_spent_nothing_to_list() {
+        let state = SessionState::replay(&[
+            on_model("haiku-4-5", 0, 0, None),
+            usage(1_000, 50, None),
+            on_model("sonnet-5", 0, 0, Some(0.0)),
+        ]);
+        assert_eq!(
+            state.totals().models_spent().collect::<Vec<_>>(),
+            [("opus-5", 1_050)]
+        );
+    }
+
     #[test]
     fn only_a_record_carrying_tokens_or_a_cost_measures_anything() {
         let owed = usage(0, 0, None);
