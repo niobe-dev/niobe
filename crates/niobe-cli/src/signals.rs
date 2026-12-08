@@ -4,7 +4,8 @@
 //! The signals that ask `niobe -p`, and `niobe doctor` while it probes a CLI,
 //! to stop: SIGTERM, which a CI job's timeout sends before it kills, and
 //! SIGINT, which Ctrl+C sends — and, for the doctor, SIGHUP, which a terminal
-//! closed under it sends, and SIGQUIT, which Ctrl+\ sends. The doctor ends the
+//! closed under it sends, unless the doctor was started ignoring it, as
+//! `nohup` starts it, and SIGQUIT, which Ctrl+\ sends. The doctor ends the
 //! probe's process group, which none of them reaches, and starts no more
 //! probes.
 //!
@@ -77,14 +78,16 @@ impl Signals {
     /// Catches SIGHUP and SIGQUIT as well, which end a process by default
     /// and which a terminal sends its foreground group alone — as it closes,
     /// and for Ctrl+\ — so that what runs in a group of its own is ended by
-    /// whoever caught them.
+    /// whoever caught them. SIGHUP is left alone where this process was
+    /// started ignoring it, as `nohup` starts a command to outlive its
+    /// terminal: caught, it would no longer be ignored.
     pub fn watch_with_the_terminal() -> std::io::Result<Self> {
-        Self::watch_for(&[
-            Stopping::Terminated,
-            Stopping::HungUp,
-            Stopping::Interrupted,
-            Stopping::Quit,
-        ])
+        let mut signals = vec![Stopping::Terminated];
+        if !ignored_since_start(Stopping::HungUp) {
+            signals.push(Stopping::HungUp);
+        }
+        signals.extend([Stopping::Interrupted, Stopping::Quit]);
+        Self::watch_for(&signals)
     }
 
     /// Registers the handlers for `signals`. The default action is
@@ -117,6 +120,22 @@ impl Signals {
             .find(|(_, flag)| flag.load(Ordering::SeqCst))
             .map(|(signal, _)| *signal)
     }
+}
+
+/// Whether `signal` is ignored by this process, as it is from the start where
+/// `nohup` started it. Asked of a `sh` started from it, which inherits what is
+/// ignored and keeps it ignored, sending the signal to itself: no safe call
+/// reads a disposition without setting one. One that cannot be asked is
+/// taken as not ignored, and caught.
+fn ignored_since_start(signal: Stopping) -> bool {
+    let name = signal.name().trim_start_matches("SIG");
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -s \"$1\" $$", "sh", name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Ends the process by `signal`, as it would have ended had nothing caught

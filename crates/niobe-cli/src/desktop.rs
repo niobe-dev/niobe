@@ -438,11 +438,16 @@ enum Clip {
 
 impl Clip {
     /// What goes on the clipboard: for a report, gathered now, on the
-    /// clipboard's thread, which takes seconds.
-    fn text(&self) -> String {
+    /// clipboard's thread, which takes seconds — and nothing where the
+    /// session ended meanwhile, which cut the block short and leaves nobody
+    /// to paste it.
+    fn text(&self) -> Option<String> {
         match self {
-            Self::Text(text) => text.clone(),
-            Self::Report { diagnostics, .. } => diagnostics.gather(),
+            Self::Text(text) => Some(text.clone()),
+            Self::Report { diagnostics, .. } => {
+                let block = diagnostics.gather();
+                (!diagnostics.has_ended()).then_some(block)
+            }
         }
     }
 
@@ -462,8 +467,12 @@ impl Clip {
     fn taken(self) {
         match self {
             Self::Text(_) => {}
-            Self::Report { opener, link, .. } => {
-                if still_openable(&link).is_err() {
+            Self::Report {
+                diagnostics,
+                opener,
+                link,
+            } => {
+                if diagnostics.has_ended() || still_openable(&link).is_err() {
                     return;
                 }
                 if let Ok(mut opened) = opener.start(&[&link], false) {
@@ -493,8 +502,13 @@ type Queued = (Clip, Handed);
 /// starts, and says through `failures` which could not be handed over.
 fn copy_in_turn(copiers: &[Program], clips: &Receiver<Queued>, failures: &Sender<Failure>) {
     for (clip, handed) in clips {
+        // Made before a copier starts, since a copier closed with nothing
+        // written empties the clipboard.
+        let Some(text) = clip.text() else {
+            continue;
+        };
         let copied = match start_copier(copiers) {
-            Ok(mut copier) => copied_by(&mut copier, &clip.text(), handed),
+            Ok(mut copier) => copied_by(&mut copier, &text, handed),
             Err(reason) => {
                 drop(handed);
                 Err(reason)
@@ -585,7 +599,12 @@ impl Diagnostics {
     /// The block, made now, until the session says it is ending.
     fn gather(&self) -> String {
         let _making = self.making.started();
-        (self.make)(&|| self.ending.load(Ordering::SeqCst))
+        (self.make)(&|| self.has_ended())
+    }
+
+    /// Whether the session has said it is ending.
+    fn has_ended(&self) -> bool {
+        self.ending.load(Ordering::SeqCst)
     }
 }
 
@@ -1411,6 +1430,51 @@ mod tests {
             stopped.load(Ordering::SeqCst),
             "the gathering was not told to stop, or not waited for"
         );
+    }
+
+    /// A report cut short by the session's end has only part of its block:
+    /// that part is not put on the clipboard over what the operator had
+    /// there, nor the form opened as the process goes.
+    #[test]
+    fn a_report_cut_short_by_the_sessions_end_is_neither_copied_nor_opened() {
+        let scratch = Scratch::new("report-cut");
+        let copied = scratch.0.join("copied");
+        let opened = scratch.0.join("opened");
+        let (began, gathering) = std::sync::mpsc::channel::<()>();
+        let began = std::sync::Mutex::new(began);
+        let mut desktop = System {
+            copiers: vec![sh(&format!("cat > '{}'", copied.display()))],
+            opener: sh(&format!("printf '%s' \"$1\" > '{}'", opened.display())),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        }
+        .reporting(move |ending| {
+            if let Ok(began) = began.lock() {
+                let _ = began.send(());
+            }
+            let until = Instant::now() + PATIENCE;
+            while !ending() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            "part of the diagnostics".to_owned()
+        });
+        assert_eq!(desktop.report("https://example.com/issues/new"), Ok(()));
+        gathering
+            .recv_timeout(PATIENCE)
+            .expect("the diagnostics began to be gathered");
+
+        drop(desktop);
+
+        // Whatever the clipboard's thread would do next it does at once.
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            assert!(!copied.exists(), "the part gathered was copied");
+            assert!(!opened.exists(), "the form was opened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

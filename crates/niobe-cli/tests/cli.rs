@@ -1437,10 +1437,56 @@ fn a_quit_doctor_ends_the_cli_it_was_asking() {
 /// process group with it.
 #[cfg(unix)]
 fn a_doctor_signalled_ends_the_cli_it_was_asking(signal: rustix::process::Signal, number: i32) {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
+    let setup = Configured::new("", "");
+    let (mut doctor, group) = a_doctor_asking_a_cli_that_never_answers(&setup, false);
+    let pid = rustix::process::Pid::from_child(&doctor);
+    rustix::process::kill_process(pid, signal).expect("the doctor can be signalled");
+
+    a_doctor_ends_by_its_signal_and_the_cli_with_it(&mut doctor, &group, signal, number);
+}
+
+/// `nohup niobe doctor` asked to outlive the terminal it was started on: the
+/// hangup it ignored is not taken back, and the CLI it asks goes on being
+/// asked until the doctor is stopped another way.
+#[cfg(unix)]
+#[test]
+fn a_doctor_started_ignoring_hangups_goes_on_through_one() {
+    use rustix::process::Signal;
 
     let setup = Configured::new("", "");
+    let (mut doctor, group) = a_doctor_asking_a_cli_that_never_answers(&setup, true);
+    let pid = rustix::process::Pid::from_child(&doctor);
+    rustix::process::kill_process(pid, Signal::HUP).expect("the doctor can be signalled");
+
+    let still = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < still {
+        assert_eq!(
+            doctor.try_wait().expect("the doctor can be waited on"),
+            None,
+            "the doctor ended on a hangup it was started ignoring"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let asked = group.0.expect("the group was read");
+    assert_eq!(
+        rustix::process::test_kill_process_group(asked),
+        Ok(()),
+        "the CLI was ended on a hangup the doctor was started ignoring"
+    );
+    rustix::process::kill_process(pid, Signal::TERM).expect("the doctor can be signalled");
+    a_doctor_ends_by_its_signal_and_the_cli_with_it(&mut doctor, &group, Signal::TERM, 15);
+}
+
+/// `niobe doctor` in `setup`, started with SIGHUP ignored where
+/// `ignoring_hangups` says, as `nohup` starts it, asking a stand-in `claude`
+/// that never answers, and the stand-in's process group once it is asked.
+#[cfg(unix)]
+fn a_doctor_asking_a_cli_that_never_answers(
+    setup: &Configured,
+    ignoring_hangups: bool,
+) -> (std::process::Child, Group) {
+    use std::os::unix::fs::PermissionsExt;
+
     let bin = setup.repo.path().join("bin");
     std::fs::create_dir(&bin).expect("a directory for the stand-in");
     let written = setup.repo.path().join("group");
@@ -1460,30 +1506,69 @@ fn a_doctor_signalled_ends_the_cli_it_was_asking(signal: rustix::process::Signal
         setup.user.path(),
         &setup.repo.path().join("c"),
         &["doctor"],
-    )
-    .env("PATH", &bin)
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()
-    .expect("the niobe binary runs");
+    );
+    if ignoring_hangups {
+        // What `nohup` does before it runs the command: the disposition
+        // `exec` keeps.
+        let niobe = doctor.get_program().to_owned();
+        let mut wrapped = Command::new("/bin/sh");
+        wrapped
+            .args(["-c", "trap '' HUP; exec \"$0\" doctor"])
+            .arg(niobe)
+            .current_dir(setup.repo.path());
+        for (key, value) in doctor.get_envs() {
+            match value {
+                Some(value) => wrapped.env(key, value),
+                None => wrapped.env_remove(key),
+            };
+        }
+        doctor = wrapped;
+    }
+    let mut doctor = doctor
+        .env("PATH", &bin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the niobe binary runs");
+    match pid_written_within(&written, Duration::from_secs(60)) {
+        Some(pid) => (doctor, Group(Some(pid))),
+        None => {
+            let _ = doctor.kill();
+            let _ = doctor.wait();
+            panic!("the doctor never asked the stand-in");
+        }
+    }
+}
 
-    let until = Instant::now() + Duration::from_secs(60);
-    let group = loop {
-        if let Some(pid) = std::fs::read_to_string(&written)
+/// The process id written to `path`, once it is, within `patience`.
+#[cfg(unix)]
+fn pid_written_within(path: &Path, patience: Duration) -> Option<rustix::process::Pid> {
+    let until = Instant::now() + patience;
+    while Instant::now() < until {
+        let pid = std::fs::read_to_string(path)
             .ok()
             .and_then(|read| read.trim().parse().ok())
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            break Group(Some(pid));
+            .and_then(rustix::process::Pid::from_raw);
+        if pid.is_some() {
+            return pid;
         }
-        assert!(
-            Instant::now() < until,
-            "the doctor never asked the stand-in"
-        );
         std::thread::sleep(Duration::from_millis(10));
-    };
-    let pid = rustix::process::Pid::from_child(&doctor);
-    rustix::process::kill_process(pid, signal).expect("the doctor can be signalled");
+    }
+    None
+}
+
+/// `doctor`, sent `signal`, ends by it, numbered `number`, and `group` with
+/// it.
+#[cfg(unix)]
+fn a_doctor_ends_by_its_signal_and_the_cli_with_it(
+    doctor: &mut std::process::Child,
+    group: &Group,
+    signal: rustix::process::Signal,
+    number: i32,
+) {
+    use std::os::unix::process::ExitStatusExt;
+
+    let until = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = doctor.try_wait().expect("the doctor can be waited on") {
             break status;

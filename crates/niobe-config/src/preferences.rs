@@ -322,7 +322,8 @@ fn said(value: &DeValue<'_>) -> Option<String> {
 /// Refused, the file left as it was, where it is there and cannot be read:
 /// written from nothing, it would hold this change alone, and every other
 /// choice in it — every repository's theme and mode, every profile's model —
-/// would be lost to what may be a passing failure.
+/// would be lost to what may be a passing failure. The refusal says what is
+/// wrong and that removing the file lets choices be kept again.
 pub fn keep(path: &Path, change: Change<'_>) -> Result<(), ConfigError> {
     let failed = |error| ConfigError::Write {
         path: path.to_path_buf(),
@@ -335,15 +336,34 @@ pub fn keep(path: &Path, change: Change<'_>) -> Result<(), ConfigError> {
     let saved = match crate::read::text(&target) {
         Ok(text) => Saved::parse(&text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
-        Err(error) => {
-            return Err(ConfigError::Read {
-                path: path.to_path_buf(),
-                error,
-            });
-        }
+        Err(error) => return Err(unreadable(path, &error)),
     };
     let text = saved.changed(change).text();
     crate::replace::replace(&target, text.as_bytes()).map_err(failed)
+}
+
+/// Why a choice is refused where the file at `path` is there and `error`
+/// says it cannot be read: what is wrong with it, and that removing it lets
+/// choices be kept again — since one that will never read, a directory in
+/// its place or bytes that are not text, refuses every choice after it.
+fn unreadable(path: &Path, error: &std::io::Error) -> ConfigError {
+    let not_text = error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<std::string::FromUtf8Error>());
+    let wrong = match not_text {
+        true => "it holds bytes that are not UTF-8 text".to_owned(),
+        false => error.to_string(),
+    };
+    ConfigError::Read {
+        path: path.to_path_buf(),
+        error: std::io::Error::new(
+            error.kind(),
+            format!(
+                "{wrong}; no choice is kept while it cannot be read, and removing it, \
+                 with the choices it held, lets them be kept again"
+            ),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -893,5 +913,51 @@ mod tests {
             "{refused}"
         );
         assert_eq!(std::fs::read(&path).expect("the file is there"), before);
+    }
+
+    /// A file that will never read — a directory in its place, bytes that
+    /// are not text, more than is read back — refuses every choice after
+    /// it: the refusal says what is wrong and that removing it lets choices
+    /// be kept again, which they then are.
+    #[test]
+    fn a_file_that_will_never_read_says_what_is_wrong_and_that_removing_it_lets_choices_be_kept() {
+        /// What is put where the file is read from.
+        type Plant = fn(&Path);
+        let cases: [(&str, Plant, &str); 3] = [
+            (
+                "a directory",
+                |path| std::fs::create_dir(path).expect("a directory can be made"),
+                "not a regular file",
+            ),
+            (
+                "bytes that are not text",
+                |path| std::fs::write(path, b"theme = \"\xff\"").expect("written"),
+                "not UTF-8 text",
+            ),
+            (
+                "more than is read back",
+                |path| {
+                    std::fs::write(path, vec![b'#'; 1024 * 1024 + 1]).expect("written");
+                },
+                "larger than 1 MiB",
+            ),
+        ];
+        for (what, plant, wrong) in cases {
+            let dir = tempfile::tempdir().expect("a temporary directory can be made");
+            let path = kept(dir.path());
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
+            plant(&path);
+
+            let refused = keep(&path, theme("hal")).expect_err(what).to_string();
+
+            assert!(refused.contains(wrong), "{what}: {refused}");
+            assert!(refused.contains("remov"), "{what}: {refused}");
+            match std::fs::metadata(&path).map(|meta| meta.is_dir()) {
+                Ok(true) => std::fs::remove_dir(&path).expect("removed"),
+                _ => std::fs::remove_file(&path).expect("removed"),
+            }
+            keep(&path, theme("hal")).expect("kept once it is removed");
+            assert_eq!(Saved::read(&path).last_theme(), Some("hal"), "{what}");
+        }
     }
 }
