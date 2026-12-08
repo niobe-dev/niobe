@@ -24,7 +24,7 @@
 
 use std::io::Write as _;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use niobe_core::permission::Rule;
 use toml::Spanned;
@@ -93,6 +93,24 @@ pub fn remember_checked_then<T>(
     remember_with(path, rule, |file, bytes| file.write_all(bytes), check, then)
 }
 
+/// Where `path` really leads, for comparing two readings of it: the file
+/// itself where it is there, links followed, and otherwise its directory's
+/// real path with the file's name, so that a file another writer creates
+/// between two readings reads as the same place either side.
+fn settled(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(real) => Ok(real),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let dir = std::fs::canonicalize(replace::parent(path))?;
+            Ok(match path.file_name() {
+                Some(name) => dir.join(name),
+                None => dir,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The config file's text either side of [`remember`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remembered {
@@ -121,15 +139,17 @@ fn remember_with<T>(
         path: path.to_path_buf(),
         error,
     };
-    let target = replace::resolved(path).map_err(failed)?;
+    let first = replace::resolved(path).map_err(failed)?;
+    std::fs::create_dir_all(replace::parent(&first)).map_err(failed)?;
+    let target = settled(path).map_err(failed)?;
     let dir = replace::parent(&target);
-    std::fs::create_dir_all(dir).map_err(failed)?;
     let _lock = replace::Lock::directory(dir).map_err(failed)?;
     // Asked of where the write goes, resolved again under the lock: a path
     // that led elsewhere when it was first resolved, and leads back by the
     // time the lock is held, would otherwise pass a check of the path while
-    // the write went where it led before.
-    let now = replace::resolved(path).map_err(failed)?;
+    // the write went where it led before. Both are settled the same way, so
+    // a file another writer created meanwhile is the same place.
+    let now = settled(path).map_err(failed)?;
     if now != target {
         return Err(failed(std::io::Error::other(format!(
             "{} led to {} and now leads to {} while its lock was waited for",
@@ -809,6 +829,43 @@ allow = [
             let file = dir.path().join("config.toml");
             std::fs::write(&file, "[profiles.max]\nbackend = \"claude\"\n")
                 .expect("the temporary directory is writable");
+            let start = std::sync::Barrier::new(2);
+
+            std::thread::scope(|scope| {
+                for rule in [Rule::targeted("Bash", "cargo test"), Rule::tool("Read")] {
+                    let (file, start) = (&file, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        remember(file, &rule).expect("the rule is written");
+                    });
+                }
+            });
+
+            let config = Config::read(&file)
+                .expect("what was written reads back")
+                .expect("the file is there");
+            let rules = config.allowed().rules();
+            assert!(
+                rules.contains(&Rule::targeted("Bash", "cargo test"))
+                    && rules.contains(&Rule::tool("Read")),
+                "round {round} lost a rule: {rules:?}"
+            );
+        }
+    }
+
+    /// Two sessions answering "always" at once where there is no config yet,
+    /// in a repository reached through a link: the first creates the file,
+    /// and the second, which found nothing there, still writes into it rather
+    /// than refusing it as a path that moved.
+    #[cfg(unix)]
+    #[test]
+    fn two_sessions_answering_always_at_once_on_a_fresh_config_both_keep_their_rule() {
+        for round in 0..50 {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let real = dir.path().join("real");
+            std::fs::create_dir(&real).expect("made");
+            std::os::unix::fs::symlink(&real, dir.path().join("repo")).expect("linked");
+            let file = dir.path().join("repo").join(".niobe").join("config.toml");
             let start = std::sync::Barrier::new(2);
 
             std::thread::scope(|scope| {
