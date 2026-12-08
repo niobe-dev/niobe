@@ -23,7 +23,11 @@
 //! None is started, let alone waited on, on the loop's thread, where starting
 //! a program can take a second while a security agent looks at it: each is
 //! started on a thread of its own, which reaps it when it ends and says,
-//! through [`Desktop::failed`], where it did not start. A program that
+//! through [`Desktop::failed`], where it did not start. Copies, and the
+//! diagnostics block a report of a problem copies, are handed to one thread,
+//! which starts a copier for each in the order they were asked for and reaps
+//! it before the next, so what was copied last is what the clipboard keeps
+//! however slow a copier was to start or a block was to gather. A program that
 //! started is taken to do what it is for. The session's end waits a moment,
 //! two seconds at most, for a copy not yet handed to its copier, which the
 //! process ending would otherwise lose with the thread holding it.
@@ -323,6 +327,9 @@ pub struct System {
     /// Where the threads that start the programs say which did not start,
     /// and where the loop reads it.
     failures: (Sender<Failure>, Receiver<Failure>),
+    /// The thread that hands copies to a copier one at a time, started with
+    /// the first copy.
+    copying: Option<Sender<Queued>>,
     /// The copies asked for and not yet handed to their copier, which the
     /// session's end waits a moment for.
     handing: Handing,
@@ -385,10 +392,95 @@ impl Drop for System {
 /// What was handed over and did not start, and why, in the operator's words.
 type Failure = (Handoff, String);
 
+/// What the clipboard is asked to take, in its turn.
+enum Clip {
+    /// Text the operator copied.
+    Text(String),
+    /// A report of a problem: its diagnostics block, made by `gather` once
+    /// its turn comes, and the form at `link`, opened with `opener` once the
+    /// block is on the clipboard.
+    Report {
+        gather: Arc<dyn Fn() -> String + Send + Sync>,
+        opener: Program,
+        link: String,
+    },
+}
+
+impl Clip {
+    /// What goes on the clipboard: for a report, gathered now, on the
+    /// clipboard's thread, which takes seconds.
+    fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Report { gather, .. } => gather(),
+        }
+    }
+
+    /// What is said where no copier would start, for `reason`.
+    fn refused(self, reason: String) -> Failure {
+        match self {
+            Self::Text(text) => (Handoff::Copy(text), reason),
+            Self::Report { link, .. } => (Handoff::Report(link), pasted(reason)),
+        }
+    }
+
+    /// What follows once a copier has taken it: a report's form is opened,
+    /// since a form the operator cannot paste into asks for the very thing
+    /// they were not given. The opener is waited on by a thread of its own:
+    /// `xdg-open` can wait as long as the browser it starts runs, which the
+    /// copies after it would wait on too.
+    fn taken(self) {
+        match self {
+            Self::Text(_) => {}
+            Self::Report { opener, link, .. } => {
+                if let Ok(mut opened) = opener.start(&[&link], false) {
+                    // Without a thread to reap it, it is reaped with this
+                    // process.
+                    let _ = std::thread::Builder::new()
+                        .name("opener".to_owned())
+                        .spawn(move || opened.wait());
+                }
+            }
+        }
+    }
+}
+
+/// `reason` a report could not be put on the clipboard, with where else the
+/// operator finds its block.
+fn pasted(reason: String) -> String {
+    format!("{reason}; `niobe doctor --json` prints the same block to paste")
+}
+
+/// Something on its way to a copier, and its place among those the
+/// session's end waits for.
+type Queued = (Clip, Handed);
+
+/// Hands each of `clips` to the first of `copiers` that is installed, one
+/// at a time in the order they come, each copier reaped before the next
+/// starts, and says through `failures` which could not be handed over.
+fn copy_in_turn(copiers: &[Program], clips: &Receiver<Queued>, failures: &Sender<Failure>) {
+    for (clip, handed) in clips {
+        match start_copier(copiers) {
+            Ok(mut copier) => {
+                hand_over(&mut copier, &clip.text());
+                drop(handed);
+                if copier.wait().is_ok_and(|status| status.success()) {
+                    clip.taken();
+                }
+            }
+            Err(reason) => {
+                drop(handed);
+                // The session has ended, with nobody left to tell.
+                let _ = failures.send(clip.refused(reason));
+            }
+        }
+    }
+}
+
 /// What makes the diagnostics block of a report of a problem. Shared with
 /// the thread that gathers it, since gathering asks the CLIs' own status
 /// commands, which take seconds.
-struct Diagnostics(std::sync::Arc<dyn Fn() -> String + Send + Sync>);
+struct Diagnostics(Arc<dyn Fn() -> String + Send + Sync>);
 
 impl std::fmt::Debug for Diagnostics {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -406,6 +498,7 @@ impl System {
             editor: platform_editor(),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         }
     }
@@ -414,7 +507,7 @@ impl System {
     /// `diagnostics` makes the block when a report is asked for.
     #[must_use]
     pub fn reporting(mut self, diagnostics: impl Fn() -> String + Send + Sync + 'static) -> Self {
-        self.diagnostics = Some(Diagnostics(std::sync::Arc::new(diagnostics)));
+        self.diagnostics = Some(Diagnostics(Arc::new(diagnostics)));
         self
     }
 
@@ -428,6 +521,33 @@ impl System {
             ),
             false => Ok(self.copiers.clone()),
         }
+    }
+
+    /// Puts `clip` on its way to a copier, after everything asked for before
+    /// it. Started, written to and reaped on the clipboard's thread, so
+    /// neither a copier slow to start nor one slow to read holds up the
+    /// frame.
+    fn clip(&mut self, copiers: Vec<Program>, clip: Clip) -> Result<(), String> {
+        let handed = self.handing.started();
+        self.copying(copiers)?
+            .send((clip, handed))
+            .map_err(|_| "the thread that hands copies over has ended".to_owned())
+    }
+
+    /// Where copies go to be handed to a copier, `copiers`, in turn: the
+    /// thread [`copy_in_turn`] runs on, started the first time it is asked
+    /// for.
+    fn copying(&mut self, copiers: Vec<Program>) -> Result<Sender<Queued>, String> {
+        if let Some(copying) = &self.copying {
+            return Ok(copying.clone());
+        }
+        let (copying, copies) = channel();
+        let failures = self.failures.0.clone();
+        std::thread::Builder::new()
+            .name("clipboard".to_owned())
+            .spawn(move || copy_in_turn(&copiers, &copies, &failures))
+            .map_err(|error| format!("no thread could be started to do it: {error}"))?;
+        Ok(self.copying.insert(copying).clone())
     }
 
     /// Does `work` on a thread of its own, saying through [`Desktop::failed`]
@@ -467,13 +587,6 @@ fn start_copier(copiers: &[Program]) -> Result<Child, String> {
     Err(format!("this needs one of {} installed", names.join(", ")))
 }
 
-/// Writes `text` to `copier`'s input, closes it and waits for the copier to
-/// end, saying whether it ended successfully.
-fn hand_to(mut copier: Child, text: &str) -> bool {
-    hand_over(&mut copier, text);
-    copier.wait().is_ok_and(|status| status.success())
-}
-
 /// Writes `text` to `copier`'s input and closes it.
 fn hand_over(copier: &mut Child, text: &str) {
     if let Some(mut input) = copier.stdin.take() {
@@ -484,17 +597,7 @@ fn hand_over(copier: &mut Child, text: &str) {
 impl Desktop for System {
     fn copy(&mut self, text: &str) -> Result<(), String> {
         let copiers = self.copiers()?;
-        let text = text.to_owned();
-        let handed = self.handing.started();
-        // Started, written to and reaped there, so neither a copier slow to
-        // start nor one slow to read holds up the frame.
-        self.off_the_loop(Handoff::Copy(text.clone()), move || {
-            let mut copier = start_copier(&copiers)?;
-            hand_over(&mut copier, &text);
-            drop(handed);
-            let _ = copier.wait();
-            Ok(())
-        })
+        self.clip(copiers, Clip::Text(text.to_owned()))
     }
 
     fn open(&mut self, link: &str) -> Result<(), String> {
@@ -524,27 +627,17 @@ impl Desktop for System {
             return Err("this session has no diagnostics to put in a report".to_owned());
         };
         may_open(link)?;
-        let pasted = |reason: String| {
-            format!("{reason}; `niobe doctor --json` prints the same block to paste")
+        let report = Clip::Report {
+            gather: Arc::clone(&diagnostics.0),
+            opener: self.opener.clone(),
+            link: link.to_owned(),
         };
         let copiers = self.copiers().map_err(pasted)?;
-        let gather = std::sync::Arc::clone(&diagnostics.0);
-        let opener = self.opener.clone();
-        let filed = link.to_owned();
-        // Gathered off the draw path: the block asks each CLI for its version
-        // and its login, each given seconds to answer, and reads the store.
-        // The form is opened only once the block is on the clipboard, since
-        // a form the operator cannot paste into asks for the very thing they
-        // were not given.
-        self.off_the_loop(Handoff::Report(link.to_owned()), move || {
-            let copier = start_copier(&copiers).map_err(pasted)?;
-            if hand_to(copier, &gather())
-                && let Ok(mut opened) = opener.start(&[&filed], false)
-            {
-                let _ = opened.wait();
-            }
-            Ok(())
-        })
+        // Gathered off the draw path, in its turn among the copies: the
+        // block asks each CLI for its version and its login, each given
+        // seconds to answer, and reads the store; a copy asked for meanwhile
+        // goes on the clipboard after it, as it was asked for after it.
+        self.clip(copiers, report)
     }
 
     fn failed(&mut self) -> Vec<(Handoff, String)> {
@@ -605,6 +698,23 @@ mod tests {
         panic!("nothing was written to {}", path.display());
     }
 
+    /// What the copier logged to `path` once it holds `lines` whole lines,
+    /// waiting a while for the copiers writing it on another thread.
+    fn logged(path: &std::path::Path, lines: usize) -> String {
+        let started = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if text.matches('\n').count() >= lines {
+                return text;
+            }
+            assert!(
+                started.elapsed() < PATIENCE,
+                "the copies never reached the copier"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn text_is_handed_to_the_first_copier_that_is_installed() {
         let scratch = Scratch::new("copy");
@@ -621,10 +731,40 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         assert_eq!(desktop.copy("line one\nline two"), Ok(()));
         assert_eq!(written(&out), "line one\nline two");
+    }
+
+    /// Two copies in a row leave the second on the clipboard, even where the
+    /// copier the first started is slow to take it: handed over out of
+    /// order, the text the operator copied last would be overwritten by the
+    /// one before it.
+    #[test]
+    fn copies_reach_the_copier_in_the_order_they_were_asked_for() {
+        let scratch = Scratch::new("order");
+        let (first, log) = (scratch.0.join("first"), scratch.0.join("log"));
+        let mut desktop = System {
+            copiers: vec![sh(&format!(
+                "if mkdir '{first}' 2>/dev/null; then sleep 2; fi\n\
+                 cat >> '{log}'; echo >> '{log}'",
+                first = first.display(),
+                log = log.display()
+            ))],
+            opener: sh("true"),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        };
+
+        assert_eq!(desktop.copy("older"), Ok(()));
+        assert_eq!(desktop.copy("newer"), Ok(()));
+
+        assert_eq!(logged(&log, 2), "older\nnewer\n");
     }
 
     /// Where the copy that [`a_copy_asked_for_as_the_session_ends_still_reaches_the_copier`]
@@ -649,6 +789,7 @@ mod tests {
                 editor: sh("true"),
                 diagnostics: None,
                 failures: channel(),
+                copying: None,
                 handing: Handing::default(),
             };
             let copied = desktop.copy("copied as the session ended");
@@ -709,6 +850,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         let refused = desktop
@@ -742,6 +884,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
 
@@ -762,6 +905,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
 
@@ -785,6 +929,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         assert_eq!(desktop.open("https://example.com/a b"), Ok(()));
@@ -799,6 +944,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         assert!(desktop.open("--help").is_err());
@@ -814,6 +960,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         for link in [
@@ -846,6 +993,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         let script = scratch.0.join("setup.command");
@@ -954,6 +1102,7 @@ mod tests {
             editor: sh(&format!("printf '%s' \"$1\" > '{}'", out.display())),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         let path = scratch.0.join("tools").join("setup.command");
@@ -973,6 +1122,7 @@ mod tests {
             editor: sh("exit 3"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         };
         let failed = desktop
@@ -1008,6 +1158,7 @@ mod tests {
             editor: sh("true"),
             diagnostics: None,
             failures: channel(),
+            copying: None,
             handing: Handing::default(),
         }
         .reporting(move || {
@@ -1025,6 +1176,33 @@ mod tests {
 
         assert_eq!(written(&copied), "the diagnostics");
         assert_eq!(written(&opened), "https://example.com/issues/new");
+    }
+
+    /// A copy asked for while a report gathers its diagnostics is what the
+    /// clipboard keeps: the report was asked for first, so its block, slow
+    /// as it is to make, must not land on top of the text copied after it.
+    #[test]
+    fn a_copy_made_while_a_report_gathers_is_not_overwritten_by_it() {
+        let scratch = Scratch::new("report-order");
+        let log = scratch.0.join("log");
+        let mut desktop = System {
+            copiers: vec![sh(&format!("cat >> '{0}'; echo >> '{0}'", log.display()))],
+            opener: sh("true"),
+            editor: sh("true"),
+            diagnostics: None,
+            failures: channel(),
+            copying: None,
+            handing: Handing::default(),
+        }
+        .reporting(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            "the diagnostics".to_owned()
+        });
+
+        assert_eq!(desktop.report("https://example.com/issues/new"), Ok(()));
+        assert_eq!(desktop.copy("copied after"), Ok(()));
+
+        assert_eq!(logged(&log, 2), "the diagnostics\ncopied after\n");
     }
 
     #[test]

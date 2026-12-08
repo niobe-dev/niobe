@@ -122,20 +122,8 @@ impl Copies {
     /// from being started. A name taken is passed over for another,
     /// [`NAME_TRIES`] times.
     pub fn prepare(temp: &Path) -> io::Result<Arc<Self>> {
-        let mut taken = None;
-        for _ in 0..NAME_TRIES {
-            let dir = temp.join(format!(
-                "niobe-settings-{}-{:016x}",
-                std::process::id(),
-                unguessable()
-            ));
-            match create_new_private_dir(&dir) {
-                Ok(()) => return Ok(Arc::new(Self { dir })),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(error),
-                Err(error) => return Err(error),
-            }
-        }
-        Err(taken.unwrap_or_else(|| io::Error::other("no name was tried")))
+        let dir = new_private_dir(temp, "niobe-settings")?;
+        Ok(Arc::new(Self { dir }))
     }
 
     /// Where the copies are.
@@ -144,7 +132,30 @@ impl Copies {
     }
 }
 
-/// How many names [`Copies::prepare`] tries before it gives up.
+/// Makes a directory under `temp`, new, readable by the operator alone,
+/// named `<prefix>-<pid>-<n>` where `n` is a number nobody can guess ahead
+/// of it: on a `/tmp` other users share, a name they could guess is one
+/// they could take first, or plant a link at for what is written there to
+/// go through. A name taken is passed over for another, [`NAME_TRIES`]
+/// times. The caller removes it.
+pub(crate) fn new_private_dir(temp: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let mut taken = None;
+    for _ in 0..NAME_TRIES {
+        let dir = temp.join(format!(
+            "{prefix}-{}-{:016x}",
+            std::process::id(),
+            unguessable()
+        ));
+        match create_new_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(taken.unwrap_or_else(|| io::Error::other("no name was tried")))
+}
+
+/// How many names [`new_private_dir`] tries before it gives up.
 const NAME_TRIES: usize = 8;
 
 /// A number nobody outside this process can know ahead: a hash keyed by

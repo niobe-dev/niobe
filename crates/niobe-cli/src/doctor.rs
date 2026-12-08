@@ -16,10 +16,13 @@
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, ChildStdout, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::reaping::{end_and_reap, has_ended, own_group};
 
 /// How long a CLI's version or status command is given. A status command
 /// that has not answered by then is reported as not answering, rather than
@@ -535,7 +538,9 @@ pub fn failed(rows: &[Row]) -> bool {
 }
 
 /// What `command` printed and whether it exited successfully, or why it could
-/// not be run. Started with no terminal and given [`PROBE_DEADLINE`].
+/// not be run. Started with no terminal, in a process group of its own that
+/// is ended whole once it has answered or [`PROBE_DEADLINE`] has passed, and
+/// its output read no later than that deadline.
 ///
 /// Run from the filesystem's root rather than where niobe was started: the
 /// `claude` CLI reads the `.claude/settings.json` of the directory it runs
@@ -544,33 +549,88 @@ pub fn failed(rows: &[Row]) -> bool {
 /// directory, which on Linux is `/tmp`, where any user may make a
 /// `.claude/settings.json`; only the system's owner can make one at the root.
 fn probe(program: &Path, args: &[&str]) -> Result<(bool, String), String> {
-    let mut child = crate::program::command(program)
+    let mut command = crate::program::command(program);
+    command
         .args(args)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().map_err(|error| error.to_string())? {
-            Some(status) => break status,
-            None if started.elapsed() > PROBE_DEADLINE => {
-                // Already gone is as good as killed.
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("it did not answer in time".to_owned());
-            }
-            None => std::thread::sleep(Duration::from_millis(10)),
-        }
-    };
-    let mut out = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        // A status line is short; anything past a mebibyte is not one.
-        let _ = stdout.take(1 << 20).read_to_string(&mut out);
+        .stderr(Stdio::null());
+    own_group(&mut command);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let until = Instant::now() + PROBE_DEADLINE;
+    let printed = pieces_of(child.stdout.take());
+    let ended = ended_by(&mut child, until);
+    // Ended or not, nothing it started outlives the probe: something left in
+    // the background holding its output would hold the read up until it
+    // ended, which a server or a `sleep` never does.
+    let reaped = end_and_reap(&mut child);
+    if !ended.map_err(|error| error.to_string())? {
+        return Err("it did not answer in time".to_owned());
     }
+    let status = reaped.map_err(|error| error.to_string())?;
+    let out = String::from_utf8(read_by(&printed, until)).unwrap_or_default();
     Ok((status.success(), out))
+}
+
+/// The most of a probed program's output that is read: a status line is
+/// short, and anything past a mebibyte is not one.
+const PRINTED_BYTES: u64 = 1 << 20;
+
+/// Whether `child` has ended by `until`, looked at without reaping it.
+fn ended_by(child: &mut Child, until: Instant) -> std::io::Result<bool> {
+    loop {
+        if has_ended(child)? {
+            return Ok(true);
+        }
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What `stdout` carries, up to [`PRINTED_BYTES`], read on a thread of its
+/// own and sent a piece at a time as it is read, so that whoever waits on it
+/// can stop waiting at a deadline with what came by then. Nothing is sent
+/// where no thread could be started.
+fn pieces_of(stdout: Option<ChildStdout>) -> Receiver<Vec<u8>> {
+    let (send, pieces) = channel();
+    if let Some(stdout) = stdout {
+        let _ = std::thread::Builder::new()
+            .name("probe".to_owned())
+            .spawn(move || send_pieces(stdout.take(PRINTED_BYTES), &send));
+    }
+    pieces
+}
+
+/// Reads `output` to its end, sending each piece read to `send` until nobody
+/// is left to take them.
+fn send_pieces(mut output: impl Read, send: &Sender<Vec<u8>>) {
+    let mut piece = [0_u8; 8192];
+    loop {
+        match output.read(&mut piece) {
+            Ok(0) => return,
+            Ok(read) => {
+                if send.send(piece[..read].to_vec()).is_err() {
+                    return;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// The pieces `pieces` brings until its sender is gone or `until` comes,
+/// whichever is first: what left the program's group can hold its output
+/// open after everything in the group is ended.
+fn read_by(pieces: &Receiver<Vec<u8>>, until: Instant) -> Vec<u8> {
+    let mut read = Vec::new();
+    while let Ok(piece) = pieces.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        read.extend(piece);
+    }
+    read
 }
 
 /// The first file named `name` in a directory `path` names by an absolute
@@ -1234,6 +1294,108 @@ mod tests {
 
         assert_eq!(said, Err("it did not answer in time".to_owned()));
         assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
+    }
+
+    /// A stand-in CLI in `dir` running `body`.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("claude");
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("the stand-in is written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is made executable");
+        script
+    }
+
+    /// The number `path` holds once the stand-in has written it.
+    #[cfg(unix)]
+    fn written_pid(path: &Path) -> rustix::process::Pid {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|read| read.trim().parse().ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                return pid;
+            }
+            assert!(
+                Instant::now() < until,
+                "the stand-in never wrote its number"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A wrapper that answers and leaves something in the background holding
+    /// its output open is read up to its answer, and what it left is ended
+    /// with it, rather than waited on: `niobe doctor`, and the diagnostics
+    /// of a report, would otherwise hang until it ended.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_cli_leaves_holding_its_output_is_ended_with_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let group = dir.path().join("group");
+        let script = stand_in(
+            dir.path(),
+            &format!(
+                "(sleep 60 &)\necho $$ > '{0}.new'; mv '{0}.new' '{0}'\necho 1.0",
+                group.display()
+            ),
+        );
+        let started = Instant::now();
+
+        let said = probe(&script, &["--version"]);
+
+        assert_eq!(said, Ok((true, "1.0\n".to_owned())));
+        assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
+        let group = written_pid(&group);
+        let until = Instant::now() + Duration::from_secs(60);
+        while rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH) {
+            assert!(
+                Instant::now() < until,
+                "what the CLI left outlived the probe"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Something that left the CLI's process group and holds its output open
+    /// is not waited on past the deadline: what was printed by then is the
+    /// answer.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_held_open_from_outside_the_group_is_read_until_the_deadline() {
+        // `perl` is what leaves the group here, which macOS has no `setsid`
+        // command for; a machine without it has nothing to run this with.
+        let perl = std::process::Command::new("perl")
+            .arg("-e1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !perl.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let escaped = dir.path().join("escaped");
+        let script = stand_in(
+            dir.path(),
+            &format!(
+                "perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{0}.new\"); \
+                 print $f $$; close($f); rename(\"{0}.new\", \"{0}\"); sleep 30' &\n\
+                 until [ -e '{0}' ]; do sleep 0.05; done\n\
+                 echo 1.0",
+                escaped.display()
+            ),
+        );
+        let started = Instant::now();
+
+        let said = probe(&script, &["--version"]);
+
+        let took = started.elapsed();
+        let _ = rustix::process::kill_process(written_pid(&escaped), rustix::process::Signal::KILL);
+        assert_eq!(said, Ok((true, "1.0\n".to_owned())));
+        assert!(took < PROBE_DEADLINE + Duration::from_secs(5), "{took:?}");
     }
 
     /// An empty executable file at `path`, which the lookup takes for a

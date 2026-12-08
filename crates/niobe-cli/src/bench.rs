@@ -24,14 +24,14 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use crate::cost::rfc3339;
-use crate::reaping::{end_and_reap, has_ended};
+use crate::reaping::{end_and_reap, has_ended, own_group};
 use crate::signals::Stopping;
 use crate::summary::grouped;
 
@@ -444,14 +444,6 @@ fn turn(
         },
     }
 }
-
-#[cfg(unix)]
-fn own_group(command: &mut Command) {
-    std::os::unix::process::CommandExt::process_group(command, 0);
-}
-
-#[cfg(not(unix))]
-fn own_group(_command: &mut Command) {}
 
 /// Whether the check at `check` passes in `work`: `sh` runs it there and
 /// exits 0 within its deadline, and no signal stopped the bench meanwhile.
@@ -872,6 +864,8 @@ fn minutes(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::process::Command;
 
     /// What another user of a shared temporary directory can leave at the
     /// name a task's copy would take: a directory this user cannot empty, with

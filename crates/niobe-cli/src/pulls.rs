@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use niobe_tui::app::{PullRequest, PullRequests, PullState, Repo};
 
 use crate::reaper::Reaper;
-use crate::reaping::{end_and_reap, has_ended};
+use crate::reaping::{end_and_reap, has_ended, own_group};
 
 /// How often the pull requests are asked for again while nothing here moved.
 const EVERY: Duration = Duration::from_secs(120);
@@ -386,14 +386,6 @@ fn pull_request(pull: &serde_json::Value) -> Result<PullRequest, String> {
         title: pull["title"].as_str().unwrap_or_default().to_owned(),
     })
 }
-
-#[cfg(unix)]
-fn own_group(command: &mut Command) {
-    std::os::unix::process::CommandExt::process_group(command, 0);
-}
-
-#[cfg(not(unix))]
-fn own_group(_command: &mut Command) {}
 
 /// Whether the group a reaped `gh` led, `group`, is gone, looked at until it
 /// is or [`GROUP_LOOKS`] times, ten milliseconds apart, so a second at most,

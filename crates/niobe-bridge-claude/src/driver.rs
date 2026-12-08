@@ -807,16 +807,16 @@ impl std::error::Error for SpawnError {
 }
 
 /// The file the program `binary` names: itself where it has a directory in
-/// it, and otherwise the first executable regular file of that name in a
-/// directory `path` names by an absolute path.
+/// it, and otherwise the first regular file of that name this process may
+/// execute in a directory `path` names by an absolute path.
 ///
 /// An empty or relative entry is passed over. Every program Niobe starts by
 /// name — the CLI, its sign-in, `git`, `ps`, a copier — runs in the
 /// repository, or from wherever niobe was started, where such an entry,
 /// `bin` or the empty one `::` leaves, would find a program the clone
 /// commits; so the file is found here and started by its path rather than
-/// looked up again by the spawn. A file that is not executable is passed
-/// over as the shell's own lookup passes over it.
+/// looked up again by the spawn. A file this process may not execute is
+/// passed over as the shell's own lookup passes over it.
 pub fn found_on_path(binary: &Path, path: &OsStr) -> Option<PathBuf> {
     if binary.components().count() > 1 {
         return Some(binary.to_path_buf());
@@ -827,19 +827,23 @@ pub fn found_on_path(binary: &Path, path: &OsStr) -> Option<PathBuf> {
         .find(|candidate| runnable(candidate))
 }
 
-/// Whether `path` leads to a regular file someone may execute.
+/// Whether `path` leads to a regular file this process may execute.
 fn runnable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && executable(&meta))
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) && executable(path)
 }
 
+/// Whether this process may execute `path`, as the system decides for it —
+/// by the owner's bits where it owns the file, the group's where it is in
+/// the file's group, and the others' otherwise. Any execute bit at all is
+/// not enough: `execvp` passes over a file it is refused, and so does the
+/// lookup, rather than stop on one only another user may run.
 #[cfg(unix)]
-fn executable(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
+fn executable(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 #[cfg(not(unix))]
-fn executable(_meta: &std::fs::Metadata) -> bool {
+fn executable(_path: &Path) -> bool {
     true
 }
 
@@ -3444,6 +3448,35 @@ mod tests {
             found_on_path(Path::new("claude"), &path),
             Some(second.path().join("claude"))
         );
+    }
+
+    /// A `claude` earlier on `PATH` that only its group may run, owned by
+    /// the operator, is one the operator may not run, and is passed over as
+    /// `execvp` passes over it: taken, every session would stop on a
+    /// refusal to execute it. Root may run any file with an execute bit, so
+    /// it is taken there.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_executable_only_by_others_is_passed_over_for_the_next_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (first, second) = (
+            tempfile::tempdir().expect("a scratch directory"),
+            tempfile::tempdir().expect("a scratch directory"),
+        );
+        for (dir, mode) in [(&first, 0o010), (&second, 0o755)] {
+            let claude = dir.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\n").expect("the file is written");
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(mode))
+                .expect("the mode can be set");
+        }
+        let path = std::env::join_paths([first.path(), second.path()])
+            .expect("the directories make a PATH");
+
+        let expected = match rustix::process::geteuid().is_root() {
+            true => first.path().join("claude"),
+            false => second.path().join("claude"),
+        };
+        assert_eq!(found_on_path(Path::new("claude"), &path), Some(expected));
     }
 
     /// The CLI runs its hooks and its tools' commands by name, in the

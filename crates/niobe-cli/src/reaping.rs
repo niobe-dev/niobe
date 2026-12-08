@@ -13,7 +13,18 @@
 //! after.
 
 use std::io;
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
+
+/// Starts what `command` starts at the head of a process group of its own,
+/// so that [`end_and_reap`] ends what it leaves running with it and nothing
+/// else.
+#[cfg(unix)]
+pub(crate) fn own_group(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+#[cfg(not(unix))]
+pub(crate) fn own_group(_command: &mut Command) {}
 
 /// Whether `child` has ended, looked at without reaping it: a zombie keeps
 /// its number, and the number of the group it leads, its own.

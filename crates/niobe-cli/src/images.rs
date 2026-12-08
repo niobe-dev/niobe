@@ -29,7 +29,6 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -445,7 +444,7 @@ enum Unread {
 /// What `reader` read off the clipboard: `None` where it ran and found no
 /// image there.
 fn read_with(reader: &Reader, patience: Duration) -> Result<Option<Vec<u8>>, Unread> {
-    let scratch = Scratch::new("png");
+    let scratch = Scratch::new("png").map_err(|_| Unread::Failed)?;
     let args = reader
         .args
         .iter()
@@ -484,7 +483,7 @@ fn read_with(reader: &Reader, patience: Duration) -> Result<Option<Vec<u8>>, Unr
 /// [`shrink_edges`] that brings it within what a model takes; `None` where
 /// none does, or it could not be shrunk at all.
 fn shrink(shrinker: &Reader, bytes: &[u8], patience: Duration) -> Option<Vec<u8>> {
-    let input = Scratch::new("image");
+    let input = Scratch::new("image").ok()?;
     std::fs::write(input.path(), bytes).ok()?;
     let long_edge = dimensions(bytes).map(|(width, height)| width.max(height));
     shrink_edges(long_edge).into_iter().find_map(|edge| {
@@ -512,7 +511,7 @@ fn shrink_edges(long_edge: Option<u32>) -> Vec<u32> {
 
 /// The image at `input` as `shrinker` shrinks it to `edge` on its long side.
 fn shrink_to(shrinker: &Reader, input: &Path, edge: u32, patience: Duration) -> Option<Vec<u8>> {
-    let output = Scratch::new("jpg");
+    let output = Scratch::new("jpg").ok()?;
     let args = shrinker.args.iter().map(|arg| {
         arg.replace(INPUT, &input.display().to_string())
             .replace(FILE, &output.path().display().to_string())
@@ -681,28 +680,35 @@ fn open_regular(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     Ok(file.metadata()?.is_file().then_some(file))
 }
 
-/// A file in the temporary directory that is removed when it goes, whether or
-/// not anything was written to it.
-struct Scratch(PathBuf);
+/// A file in a directory of its own under the temporary directory, new,
+/// readable by the operator alone and under a name nobody can guess, which is
+/// removed with what is in it when it goes, whether or not anything was
+/// written there.
+///
+/// Its own directory rather than a name in the temporary directory itself:
+/// on a `/tmp` other users share, a name they could guess is one they could
+/// plant a link at, which the image written there, by Niobe or by the
+/// program handed the path, would go through to whatever it leads to.
+struct Scratch {
+    dir: PathBuf,
+    file: PathBuf,
+}
 
 impl Scratch {
-    fn new(extension: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!(
-            "niobe-image-{}-{n}.{extension}",
-            std::process::id()
-        )))
+    fn new(extension: &str) -> std::io::Result<Self> {
+        let dir = crate::settings::new_private_dir(&std::env::temp_dir(), "niobe-image")?;
+        let file = dir.join(format!("image.{extension}"));
+        Ok(Self { dir, file })
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        &self.file
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -963,7 +969,7 @@ mod tests {
     #[test]
     fn a_file_swapped_for_a_pipe_as_it_is_read_is_refused_rather_than_waited_on() {
         use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let dir = tempfile::tempdir().expect("a scratch directory");
         let image = wrote_png(dir.path(), "image");
@@ -1323,6 +1329,52 @@ mod tests {
         assert!(
             matches!(fetched.as_slice(), [Fetched { source: Source::File(path), image: Ok(_) }] if path == "shot.png"),
             "{fetched:?}"
+        );
+    }
+
+    /// Links planted in the temporary directory, removed when dropped.
+    struct Planted(Vec<PathBuf>);
+
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            for link in &self.0 {
+                let _ = std::fs::remove_file(link);
+            }
+        }
+    }
+
+    /// The image handed to the shrinker is written where nobody else can have
+    /// put anything first: on a `/tmp` other users share, a link planted at a
+    /// name they could guess would have the operator's image written through
+    /// it, over any file of the operator's it leads to.
+    #[test]
+    fn an_image_handed_to_the_shrinker_is_not_written_through_a_planted_link() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let target = dir.path().join("target");
+        std::fs::write(&target, "").expect("the target is written");
+        let planted = Planted(
+            (0..4096)
+                .map(|n| {
+                    std::env::temp_dir()
+                        .join(format!("niobe-image-{}-{n}.image", std::process::id()))
+                })
+                .filter(|link| std::os::unix::fs::symlink(&target, link).is_ok())
+                .collect(),
+        );
+        let refusing = Reader {
+            program: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "exit 1".to_owned()],
+            output: Output::File,
+        };
+
+        let shrunk = shrink(&refusing, &too_large(), STAND_IN_PATIENCE);
+
+        assert_eq!(shrunk, None);
+        assert!(!planted.0.is_empty(), "no link could be planted");
+        assert_eq!(
+            std::fs::read(&target).expect("the target is there").len(),
+            0,
+            "the image was written through a planted link"
         );
     }
 }
