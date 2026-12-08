@@ -75,7 +75,8 @@ pub fn remember_then<T>(
 }
 
 /// [`remember_then`], with `check` asked of where the file's path leads — the
-/// path resolved, links followed — once the lock on its directory is held and
+/// file's real path, links followed, or where it is not there yet its
+/// directory's real path with its name — once the lock on its directory is held and
 /// before anything is read or written, a refusal it gives refusing the write,
 /// and the write refused where the path leads elsewhere than it did when the
 /// lock was asked for.
@@ -763,6 +764,48 @@ allow = [
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         assert_eq!(left, ["config.toml"], "a failed write left a file behind");
+    }
+
+    /// A path that led outside when it was first read and leads back inside
+    /// by the time the lock is held is refused, not written where it led
+    /// first: the lock on the outside directory is held while `.niobe` is
+    /// swapped back, and the writer waiting on it then finds the path moved.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_swapped_back_while_the_lock_was_waited_for_is_not_written() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).expect("made");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).expect("made");
+        let niobe = repo.join(".niobe");
+        std::os::unix::fs::symlink(&outside, &niobe).expect("linked");
+        let file = niobe.join("config.toml");
+        let held = replace::Lock::directory(&outside).expect("the lock is taken");
+
+        let refused = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| remember(&file, &Rule::tool("Read")));
+            // The writer reads the path, finds it outside and waits on the
+            // lock held here; the swap is made while it waits.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_file(&niobe).expect("the link is removed");
+            std::fs::create_dir(&niobe).expect("a directory in its place");
+            drop(held);
+            writer.join().expect("the writer ends")
+        });
+
+        let refused = refused.expect_err("the moved path is not written");
+        assert!(
+            refused
+                .to_string()
+                .contains("while its lock was waited for"),
+            "{refused}"
+        );
+        assert!(
+            !outside.join("config.toml").exists(),
+            "nothing written outside"
+        );
+        assert!(!niobe.join("config.toml").exists(), "nor inside");
     }
 
     /// The check is asked of where the write goes — the path resolved, links
