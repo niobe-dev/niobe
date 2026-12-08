@@ -71,7 +71,24 @@ pub fn remember_then<T>(
     rule: &Rule,
     then: impl FnOnce(&Remembered) -> T,
 ) -> Result<T, ConfigError> {
-    remember_with(path, rule, |file, bytes| file.write_all(bytes), then)
+    remember_checked_then(path, rule, |_| Ok(()), then)
+}
+
+/// [`remember_then`], with `check` asked of the file's path once the lock on
+/// its directory is held and before anything is read or written, a refusal it
+/// gives refusing the write.
+///
+/// For a caller that writes only where the path still leads where it did:
+/// between a check made before the lock and the write, which can wait on the
+/// lock for seconds, whoever can write beside the file can swap the directory
+/// for a link that leads elsewhere.
+pub fn remember_checked_then<T>(
+    path: &Path,
+    rule: &Rule,
+    check: impl FnOnce(&Path) -> Result<(), String>,
+    then: impl FnOnce(&Remembered) -> T,
+) -> Result<T, ConfigError> {
+    remember_with(path, rule, |file, bytes| file.write_all(bytes), check, then)
 }
 
 /// The config file's text either side of [`remember`].
@@ -95,6 +112,7 @@ fn remember_with<T>(
     path: &Path,
     rule: &Rule,
     write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    check: impl FnOnce(&Path) -> Result<(), String>,
     then: impl FnOnce(&Remembered) -> T,
 ) -> Result<T, ConfigError> {
     let failed = |error| ConfigError::Write {
@@ -105,6 +123,7 @@ fn remember_with<T>(
     let dir = replace::parent(&target);
     std::fs::create_dir_all(dir).map_err(failed)?;
     let _lock = replace::Lock::directory(dir).map_err(failed)?;
+    check(path).map_err(|why| failed(std::io::Error::other(why)))?;
 
     let before = match crate::read::text(&target) {
         Ok(text) => Some(text),
@@ -693,6 +712,7 @@ allow = [
                 out.write_all(&bytes[..bytes.len() / 2])?;
                 Err(std::io::Error::other("the disk is full"))
             },
+            |_| Ok(()),
             Remembered::clone,
         )
         .expect_err("the write failed");
@@ -708,6 +728,32 @@ allow = [
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         assert_eq!(left, ["config.toml"], "a failed write left a file behind");
+    }
+
+    /// A check refused once the lock is held writes nothing: the file keeps
+    /// what it held, and the refusal is what the caller is told.
+    #[test]
+    fn a_check_refused_under_the_lock_writes_nothing() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[permissions]\nallow = []\n").expect("written");
+
+        let refused = remember_checked_then(
+            &file,
+            &Rule::tool("Read"),
+            |_| Err("it now leads outside the repository".to_owned()),
+            Remembered::clone,
+        )
+        .expect_err("the check refused");
+
+        assert!(
+            refused.to_string().contains("outside the repository"),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read"),
+            "[permissions]\nallow = []\n"
+        );
     }
 
     // Only where the directory can be locked: elsewhere a writer goes

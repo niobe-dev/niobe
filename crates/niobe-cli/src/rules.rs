@@ -159,8 +159,16 @@ impl ConfigRules {
     /// [`Background`], which does this on a thread of its own.
     pub fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
         crate::repo::writes_inside(&self.root, &self.path)?;
-        niobe_config::remember_then(&self.path, rule, |remembered| self.keep_trust(remembered))
-            .map_err(|error| error.to_string().into())
+        // Asked again once the lock is held: the wait for it gives whoever
+        // can write in the repository time to swap `.niobe/` for a link.
+        let root = self.root.clone();
+        niobe_config::remember_checked_then(
+            &self.path,
+            rule,
+            |path| crate::repo::writes_inside(&root, path),
+            |remembered| self.keep_trust(remembered),
+        )
+        .map_err(|error| error.to_string().into())
     }
 }
 
