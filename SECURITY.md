@@ -54,8 +54,11 @@ commands and the sign-in run under is `/bin/sh`, by its path, and the reaper's g
 the `sleep` found the same way. What Niobe starts — the CLI, whose hooks and tools' commands look
 programs up by name, the sign-in, your `!` commands, `git` and its helpers — is handed your `PATH`
 with those entries taken out, or none at all where it has no absolute entry, which leaves the
-system's default. A profile of yours whose `env` sets a `PATH` with such an entry is refused
-outright. `crates/niobe-bridge-claude/src/driver.rs`, `crates/niobe-cli/src/program.rs`,
+system's default. That holds for what reads the environment it is started with — the CLI's
+hooks and MCP servers, `git`'s helpers, your `!` commands — but not for the commands the agent's
+Bash tool runs: the CLI runs those after sourcing a snapshot it took of your shell's startup
+files, which sets your `PATH` again as they set it, relative entries included, so keep none in
+them. A profile of yours whose `env` sets a `PATH` with such an entry is refused outright. `crates/niobe-bridge-claude/src/driver.rs`, `crates/niobe-cli/src/program.rs`,
 `crates/niobe-cli/src/backend.rs`, `crates/niobe-cli/src/commands.rs` and
 `crates/niobe-cli/tests/pty.rs` have the tests.
 
