@@ -224,6 +224,17 @@ impl Totals {
             .saturating_add(self.reasoning)
     }
 
+    /// Whether any usage record measured something: carried a token, or
+    /// reported a cost, even one of nothing.
+    ///
+    /// Not the same as any record folded in: a record of neither owes for a
+    /// request only the backend's next bill states, so a session of only
+    /// those has no token count to show, and a zero there would read as a
+    /// measurement. A turn of only those has no token figure either.
+    pub fn measured(&self) -> bool {
+        self.tokens() > 0 || !self.reported_cost_by_model.is_empty()
+    }
+
     /// Whether a reported cost covers every usage record, i.e. whether
     /// [`Totals::reported_cost_usd`] is the whole bill and may be shown as a
     /// measurement rather than a floor.
@@ -328,6 +339,14 @@ impl Totals {
         }
         self.agent_work_stranded |= self.agent_work_unbilled;
     }
+}
+
+/// Whether a record measured anything: carried a token, or reported a cost,
+/// even one of nothing. One of no tokens and no cost is how a backend owes
+/// for a request only its next bill states — the Claude bridge owes one for
+/// each title it asks for and each guess at the next prompt.
+fn measures(usage: &Usage) -> bool {
+    usage.tokens() > 0 || reported_cost(usage).is_some()
 }
 
 /// The money a record reports, where it is a sum of money at all.
@@ -742,11 +761,13 @@ pub struct TurnRecord {
     /// [`Totals::tokens`] uses: the session's total when the turn ended less
     /// its total when the turn began.
     ///
-    /// `None` where no usage record landed in that span — a turn interrupted
-    /// or failed before its first message was reported nothing, and a zero
-    /// would read as a measurement — and where the session's total had
-    /// reached the largest count there is, which it stays at whatever is
-    /// added. `Some(0)` is a turn whose records said it spent none.
+    /// `None` where no usage record that measured anything landed in that
+    /// span — a turn interrupted or failed before its first message was
+    /// reported nothing, and a record of no tokens and no cost only owes for
+    /// a request, so a zero would read as a measurement — and where the
+    /// session's total had reached the largest count there is, which it
+    /// stays at whatever is added. `Some(0)` is a turn whose records said it
+    /// spent none.
     pub tokens: Option<u64>,
     /// How far the five-hour window moved across the turn, as a share of the
     /// window: `0.01` is one percent of it.
@@ -990,8 +1011,9 @@ pub struct SessionState {
     ended_last: bool,
     /// Whether the last event folded was the session's process leaving it.
     left_last: bool,
-    /// Whether a usage record has landed since the last turn began or ended,
-    /// which is the span a turn's tokens are counted over.
+    /// Whether a usage record that measured anything has landed since the
+    /// last turn began or ended, which is the span a turn's tokens are
+    /// counted over.
     usage_reported: bool,
     user_messages: u64,
     /// The last title the backend gave the session.
@@ -1360,7 +1382,10 @@ impl SessionState {
                     true => self.bill_usage(usage),
                     false => self.unbilled.push(Unbilled::Usage(usage.clone())),
                 }
-                self.usage_reported = true;
+                // A record that measured nothing owes for a request its
+                // backend states only in its next bill: owed above, and no
+                // sign that the turn spent anything.
+                self.usage_reported |= measures(usage);
             }
 
             // The last report replaces the one before it: a window is a level,
@@ -3337,6 +3362,27 @@ mod tests {
         assert!(!totals.cost_fully_reported());
     }
 
+    /// A record of no tokens and no cost is how a backend owes for a request
+    /// only its next bill states — a title, a guess at the next prompt — and
+    /// measures nothing; a record that carries a token or a cost measures
+    /// something, even a cost of nothing.
+    #[test]
+    fn only_a_record_carrying_tokens_or_a_cost_measures_anything() {
+        let owed = usage(0, 0, None);
+        assert!(!SessionState::replay(&[]).totals().measured());
+        assert!(!SessionState::replay([&owed]).totals().measured());
+        assert!(
+            SessionState::replay([&owed, &usage(1, 0, None)])
+                .totals()
+                .measured()
+        );
+        assert!(
+            SessionState::replay([&owed, &usage(0, 0, Some(0.0))])
+                .totals()
+                .measured()
+        );
+    }
+
     /// A cache write bought for an hour costs twice the input rate where five
     /// minutes costs 1.25×, so the share is what a session is priced from. The
     /// fold has to carry it: a total that drops it prices every write at the
@@ -4287,6 +4333,35 @@ mod tests {
         }
 
         assert!(state.turns().is_empty());
+    }
+
+    /// A record of no tokens and no cost — a guess at the next prompt or a
+    /// title owed for until the next bill — spent nothing that was measured,
+    /// so the clear's turn it lands in is still no turn, live or read back,
+    /// and what it owes is still owed.
+    #[test]
+    fn a_request_owed_for_in_the_turn_that_typed_a_clear_makes_it_no_turn() {
+        let after_the_clear = [Event::Cleared, usage(0, 0, None), Event::TurnEnded];
+        let live: Vec<Event> = std::iter::once(said("/clear"))
+            .chain(after_the_clear.iter().cloned())
+            .collect();
+
+        for (events, read) in [(&live[..], "live"), (&after_the_clear[..], "read back")] {
+            let state = SessionState::replay(events);
+            assert!(state.turns().is_empty(), "{read}: {:?}", state.turns());
+            assert_eq!(state.totals().records_unsettled, 1, "{read}");
+        }
+    }
+
+    /// A turn whose only record owes for a request measured no tokens: its
+    /// figure is absent, not a zero.
+    #[test]
+    fn a_turn_whose_only_record_owes_for_a_request_has_no_token_figure() {
+        let state = SessionState::replay(&[said("go"), usage(0, 0, None), Event::TurnEnded]);
+
+        let turns = state.turns();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].tokens, None);
     }
 
     #[test]
@@ -6256,7 +6331,8 @@ mod tests {
 
     /// A turn no usage record landed in — interrupted, or failed before the
     /// first message — has no token figure, which is not the same as one
-    /// that reported spending none.
+    /// that reported spending none: a record of no tokens that states a
+    /// cost, here one of nothing.
     #[test]
     fn a_turn_nothing_reported_usage_for_has_no_token_figure() {
         let state = SessionState::replay(&[
@@ -6266,7 +6342,7 @@ mod tests {
             prompt(),
             Event::TurnEnded,
             prompt(),
-            cached(0, 0, 0, 0),
+            usage(0, 0, Some(0.0)),
             Event::TurnEnded,
         ]);
         let tokens: Vec<Option<u64>> = state.turns().iter().map(|turn| turn.tokens).collect();

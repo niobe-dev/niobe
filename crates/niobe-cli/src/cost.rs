@@ -111,11 +111,11 @@ pub(crate) fn rfc3339(at: SystemTime) -> String {
     )
 }
 
-/// Every token `totals` spent, where a backend reported any usage at all:
-/// `None` for a session no usage record reached, as `niobe replay` and the
-/// Usage pane read it, rather than a zero nothing measured.
+/// Every token `totals` spent, where a usage record measured any usage at
+/// all: `None` for a session none did, as `niobe replay` reads it, rather
+/// than a zero nothing measured.
 fn tokens(totals: &Totals) -> Option<u64> {
-    (totals.records > 0).then(|| totals.tokens())
+    totals.measured().then(|| totals.tokens())
 }
 
 /// A token count as the tables print it, an em dash where there is none.
@@ -157,9 +157,12 @@ pub(crate) fn figures(session: &SessionState) -> Map<String, Value> {
             "older_recording": m.settlement_unrecorded(),
         })
     });
-    // A session no usage record reached measured nothing, so its tokens are
-    // null as its row in the table is a dash, not an object of zeros.
-    let tokens = (t.records > 0).then(|| {
+    // A session no usage record measured anything of has nothing to give,
+    // so its tokens are null and its models none, as its row in the table is
+    // a dash, not an object of zeros.
+    let measured = t.measured().then_some(t);
+    let models = measured.map_or_else(|| json!({}), |t| json!(t.tokens_by_model));
+    let tokens = measured.map(|t| {
         json!({
             "input": t.input,
             "output": t.output,
@@ -174,7 +177,7 @@ pub(crate) fn figures(session: &SessionState) -> Map<String, Value> {
     Map::from_iter([
         ("billing".to_owned(), json!(billing(Billed::of(session)))),
         ("tokens".to_owned(), json!(tokens)),
-        ("models".to_owned(), json!(t.tokens_by_model)),
+        ("models".to_owned(), models),
         ("cost".to_owned(), json!(cost)),
     ])
 }
@@ -188,9 +191,9 @@ fn csv_row(folded: &Folded) -> String {
     let session = &folded.state;
     let t = session.totals();
     let m = money(session);
-    // A session no usage record reached measured nothing, so its token
-    // fields are empty as its row in the table is a dash, not a row of zeros.
-    let measured = (t.records > 0).then_some(t);
+    // A session no usage record measured anything of has no token fields
+    // to give, as its row in the table is a dash, not a row of zeros.
+    let measured = t.measured().then_some(t);
     let count = |kind: fn(&Totals) -> u64| field(measured.map(kind));
     [
         folded.id.get().to_string(),
@@ -536,15 +539,16 @@ mod tests {
     fn a_session_that_reported_no_usage_has_a_dash_for_its_tokens_not_a_zero() {
         let sessions = [unreported(1, 1_789_732_800), session(2, 1_789_732_900, 0)];
         let table = lines("repo", &sessions, Narrowing::default(), Format::Table);
-        // The first measured nothing; the second reported a record of no
-        // tokens, which is a measured zero.
+        // The first reported no record; the second only a record of no tokens
+        // and no cost, as a request owed for until the next bill is, which
+        // measured nothing either.
         assert_eq!(
             table[1],
             " 1  2026-09-18T12:00:00Z  unknown             —  —"
         );
         assert_eq!(
             table[2],
-            " 2  2026-09-18T12:01:40Z  unknown             0  —"
+            " 2  2026-09-18T12:01:40Z  unknown             —  —"
         );
     }
 
@@ -552,25 +556,24 @@ mod tests {
     fn a_csv_row_of_a_session_that_reported_no_usage_leaves_its_tokens_empty_not_zero() {
         let sessions = [unreported(1, 1_789_732_800), session(2, 1_789_732_900, 0)];
         let csv = lines("repo", &sessions, Narrowing::default(), Format::Csv);
-        // The first measured nothing, so it has no figure to give; the second
-        // reported a record of no tokens, which is a measured zero.
+        // Neither measured anything, so neither has a figure to give: the
+        // second reported only a record of no tokens and no cost, as a request
+        // owed for until the next bill is.
         assert_eq!(csv[1], "1,2026-09-18T12:00:00Z,unknown,,,,,,,,,,,,,");
-        assert_eq!(
-            csv[2],
-            "2,2026-09-18T12:01:40Z,unknown,0,0,0,0,0,0,0,0,,,,,"
-        );
+        assert_eq!(csv[2], "2,2026-09-18T12:01:40Z,unknown,,,,,,,,,,,,,");
     }
 
     #[test]
     fn the_json_of_a_session_that_reported_no_usage_has_no_tokens_not_zeros() {
         let sessions = [unreported(1, 1_789_732_800), session(2, 1_789_732_900, 0)];
         let document = document("repo", &sessions);
-        // The first measured nothing, so it has no counts to give; the second
-        // reported a record of no tokens, which is a measured zero.
-        assert_eq!(document["sessions"][0]["tokens"], Value::Null);
-        assert_eq!(document["sessions"][0]["models"], json!({}));
-        assert_eq!(document["sessions"][1]["tokens"]["total"], 0);
-        assert_eq!(document["sessions"][1]["models"], json!({"opus-5": 0}));
+        // Neither measured anything, so neither has counts to give: the second
+        // reported only a record of no tokens and no cost, as a request owed
+        // for until the next bill is.
+        for session in 0..2 {
+            assert_eq!(document["sessions"][session]["tokens"], Value::Null);
+            assert_eq!(document["sessions"][session]["models"], json!({}));
+        }
     }
 
     #[test]

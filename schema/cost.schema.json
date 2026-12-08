@@ -78,7 +78,7 @@
       ]
     },
     "tokens": {
-      "description": "Every token the session spent, whatever it was billed by, or null where no usage record reached it — a session left before its first turn, a turn that failed before the model answered: nothing was measured there, and no count of it is a zero.",
+      "description": "Every token the session spent, whatever it was billed by, or null where no usage record measured any — none reached it, as for a session left before its first turn or a turn that failed before the model answered, or only records of no tokens and no cost did, as for a request the backend owes for until its next bill: nothing was measured there, and no count of it is a zero.",
       "oneOf": [
         {
           "type": "null"

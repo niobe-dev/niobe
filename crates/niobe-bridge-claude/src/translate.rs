@@ -154,6 +154,16 @@ const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 /// cent is below anything a screen shows and far above that error.
 const COST_TOLERANCE_USD: f64 = 0.000_05;
 
+/// The most models one bill is read for.
+///
+/// The CLI bills a session under each id it ran a model as — the session's
+/// model, its window's id, the small model it titles and summarises with, a
+/// sub-agent's — which is a handful in every session recorded. A bill naming
+/// more is no bill a CLI wrote: each id it names would become a usage record
+/// of every turn's, in the store and in the Usage pane, and the bill is read
+/// again for every accounting a transcript read back holds.
+pub(crate) const MOST_MODELS_BILLED: usize = 64;
+
 /// What the CLI's result of a sub-agent call opens with when it ran the agent
 /// in the background. Read off the transcripts on the machine this was
 /// written on, 2 November 2026: all 966 launches from 2.1.231 on opened with
@@ -183,6 +193,33 @@ struct Counts {
 }
 
 impl Counts {
+    /// How many kinds of token a count holds.
+    const KINDS: usize = 4;
+
+    /// Each kind of token alone — input, output, cache read, cache write —
+    /// with every other kind counted as none.
+    fn by_kind(self) -> [Self; Self::KINDS] {
+        let none = Self::default();
+        [
+            Self {
+                input: self.input,
+                ..none
+            },
+            Self {
+                output: self.output,
+                ..none
+            },
+            Self {
+                cache_read: self.cache_read,
+                ..none
+            },
+            Self {
+                cache_write: self.cache_write,
+                ..none
+            },
+        ]
+    }
+
     fn add(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
@@ -432,8 +469,16 @@ impl Spent {
     ///
     /// A cost recorded there that no bill can be leaves the spend unknown:
     /// measuring the resumed session's bills from it would report the
-    /// difference as spend.
+    /// difference as spend. So does a block naming more models than
+    /// [`MOST_MODELS_BILLED`], which no live bill is read for either.
     pub(crate) fn from_model_usage(model_usage: &BTreeMap<String, wire::ModelUsage>) -> Self {
+        if model_usage.len() > MOST_MODELS_BILLED {
+            return Self::unknown(format!(
+                "the CLI recorded a bill naming {} models, more than the {MOST_MODELS_BILLED} \
+                 Niobe reads a bill for",
+                model_usage.len()
+            ));
+        }
         let unmeant = model_usage
             .iter()
             .find_map(|(model, usage)| match &usage.cost_usd {
@@ -3625,10 +3670,13 @@ impl Translator {
             self.cut_off(&None, left, CarriedOn::No, out);
         }
         self.reconcile_turn(outcome.usage.as_ref(), out);
-        self.report_billing(Some(&outcome.model_usage), out);
-        self.attribute_held(&outcome.model_usage, out);
-        self.report_cost(&outcome, out);
-        self.learn_windows(&outcome.model_usage, out);
+        let bill = bill_read(&outcome.model_usage, out);
+        self.report_billing(bill, out);
+        if let Some(bill) = bill {
+            self.attribute_held(bill, out);
+            self.report_cost(&outcome, out);
+            self.learn_windows(bill, out);
+        }
 
         // The closing line lists every call the turn refused, including the
         // ones already reported as they happened. Anything left is a refusal
@@ -4193,45 +4241,84 @@ impl Translator {
     /// an id of the same model that grew more than was filed under it. Moving
     /// everything filed under the family instead would report the family's
     /// own growth again, and moving nothing would report the window's.
+    ///
+    /// Each model's ids are gathered once and reconciled once, in steps that
+    /// grow with the number of ids rather than with its square.
     fn file_messages_under_their_bill(
         &mut self,
         model_usage: &BTreeMap<String, wire::ModelUsage>,
     ) -> Vec<String> {
-        let family_of = |(id, usage): (&String, &wire::ModelUsage)| {
-            usage.canonical_model.clone().unwrap_or_else(|| id.clone())
-        };
-        let families: Vec<String> = model_usage.iter().map(family_of).collect();
+        let mut families: BTreeMap<&str, Vec<(&str, Counts)>> = BTreeMap::new();
+        for (id, usage) in model_usage {
+            let family = usage.canonical_model.as_deref().unwrap_or(id);
+            families
+                .entry(family)
+                .or_default()
+                .push((id, Counts::from(usage)));
+        }
         let mut moved = Vec::new();
-        for family in families {
-            let bills: BTreeMap<String, Counts> = model_usage
-                .iter()
-                .filter(|entry| family_of(*entry) == family)
-                .map(|(id, usage)| (id.clone(), Counts::from(usage)))
-                .collect();
-            let mut spare: BTreeMap<String, Counts> = bills
-                .iter()
-                .map(|(id, bill)| (id.clone(), bill.beyond(self.filed(id))))
-                .collect();
-            spare
-                .entry(family.clone())
-                .or_insert_with(|| self.filed(&family));
-            for (target, bill) in &bills {
-                let mut short = self.filed(target).beyond(*bill);
-                for (source, left) in &mut spare {
-                    let take = left.least(short);
-                    if source == target || take.is_empty() {
-                        continue;
-                    }
-                    *left = take.beyond(*left);
-                    short = take.beyond(short);
-                    self.shift(source, target, take);
-                    if !moved.contains(source) {
-                        moved.push(source.clone());
-                    }
+        let mut gave = BTreeSet::new();
+        for (family, bills) in families {
+            for (source, target, take) in self.transfers(family, &bills) {
+                self.shift(source, target, take);
+                if gave.insert(source) {
+                    moved.push(source.to_owned());
                 }
             }
         }
         moved
+    }
+
+    /// What each of one model's ids, `bills` in the order the ids sort,
+    /// takes of what was filed beyond the bill under another id of it, or
+    /// under the `family` itself where it is not billed: as `(source,
+    /// target, tokens)`, target by target in that order and, for each, source
+    /// by source in that order.
+    ///
+    /// Each kind of token is handed on by itself: a target takes what it is
+    /// short of a kind from the first source with any of it left, then the
+    /// next, so a source emptied of a kind is never looked at again for it.
+    /// An id is never its own source: it is short of a kind only where less
+    /// was filed under it than billed, and has some to spare only where more
+    /// was.
+    fn transfers<'a>(
+        &self,
+        family: &'a str,
+        bills: &[(&'a str, Counts)],
+    ) -> Vec<(&'a str, &'a str, Counts)> {
+        let mut spare: BTreeMap<&str, Counts> = bills
+            .iter()
+            .map(|&(id, bill)| (id, bill.beyond(self.filed(id))))
+            .collect();
+        spare.entry(family).or_insert_with(|| self.filed(family));
+        let mut sources: Vec<(&str, Counts)> = spare.into_iter().collect();
+        let mut targets: Vec<(&str, Counts)> = bills
+            .iter()
+            .map(|&(id, bill)| (id, self.filed(id).beyond(bill)))
+            .collect();
+        let mut taken: BTreeMap<(usize, usize), Counts> = BTreeMap::new();
+        for kind in 0..Counts::KINDS {
+            let (mut target, mut source) = (0, 0);
+            while let (Some(short), Some(left)) = (targets.get(target), sources.get(source)) {
+                let (short, left) = (short.1.by_kind()[kind], left.1.by_kind()[kind]);
+                if short.is_empty() {
+                    target += 1;
+                    continue;
+                }
+                if left.is_empty() {
+                    source += 1;
+                    continue;
+                }
+                let take = left.least(short);
+                targets[target].1 = take.beyond(targets[target].1);
+                sources[source].1 = take.beyond(sources[source].1);
+                taken.entry((target, source)).or_default().add(take);
+            }
+        }
+        taken
+            .into_iter()
+            .map(|((target, source), take)| (sources[source].0, targets[target].0, take))
+            .collect()
     }
 
     /// The tokens reported under `model` so far this session.
@@ -4363,6 +4450,27 @@ fn unmeant_cost(what: &str, text: &str) -> Event {
         "the CLI reported {what} as costing `{text}`, which no bill can be, so no cost was \
          counted from it. The next cost it reports is measured from the last one that could be."
     ))
+}
+
+/// The per-model bill a `result` carries, where it names no more models than
+/// [`MOST_MODELS_BILLED`]; otherwise `None`, saying it was passed over.
+///
+/// Passing it over loses nothing a later bill does not carry: the CLI's bill
+/// is a running total, so the next one read holds whatever this one did.
+fn bill_read<'a>(
+    model_usage: &'a BTreeMap<String, wire::ModelUsage>,
+    out: &mut Vec<Event>,
+) -> Option<&'a BTreeMap<String, wire::ModelUsage>> {
+    if model_usage.len() <= MOST_MODELS_BILLED {
+        return Some(model_usage);
+    }
+    out.push(warn(format!(
+        "the turn's bill names {} models, more than the {MOST_MODELS_BILLED} Niobe reads a \
+         bill for, so it was passed over: what it holds is counted from the next bill Niobe \
+         can read.",
+        model_usage.len()
+    )));
+    None
 }
 
 /// A record settling what went out under `model` that the CLI billed under
@@ -6990,6 +7098,169 @@ mod tests {
             })
             .collect();
         assert_eq!(billed, [("opus-5", 0, 0), ("opus-5[1m]", 2, 3)]);
+    }
+
+    /// A bill of `models` ids, each named the same model, as a line of the
+    /// CLI's would carry it.
+    fn bill_of_one_model(models: usize) -> String {
+        let entries: Vec<String> = (0..models)
+            .map(|n| format!(r#""m{n}":{{"canonicalModel":"x"}}"#))
+            .collect();
+        format!(
+            r#"{{"type":"result","subtype":"success","modelUsage":{{{}}}}}"#,
+            entries.join(",")
+        )
+    }
+
+    /// A bill is read for every live turn and for every accounting a
+    /// transcript holds, so one a planted transcript fills with ids that
+    /// share a model must not hold `--resume` or the history dialog up.
+    #[test]
+    fn a_bill_naming_thousands_of_ids_of_one_model_is_read_at_once() {
+        let line = bill_of_one_model(5_000);
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let events = translator().line(&line);
+            let _ = sent.send(events);
+        });
+
+        let events = read
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a bill of 5,000 ids is read within five seconds");
+        assert!(events.contains(&Event::TurnEnded), "{events:?}");
+    }
+
+    /// No CLI bills a session under more than a handful of ids; a bill naming
+    /// more than any does is passed over, saying so, rather than filling the
+    /// session with a record for each, and the turn still ends.
+    #[test]
+    fn a_bill_naming_more_models_than_any_cli_bills_is_passed_over_saying_so() {
+        let events = translator().line(&bill_of_one_model(MOST_MODELS_BILLED + 1));
+
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Usage(_))),
+            "{events:?}"
+        );
+        assert_eq!(
+            warnings(&events),
+            [format!(
+                "the turn's bill names {} models, more than the {MOST_MODELS_BILLED} Niobe \
+                 reads a bill for, so it was passed over: what it holds is counted from the \
+                 next bill Niobe can read.",
+                MOST_MODELS_BILLED + 1
+            )]
+        );
+        assert!(events.contains(&Event::TurnEnded), "{events:?}");
+    }
+
+    /// The reconciliation of one model's ids grows with their number, not
+    /// with its square or its cube, whatever bound a bill is read to.
+    #[test]
+    fn thousands_of_ids_of_one_model_are_reconciled_at_once() {
+        let entries: Vec<String> = (0..5_000)
+            .map(|n| format!(r#""m{n}":{{"inputTokens":1,"outputTokens":1,"canonicalModel":"x"}}"#))
+            .collect();
+        let bill: BTreeMap<String, wire::ModelUsage> =
+            serde_json::from_str(&format!("{{{}}}", entries.join(",")))
+                .expect("each entry is a model's usage");
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut translator = translator();
+            translator.line(r#"{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{"type":"message_start","message":{"model":"x"}}}"#);
+            translator.line(r#"{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{"type":"message_delta","usage":{"input_tokens":5000,"output_tokens":5000}}}"#);
+            let moved = translator.file_messages_under_their_bill(&bill);
+            let each_filed = bill.keys().all(|id| {
+                translator.filed(id)
+                    == Counts {
+                        input: 1,
+                        output: 1,
+                        ..Counts::default()
+                    }
+            });
+            let _ = sent.send((moved, each_filed, translator.filed("x")));
+        });
+
+        let (moved, each_filed, left) = read
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("5,000 ids of one model are reconciled within five seconds");
+        assert_eq!(moved, ["x"]);
+        assert!(each_filed, "every id took its one token of each kind");
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// A bill naming as many models as Niobe reads is read whole.
+    #[test]
+    fn a_bill_naming_as_many_models_as_niobe_reads_is_read() {
+        let entries: Vec<String> = (0..MOST_MODELS_BILLED)
+            .map(|n| format!(r#""m{n}":{{"inputTokens":1,"outputTokens":0}}"#))
+            .collect();
+        let events = translator().line(&format!(
+            r#"{{"type":"result","subtype":"success","modelUsage":{{{}}}}}"#,
+            entries.join(",")
+        ));
+
+        let records = events
+            .iter()
+            .filter(|event| matches!(event, Event::Usage(_)))
+            .count();
+        assert_eq!(records, MOST_MODELS_BILLED, "{events:?}");
+        assert!(warnings(&events).is_empty(), "{events:?}");
+    }
+
+    /// Ids of one model billed beyond what was filed under them take the
+    /// difference from the ids filed beyond their bill, the targets and the
+    /// sources each in the order the ids sort, a kind of token at a time.
+    #[test]
+    fn ids_of_one_model_take_what_they_are_short_from_those_filed_beyond_their_bill() {
+        let mut translator = translator();
+        let agent = |model: &str, input: u64, output: u64| {
+            [
+                format!(
+                    r#"{{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{{"type":"message_start","message":{{"model":"{model}"}}}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"stream_event","parent_tool_use_id":"toolu_task","event":{{"type":"message_delta","usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#
+                ),
+            ]
+        };
+        for line in agent("opus-5", 20, 1)
+            .into_iter()
+            .chain(agent("opus-5[fast]", 0, 3))
+        {
+            translator.line(&line);
+        }
+
+        let events = translator.line(
+            r#"{"type":"result","subtype":"success","modelUsage":{"opus-5[1m]":{"inputTokens":30,"outputTokens":5,"costUSD":0.3,"canonicalModel":"opus-5"},"opus-5[fast]":{"inputTokens":50,"outputTokens":0,"canonicalModel":"opus-5"}},"total_cost_usd":0.3}"#,
+        );
+
+        // The window's id is short 30 in and 5 out: it takes all the family
+        // has, which sorts first, then the fast id's 3 output, and 10 in and 1
+        // out are its own. Nothing is left for the fast id, whose 50 in are
+        // its own. Both gave something up, in that order, and neither had a
+        // cost of its own to settle it, so each is settled elsewhere.
+        let billed: Vec<(&str, u64, u64, Option<f64>)> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Usage(usage) => Some((
+                    usage.model.as_str(),
+                    usage.input,
+                    usage.output,
+                    usage.cost_usd,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            billed,
+            [
+                ("opus-5[1m]", 10, 1, Some(0.3)),
+                ("opus-5[fast]", 50, 0, None),
+                ("opus-5", 0, 0, Some(0.0)),
+                ("opus-5[fast]", 0, 0, Some(0.0)),
+            ]
+        );
+        assert!(warnings(&events).is_empty(), "{events:?}");
     }
 
     #[test]

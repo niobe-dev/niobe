@@ -3407,6 +3407,28 @@ mod tests {
         assert_eq!(far.cost_usd("claude-sonnet-5"), None);
     }
 
+    /// An accounting naming more models than any CLI bills a session under
+    /// is no bill to measure a resumed session's from, as a live bill naming
+    /// that many is passed over.
+    #[test]
+    fn a_cost_state_naming_more_models_than_any_cli_bills_leaves_the_spend_unknown() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join(format!("crowded.{EXTENSION}"));
+        let models: Vec<String> = (0..=translate::MOST_MODELS_BILLED)
+            .map(|n| format!(r#""m{n}":{{"inputTokens":1,"outputTokens":1,"costUSD":0.5}}"#))
+            .collect();
+        let record = format!(
+            r#"{{"type":"cost-state","totalCostUSD":1,"modelUsage":{{{}}}}}"#,
+            models.join(",")
+        );
+        std::fs::write(&path, format!("{record}\n")).expect("the temporary directory is writable");
+
+        let spent = spent(&path).expect("the file reads");
+
+        assert!(!spent.is_known());
+        assert_eq!(spent.cost_usd("m0"), None);
+    }
+
     #[test]
     fn a_cost_state_record_too_long_to_hold_is_read_as_one_cut_off() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");

@@ -943,8 +943,7 @@ fn lines_of(stated: u64, unstated: u64, changes: u64) -> String {
 /// was billed, which `niobe --resume <id>` prints session by session; a
 /// dollar sum across sessions billed differently would add unlike things.
 fn usage(sessions: &[Folded]) -> Vec<String> {
-    let records = sum(sessions, |s| s.totals().records);
-    if records == 0 {
+    if !sessions.iter().any(|s| s.state.totals().measured()) {
         return vec!["— no usage was reported.".to_owned()];
     }
     vec![format!(
@@ -1376,6 +1375,28 @@ mod tests {
         assert_eq!(
             highlights(&[session])[2],
             "- 1 of 4 tool calls finished without failing."
+        );
+    }
+
+    /// A request the backend owes for until its next bill is folded as a
+    /// record of no tokens and no cost, which measured no usage.
+    #[test]
+    fn sessions_whose_only_records_measured_nothing_report_no_usage() {
+        let owed = Event::Usage(niobe_core::event::Usage {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: "opus-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        });
+        assert_eq!(
+            usage(&[folded(1, std::slice::from_ref(&owed)), folded(2, &[owed])]),
+            ["— no usage was reported."]
         );
     }
 

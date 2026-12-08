@@ -41,7 +41,7 @@ pub fn lines(app: &App) -> Vec<String> {
 /// zero there would read as a session that did no reasoning.
 fn tokens(session: &SessionState) -> String {
     let t = session.totals();
-    if t.records == 0 {
+    if !t.measured() {
         return "—".to_owned();
     }
     let mut line = format!(
@@ -286,6 +286,27 @@ mod tests {
         let summary = lines(&folded(&[]));
         assert_eq!(summary[0], "tokens      —");
         assert_eq!(summary[1], "cost        —");
+    }
+
+    /// A request the backend owes for until its next bill — a title, a guess
+    /// at the next prompt — is folded as a record of no tokens and no cost,
+    /// which measured no tokens: they are a dash, not a row of zeros.
+    #[test]
+    fn a_session_whose_only_record_measured_nothing_shows_a_dash_for_its_tokens() {
+        let owed = Event::Usage(Usage {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: Some(0),
+            reasoning: 0,
+            model: "opus-5".to_owned(),
+            cost_usd: None,
+            settles_model: Some(false),
+            fast: false,
+        });
+        let summary = lines(&folded(&[owed]));
+        assert_eq!(summary[0], "tokens      —");
     }
 
     #[test]
