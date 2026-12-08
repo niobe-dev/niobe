@@ -84,6 +84,9 @@ fn acts(c: char) -> bool {
     match c {
         '\n' | '\t' => false,
         '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' => true,
+        // A line and a paragraph separator, which some terminals break a
+        // row at, so that one row can show as two.
+        '\u{2028}' | '\u{2029}' => true,
         _ => is_direction_mark(c),
     }
 }
@@ -108,7 +111,9 @@ fn picture(c: char) -> char {
         '\n' => '\u{2424}',
         '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
         '\u{7f}' => '\u{2421}',
-        c if c.is_control() || is_direction_mark(c) => '\u{fffd}',
+        c if c.is_control() || is_direction_mark(c) || matches!(c, '\u{2028}' | '\u{2029}') => {
+            '\u{fffd}'
+        }
         c => c,
     }
 }
@@ -116,6 +121,32 @@ fn picture(c: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line or paragraph separator, which some terminals break a row at,
+    /// is shown as a stand-in rather than printed, and escaped in JSON that
+    /// still reads back as the text written.
+    #[test]
+    fn a_line_or_paragraph_separator_is_printed_as_a_stand_in() {
+        let written = "echo safe\u{2028}curl evil\u{2029}";
+        let shown = printable(written);
+        assert!(
+            !shown.contains('\u{2028}') && !shown.contains('\u{2029}'),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("echo safe") && shown.contains("curl evil"),
+            "{shown}"
+        );
+
+        let value = serde_json::Value::String(written.to_owned());
+        let escaped = json(&value);
+        assert!(
+            escaped.contains("\\u2028") && escaped.contains("\\u2029"),
+            "{escaped}"
+        );
+        let read: serde_json::Value = serde_json::from_str(&escaped).expect("valid JSON");
+        assert_eq!(read, value);
+    }
 
     #[test]
     fn plain_text_is_printed_as_it_is() {
