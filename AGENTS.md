@@ -1078,7 +1078,9 @@ reviewers that encode both, for an agent working in this tree.
   file there would leave an output for a commit, refused where it tracks a
   file — either refused, and no rule written, where `.niobe` leads to a name holding a control
   character, which no ignore rule can name, and a newline would split into rules of the
-  clone's — and
+  clone's, and where, in a work tree git answers in, `.niobe` leads to a name git cannot be
+  asked about — not UTF-8 — or git answers whether either is tracked or ignored only with an
+  error, which is never read as ignored — and
   the `git` reads of the working tree made on a thread of its own as the shell's `Watch`,
   each sent only where it differs from the last, with the shell's index of its files — the
   Editor's tree of them and the paths `@` completes from, lowercased — and of its working tree —

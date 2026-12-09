@@ -256,12 +256,12 @@ pub fn store_stays_inside(root: &Path) -> Result<(), String> {
 
 /// The store's paths relative to the repository root, as git is asked about
 /// them: the store and the side files SQLite makes beside it.
-fn store_pathspecs(root: &Path) -> Vec<String> {
-    let store = store_in_tree(root);
-    std::iter::once(String::new())
+fn store_pathspecs(root: &Path) -> Result<Vec<String>, String> {
+    let store = store_in_tree(root)?;
+    Ok(std::iter::once(String::new())
         .chain(STORE_SIDE_FILES.iter().map(|suffix| (*suffix).to_owned()))
         .map(|suffix| format!("{store}{suffix}"))
-        .collect()
+        .collect())
 }
 
 /// Where the store of `root` is in the repository's tree, as git names it:
@@ -272,29 +272,71 @@ fn store_pathspecs(root: &Path) -> Vec<String> {
 /// store there; and git answers nothing about a path beyond a link but an
 /// error, so asked about `.niobe/sessions.db` it says neither that the file
 /// is tracked nor whether it is ignored. Where the store's place cannot be
-/// put as a path under the root, it is named as it is written.
-fn store_in_tree(root: &Path) -> String {
-    in_tree(root, &store_path(root), format!("{DIR}/{STORE_FILE}"))
+/// put as a path under the root, the store is refused ([`in_tree`]).
+fn store_in_tree(root: &Path) -> Result<String, String> {
+    in_tree(root, &store_path(root))
 }
 
 /// Where `path`, a file of the repository rooted at `root`, is in its tree, as
-/// git names it, for the reason [`store_in_tree`] gives; `written` where it
-/// cannot be put as a path under the root.
-fn in_tree(root: &Path, path: &Path, written: String) -> String {
-    let Some(existing) = path.ancestors().find(|part| part.exists()) else {
-        return written;
+/// git names it, for the reason [`store_in_tree`] gives.
+///
+/// Refused where it cannot be put as a path under the root — a link the clone
+/// commits as `.niobe` to a directory whose name is not UTF-8, say — since the
+/// path as written runs through that link, and git asked about it answers
+/// only an error, which is no answer to whether it is tracked or ignored.
+fn in_tree(root: &Path, path: &Path) -> Result<String, String> {
+    let unnamed = || {
+        format!(
+            "{} cannot be named as a path git reads under {}: niobe cannot ask git whether it \
+             is tracked or ignored, and will not keep its files where git may offer them for a \
+             commit. Make `.niobe` a directory of its own and start again",
+            path.display().to_string().escape_debug(),
+            root.display().to_string().escape_debug()
+        )
     };
+    let existing = path
+        .ancestors()
+        .find(|part| part.exists())
+        .ok_or_else(unnamed)?;
     let (Ok(real_root), Ok(real), Ok(rest)) = (
         std::fs::canonicalize(root),
         std::fs::canonicalize(existing),
         path.strip_prefix(existing),
     ) else {
-        return written;
+        return Err(unnamed());
     };
     match real.join(rest).strip_prefix(&real_root).map(Path::to_str) {
-        Ok(Some(inside)) if !inside.is_empty() => inside.replace(std::path::MAIN_SEPARATOR, "/"),
-        _ => written,
+        Ok(Some(inside)) if !inside.is_empty() => {
+            Ok(inside.replace(std::path::MAIN_SEPARATOR, "/"))
+        }
+        _ => Err(unnamed()),
     }
+}
+
+/// Whether `root` is a work tree git works in, and so one git could publish
+/// niobe's files from.
+///
+/// Not where git cannot be run there, nor where it answers every question
+/// with an error — a `.git` that is not a repository, or one git refuses as
+/// another user's (`safe.directory`) — since the operator's own `git add`
+/// fails there too. Only inside a work tree git answers is an error from it
+/// no answer about niobe's files ([`needs_rule`]).
+fn in_work_tree(root: &Path) -> bool {
+    matches!(
+        git_status(root, &["rev-parse", "--is-inside-work-tree"]),
+        Some((0, answer)) if answer.trim_end() == "true"
+    )
+}
+
+/// The refusal for a place of niobe's, named `in_tree` as git names it, that
+/// git, asked whether it is tracked or ignored, answered only with an error.
+fn unanswered(in_tree: &str, code: i32) -> String {
+    format!(
+        "git could not say whether {} is tracked or ignored (it exited with {code}): niobe \
+         will not keep its files where git may offer them for a commit. Make `.niobe` a \
+         directory of its own and start again",
+        in_tree.escape_debug()
+    )
 }
 
 /// `path` as an ignore rule matches it alone: with every character a rule
@@ -360,11 +402,16 @@ fn git_status(root: &Path, args: &[&str]) -> Option<(i32, String)> {
 fn store_is_not_tracked(root: &Path) -> Result<(), String> {
     // The store's place is the repository's to choose, and a name there may
     // hold a pattern character.
-    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
-    let specs = store_pathspecs(root);
-    args.extend(specs.iter().map(String::as_str));
-    let Some((0, listed)) = git_status(root, &args) else {
+    if !in_work_tree(root) {
         return Ok(());
+    }
+    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+    let specs = store_pathspecs(root)?;
+    args.extend(specs.iter().map(String::as_str));
+    let listed = match git_status(root, &args) {
+        Some((0, listed)) => listed,
+        Some((code, _)) => return Err(unanswered(&specs.join(", "), code)),
+        None => return Ok(()),
     };
     match listed.split('\0').find(|name| !name.is_empty()) {
         None => Ok(()),
@@ -385,10 +432,13 @@ fn store_is_not_tracked(root: &Path) -> Result<(), String> {
 /// is never committed or cloned. A repository where it still is not ignored
 /// is refused: the store would be one `git add -A` from publication.
 fn keep_store_unpublished(root: &Path) -> Result<(), String> {
-    let store = store_in_tree(root);
+    if !in_work_tree(root) {
+        return Ok(());
+    }
+    let store = store_in_tree(root)?;
     let asked = unmagic(&store);
     let ignored = |root: &Path| git_status(root, &["check-ignore", "-q", "--", &asked]);
-    if !matches!(ignored(root), Some((1, _))) {
+    if !needs_rule(ignored(root), &store)? {
         return Ok(());
     }
     let rule = ignore_rule(&store).ok_or_else(|| no_rule_for(&store))?;
@@ -419,8 +469,11 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
 /// refused before anything is written there: a tracked output would take
 /// what a command printed into the next `git commit -a`.
 pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
+    if !in_work_tree(root) {
+        return Ok(());
+    }
     let dir = trim_dir(root);
-    let in_tree = in_tree(root, &dir, format!("{DIR}/{}", crate::trim::DIR));
+    let in_tree = in_tree(root, &dir)?;
     trim_is_not_tracked(root, &in_tree)?;
     // Read as a config is: the file arrived with the clone, and a link in
     // its place to `/dev/zero` or a FIFO is never read past a mebibyte or
@@ -435,7 +488,7 @@ pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
     let asked = unmagic(&in_tree);
     let ignored =
         |root: &Path| git_status(root, &["check-ignore", "-q", "--no-index", "--", &asked]);
-    if ours || !matches!(ignored(root), Some((1, _))) {
+    if ours || !needs_rule(ignored(root), &in_tree)? {
         return Ok(());
     }
     let rule = ignore_rule(&in_tree).ok_or_else(|| no_rule_for(&in_tree))?;
@@ -449,6 +502,19 @@ pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
         return Err(not_ignored_trim(&in_tree));
     }
     Ok(())
+}
+
+/// Whether `git check-ignore`'s `answer` about `in_tree` calls for a rule:
+/// 1 says it is not ignored, 0 that it is, and no answer at all that git
+/// could not be run there ([`git_status`]). Anything else is git failing to
+/// answer — a path beyond a link, or one it reads as magic — and is refused,
+/// never read as ignored.
+fn needs_rule(answer: Option<(i32, String)>, in_tree: &str) -> Result<bool, String> {
+    match answer {
+        Some((1, _)) => Ok(true),
+        Some((0, _)) | None => Ok(false),
+        Some((code, _)) => Err(unanswered(in_tree, code)),
+    }
 }
 
 /// `in_tree`, a path from the repository's root, as `git check-ignore` reads
@@ -504,8 +570,10 @@ fn exclude(root: &Path, rules: &str) -> std::io::Result<()> {
 /// ignores instead.
 fn trim_is_not_tracked(root: &Path, in_tree: &str) -> Result<(), String> {
     let args = ["--literal-pathspecs", "ls-files", "-z", "--", in_tree];
-    let Some((0, listed)) = git_status(root, &args) else {
-        return Ok(());
+    let listed = match git_status(root, &args) {
+        Some((0, listed)) => listed,
+        Some((code, _)) => return Err(unanswered(in_tree, code)),
+        None => return Ok(()),
     };
     let ignore_file = format!("{in_tree}/.gitignore");
     match listed
@@ -5280,6 +5348,89 @@ mod tests {
                 "the trim directory behind {name:?} is offered for a commit"
             );
         }
+    }
+
+    /// A clone whose `.niobe` links to a directory `d` of a submodule `s`,
+    /// with an ignore file there that ignores nothing: git, asked about a
+    /// path in the submodule, answers only that it is in one.
+    #[cfg(unix)]
+    fn clone_with_niobe_in_a_submodule(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = repository();
+        let work = dir.path().join("work");
+        let origin = dir.path().join("origin").display().to_string();
+        run(
+            &work,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                &origin,
+                "s",
+            ],
+        );
+        std::fs::create_dir_all(work.join("s").join("d")).expect("the directory is made");
+        for (name, text) in files {
+            let path = work.join("s").join("d").join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("the directory is made");
+            }
+            std::fs::write(path, text).expect("the file is written");
+        }
+        std::os::unix::fs::symlink("s/d", work.join(DIR))
+            .expect("a link can be made in a temporary directory");
+        (dir, work)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_git_cannot_answer_for_is_refused_and_not_made() {
+        let (_dir, work) = clone_with_niobe_in_a_submodule(&[(".gitignore", "")]);
+        let before = excluded(&work);
+
+        let said = open_or_create_store(&work)
+            .expect_err("a store git cannot say is ignored may be offered for a commit");
+
+        assert!(said.contains("git could not say"), "{said}");
+        assert_eq!(excluded(&work), before);
+        assert!(!work.join("s").join("d").join(STORE_FILE).exists());
+    }
+
+    #[test]
+    fn only_git_saying_one_calls_for_a_rule_and_only_an_answer_or_no_git_passes() {
+        assert_eq!(needs_rule(Some((1, String::new())), "p"), Ok(true));
+        assert_eq!(needs_rule(Some((0, String::new())), "p"), Ok(false));
+        assert_eq!(needs_rule(None, "p"), Ok(false));
+        for code in [128, 2, -1] {
+            let said = needs_rule(Some((code, String::new())), "p")
+                .expect_err("an error from git is no answer");
+            assert!(said.contains(&format!("exited with {code}")), "{said}");
+        }
+    }
+
+    /// Linux lets a directory be named by bytes that are not UTF-8, which no
+    /// path git is asked about can hold; macOS refuses to make one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_store_behind_a_link_to_a_name_that_is_not_utf8_is_refused_and_not_made() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = repository();
+        let work = dir.path().join("work");
+        let name = std::ffi::OsStr::from_bytes(b"\xff");
+        std::fs::create_dir_all(work.join(name)).expect("the directory is made");
+        std::fs::write(work.join(name).join(".gitignore"), "").expect("the file is written");
+        std::os::unix::fs::symlink(name, work.join(DIR))
+            .expect("a link can be made in a temporary directory");
+        let before = excluded(&work);
+
+        let said = open_or_create_store(&work).expect_err("git cannot be asked about the store");
+
+        assert!(said.contains("cannot be named"), "{said}");
+        assert_eq!(excluded(&work), before);
+        assert!(!work.join(name).join(STORE_FILE).exists());
+        let said = keep_trim_unpublished(&work).expect_err("nor about the trim directory");
+        assert!(said.contains("cannot be named"), "{said}");
     }
 
     #[test]
