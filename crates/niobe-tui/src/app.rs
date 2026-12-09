@@ -2697,6 +2697,11 @@ struct Find {
 }
 
 impl Find {
+    /// How many bytes of query the search holds now.
+    fn query_bytes(&self) -> usize {
+        self.query.lines().iter().map(String::len).sum()
+    }
+
     /// Steps to the next of `found` down the transcript, or up it, going
     /// round at either end.
     fn step(&mut self, found: &[crate::find::Found], down: bool) {
@@ -10374,6 +10379,11 @@ impl App {
             (KeyCode::Enter | KeyCode::Up, _) => find.step(self.drawn.found(), false),
             (KeyCode::Down, _) => find.step(self.drawn.found(), true),
             (KeyCode::Tab, _) => {}
+            (KeyCode::Char(c), _)
+                if find.query_bytes().saturating_add(c.len_utf8()) > FIND_QUERY_BYTES
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {}
             _ => {
                 if find.query.input(Input::from(key)) {
                     find.current = None;
@@ -11214,8 +11224,16 @@ impl App {
         let Some(find) = self.find.as_mut() else {
             return false;
         };
-        if find.query.insert_str(joined_lines(text)) {
+        let joined = joined_lines(text);
+        let held = cut_to(&joined, FIND_QUERY_BYTES.saturating_sub(find.query_bytes()));
+        if find.query.insert_str(held) {
             find.current = None;
+        }
+        if held.len() < joined.len() {
+            self.hint = Some(format!(
+                "The search holds {} KiB of query — the rest of the paste was left out",
+                FIND_QUERY_BYTES / 1024
+            ));
         }
         true
     }
@@ -13910,6 +13928,21 @@ fn glyph_before_cursor(composer: &TextArea<'static>) -> String {
 }
 
 /// A paste for somewhere that holds one line: its lines joined by spaces.
+/// The most of a query the transcript's search holds, in bytes: the query
+/// is matched against the whole transcript and laid out on every frame while
+/// the search is open, so a paste of megabytes into it would stall each one.
+const FIND_QUERY_BYTES: usize = 1024;
+
+/// The longest start of `text` no longer than `most` bytes that ends at a
+/// character's boundary.
+fn cut_to(text: &str, most: usize) -> &str {
+    let mut end = most.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).unwrap_or_default()
+}
+
 fn joined_lines(text: &str) -> String {
     text.replace('\n', " ")
 }
@@ -23917,6 +23950,42 @@ mod tests {
             app.composer().is_empty(),
             "the paste landed behind the search"
         );
+    }
+
+    /// The query is matched against the whole transcript and laid out on
+    /// every frame while the search is open, so it holds what a search
+    /// needs, as the Editor's does, and says what it left out.
+    #[test]
+    fn the_search_holds_a_kibibyte_of_query_however_much_is_pasted_or_typed() {
+        let mut app = app();
+        ctrl_f(&mut app);
+
+        app.on_paste(&"error: line ".repeat(200_000));
+
+        let held = app.find_query().expect("Ctrl+F opened the search");
+        assert_eq!(held.len(), FIND_QUERY_BYTES);
+        assert!(
+            app.hint().is_some_and(|said| said.contains("left out")),
+            "{:?}",
+            app.hint()
+        );
+        app.on_key(key(KeyCode::Char('x')));
+        app.on_paste("é");
+        assert_eq!(
+            app.find_query().map(|query| query.len()),
+            Some(FIND_QUERY_BYTES)
+        );
+
+        app.on_key(key(KeyCode::Backspace));
+        app.on_key(key(KeyCode::Backspace));
+        app.on_paste("éé");
+        let query = app.find_query().expect("the search is open");
+        assert_eq!(
+            query.len(),
+            FIND_QUERY_BYTES,
+            "a character that fits is kept"
+        );
+        assert!(query.ends_with('é'));
     }
 
     #[test]
