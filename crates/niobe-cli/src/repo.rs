@@ -431,14 +431,22 @@ fn store_is_not_tracked(root: &Path) -> Result<(), String> {
 /// repository's `info/exclude` otherwise, which is the operator's alone and
 /// is never committed or cloned. A repository where it still is not ignored
 /// is refused: the store would be one `git add -A` from publication.
+///
+/// Each side file SQLite writes beside the store is asked about too: one
+/// ignored for the store's own name may ignore nothing else, and the journal
+/// holds the session's latest prompts and outputs until it is checkpointed.
 fn keep_store_unpublished(root: &Path) -> Result<(), String> {
     if !in_work_tree(root) {
         return Ok(());
     }
     let store = store_in_tree(root)?;
-    let asked = unmagic(&store);
-    let ignored = |root: &Path| git_status(root, &["check-ignore", "-q", "--", &asked]);
-    if !needs_rule(ignored(root), &store)? {
+    let specs = store_pathspecs(root)?;
+    let ignored = |spec: &str| git_status(root, &["check-ignore", "-q", "--", &unmagic(spec)]);
+    let mut needed = false;
+    for spec in &specs {
+        needed |= needs_rule(ignored(spec), spec)?;
+    }
+    if !needed {
         return Ok(());
     }
     let rule = ignore_rule(&store).ok_or_else(|| no_rule_for(&store))?;
@@ -446,7 +454,11 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
         root,
         &format!("# Written by niobe: the session store is not for commits.\n/{rule}\n/{rule}-*\n"),
     );
-    if written.is_err() || !matches!(ignored(root), Some((0, _))) {
+    if written.is_err()
+        || !specs
+            .iter()
+            .all(|spec| matches!(ignored(spec), Some((0, _))))
+    {
         return Err(not_ignored(&store));
     }
     Ok(())
@@ -5212,6 +5224,33 @@ mod tests {
             "the store is not offered to `git add -A`"
         );
         assert!(store_path(&work).exists());
+    }
+
+    /// SQLite writes the store's journal beside it, and a session's latest
+    /// prompts and outputs are in that journal until it is checkpointed.
+    #[test]
+    fn a_committed_ignore_file_naming_only_the_store_leaves_no_side_file_for_a_commit() {
+        let (_dir, work) = clone_with(&[(".gitignore", "sessions.db\n")]);
+
+        let _store = open_or_create_store(&work).expect("the store is made");
+
+        assert_eq!(
+            untracked_or_modified(&work),
+            "",
+            "no side file of the store is offered to `git add -A`"
+        );
+    }
+
+    /// An ignore file the clone commits takes precedence over the rules
+    /// niobe can add, so one that takes a side file back is refused.
+    #[test]
+    fn a_committed_ignore_file_taking_back_a_side_file_of_the_store_is_refused() {
+        let (_dir, work) = clone_with(&[(".gitignore", "sessions.db*\n!sessions.db-wal\n")]);
+
+        let said = open_or_create_store(&work).expect_err("the journal would be published");
+
+        assert!(said.contains("is not ignored by git"), "{said}");
+        assert!(!store_path(&work).exists(), "nothing is recorded there");
     }
 
     /// A clone whose upstream committed `.niobe` as a link to `kept`, a
