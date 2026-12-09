@@ -386,7 +386,8 @@ fn store_is_not_tracked(root: &Path) -> Result<(), String> {
 /// is refused: the store would be one `git add -A` from publication.
 fn keep_store_unpublished(root: &Path) -> Result<(), String> {
     let store = store_in_tree(root);
-    let ignored = |root: &Path| git_status(root, &["check-ignore", "-q", "--", &store]);
+    let asked = unmagic(&store);
+    let ignored = |root: &Path| git_status(root, &["check-ignore", "-q", "--", &asked]);
     if !matches!(ignored(root), Some((1, _))) {
         return Ok(());
     }
@@ -431,8 +432,9 @@ pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
     // take back what is beneath a directory ignored whole. Not through the
     // index, which answers that a directory holding a tracked file — the
     // clone's ignore file — is ignored by nothing.
+    let asked = unmagic(&in_tree);
     let ignored =
-        |root: &Path| git_status(root, &["check-ignore", "-q", "--no-index", "--", &in_tree]);
+        |root: &Path| git_status(root, &["check-ignore", "-q", "--no-index", "--", &asked]);
     if ours || !matches!(ignored(root), Some((1, _))) {
         return Ok(());
     }
@@ -447,6 +449,18 @@ pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
         return Err(not_ignored_trim(&in_tree));
     }
     Ok(())
+}
+
+/// `in_tree`, a path from the repository's root, as `git check-ignore` reads
+/// it literally.
+///
+/// `check-ignore` takes its paths as pathspecs, and `--literal-pathspecs`
+/// does not stop it reading a leading `:` as magic: a directory a clone
+/// names `:(glob)d` makes it fail rather than answer, which would be read as
+/// the store needing no rule. Opening with `./` leaves nothing to read as
+/// magic and names the same path.
+fn unmagic(in_tree: &str) -> String {
+    format!("./{in_tree}")
 }
 
 /// Appends `rules` to the `info/exclude` of the repository rooted at `root`,
@@ -5144,7 +5158,10 @@ mod tests {
                 std::fs::create_dir_all(parent).expect("the directory is made");
             }
             std::fs::write(path, text).expect("the file is written");
-            run(&work, &["add", &format!("{target}/{name}")]);
+            run(
+                &work,
+                &["--literal-pathspecs", "add", &format!("{target}/{name}")],
+            );
         }
         std::os::unix::fs::symlink(target, work.join(DIR))
             .expect("a link can be made in a temporary directory");
@@ -5217,6 +5234,50 @@ mod tests {
                 excluded(&work).contains(&format!("/\\{name}/{STORE_FILE}\n")),
                 "{}",
                 excluded(&work)
+            );
+        }
+    }
+
+    /// Names `git check-ignore` would read as a pathspec's magic, which it
+    /// refuses with an error rather than answering whether they are ignored.
+    const MAGIC_NAMES: [&str; 4] = [":(glob)d", ":(top)d", ":!d", ":/d"];
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_behind_a_link_to_a_name_git_reads_as_pathspec_magic_is_still_ignored() {
+        for name in MAGIC_NAMES {
+            let (_dir, work) = clone_with_dir_linked(name, &[(".gitignore", "")]);
+
+            open_or_create_store(&work).expect("the store is made inside the repository");
+
+            assert_eq!(
+                run(
+                    &work,
+                    &["--literal-pathspecs", "status", "--short", "--", name]
+                ),
+                "",
+                "the store behind {name:?} is offered for a commit"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trim_directory_behind_a_link_to_a_name_git_reads_as_pathspec_magic_is_still_ignored() {
+        for name in MAGIC_NAMES {
+            let (_dir, work) = clone_with_dir_linked(name, &[("trim/.gitignore", "# nothing\n")]);
+            std::fs::write(work.join(name).join("trim").join("out.txt"), "printed\n")
+                .expect("the file is written");
+
+            keep_trim_unpublished(&work).expect("the trim directory is ignored");
+
+            assert_eq!(
+                run(
+                    &work,
+                    &["--literal-pathspecs", "status", "--short", "--", name]
+                ),
+                "",
+                "the trim directory behind {name:?} is offered for a commit"
             );
         }
     }
