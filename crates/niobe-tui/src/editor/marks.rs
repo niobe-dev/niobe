@@ -478,10 +478,7 @@ fn carried(found: &Found, moved: Moved, text: &[String]) -> Found {
     let mut marks = runs.done;
     if whole {
         marks.extend(removals);
-        marks.sort_by_key(|mark| match mark {
-            Mark::Added { start, .. } => *start,
-            Mark::RemovedAbove(above) => *above,
-        });
+        marks.sort_by_key(Mark::place);
     }
     Found { marks, whole }
 }

@@ -3365,6 +3365,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_removal_above_a_run_stays_before_it_once_an_edit_below_carries_them() {
+        use niobe_core::diff::{Hunk, Line, Mark};
+        use niobe_core::event::{ChangeScope, Event};
+
+        let edit = |hunk: Hunk, added: u64, removed: u64| Event::FileChange {
+            path: "a.rs".to_owned(),
+            added: Some(added),
+            removed: Some(removed),
+            hunks: vec![hunk],
+            scope: ChangeScope::Project,
+        };
+        let added = |text: &str| Line::Added(text.to_owned());
+        let wrote = Hunk::checked(
+            1,
+            1,
+            1,
+            4,
+            vec![
+                Line::Context("o1".to_owned()),
+                added("A"),
+                added("B"),
+                added("C"),
+            ],
+        )
+        .expect("counted");
+        let taken =
+            Hunk::checked(1, 1, 0, 0, vec![Line::Removed("o1".to_owned())]).expect("counted");
+        let session = niobe_core::SessionState::replay(&[edit(wrote, 3, 0), edit(taken, 0, 1)]);
+
+        let mut editor = editing("A\nB\nC\no3\n");
+        let build =
+            |open: &[&str]| Marks::build([], session.files(), open, |_| "claude".to_owned());
+        editor.mark(build(&["a.rs"]), Vec::new(), 1);
+        for _ in 0..3 {
+            editor.on_key(key(KeyCode::Down));
+        }
+        typed(&mut editor, "z");
+
+        let marks = editor
+            .shown_with_marks()
+            .and_then(|(_, located, _, _)| match located {
+                Located::At { marks, .. } => Some(marks.to_vec()),
+                Located::Untouched | Located::Unlocated | Located::Unread => None,
+            })
+            .expect("the session's lines are located in the file");
+        assert!(
+            marks.is_sorted_by_key(Mark::place),
+            "a removal comes before the line it sits above: {marks:?}"
+        );
+        let added = draw::AddedLines::of(&marks);
+        let marked: Vec<bool> = (1..=4).map(|line| added.holds(line)).collect();
+        assert_eq!(marked, [true, true, true, false]);
+    }
+
     /// A repository of four files, two of which the working tree changed.
     fn half_changed() -> Editor {
         let list = ["src/a.rs", "src/b.rs", "docs/x.md", "README.md"];

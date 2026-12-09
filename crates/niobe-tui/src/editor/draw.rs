@@ -499,26 +499,31 @@ impl Part {
     }
 }
 
-/// Whether `marks` say line `line`, counted from 1, is one added: new, or
-/// written in place of lines taken out. Where lines were only taken out
-/// nothing is marked, since no line of the text is theirs to mark.
+/// The lines a file's marks say are added — new, or written in place of
+/// lines taken out — as runs in the file's order. Where lines were only
+/// taken out nothing is marked, since no line of the text is theirs to mark.
 ///
-/// `marks` are in the file's order, as the fold keeps them, so the mark is
-/// found by halving rather than by reading every one for every row.
-fn added_at(marks: &[Mark], line: usize) -> bool {
-    let Ok(line) = u64::try_from(line) else {
-        return false;
-    };
-    let at = marks.partition_point(|mark| mark.place() < (line, false));
-    let added = |mark: &Mark| mark.added().is_some_and(|lines| lines.contains(&line));
-    let before = at.checked_sub(1).and_then(|before| marks.get(before));
-    before.is_some_and(added)
-        || marks
-            .get(at..)
-            .unwrap_or_default()
-            .iter()
-            .take(2)
-            .any(added)
+/// The removals are left out rather than passed over: one can sit inside a
+/// run, between two lines the session wrote, or share a run's first line,
+/// so the mark before a line need not be the run that holds it. Built once
+/// a frame from marks in the file's order, as the fold keeps them, so each
+/// row is found by halving rather than by reading every mark.
+pub(super) struct AddedLines(Vec<Range<u64>>);
+
+impl AddedLines {
+    /// The runs `marks`, in the file's order, add.
+    pub(super) fn of(marks: &[Mark]) -> Self {
+        Self(marks.iter().filter_map(Mark::added).collect())
+    }
+
+    /// Whether line `line`, counted from 1, is one added.
+    pub(super) fn holds(&self, line: usize) -> bool {
+        let Ok(line) = u64::try_from(line) else {
+            return false;
+        };
+        let at = self.0.partition_point(|run| run.end <= line);
+        self.0.get(at).is_some_and(|run| run.contains(&line))
+    }
 }
 
 /// Where the names of the files open were drawn, and where each one's name
@@ -833,6 +838,7 @@ fn draw_text(
         Located::At { marks, .. } => marks,
         Located::Untouched | Located::Unlocated | Located::Unread => &[],
     };
+    let (added, at_head) = (AddedLines::of(marks), AddedLines::of(head));
     let flashed = flashing(buffer.flash(), now);
     let selection = Selected::of(buffer);
     let base = Style::new().fg(theme.fg);
@@ -847,7 +853,7 @@ fn draw_text(
                 .as_mut()
                 .map(|highlighter| highlighter.line(&shown))
                 .unwrap_or_default();
-            let changed = changed_line(added_at(marks, at + 1), added_at(head, at + 1));
+            let changed = changed_line(added.holds(at + 1), at_head.holds(at + 1));
             let number_style = number_style(changed.is_some(), at == buffer.line, theme);
             let (mark, mark_style) = gutter_mark(changed, theme);
             let flash = flashed.is_some_and(|flash| flash.holds(at));
@@ -1573,13 +1579,36 @@ mod tests {
             added(6, 1),
             Mark::RemovedAbove(9),
         ];
-        let marked: Vec<bool> = (1..=8).map(|line| added_at(&marks, line)).collect();
+        let added = AddedLines::of(&marks);
+        let marked: Vec<bool> = (1..=8).map(|line| added.holds(line)).collect();
         assert_eq!(
             marked,
             [false, true, true, false, false, true, false, false]
         );
-        assert!(!added_at(&[Mark::RemovedAbove(5)], 5));
-        assert!(!added_at(&[], 1));
+        assert!(!AddedLines::of(&[Mark::RemovedAbove(5)]).holds(5));
+        assert!(!AddedLines::of(&[]).holds(1));
+    }
+
+    #[test]
+    fn a_removal_inside_a_run_of_added_lines_leaves_every_line_of_the_run_marked() {
+        use niobe_core::diff::{Hunk, Line, rebased};
+        let context = |text: &str| Line::Context(text.to_owned());
+        let added = |text: &str| Line::Added(text.to_owned());
+        let first = Hunk::checked(1, 1, 1, 2, vec![context("o1"), added("A")]).expect("counted");
+        let second = Hunk::checked(3, 1, 3, 3, vec![context("o2"), added("B"), added("C")])
+            .expect("counted");
+        let taken =
+            Hunk::checked(3, 1, 2, 0, vec![Line::Removed("o2".to_owned())]).expect("counted");
+        let marks = [first, second, taken]
+            .into_iter()
+            .try_fold(Vec::new(), |marks, hunk| rebased(&marks, &[hunk]))
+            .expect("every change said its lines");
+        // The file now reads o1 A B C o3: the removal of o2 sits between A
+        // and B, inside the run the session wrote.
+        assert_eq!(marks.len(), 2, "one run and one removal: {marks:?}");
+        let added = AddedLines::of(&marks);
+        let marked: Vec<bool> = (1..=5).map(|line| added.holds(line)).collect();
+        assert_eq!(marked, [false, true, true, true, false]);
     }
 
     #[test]
