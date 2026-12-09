@@ -83,6 +83,7 @@ impl Attention {
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Context(_)
             | Event::CompactionStarted
             | Event::CompactionEnded

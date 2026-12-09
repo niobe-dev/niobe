@@ -428,6 +428,7 @@ fn run_waiting(
                 | Event::Usage(_)
                 | Event::UsageWindows(_)
                 | Event::Billing { .. }
+                | Event::ServedElsewhere
                 | Event::Account { .. }
                 | Event::ModelConfigured { .. }
                 | Event::Context(_)

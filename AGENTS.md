@@ -643,7 +643,12 @@ reviewers that encode both, for an agent working in this tree.
   any, as the model's `Narration` of what it is doing, which the CLI shows and which is not its
   reply, said before the call it led to — and reads a request the CLI marks
   `authentication_failed` — a login expired, refused or missing — as `SignInNeeded` rather than
-  an error, which the shell offers `/login` for — and reads the CLI's
+  an error, which the shell offers `/login` for — and reads off a turn's result a provider other
+  than Anthropic's own API serving the session — Bedrock, Vertex, Foundry, a gateway, any provider
+  the result names but `firstParty` — as
+  `ServedElsewhere`, after which tokens no bill covers are valued at no rate and the figure reads
+  as a floor, the price table holding Anthropic's own rates; a transcript read back carries no
+  provider, so an import still values what no `cost-state` covers at those rates — and reads the CLI's
   own mark of a call it did not run for want of permission, beside the result live and as the
   transcript's `permissionDecision`, as refused, whoever refused it — and reads an `Edit`,
   `Write`, `Bash` or `ExitPlanMode` permission prompt's arguments as what the call would do, and

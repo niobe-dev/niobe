@@ -1036,6 +1036,16 @@ pub enum Event {
         billing: Billing,
     },
 
+    /// That the session's models are served through a provider other than
+    /// the model maker's own API — a cloud such as Bedrock or Vertex, or a
+    /// gateway — which bills at rates of its own under ids of its own.
+    ///
+    /// Tokens no bill has covered yet are then not valued at the maker's
+    /// list price, which is not what that provider charges: they are owed
+    /// for unpriced ([`crate::session::Owed::served_elsewhere`]). Said once,
+    /// and it stands for the session.
+    ServedElsewhere,
+
     /// What the backend said of the account it is signed in with, which it
     /// can say before any turn.
     ///
@@ -1569,6 +1579,7 @@ impl Event {
         match self {
             Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
             | Event::Commands { .. }
@@ -1654,6 +1665,7 @@ impl Event {
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
             | Event::Context(_)

@@ -833,6 +833,9 @@ pub struct Translator {
     /// gives way to. Kept for the process: the provider is named only with a
     /// turn's result, and the `init` that every turn repeats names none.
     served_metered: bool,
+    /// Whether a turn's result has named a provider other than Anthropic's
+    /// own API, which is said once as [`Event::ServedElsewhere`].
+    served_elsewhere: bool,
     /// What reads a shell result the CLI saved to a file, where the caller
     /// handed one in. `None` leaves every such result unread.
     read_spilled: Option<ReadSpilled>,
@@ -969,6 +972,7 @@ impl Translator {
             checked_release: false,
             billed_as: None,
             api_key_source: None,
+            served_elsewhere: false,
             billing: None,
             served_metered: false,
             read_spilled: None,
@@ -3894,13 +3898,17 @@ impl Translator {
         served: Option<&BTreeMap<String, wire::ModelUsage>>,
         out: &mut Vec<Event>,
     ) {
-        let streamed = billing_of(
-            self.api_key_source.as_deref(),
+        let providers = || {
             served
                 .into_iter()
                 .flat_map(|served| served.values())
-                .filter_map(|usage| usage.provider.as_deref()),
-        );
+                .filter_map(|usage| usage.provider.as_deref())
+        };
+        if !self.served_elsewhere && providers().any(|provider| provider != FIRST_PARTY) {
+            self.served_elsewhere = true;
+            out.push(Event::ServedElsewhere);
+        }
+        let streamed = billing_of(self.api_key_source.as_deref(), providers());
         self.served_metered |= streamed == Some(Billing::Metered);
         let billing = match self.billed_as {
             Some(Billing::Plan) if self.served_metered => Some(Billing::Metered),
@@ -4589,6 +4597,10 @@ fn short_by_unknown(model: String) -> Event {
     })
 }
 
+/// The CLI's name for Anthropic's own API as the provider that served a
+/// model, from the schema of Claude Code 2.1.282.
+const FIRST_PARTY: &str = "firstParty";
+
 /// How a session is billed, from where its credential came from and the
 /// providers that served its models. `None` where the two do not settle it.
 ///
@@ -4610,7 +4622,7 @@ fn billing_of<'a>(
     let mut first_party = false;
     for provider in providers {
         match provider {
-            "firstParty" => first_party = true,
+            FIRST_PARTY => first_party = true,
             _ => return Some(Billing::Metered),
         }
     }
@@ -6469,6 +6481,38 @@ mod tests {
                 "{provider}"
             );
         }
+    }
+
+    /// A model a cloud or a gateway served is billed at that provider's
+    /// rates under its own ids, which the shell is told once, so that tokens
+    /// no bill covers are not valued at Anthropic's list price; one on
+    /// Anthropic's own API, on a key or a plan, says nothing of the kind.
+    #[test]
+    fn a_session_a_provider_other_than_anthropics_api_serves_is_said_once_to_be_served_elsewhere() {
+        let elsewhere = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::ServedElsewhere))
+                .count()
+        };
+        for provider in ["bedrock", "vertex", "foundry", "gateway"] {
+            let mut translator = Translator::new("work");
+            assert_eq!(
+                elsewhere(&translator.line(&served_by(provider))),
+                1,
+                "{provider}"
+            );
+            assert_eq!(
+                elsewhere(&translator.line(&served_by(provider))),
+                0,
+                "{provider}"
+            );
+        }
+        let mut first_party = Translator::new("work");
+        first_party.line(
+            r#"{"type":"system","subtype":"init","session_id":"s-1","model":"opus-5","apiKeySource":"ANTHROPIC_API_KEY"}"#,
+        );
+        assert_eq!(elsewhere(&first_party.line(&served_by("firstParty"))), 0);
     }
 
     /// A CLI that does not say where its credential came from could be on a

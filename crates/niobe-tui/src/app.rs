@@ -3418,6 +3418,7 @@ impl App {
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Context(_)
             | Event::Cleared
             | Event::CompactionStarted
@@ -4411,6 +4412,7 @@ impl App {
             | Event::Account { .. }
             | Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. } => {}
@@ -9183,6 +9185,7 @@ impl App {
             | Event::Usage(_)
             | Event::UsageWindows(_)
             | Event::Billing { .. }
+            | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
             | Event::Context(_)

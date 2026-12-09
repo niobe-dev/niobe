@@ -117,6 +117,9 @@ pub struct Totals {
     /// unbilled, so that no settlement clears
     /// [`Totals::agent_work_unbilled`] again.
     agent_work_stranded: bool,
+    /// Whether the session is served through a provider other than the
+    /// model maker's own API, so that what it owes for is marked so.
+    served_elsewhere: bool,
 }
 
 /// The records of one model that no reported cost covers.
@@ -133,6 +136,9 @@ pub struct Owed {
     /// How many of the first records no settlement covers: those of a
     /// process that ended before a bill reached them. See [`Totals::strand`].
     stranded: usize,
+    /// Whether the records were served through a provider other than the
+    /// model maker's own API. See [`Owed::served_elsewhere`].
+    elsewhere: bool,
 }
 
 impl Owed {
@@ -152,6 +158,7 @@ impl Owed {
             },
             records: Vec::new(),
             stranded: 0,
+            elsewhere: false,
         }
     }
 
@@ -166,6 +173,7 @@ impl Owed {
             kept.push(record);
         }
         kept.stranded = stranded;
+        kept.elsewhere = self.elsewhere;
         *self = kept;
         covered
     }
@@ -211,6 +219,18 @@ impl Owed {
     /// that adds them up is a floor, not an estimate.
     pub fn unmeasured(&self) -> bool {
         self.records.iter().any(|record| record.tokens() == 0)
+    }
+
+    /// Whether the records were served through a provider other than the
+    /// model maker's own API ([`Event::ServedElsewhere`]).
+    ///
+    /// Such a provider bills under ids of its own at rates of its own, while
+    /// the messages a record is read from name the maker's id, so pricing a
+    /// record by its model would value it at a list price that provider does
+    /// not charge — or at one where it charges a price nobody has published.
+    /// A total that adds them up is a floor, not an estimate.
+    pub fn served_elsewhere(&self) -> bool {
+        self.elsewhere
     }
 }
 
@@ -316,10 +336,21 @@ impl Totals {
     /// Records tokens that no reported cost covers.
     fn owe(&mut self, usage: &Usage) {
         bump(&mut self.records_unsettled);
-        self.unsettled
+        let owed = self
+            .unsettled
             .entry(usage.model.clone())
-            .or_insert_with(|| Owed::new(&usage.model))
-            .push(usage);
+            .or_insert_with(|| Owed::new(&usage.model));
+        owed.elsewhere |= self.served_elsewhere;
+        owed.push(usage);
+    }
+
+    /// Marks everything owed for, and everything owed for from here on, as
+    /// served through a provider other than the model maker's own API.
+    fn serve_elsewhere(&mut self) {
+        self.served_elsewhere = true;
+        for owed in self.unsettled.values_mut() {
+            owed.elsewhere = true;
+        }
     }
 
     /// Forgets what `model` was owed for, because a cost has now covered it.
@@ -350,6 +381,15 @@ impl Totals {
             owed.stranded = owed.records.len();
         }
         self.agent_work_stranded |= self.agent_work_unbilled;
+    }
+
+    /// Nothing spent, served as `totals` was: what a conversation started
+    /// over begins its figures from.
+    fn served_as(totals: &Totals) -> Totals {
+        Totals {
+            served_elsewhere: totals.served_elsewhere,
+            ..Totals::default()
+        }
     }
 }
 
@@ -889,6 +929,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::Usage(_)
         | Event::UsageWindows(_)
         | Event::Billing { .. }
+        | Event::ServedElsewhere
         | Event::Account { .. }
         | Event::ModelConfigured { .. }
         | Event::Context(_)
@@ -1458,6 +1499,13 @@ impl SessionState {
             // but the process: see `started_over`.
             Event::Cleared => *self = self.started_over(),
 
+            // The provider serves the session whatever it has spent, and goes
+            // on serving it past a clear: see `started_over`.
+            Event::ServedElsewhere => {
+                self.totals.serve_elsewhere();
+                self.metered.serve_elsewhere();
+            }
+
             // As a fatal error does, without being one: the process stopped,
             // and whatever it was running will report nothing more.
             Event::SessionLeft => {
@@ -1894,6 +1942,8 @@ impl SessionState {
             // turn's end is no turn of this conversation either way, and
             // `end_clear` still counts a turn that sent a prompt or spent.
             clear_open: true,
+            totals: Totals::served_as(&self.totals),
+            metered: Totals::served_as(&self.metered),
             ..Self::default()
         }
     }

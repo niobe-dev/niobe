@@ -995,6 +995,7 @@ fn send_produced(
             | SessionEvent::Usage(_)
             | SessionEvent::UsageWindows(_)
             | SessionEvent::Billing { .. }
+            | SessionEvent::ServedElsewhere
             | SessionEvent::Context(_)
             | SessionEvent::Cleared
             | SessionEvent::CompactionStarted

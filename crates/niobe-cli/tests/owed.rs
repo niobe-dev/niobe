@@ -258,3 +258,86 @@ fn the_cost_is_a_floor_while_a_sub_agent_works_after_the_last_bill() {
     assert_eq!(sub_agents_cost_after(419), "$0.69");
     assert_eq!(sub_agents_cost_after(599), "$0.87");
 }
+
+/// One Claude Opus 5.5 request the backend reported no cost for, under the
+/// id the CLI's messages name it by whoever serves it.
+fn opus_5_5_request() -> Event {
+    Event::Usage(Usage {
+        input: 2_000,
+        output: 1_000,
+        cache_read: 0,
+        cache_write: 0,
+        cache_write_1h: Some(0),
+        reasoning: 0,
+        model: "claude-opus-5-5".to_owned(),
+        cost_usd: None,
+        settles_model: Some(false),
+        fast: false,
+    })
+}
+
+/// A turn's bill of $0.10 under the id the provider bills Opus 5.5 by.
+fn bedrock_bill() -> Event {
+    Event::Usage(Usage {
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        cache_write: 0,
+        cache_write_1h: Some(0),
+        reasoning: 0,
+        model: "us.anthropic.claude-opus-5-5".to_owned(),
+        cost_usd: Some(0.10),
+        settles_model: Some(true),
+        fast: false,
+    })
+}
+
+#[test]
+fn tokens_owed_on_anthropics_own_api_are_valued_at_its_list_price() {
+    // Claude Opus 5.5 on Anthropic's API: input $4, output $20:
+    //   2,000 input × 4   =  8,000
+    //   1,000 output × 20 = 20,000
+    //                       28,000 / 1e6 = $0.028
+    // beside the $0.10 billed: $0.128, an estimate.
+    let state = SessionState::replay(&[bedrock_bill(), opus_5_5_request()]);
+    let prices = bundled();
+
+    let owed = &state.totals().unsettled["claude-opus-5-5"];
+    let estimate = niobe_tui::Prices::estimate_owed(&prices, owed)
+        .expect("the bundled table prices claude-opus-5-5");
+    assert_usd(estimate, 0.028);
+    assert_eq!(niobe_tui::session_cost(&state, Some(&prices)), "~$0.13");
+}
+
+#[test]
+fn tokens_owed_through_another_provider_are_not_valued_at_anthropics_price() {
+    // The CLI's messages name `claude-opus-5-5` while Bedrock bills it as
+    // `us.anthropic.claude-opus-5-5`, which the table does not price; the
+    // $0.028 Anthropic's list would make of the request is not what Bedrock
+    // charges, so the session reads as the $0.10 billed and more, a floor.
+    for order in [
+        [Event::ServedElsewhere, bedrock_bill(), opus_5_5_request()],
+        [bedrock_bill(), opus_5_5_request(), Event::ServedElsewhere],
+    ] {
+        let state = SessionState::replay(&order);
+        let prices = bundled();
+
+        let owed = &state.totals().unsettled["claude-opus-5-5"];
+        assert_eq!(niobe_tui::Prices::estimate_owed(&prices, owed), None);
+        assert_eq!(niobe_tui::session_cost(&state, Some(&prices)), "≥$0.10");
+    }
+}
+
+#[test]
+fn a_session_served_elsewhere_stays_so_past_a_clear() {
+    let state = SessionState::replay(&[
+        Event::ServedElsewhere,
+        Event::Cleared,
+        bedrock_bill(),
+        opus_5_5_request(),
+    ]);
+
+    let owed = &state.totals().unsettled["claude-opus-5-5"];
+    assert_eq!(niobe_tui::Prices::estimate_owed(&bundled(), owed), None);
+    assert!(owed.served_elsewhere());
+}

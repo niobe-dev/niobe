@@ -43,8 +43,13 @@ pub trait Prices: std::fmt::Debug {
     /// `None` too where some of what is owed is money no token count measured
     /// ([`Owed::unmeasured`]): pricing the tokens would value the rest and
     /// pass the result off as the whole.
+    ///
+    /// `None` too where the records were served through a provider other
+    /// than the model maker's own API ([`Owed::served_elsewhere`]): they name
+    /// the maker's id, and the maker's list price is not what that provider
+    /// bills.
     fn estimate_owed(&self, owed: &Owed) -> Option<f64> {
-        if owed.unmeasured() {
+        if owed.unmeasured() || owed.served_elsewhere() {
             return None;
         }
         owed.records()
