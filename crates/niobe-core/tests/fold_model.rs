@@ -391,6 +391,16 @@ struct Model {
     /// counted as opening one: not where the turn that typed a clear may
     /// have been running.
     took_back: Option<bool>,
+    /// The prompts sent since the running turn began, or the last ended,
+    /// oldest first, but those said to have reached no backend: the first
+    /// is what captions the turn.
+    turn_prompts: Vec<String>,
+    /// The session's first prompt, which captions it, and where it is among
+    /// `turn_prompts` while its turn runs.
+    first_prompt: Option<String>,
+    first_at: Option<usize>,
+    /// What the turn the last event ended was captioned by.
+    ended_caption: Option<String>,
 }
 
 /// A turn opened by a prompt that the backend has not been heard running:
@@ -437,6 +447,13 @@ impl Model {
             && !in_no_conversation(event)
         {
             unheard.ended_last = false;
+        }
+        if let Event::UserMessage { text } = event {
+            if self.first_prompt.is_none() {
+                self.first_prompt = Some(text.clone());
+                self.first_at = Some(self.turn_prompts.len());
+            }
+            self.turn_prompts.push(text.clone());
         }
         match event {
             Event::Cleared => {
@@ -608,6 +625,14 @@ impl Model {
         {
             self.unheard = None;
         }
+        if matches!(
+            event,
+            Event::TurnEnded | Event::SessionLeft | Event::Error { fatal: true, .. }
+        ) {
+            self.ended_caption = self.turn_prompts.first().cloned();
+            self.turn_prompts.clear();
+            self.first_at = None;
+        }
         if !in_no_conversation(event) {
             self.ended_last = matches!(
                 event,
@@ -630,14 +655,26 @@ impl Model {
         }
     }
 
-    /// The running turn's oldest prompt reading `text` reached no backend: a
-    /// turn nobody was heard running is the next prompt's, or else gives
-    /// back what it took, its tokens falling between turns again.
+    /// The running turn's newest prompt reading `text` reached no backend:
+    /// it captions nothing, the next prompt of the turn captioning what it
+    /// did; and a turn nobody was heard running is the next prompt's, or
+    /// else gives back what it took, its tokens falling between turns again.
     fn undelivered(&mut self, text: &str) {
+        if let Some(at) = self.turn_prompts.iter().rposition(|prompt| prompt == text) {
+            self.turn_prompts.remove(at);
+            match self.first_at {
+                Some(first) if first == at => {
+                    self.first_prompt = self.turn_prompts.get(at).cloned();
+                    self.first_at = self.first_prompt.as_ref().map(|_| at);
+                }
+                Some(first) if first > at => self.first_at = Some(first - 1),
+                Some(_) | None => {}
+            }
+        }
         let Some(unheard) = &mut self.unheard else {
             return;
         };
-        if let Some(at) = unheard.prompts.iter().position(|prompt| prompt == text) {
+        if let Some(at) = unheard.prompts.iter().rposition(|prompt| prompt == text) {
             unheard.prompts.remove(at);
         }
         if !unheard.prompts.is_empty() {
@@ -723,6 +760,7 @@ fn check(seed: u64, at: usize, event: &Event, state: &SessionState, model: &Mode
     let why = || format!("seed {seed}, after event {at} ({event:?})");
     let totals = state.totals();
 
+    assert_eq!(state.caption(), model.first_prompt, "caption, {}", why());
     assert_eq!(totals.records, model.usage_records, "{}", why());
     let by_model: u64 = totals.tokens_by_model.values().sum();
     assert_eq!(by_model, totals.tokens(), "per-model tokens, {}", why());
@@ -1124,6 +1162,11 @@ fn fold_checked(seed: u64, events: &[Event]) -> SessionState {
         );
         if !cleared && state.turns().len() > turns {
             assert_eq!(state.turns().len(), turns + 1, "seed {seed}, event {at}");
+            assert_eq!(
+                state.turns()[turns].prompt,
+                model.ended_caption,
+                "the prompt of the turn recorded at event {at} of seed {seed} ({event:?})"
+            );
             let spent = model.turn_recorded();
             let recorded = state.turns()[turns].tokens.unwrap_or(0);
             assert_eq!(

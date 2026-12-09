@@ -1328,7 +1328,7 @@ impl SessionState {
             || (event.is_main_agent_at_work() && !self.clear_open)
     }
 
-    /// The oldest prompt the running turn took with `text` reached no
+    /// The newest prompt the running turn took with `text` reached no
     /// backend ([`Event::PromptUndelivered`]): what folding it in did to the
     /// turn and the captions is done by the next prompt the turn took, which
     /// would have done it had this one never been folded, or else taken
@@ -1338,7 +1338,7 @@ impl SessionState {
         let Some(at) = self
             .unconfirmed
             .iter()
-            .position(|prompt| prompt.text == text)
+            .rposition(|prompt| prompt.text == text)
         else {
             return;
         };
@@ -6699,6 +6699,26 @@ mod tests {
         let state = SessionState::replay(running.iter().chain([&undelivered("two")]));
 
         assert_eq!(state, SessionState::replay(&running));
+    }
+
+    /// Of a turn's prompts alike in their words, the one that reached no
+    /// backend is the newest — the shell says so of the last it sent — and
+    /// the oldest goes on captioning the turn and the session.
+    #[test]
+    fn the_prompt_that_reached_no_backend_is_the_newest_of_its_words() {
+        let mut state = SessionState::replay(&[
+            said("continue"),
+            said("also fix the test"),
+            said("continue"),
+            Event::ModeSelected { mode: Mode::Plan },
+            undelivered("continue"),
+        ]);
+        state.apply(&Event::TurnEnded);
+        assert_eq!(turn_prompts(&state), [Some("continue")]);
+
+        let state =
+            SessionState::replay(&[said("go"), said("stop"), said("go"), undelivered("go")]);
+        assert_eq!(state.caption().as_deref(), Some("go"));
     }
 
     /// The prompt `text` kept as never sent.

@@ -832,17 +832,23 @@ pub enum Event {
     /// hand it on, once something else had been folded in after it, so that
     /// it could no longer be kept as an [`Event::PromptNotSent`] in its place.
     ///
+    /// It is read as the newest prompt of the turn it opened or joined with
+    /// this text, since the shell says it of the last prompt it sent, or of
+    /// one the backend held, behind which it held every later one. Where two
+    /// held prompts read alike, which of them it is taken for changes no
+    /// caption, and a turn the other reached still runs, as the older one
+    /// keeps the turn it opened.
+    ///
     /// It is still one of the session's prompts — the operator sent it, as
     /// they did one the backend withdrew ([`Event::PromptWithdrawn`]), and
-    /// the history of prompts they recall lists it — but while the turn it
-    /// opened or joined still runs, the oldest prompt of that turn with this
-    /// text captions neither the session nor the turn, the next prompt the
-    /// turn took doing so where there is one, and a turn it opened is that
-    /// next prompt's, or else no turn, as it would have been had the prompt
-    /// been kept as never sent: unless the session's own agent has been heard
-    /// at work in it since, or the operator's commands were handed on into
-    /// it, which makes it a turn the backend runs. A turn that has ended is
-    /// not rewritten.
+    /// the history of prompts they recall lists it — but while that turn
+    /// still runs, it captions neither the session nor the turn, the next
+    /// prompt the turn took doing so where there is one, and a turn it
+    /// opened is that next prompt's, or else no turn, as it would have been
+    /// had the prompt been kept as never sent: unless the session's own
+    /// agent has been heard at work in it since, or the operator's commands
+    /// were handed on into it, which makes it a turn the backend runs. A
+    /// turn that has ended is not rewritten.
     PromptUndelivered {
         /// The prompt as typed, as the message it was kept as holds it.
         text: String,

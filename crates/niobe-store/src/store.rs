@@ -99,8 +99,10 @@ SELECT windows.at, windows.event
 
 /// The events found by their kind rather than by reading every row: the
 /// usage windows, by when they were recorded — what [`LAST_USAGE_WINDOWS`]
-/// reads through before the shell draws its first frame — and the session
-/// headers that name each session's profile, by session.
+/// reads through before the shell draws its first frame — the session
+/// headers that name each session's profile, by session, and the prompts
+/// said to have reached no backend after all, by session, which
+/// [`SESSIONS`] looks for once for each session it names by a prompt.
 ///
 /// The second is not the one that query's subquery plans on: that is a search
 /// of the session's own rows by the primary key, `session_id` and `seq`, which
@@ -117,7 +119,105 @@ WHERE CASE WHEN json_valid(event) THEN json_extract(event, '$.type') END = 'usag
 
 CREATE INDEX IF NOT EXISTS events_session_meta ON events (session_id)
 WHERE CASE WHEN json_valid(event) THEN json_extract(event, '$.type') END = 'session_meta';
+
+CREATE INDEX IF NOT EXISTS events_prompt_undelivered
+ON events (session_id,
+           (CASE WHEN json_valid(event) THEN json_extract(event, '$.type') END),
+           json_extract(CASE WHEN json_valid(event) THEN event END, '$.text'))
+WHERE CASE WHEN json_valid(event) THEN json_extract(event, '$.type') END = 'prompt_undelivered';
 ";
+
+/// Every session, the one used last first, with its first prompt and its
+/// title: see [`Store::sessions`].
+///
+/// A prompt is passed over as the first where a `prompt_undelivered` of its
+/// words pairs with it as the fold pairs them: the newest message of those
+/// words in its turn not already paired, so with this one where, from it
+/// to the `prompt_undelivered`, as many of them were said undelivered as
+/// were sent, and nothing between ended the turn — an end, the process
+/// leaving, a fatal error or a clear. The `prompt_undelivered` rows are
+/// found through their partial index, its condition and its keys'
+/// expressions written word for word, so a session that holds none of a
+/// prompt's words costs one probe of it; the rest is read only for a
+/// session that does. The index holds the kind as well as the session and
+/// the words, though the condition fixes it, so that it answers the search
+/// without reading a row: SQLite weighs a partial index that does not cover
+/// a search as no narrower than the primary key, and keyed by the session
+/// alone it lost to the key, which reads every later event of the session. Every `json_extract` is of
+/// a row `json_valid` passed, since SQLite may evaluate the terms of an
+/// `AND` in either order and one torn row would otherwise fail the whole
+/// statement.
+const SESSIONS: &str = "
+SELECT s.id, s.started_at, COUNT(e.seq),
+       MAX(CASE WHEN (CASE WHEN json_valid(e.event)
+                           THEN json_extract(e.event, '$.type')
+                      END) IN ('user_message', 'commands_handed',
+                               'operator_edit', 'assistant_message',
+                               'tool_call_end')
+                THEN e.at
+           END) AS used_at,
+       (SELECT json_extract(f.event, '$.text')
+          FROM events f
+         WHERE f.session_id = s.id
+           AND CASE WHEN json_valid(f.event)
+                    THEN json_extract(f.event, '$.type') = 'user_message'
+                         AND json_type(f.event, '$.text') = 'text'
+                         AND substr(ltrim(json_extract(f.event, '$.text'),
+                                          ' ' || char(9, 10, 13)),
+                                    1, 1) NOT IN ('', '/')
+               END
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM events u
+                WHERE CASE WHEN json_valid(u.event) THEN json_extract(u.event, '$.type') END = 'prompt_undelivered'
+                  AND u.session_id = f.session_id
+                  AND json_extract(CASE WHEN json_valid(u.event) THEN u.event END, '$.text')
+                      = json_extract(CASE WHEN json_valid(f.event) THEN f.event END, '$.text')
+                  AND u.seq > f.seq
+                  AND NOT EXISTS (
+                      SELECT 1
+                        FROM events b
+                       WHERE b.session_id = f.session_id
+                         AND b.seq > f.seq
+                         AND b.seq < u.seq
+                         AND CASE WHEN json_valid(b.event)
+                                  THEN json_extract(b.event, '$.type')
+                                           IN ('turn_ended', 'session_left', 'cleared')
+                                       OR (json_extract(b.event, '$.type') = 'error'
+                                           AND json_extract(b.event, '$.fatal') = 1)
+                             END)
+                  AND (SELECT COUNT(*)
+                         FROM events d
+                        WHERE CASE WHEN json_valid(d.event) THEN json_extract(d.event, '$.type') END = 'prompt_undelivered'
+                          AND d.session_id = f.session_id
+                          AND json_extract(CASE WHEN json_valid(d.event) THEN d.event END, '$.text')
+                              = json_extract(CASE WHEN json_valid(f.event) THEN f.event END, '$.text')
+                          AND d.seq > f.seq
+                          AND d.seq <= u.seq)
+                      >= (SELECT COUNT(*)
+                            FROM events m
+                           WHERE m.session_id = f.session_id
+                             AND m.seq >= f.seq
+                             AND m.seq < u.seq
+                             AND CASE WHEN json_valid(m.event) AND json_valid(f.event)
+                                      THEN json_extract(m.event, '$.type') = 'user_message'
+                                           AND json_extract(m.event, '$.text') = json_extract(f.event, '$.text')
+                                 END))
+         ORDER BY f.seq
+         LIMIT 1),
+       (SELECT json_extract(t.event, '$.title')
+          FROM events t
+         WHERE t.session_id = s.id
+           AND CASE WHEN json_valid(t.event)
+                    THEN json_extract(t.event, '$.type') = 'titled'
+                         AND json_type(t.event, '$.title') = 'text'
+               END
+         ORDER BY t.seq DESC
+         LIMIT 1)
+  FROM sessions s
+  LEFT JOIN events e ON e.session_id = s.id
+ GROUP BY s.id
+ ORDER BY COALESCE(used_at, s.started_at) DESC, s.id DESC";
 
 /// Identifies a session within one store.
 ///
@@ -632,7 +732,13 @@ impl Store {
     /// whether or not blanks were typed before it. The shell names the session
     /// open in it by the same rule (`niobe_tui::history::SessionRow::first`). A prompt that reached no backend is not one
     /// of the session's prompts at all: it is stored as
-    /// [`Event::PromptNotSent`], which neither listing reads.
+    /// [`Event::PromptNotSent`], which neither listing reads. One kept as
+    /// sent and then said to have reached none after all
+    /// ([`Event::PromptUndelivered`]) names the session no more than the
+    /// fold of its events captions it by that prompt, paired with it as the
+    /// fold pairs it ([`SESSIONS`]); the operator still typed it there, so
+    /// it still dates when the session was used and is still among the
+    /// prompts recalled.
     ///
     /// A row that is not JSON is passed over when looking for the first
     /// prompt, because `json_extract` fails the whole statement on one: a torn
@@ -642,41 +748,7 @@ impl Store {
     /// that is not text is passed over the same way, and text that is not
     /// UTF-8 reads with U+FFFD in place of what is not, for the same reason.
     pub fn sessions(&self) -> Result<Vec<SessionSummary>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT s.id, s.started_at, COUNT(e.seq),
-                    MAX(CASE WHEN (CASE WHEN json_valid(e.event)
-                                        THEN json_extract(e.event, '$.type')
-                                   END) IN ('user_message', 'commands_handed',
-                                            'operator_edit', 'assistant_message',
-                                            'tool_call_end')
-                             THEN e.at
-                        END) AS used_at,
-                    (SELECT json_extract(f.event, '$.text')
-                       FROM events f
-                      WHERE f.session_id = s.id
-                        AND CASE WHEN json_valid(f.event)
-                                 THEN json_extract(f.event, '$.type') = 'user_message'
-                                      AND json_type(f.event, '$.text') = 'text'
-                                      AND substr(ltrim(json_extract(f.event, '$.text'),
-                                                       ' ' || char(9, 10, 13)),
-                                                 1, 1) NOT IN ('', '/')
-                            END
-                      ORDER BY f.seq
-                      LIMIT 1),
-                    (SELECT json_extract(t.event, '$.title')
-                       FROM events t
-                      WHERE t.session_id = s.id
-                        AND CASE WHEN json_valid(t.event)
-                                 THEN json_extract(t.event, '$.type') = 'titled'
-                                      AND json_type(t.event, '$.title') = 'text'
-                            END
-                      ORDER BY t.seq DESC
-                      LIMIT 1)
-               FROM sessions s
-               LEFT JOIN events e ON e.session_id = s.id
-              GROUP BY s.id
-              ORDER BY COALESCE(used_at, s.started_at) DESC, s.id DESC",
-        )?;
+        let mut statement = self.conn.prepare(SESSIONS)?;
 
         let rows = statement.query_map([], |row| {
             Ok(SessionSummary {
@@ -1123,14 +1195,15 @@ mod tests {
         );
     }
 
-    /// Every step of how SQLite plans `sql`, as `EXPLAIN QUERY PLAN` words it.
-    fn plan(store: &Store, sql: &str) -> Vec<String> {
+    /// Every step of how SQLite plans `sql` with `params`, as `EXPLAIN QUERY
+    /// PLAN` words it.
+    fn plan(store: &Store, sql: &str, params: impl rusqlite::Params) -> Vec<String> {
         let mut statement = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("the statement is one SQLite plans");
         let steps = statement
-            .query_map(params!["max"], |row| row.get::<_, String>(3))
+            .query_map(params, |row| row.get::<_, String>(3))
             .expect("the plan is read");
         steps
             .collect::<Result<_, _>>()
@@ -1145,7 +1218,7 @@ mod tests {
     fn the_carried_windows_are_found_without_reading_every_event() {
         let store = Store::open_in_memory().expect("an in-memory store opens");
 
-        let steps = plan(&store, LAST_USAGE_WINDOWS);
+        let steps = plan(&store, LAST_USAGE_WINDOWS, params!["max"]);
 
         // The table is read under its alias, so a full scan is `SCAN windows`
         // and not `SCAN events`: what is asked is that the windows are found
@@ -1162,6 +1235,33 @@ mod tests {
             steps
                 .iter()
                 .all(|step| !step.starts_with("SCAN ") || step.contains("USING")),
+            "a step walks a whole table: {steps:#?}"
+        );
+    }
+
+    /// Whether a session's first prompt reached no backend after all is
+    /// asked of every session the history lists, so it is asked of the
+    /// partial index of such prompts, one probe for a session that holds
+    /// none, and never of every event the session holds.
+    #[test]
+    fn a_prompt_said_undelivered_is_looked_for_through_its_index() {
+        let store = Store::open_in_memory().expect("an in-memory store opens");
+
+        let steps = plan(&store, SESSIONS, []);
+
+        for alias in ["u", "d"] {
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step.starts_with(&format!("SEARCH {alias} "))
+                        && step.contains("events_prompt_undelivered")),
+                "`{alias}` is not read through the index of undelivered prompts: {steps:#?}"
+            );
+        }
+        assert!(
+            steps.iter().all(|step| !step.starts_with("SCAN ")
+                || step.contains("USING")
+                || step == "SCAN s"),
             "a step walks a whole table: {steps:#?}"
         );
     }

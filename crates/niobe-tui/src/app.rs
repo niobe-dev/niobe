@@ -3848,8 +3848,8 @@ impl App {
             // Its bubble is where it was folded in and kept as sent; what
             // became of it is said where the backend said so, read back as
             // it was said live. It waits behind nothing now.
-            Event::PromptUndelivered { why, .. } => {
-                self.unqueue_unsent();
+            Event::PromptUndelivered { text, why } => {
+                self.unqueue_undelivered(text);
                 if self.queued_prompts.is_empty() {
                     self.prompt_queued = false;
                 }
@@ -12816,6 +12816,23 @@ impl App {
         }
     }
 
+    /// Takes the mark off the newest prompt drawn with `text`, where it was
+    /// drawn queued: the prompt an [`Event::PromptUndelivered`] says reached
+    /// no backend, as the fold reads it, whichever prompt was drawn last.
+    fn unqueue_undelivered(&mut self, text: &str) {
+        let Some(at) = self
+            .entries
+            .iter()
+            .rposition(|entry| is_prompt(entry) && entry.body == text)
+        else {
+            return;
+        };
+        if let Some(queued) = self.queued_prompts.iter().position(|&bubble| bubble == at) {
+            self.queued_prompts.remove(queued);
+            self.set_queued(at, false);
+        }
+    }
+
     /// Puts under a prompt that it did not reach the backend, and why.
     fn say_not_sent(&mut self, error: &str) {
         self.push(Entry {
@@ -15429,6 +15446,43 @@ mod tests {
         app.not_sent("second", "the pipe closed");
         assert_eq!(queued(&app), ["first"]);
         app.apply(&Event::PromptTaken);
+        assert_eq!(queued(&app), Vec::<&str>::new());
+    }
+
+    /// Prompts kept as sent and then said to have reached no backend are
+    /// drawn queued no longer, each its own bubble, whichever was the last
+    /// drawn.
+    #[test]
+    fn each_prompt_that_reached_no_backend_takes_its_own_bubble_off_the_queue() {
+        let said = |text: &str| Event::UserMessage {
+            text: text.to_owned(),
+        };
+        let undelivered = |text: &str| Event::PromptUndelivered {
+            text: text.to_owned(),
+            why: "the pipe closed".to_owned(),
+        };
+        let mut app = app().attached();
+        for event in [
+            said("one"),
+            Event::AssistantDelta {
+                text: "On it".to_owned(),
+            },
+            said("two"),
+            Event::ModeSelected {
+                mode: niobe_core::event::Mode::Plan,
+            },
+            said("three"),
+            Event::ModeSelected {
+                mode: niobe_core::event::Mode::Ask,
+            },
+        ] {
+            app.apply(&event);
+        }
+        assert_eq!(queued(&app), ["two", "three"]);
+
+        app.apply(&undelivered("two"));
+        assert_eq!(queued(&app), ["three"], "two's bubble was left queued");
+        app.apply(&undelivered("three"));
         assert_eq!(queued(&app), Vec::<&str>::new());
     }
 

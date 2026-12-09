@@ -1063,6 +1063,66 @@ fn a_prompt_that_reached_no_backend_is_neither_the_first_prompt_nor_one_of_the_p
     assert!(store.prompts().expect("the prompts are read").is_empty());
 }
 
+fn undelivered(text: &str) -> Event {
+    Event::PromptUndelivered {
+        text: text.to_owned(),
+        why: "the subprocess has gone".to_owned(),
+    }
+}
+
+/// A prompt kept as sent and then said to have reached no backend names no
+/// session, as the fold of its events captions none, and stays one of the
+/// prompts the operator recalls; paired with the newest prompt of its words
+/// in its turn, as the fold pairs it, and with none past the turn's end.
+#[test]
+fn a_prompt_that_reached_no_backend_after_all_names_a_session_as_its_fold_does() {
+    let mode = Event::ModeSelected {
+        mode: niobe_core::event::Mode::Plan,
+    };
+    let cases: [(&[Event], Option<&str>); 5] = [
+        (&[user("two"), mode.clone(), undelivered("two")], None),
+        (
+            &[user("two"), mode.clone(), undelivered("two"), user("three")],
+            Some("three"),
+        ),
+        (&[user("go"), user("go"), undelivered("go")], Some("go")),
+        (
+            &[user("go"), user("go"), undelivered("go"), undelivered("go")],
+            None,
+        ),
+        (
+            &[user("fix it"), Event::TurnEnded, undelivered("fix it")],
+            Some("fix it"),
+        ),
+    ];
+    for (events, named) in cases {
+        let store = Store::open_in_memory().expect("an in-memory store opens");
+        let session = store.create_session().expect("a session is created");
+        for event in events {
+            store
+                .append(session, event)
+                .expect("a session in a temporary store takes an event");
+        }
+
+        let listed = store.sessions().expect("listing works");
+        assert_eq!(listed[0].first_prompt.as_deref(), named, "{events:?}");
+        assert_eq!(
+            listed[0].first_prompt,
+            SessionState::replay(events).caption(),
+            "{events:?}"
+        );
+    }
+    let store = Store::open_in_memory().expect("an in-memory store opens");
+    let session = store.create_session().expect("a session is created");
+    for event in [user("two"), mode, undelivered("two")] {
+        store
+            .append(session, &event)
+            .expect("a session in a temporary store takes an event");
+    }
+    let prompts = store.prompts().expect("the prompts are read");
+    assert_eq!(prompts.len(), 1, "the operator still recalls it");
+}
+
 fn meta(backend_session: &str) -> Event {
     Event::SessionMeta(niobe_core::event::SessionMeta {
         backend: niobe_core::event::Backend::Claude,
