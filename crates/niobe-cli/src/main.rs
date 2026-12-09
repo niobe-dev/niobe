@@ -286,8 +286,9 @@ fn asked_of_a_new_conversation(
 
 /// Where a session started under `trim = true` keeps the outputs it trims;
 /// `None` where the config leaves it off. Refused where `.niobe/` leads out
-/// of the repository, since the whole outputs would be written wherever it
-/// leads, and where git would offer what is written there for a commit.
+/// of the repository or into its git directory, since the whole outputs
+/// would be written wherever it leads, and where git would offer what is
+/// written there for a commit.
 fn trim_for(root: &Path, on: bool) -> Result<Option<trim::Trim>, String> {
     if !on {
         return Ok(None);

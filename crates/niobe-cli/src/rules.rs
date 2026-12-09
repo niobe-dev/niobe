@@ -152,23 +152,49 @@ impl ConfigRules {
     /// trusting it here would put in force whatever else a clone wrote in it —
     /// so the rule holds for this session and waits on `niobe trust` after.
     ///
-    /// A file that leads outside the repository is not written: see
-    /// [`crate::repo::writes_inside`].
+    /// A file that leads outside the repository, or into its git directory,
+    /// is not written: see [`crate::repo::writes_inside`]. Nor is a config
+    /// that is itself a link ([`not_a_link`]).
     ///
     /// Waits on the file's lock, and flushes to the disk: the shell is handed
     /// [`Background`], which does this on a thread of its own.
     pub fn remember(&mut self, rule: &Rule) -> Result<Reach, RulesError> {
+        not_a_link(&self.path)?;
         crate::repo::writes_inside(&self.root, &self.path)?;
         // Asked again once the lock is held: the wait for it gives whoever
-        // can write in the repository time to swap `.niobe/` for a link.
+        // can write in the repository time to swap `.niobe/` or the file
+        // for a link.
         let root = self.root.clone();
+        let config = self.path.clone();
         niobe_config::remember_checked_then(
             &self.path,
             rule,
-            |path| crate::repo::writes_inside(&root, path),
+            |path| {
+                not_a_link(&config)?;
+                crate::repo::writes_inside(&root, path)
+            },
             |remembered| self.keep_trust(remembered),
         )
         .map_err(|error| error.to_string().into())
+    }
+}
+
+/// Refuses a rule's write where the config at `path` is a link.
+///
+/// The file niobe keeps a standing answer in is `.niobe/config.toml` itself.
+/// A clone chooses its links, and one committed there to another file of
+/// the repository — a `Cargo.toml`, a `.cargo/config.toml` — would have the
+/// answer spliced into that file, a tracked one the next commit takes with
+/// it. The `.niobe` directory may still be a link to one inside the
+/// repository, as the session store's may.
+fn not_a_link(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{} is a link; niobe writes a standing answer only into that file itself, \
+             never into the file a link there leads to",
+            path.display()
+        )),
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 
@@ -770,27 +796,65 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_file_inside_the_repository_is_still_written_through() {
+    fn a_rule_is_not_written_through_a_config_linked_to_another_file_of_the_repository() {
         let repo = Repo::with_config("");
         let path = crate::repo::config_path(repo.dir.path());
-        let real = repo.dir.path().join("niobe.toml");
-        std::fs::write(&real, "").expect("the real file is written");
+        let tracked = repo.dir.path().join("rustfmt.toml");
+        std::fs::write(&tracked, "").expect("the tracked file is written");
         std::fs::remove_file(&path).expect("the file was just created in a temporary directory");
-        std::os::unix::fs::symlink(&real, &path).expect("the link is made");
+        std::os::unix::fs::symlink("../rustfmt.toml", &path).expect("the link is made");
+
+        let said = repo
+            .rules()
+            .remember(&Rule::tool("Read"))
+            .expect_err("the file the link leads to is not niobe's config")
+            .to_string();
+
+        assert!(said.contains("is a link"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(&tracked).expect("the tracked file reads"),
+            ""
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_is_not_written_into_a_niobe_directory_linked_into_the_git_directory() {
+        let repo = Repo::with_config("");
+        let heads = repo.dir.path().join(".git").join("refs").join("heads");
+        std::fs::create_dir_all(&heads).expect("the directory is made");
+        let dir = crate::repo::own_dir(repo.dir.path());
+        std::fs::remove_dir_all(&dir).expect("the directory was just made");
+        std::os::unix::fs::symlink(".git/refs/heads", &dir).expect("the link is made");
+
+        let said = repo
+            .rules()
+            .remember(&Rule::tool("Read"))
+            .expect_err("a branch is not a config")
+            .to_string();
+
+        assert!(said.contains("git directory"), "{said}");
+        assert!(!heads.join("config.toml").exists());
+    }
+
+    /// A repository may keep its `.niobe` under another name and link it,
+    /// as it may its store; the config in it is still the file itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_is_written_into_a_niobe_directory_linked_inside_the_repository() {
+        let repo = Repo::with_config("");
+        let dir = crate::repo::own_dir(repo.dir.path());
+        let kept = repo.dir.path().join("kept");
+        std::fs::rename(&dir, &kept).expect("the directory is moved");
+        std::os::unix::fs::symlink("kept", &dir).expect("the link is made");
 
         repo.rules()
             .remember(&Rule::tool("Read"))
-            .expect("a file inside the repository is written");
+            .expect("a config inside the repository is written");
 
         assert!(
-            std::fs::symlink_metadata(&path)
-                .expect("the link is there")
-                .file_type()
-                .is_symlink()
-        );
-        assert!(
-            std::fs::read_to_string(&real)
-                .expect("the real file reads")
+            std::fs::read_to_string(kept.join("config.toml"))
+                .expect("the config reads")
                 .contains("\"Read\"")
         );
     }

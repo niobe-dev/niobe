@@ -233,9 +233,10 @@ const STORE_SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// repository chooses its links, so one committed at any of those names would
 /// choose where that goes — a tracked file the next push publishes, or a file
 /// of the operator's own outside the checkout. A link is followed only where
-/// it leads to something that exists inside the repository; one that leads
-/// nowhere is refused too, because writing through it creates a file where
-/// the link says.
+/// it leads to something that exists inside the repository, and outside its
+/// git directory ([`in_git_dir`]), where a store would be a branch or a hook
+/// to git; one that leads nowhere is refused too, because writing through it
+/// creates a file where the link says.
 pub fn store_stays_inside(root: &Path) -> Result<(), String> {
     let dir = root.join(DIR);
     let store = store_path(root);
@@ -246,9 +247,10 @@ pub fn store_stays_inside(root: &Path) -> Result<(), String> {
         PathBuf::from(name)
     }));
     let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let git_dirs = git_dirs(root);
     paths
         .iter()
-        .try_for_each(|path| link_stays_inside(&real_root, path))?;
+        .try_for_each(|path| link_stays_inside(&real_root, &git_dirs, path))?;
     store_is_not_tracked(root)
 }
 
@@ -505,26 +507,72 @@ fn not_ignored(store: &str) -> String {
 }
 
 /// Whether `path`, if it is a link, leads to something that exists under
-/// `real_root`, which is already canonical.
-fn link_stays_inside(real_root: &Path, path: &Path) -> Result<(), String> {
+/// `real_root`, which is already canonical, and in none of `git_dirs`
+/// ([`in_git_dir`]).
+fn link_stays_inside(real_root: &Path, git_dirs: &[PathBuf], path: &Path) -> Result<(), String> {
     let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     if !is_link {
         return Ok(());
     }
     match std::fs::canonicalize(path) {
-        Ok(target) if target.starts_with(real_root) => Ok(()),
-        Ok(target) => Err(format!(
+        Ok(target) if !target.starts_with(real_root) => Err(format!(
             "{} links to {}, outside the repository; niobe keeps its session store only \
              inside it",
             path.display(),
             target.display()
         )),
+        Ok(target) if in_git_dir(real_root, git_dirs, &target) => Err(into_git_dir(path, &target)),
+        Ok(_) => Ok(()),
         Err(_) => Err(format!(
             "{} is a link to nothing; niobe does not create its session store through a \
              repository's links",
             path.display()
         )),
     }
+}
+
+/// The real paths of the git directories the `.git` of `root` names: where
+/// git keeps the checkout's state — `.git` itself, or the directory its
+/// `gitdir:` line names, which `git init --separate-git-dir` may put inside
+/// the work tree under any name — and the common directory its `commondir`
+/// names, in a linked worktree. Empty where there is no `.git`.
+fn git_dirs(root: &Path) -> Vec<PathBuf> {
+    let Some(own) = git_dir(&root.join(".git")).and_then(|dir| std::fs::canonicalize(dir).ok())
+    else {
+        return Vec::new();
+    };
+    let common = niobe_config::read::text(&own.join("commondir"))
+        .ok()
+        .and_then(|named| std::fs::canonicalize(own.join(js_trim(&named))).ok());
+    std::iter::once(own).chain(common).collect()
+}
+
+/// Whether `target`, a real path, is in a git directory of the repository
+/// whose real root is `real_root`, or is one: below a part of its path
+/// under the root named `.git` — the repository's own, a nested
+/// repository's — or below one of `git_dirs` ([`git_dirs`]).
+///
+/// Git reads what is there as its own state, so a file at one of niobe's
+/// fixed names is one to git too: `sessions.db` under `refs/heads` is a
+/// branch that names no commit, and fails every `git branch` after it. The
+/// name is matched with its case ignored, as a filesystem that ignores case
+/// opens `.GIT` as `.git`.
+fn in_git_dir(real_root: &Path, git_dirs: &[PathBuf], target: &Path) -> bool {
+    let below_dot_git = target.strip_prefix(real_root).is_ok_and(|rest| {
+        rest.components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    });
+    below_dot_git || git_dirs.iter().any(|dir| target.starts_with(dir))
+}
+
+/// The refusal for `path`, which leads to `target`, in a git directory.
+fn into_git_dir(path: &Path, target: &Path) -> String {
+    format!(
+        "{} leads to {}, in the repository's git directory, where git would read niobe's \
+         files as its own state — a branch, a hook; niobe writes nothing of its own there",
+        path.display(),
+        target.display()
+    )
 }
 
 /// Refuses a file of the repository rooted at `root` that is a link to one
@@ -556,7 +604,8 @@ pub fn inside(root: &Path, path: &Path) -> Result<(), String> {
 
 /// Refuses to write the file `path` of the repository rooted at `root` where
 /// the write would land outside it: the file is a link to one outside, or
-/// the directory it would be created in is.
+/// the directory it would be created in is — or in its git directory
+/// ([`in_git_dir`]), where a file of niobe's would be one of git's own.
 ///
 /// [`inside`] is checked when a session starts; this is checked at each
 /// write, because a link can be planted while the session runs — by a shell
@@ -570,15 +619,18 @@ pub fn writes_inside(root: &Path, path: &Path) -> Result<(), String> {
     };
     let target = std::fs::canonicalize(existing)
         .map_err(|e| format!("cannot resolve {}: {e}", existing.display()))?;
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    match target.starts_with(&root) {
-        true => Ok(()),
-        false => Err(format!(
+    let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if !target.starts_with(&real_root) {
+        return Err(format!(
             "{} leads to {}, outside the repository; niobe writes a repository's config \
              only inside it",
             path.display(),
             target.display()
-        )),
+        ));
+    }
+    match in_git_dir(&real_root, &git_dirs(root), &target) {
+        true => Err(into_git_dir(path, &target)),
+        false => Ok(()),
     }
 }
 
@@ -5247,6 +5299,94 @@ mod tests {
         );
         let said = read_existing_store(dir.path()).expect_err("so would the one read");
         assert!(said.contains(".niobe"), "{said}");
+    }
+
+    /// The names under `dir`, sorted, for what a refused write left there.
+    #[cfg(unix)]
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("the directory reads")
+            .map(|entry| {
+                entry
+                    .expect("an entry reads")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Niobe's names under `.git/refs/heads` are branches to git: a store
+    /// there is a branch `sessions.db` that names no commit, which fails
+    /// every `git branch` after.
+    #[cfg(unix)]
+    #[test]
+    fn a_niobe_directory_linked_into_the_git_directory_is_refused_to_record_and_to_trim() {
+        let dir = repository();
+        let work = dir.path().join("work");
+        let heads = work.join(".git").join("refs").join("heads");
+        std::os::unix::fs::symlink(".git/refs/heads", work.join(DIR))
+            .expect("a link can be made in a temporary directory");
+
+        let said = open_or_create_store(&work).expect_err("the store would be a branch");
+        assert!(said.contains("git directory"), "{said}");
+        assert!(read_existing_store(&work).is_err(), "nor is one read there");
+        let said = crate::trim_for(&work, true).expect_err("the outputs would be refs");
+        assert!(said.contains("git directory"), "{said}");
+
+        assert_eq!(names_in(&heads), ["main"]);
+        run(&work, &["branch", "--list"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_linked_into_a_nested_repositorys_git_directory_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let nested = dir.path().join("vendor").join(".git");
+        std::fs::create_dir_all(&nested).expect("the directory is made");
+        std::fs::write(nested.join("HEAD"), "ref: refs/heads/main\n").expect("the file is written");
+        std::fs::create_dir_all(dir.path().join(DIR)).expect("the directory is made");
+        std::os::unix::fs::symlink("../vendor/.git/HEAD", store_path(dir.path()))
+            .expect("a link can be made in a temporary directory");
+
+        let said = open_or_create_store(dir.path()).expect_err("the store would be its HEAD");
+
+        assert!(said.contains("git directory"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(nested.join("HEAD")).expect("the file reads"),
+            "ref: refs/heads/main\n"
+        );
+    }
+
+    /// A git directory kept apart from its work tree under a name of its
+    /// own, as `git init --separate-git-dir` makes one, is the repository's
+    /// git directory all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_niobe_directory_linked_into_a_git_directory_named_otherwise_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("the directory is made");
+        let store = work.join("gitstore");
+        run(
+            &work,
+            &[
+                "init",
+                "--initial-branch=main",
+                "--separate-git-dir",
+                &store.display().to_string(),
+                ".",
+            ],
+        );
+        std::os::unix::fs::symlink("gitstore/refs/heads", work.join(DIR))
+            .expect("a link can be made in a temporary directory");
+
+        let said = open_or_create_store(&work).expect_err("the store would be a branch");
+
+        assert!(said.contains("git directory"), "{said}");
+        assert!(names_in(&store.join("refs").join("heads")).is_empty());
     }
 
     #[test]
