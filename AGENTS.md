@@ -1472,7 +1472,8 @@ Where tests live:
     its end, a fragment folded before each frame, in a built-in theme and in a user's whose scene
     is the largest flipbook a theme file holds, against 16 ms, and a long line typed or pasted into
     the composer: a paste as long as the composer holds against 50 ms, a key typed into it
-    against 16 ms, and keys read together against a linear ratio — and a
+    against 16 ms, and keys read together against a linear ratio — and thousands of sub-agents
+    spawned live, each making a call, against a linear ratio — and a
     100,000-line file written from scratch, applied and drawn against 50 ms, and the question for a
     one-line write of four megabytes, and for a command carrying the 100,000 lines in a heredoc,
     drawn against 50 ms — and a question holding 24 MB in its tool's name, its reason, its target,

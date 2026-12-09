@@ -1961,6 +1961,181 @@ impl SubAgent {
     }
 }
 
+/// Every sub-agent the session spawned, in spawn order, with where each id
+/// stands in that order and each one's tag, kept together so that neither
+/// can be changed without the others.
+///
+/// An agent is looked up by its id with nearly every event a sub-agent
+/// sends, and tagged as it is spawned, so neither walks the list: a stream
+/// of thousands of spawns took seconds when each did.
+#[derive(Debug, Default)]
+struct Roster {
+    /// The agents, in spawn order.
+    agents: Vec<SubAgent>,
+    /// Each agent's place in `agents`, by its id.
+    places: std::collections::HashMap<AgentId, usize>,
+    /// Each agent's tag, in the order of `agents`.
+    tags: crate::tags::Tags,
+}
+
+impl Roster {
+    /// Adds an agent spawned, or starts again the one its id names, and
+    /// hands back the ids of the agents whose tags that changed.
+    ///
+    /// An id the backend hands out twice is one agent started again, not
+    /// two: it keeps its place, so the list keeps spawn order, and every tag
+    /// is worked out again, since its kind may have changed.
+    fn spawn(&mut self, agent: SubAgent) -> Vec<AgentId> {
+        let changed = match self.places.get(&agent.id) {
+            Some(&at) => {
+                if let Some(existing) = self.agents.get_mut(at) {
+                    *existing = agent;
+                }
+                let before = std::mem::take(&mut self.tags);
+                self.tags = self.tags_afresh();
+                (0..self.agents.len())
+                    .filter(|&n| n == at || before.as_slice().get(n) != self.tags.as_slice().get(n))
+                    .collect()
+            }
+            None => {
+                self.places.insert(agent.id.clone(), self.agents.len());
+                let changed = self.tags.push(agent.named());
+                self.agents.push(agent);
+                changed
+            }
+        };
+        changed
+            .into_iter()
+            .filter_map(|at| self.agents.get(at))
+            .map(|agent| agent.id.clone())
+            .collect()
+    }
+
+    /// Keeps only the agents `keep` holds to, in the order they were.
+    fn retain(&mut self, keep: impl Fn(&SubAgent) -> bool) {
+        self.agents.retain(keep);
+        self.places = (0..)
+            .zip(&self.agents)
+            .map(|(at, agent)| (agent.id.clone(), at))
+            .collect();
+        self.tags = self.tags_afresh();
+    }
+
+    /// The tags of the agents as they stand, worked out from the whole list.
+    fn tags_afresh(&self) -> crate::tags::Tags {
+        crate::tags::Tags::of(self.agents.iter().map(SubAgent::named))
+    }
+
+    /// Marks every agent that has not finished and is not among `running`
+    /// as one the session ended under.
+    fn interrupt_unless(&mut self, running: &BTreeSet<AgentId>) {
+        for agent in &mut self.agents {
+            if agent.outcome.is_none() && !running.contains(&agent.id) {
+                agent.interrupted = true;
+            }
+        }
+    }
+
+    /// The agent `id` names, where it was spawned.
+    fn get(&self, id: &AgentId) -> Option<&SubAgent> {
+        self.agents.get(*self.places.get(id)?)
+    }
+
+    /// The agent `id` names, where it was spawned, to change. Its id is not
+    /// to be changed: it is what the agent is found by.
+    fn get_mut(&mut self, id: &AgentId) -> Option<&mut SubAgent> {
+        self.agents.get_mut(*self.places.get(id)?)
+    }
+
+    /// The tag of the agent `id` names, where it was spawned.
+    fn tag(&self, id: &AgentId) -> Option<&str> {
+        let at = *self.places.get(id)?;
+        self.tags.as_slice().get(at).map(String::as_str)
+    }
+
+    /// Every agent's tag, in spawn order.
+    fn tags(&self) -> &[String] {
+        self.tags.as_slice()
+    }
+
+    /// The agents, in spawn order.
+    fn as_slice(&self) -> &[SubAgent] {
+        &self.agents
+    }
+
+    /// The agents, in spawn order.
+    fn iter(&self) -> std::slice::Iter<'_, SubAgent> {
+        self.agents.iter()
+    }
+
+    /// How many agents the session spawned.
+    fn len(&self) -> usize {
+        self.agents.len()
+    }
+
+    /// Whether the session spawned none.
+    fn is_empty(&self) -> bool {
+        self.agents.is_empty()
+    }
+}
+
+/// Which sub-agent each entry of a sub-agent's is, by the entry's place, and
+/// each agent's entries, by its id, kept together so neither can be changed
+/// without the other: an agent's tag changes as others are spawned, and its
+/// entries are named again then without walking every agent's.
+#[derive(Debug, Default)]
+struct AgentEntries {
+    /// Each entry's agent, by the entry's place.
+    agents: BTreeMap<usize, AgentId>,
+    /// Each agent's entries, by their places, in order.
+    entries: std::collections::HashMap<AgentId, Vec<usize>>,
+}
+
+impl AgentEntries {
+    /// Records that the entry at `at` is `agent`'s.
+    fn insert(&mut self, at: usize, agent: AgentId) {
+        match self.agents.insert(at, agent.clone()) {
+            Some(was) if was == agent => return,
+            Some(was) => {
+                if let Some(places) = self.entries.get_mut(&was) {
+                    places.retain(|&place| place != at);
+                }
+            }
+            None => {}
+        }
+        let places = self.entries.entry(agent).or_default();
+        let to = places.partition_point(|&place| place < at);
+        places.insert(to, at);
+    }
+
+    /// The agent whose entry the one at `at` is, where it is one's.
+    fn get(&self, at: &usize) -> Option<&AgentId> {
+        self.agents.get(at)
+    }
+
+    /// The places of `agent`'s entries, in order.
+    fn of(&self, agent: &AgentId) -> &[usize] {
+        self.entries.get(agent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each agent's entry, by its place, in order.
+    fn iter(&self) -> std::collections::btree_map::Iter<'_, usize, AgentId> {
+        self.agents.iter()
+    }
+
+    /// Forgets every entry, as the transcript does.
+    fn clear(&mut self) {
+        self.agents.clear();
+        self.entries.clear();
+    }
+
+    /// Whether no entry is an agent's.
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.agents.is_empty()
+    }
+}
+
 /// What a running turn is doing, for the line that shows the session is at
 /// work between one event and the next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2163,7 +2338,7 @@ pub struct App {
     /// Which sub-agent each entry of a sub-agent's is, by the entry's place:
     /// what renames the entry when another agent's name makes its own
     /// ambiguous, and what keeps two agents' calls out of one run.
-    agent_entries: BTreeMap<usize, AgentId>,
+    agent_entries: AgentEntries,
     /// The entry a call to the same tool would join, while nothing has come
     /// between it and the next call: see [`Entry::calls`] for what breaks a
     /// run.
@@ -2216,14 +2391,10 @@ pub struct App {
     /// moment and the outcome as this pane reads them are this shell's
     /// business, so they are kept here rather than widening the shared state —
     /// and the event model, which carries no time — for a pane.
-    agents: Vec<SubAgent>,
-    /// [`App::agent_tags`], worked out once for the agents as they stand: a
-    /// tag is asked for with nearly every event a sub-agent sends, and the
-    /// tags change only when an agent is spawned or let go of.
-    agent_tags: std::cell::OnceCell<Vec<String>>,
+    agents: Roster,
     /// Whether a recorded stream is being read back whole, during which a
-    /// sub-agent's rows are named once at the end rather than all again at
-    /// each spawn: a session of thousands of agents took minutes.
+    /// sub-agent's rows are named once at the end rather than again at each
+    /// spawn that changes their tags.
     reading_back: bool,
     /// When each decision in [`SessionState::decisions`] was stated, in the
     /// same order, so a pane reads the two together and cannot pair a
@@ -2969,7 +3140,7 @@ impl App {
             entries: Entries::default(),
             tool_entries: BTreeMap::new(),
             cut_entries: BTreeMap::new(),
-            agent_entries: BTreeMap::new(),
+            agent_entries: AgentEntries::default(),
             run: None,
             reply: None,
             compaction: None,
@@ -2984,8 +3155,7 @@ impl App {
             asked_rows: BTreeMap::new(),
             unasked: BTreeMap::new(),
             just_ended: None,
-            agents: Vec::new(),
-            agent_tags: std::cell::OnceCell::new(),
+            agents: Roster::default(),
             reading_back: false,
             decided_at: Vec::new(),
             composer,
@@ -3487,7 +3657,6 @@ impl App {
         self.agent_entries.clear();
         let running = self.session.running_agents();
         self.agents.retain(|agent| running.contains(&agent.id));
-        self.agent_tags = std::cell::OnceCell::new();
         self.run = None;
         self.reply = None;
         self.compaction = None;
@@ -4484,16 +4653,9 @@ impl App {
                     context_tokens: None,
                     latest: None,
                 };
-                // An id the backend hands out twice is one agent started
-                // again, not two rows: the second spawn replaces the first
-                // where it already stood, so the list keeps spawn order.
-                match self.agents.iter_mut().find(|agent| &agent.id == id) {
-                    Some(existing) => *existing = spawned,
-                    None => self.agents.push(spawned),
-                }
-                self.agent_tags = std::cell::OnceCell::new();
+                let renamed = self.agents.spawn(spawned);
                 if !self.reading_back {
-                    self.rename_agents_entries();
+                    self.rename_agents_entries(&renamed);
                 }
             }
             Event::AgentProgress {
@@ -4505,7 +4667,7 @@ impl App {
                 // A report replaces only what it speaks to: an agent's model
                 // is not forgotten because the report of its next step does
                 // not repeat it.
-                if let Some(agent) = self.agents.iter_mut().find(|agent| &agent.id == id) {
+                if let Some(agent) = self.agents.get_mut(id) {
                     agent.model = model.clone().or(agent.model.take());
                     agent.context_tokens = context_tokens.or(agent.context_tokens);
                     agent.latest = latest.clone().or(agent.latest.take());
@@ -4514,7 +4676,7 @@ impl App {
             // A call the agent still had running reports no end now that it
             // has gone, and the fold has cut it.
             Event::AgentExit { id, outcome } => {
-                if let Some(agent) = self.agents.iter_mut().find(|agent| &agent.id == id) {
+                if let Some(agent) = self.agents.get_mut(id) {
                     agent.outcome = Some(*outcome);
                 }
                 self.interrupt_what_the_fold_stopped();
@@ -4565,7 +4727,8 @@ impl App {
         fold(self);
         self.reading_back = was;
         if !was {
-            self.rename_agents_entries();
+            let every: Vec<AgentId> = self.agents.iter().map(|agent| agent.id.clone()).collect();
+            self.rename_agents_entries(&every);
         }
     }
 
@@ -4627,8 +4790,7 @@ impl App {
     /// foot of the transcript lists it by, or its id where its spawn was never seen.
     fn sub_agent_label(&self, id: &AgentId) -> String {
         self.agents
-            .iter()
-            .find(|agent| &agent.id == id)
+            .get(id)
             .map_or_else(|| id.to_string(), |agent| agent.label.clone())
     }
 
@@ -4648,14 +4810,9 @@ impl App {
         if self.reading_back {
             return id.to_string();
         }
-        match self.agents.iter().position(|agent| &agent.id == id) {
-            Some(at) => self
-                .tags()
-                .get(at)
-                .cloned()
-                .unwrap_or_else(|| id.to_string()),
-            None => id.to_string(),
-        }
+        self.agents
+            .tag(id)
+            .map_or_else(|| id.to_string(), str::to_owned)
     }
 
     /// What sub-agent `id`'s open call is doing, in a few words —
@@ -4687,36 +4844,20 @@ impl App {
     /// Every sub-agent's tag, in the order [`App::agents`] lists them: the
     /// word the transcript's rows name it by.
     pub fn agent_tags(&self) -> Vec<String> {
-        self.tags().to_vec()
+        self.agents.tags().to_vec()
     }
 
-    /// The tags [`App::agent_tags`] lists, worked out where the agents have
-    /// changed since they last were.
-    fn tags(&self) -> &[String] {
-        self.agent_tags.get_or_init(|| {
-            let named: Vec<crate::tags::Named<'_>> =
-                self.agents.iter().map(SubAgent::named).collect();
-            crate::tags::tags(&named)
-        })
-    }
-
-    /// Names every sub-agent's entry again, now that the agents are not the
-    /// ones its name was worked out among.
-    fn rename_agents_entries(&mut self) {
-        let tags: BTreeMap<&AgentId, String> = self
-            .agents
-            .iter()
-            .map(|agent| &agent.id)
-            .zip(self.agent_tags())
-            .collect();
-        let named: Vec<(usize, String)> = self
-            .agent_entries
-            .iter()
-            .map(|(&at, id)| (at, tags.get(id).cloned().unwrap_or_else(|| id.to_string())))
-            .collect();
-        for (at, tag) in named {
-            if let Some(entry) = self.entries.get_mut(at) {
-                entry.agent = Some(tag);
+    /// Names the entries of the agents `renamed` lists again, now that the
+    /// agents are not the ones their tags were worked out among. Only their
+    /// entries are walked: an agent spawned renames few, and a stream of
+    /// thousands took seconds when each spawn named every agent's again.
+    fn rename_agents_entries(&mut self, renamed: &[AgentId]) {
+        for id in renamed {
+            let tag = self.sub_agent_tag(id);
+            for &at in self.agent_entries.of(id) {
+                if let Some(entry) = self.entries.get_mut(at) {
+                    entry.agent = Some(tag.clone());
+                }
             }
         }
     }
@@ -4760,12 +4901,7 @@ impl App {
                 entry.streaming = entry.calls.iter().any(Call::running);
             }
         }
-        let running = self.session.running_agents();
-        for agent in &mut self.agents {
-            if agent.outcome.is_none() && !running.contains(&agent.id) {
-                agent.interrupted = true;
-            }
-        }
+        self.agents.interrupt_unless(self.session.running_agents());
     }
 
     /// Starts a call's clock again from now, because the operator has just
@@ -9409,7 +9545,7 @@ impl App {
     /// Every sub-agent the session spawned, in spawn order, running and
     /// finished alike.
     pub fn agents(&self) -> &[SubAgent] {
-        &self.agents
+        self.agents.as_slice()
     }
 
     /// Every shell command running now, the longest running first: the
@@ -9478,10 +9614,7 @@ impl App {
 
     /// What a sub-agent was spawned to do.
     pub fn agent_label(&self, id: &AgentId) -> Option<String> {
-        self.agents
-            .iter()
-            .find(|agent| &agent.id == id)
-            .map(|agent| agent.label.clone())
+        self.agents.get(id).map(|agent| agent.label.clone())
     }
 
     /// Each decision the session's replies stated, with the moment it was
@@ -9499,10 +9632,7 @@ impl App {
 
     /// When a sub-agent was spawned, where the shell had a clock at the time.
     pub fn agent_spawned_at(&self, id: &AgentId) -> Option<Stamp> {
-        self.agents
-            .iter()
-            .find(|agent| &agent.id == id)
-            .and_then(|agent| agent.at)
+        self.agents.get(id).and_then(|agent| agent.at)
     }
 
     /// The transcript, oldest first: every row the shell draws in it.

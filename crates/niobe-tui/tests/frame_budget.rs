@@ -1469,6 +1469,81 @@ fn a_session_busy_with_sub_agents_redraws_inside_a_frame_budget() {
     );
 }
 
+/// How many sub-agents the shorter run of
+/// [`sub_agents_spawned_live_fold_in_time_linear_in_their_number`] spawns;
+/// the longer spawns four times as many.
+const SPAWNED: usize = 1_000;
+
+/// A stream that spawns thousands of sub-agents folds each spawn in as it
+/// arrives, on the loop's thread, and the tags their rows carry can change
+/// with every spawn: an agent of a kind already running numbers the first.
+/// Working every tag out again at each spawn, and renaming every row, made
+/// 2,000 spawns take 2.7 s and 8,000 take 45 s. Four times the agents have
+/// to take about four times as long, not sixteen.
+///
+/// Each agent makes a call, so its row is named, and a third of them are of
+/// one kind and number one another; the fastest of eleven runs of each size
+/// is compared, as for keys read together.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a fold is timed in an optimised build")]
+fn sub_agents_spawned_live_fold_in_time_linear_in_their_number() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let (short, long) = (0..TYPINGS).fold((Duration::MAX, Duration::MAX), |(short, long), _| {
+        (
+            short.min(spawning(SPAWNED)),
+            long.min(spawning(4 * SPAWNED)),
+        )
+    });
+
+    let ratio = long.as_secs_f64() / short.as_secs_f64().max(f64::EPSILON);
+    assert!(
+        ratio < 8.0,
+        "{SPAWNED} sub-agents spawned live took {short:?} and four times as many {long:?}: \
+         {ratio:.1} times as long, where linear is 4 and quadratic 16"
+    );
+}
+
+/// How long `agents` sub-agents, each spawned and making one call, take to
+/// fold in live, one event at a time as the loop folds them.
+fn spawning(agents: usize) -> Duration {
+    let events: Vec<Event> = (0..agents)
+        .flat_map(|n| {
+            let id: niobe_core::AgentId = format!("agent-{n}").into();
+            let kind = match n % 3 {
+                0 => "explore".to_owned(),
+                _ => format!("kind{n} engineer"),
+            };
+            [
+                Event::AgentSpawn {
+                    id: id.clone(),
+                    parent: None,
+                    kind: Some(kind),
+                    label: format!("task {n}"),
+                },
+                Event::ToolCallStart {
+                    id: format!("call-{n}").into(),
+                    name: "Read".to_owned(),
+                    input: "{}".to_owned(),
+                    summary: Some(format!("src/file{n}.rs")),
+                    agent: Some(id),
+                    touches: Vec::new(),
+                },
+            ]
+        })
+        .collect();
+    let mut app = App::new(niobe_tui::app::Repo::default());
+    let started = Instant::now();
+    for event in &events {
+        app.apply(event);
+    }
+    let took = started.elapsed();
+    assert_eq!(app.agents().len(), agents, "every agent was spawned");
+    took
+}
+
 /// The length of the shorter line [`keys_read_together_type_a_long_line_in_time_linear_in_its_length`]
 /// types; the longer is four times it.
 const TYPED_LINE: usize = 5_000;
