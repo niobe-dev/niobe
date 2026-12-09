@@ -10038,7 +10038,10 @@ impl App {
         {
             self.hint = None;
         }
-        let stopped = self.stopping.remove(&ran.id);
+        // A command is started off the loop, so a stop can be asked for
+        // before word comes that it never started: nothing of it ran for the
+        // stop to have stopped.
+        let stopped = self.stopping.remove(&ran.id) && ending != CommandEnding::NotStarted;
         if stopped {
             ran.error = Some(crate::shell::STOPPED.to_owned());
             ran.exit_code = None;

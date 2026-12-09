@@ -12,12 +12,13 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use niobe_core::event::ToolCallId;
-use niobe_tui::shell::{Ran, Shell, ShellError};
+use niobe_tui::shell::{Fate, Ran, Shell, ShellError};
 
 use crate::reaper::Reaper;
 
@@ -68,16 +69,26 @@ const STILL_WRITING: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(100);
 
 /// The operator's commands, run in the directory the session runs in.
+///
+/// Started, and stopped, on a thread of the commands' own, one at a time in
+/// the order they were asked for ([`Worker`]): starting a program, and
+/// signalling one, waited more than a second on a Mac where a security agent
+/// looks at each, and the shell's loop that asks draws nothing while it
+/// waits. What came of each arrives through [`Shell::drain`].
 #[derive(Debug)]
 pub struct Commands {
     cwd: PathBuf,
-    ended: Receiver<Ran>,
-    ends: Sender<Ran>,
+    ended: Receiver<Fate>,
+    ends: Sender<Fate>,
     /// The process group of each command, by the call it is recorded as,
     /// until the group is seen with nobody left in it. Each command's `sh`
     /// leads a group of its own, so that what it started can be stopped with
     /// it, and the group is kept after `sh` has ended: what `sh` put in the
     /// background is still in it, and is still the session's to stop.
+    ///
+    /// Held only to add, list or take off a group, never across a signal or
+    /// a look at whether a group has emptied: each group's own lock is held
+    /// for those ([`Group::state`]).
     groups: Arc<Mutex<Vec<Group>>>,
     /// Told of every group, so that a session killed outright does not leave
     /// them running.
@@ -105,8 +116,14 @@ pub struct Commands {
     /// read: none, but for a test standing in for a machine too loaded to
     /// run the reader before the command has ended.
     lag: Duration,
+    /// How long each command waits before its `sh` is started: none, but for
+    /// a test standing in for a security agent that holds each program
+    /// started until it has looked at it.
+    start_lag: Duration,
     /// What looks at the groups for having emptied, from the first drain on.
     lookout: Option<Lookout>,
+    /// What starts and stops the commands, from the first one asked for.
+    worker: Option<Worker>,
     /// What [`Shell::sign_in`] runs, where the session's backend has a
     /// sign-in to run.
     sign_in: Option<SignIn>,
@@ -213,9 +230,7 @@ impl Watched {
     /// holding the number of a group that is gone: once empty, it can be
     /// given to anyone's.
     fn look(&mut self) {
-        if let Ok(mut groups) = self.groups.lock() {
-            let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
-        }
+        let_go_of_the_empty(&self.groups, self.reaper.as_ref(), self.occupied);
         let Ok(mut backend) = self.backend.lock() else {
             return;
         };
@@ -226,29 +241,111 @@ impl Watched {
     }
 }
 
-/// The process group one command's `sh` leads.
+/// What the shell's loop asks of the commands, handed to the thread that
+/// does it ([`Worker`]) in the order it was asked.
+enum Request {
+    /// [`Shell::run`].
+    Run { id: ToolCallId, command: String },
+    /// [`Shell::sign_in`].
+    SignIn { id: ToolCallId, sign_in: SignIn },
+    /// [`Shell::stop`].
+    Stop { id: ToolCallId },
+}
+
+/// The thread that starts and stops the commands, one request at a time, so
+/// that a stop asked for after a run stops that run.
 #[derive(Debug)]
+struct Worker {
+    requests: Sender<Request>,
+    /// Set as the session ends: a request still queued then is passed over,
+    /// so that the quit waits on no more than the one under way.
+    ending: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Worker {
+    /// Starts the thread `hands` works on, or says why it could not be.
+    fn start(hands: Hands) -> Result<Self, ShellError> {
+        let (requests, asked) = channel::<Request>();
+        let ending = Arc::new(AtomicBool::new(false));
+        let passing_over = Arc::clone(&ending);
+        let thread = std::thread::Builder::new()
+            .name("commands".to_owned())
+            .spawn(move || {
+                for request in asked {
+                    if passing_over.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    hands.serve(request);
+                }
+            })
+            .map_err(|error| format!("no thread could be started to run it: {error}"))?;
+        Ok(Self {
+            requests,
+            ending,
+            thread,
+        })
+    }
+
+    /// Passes over what is still queued and waits for what is under way.
+    fn stop(self) {
+        self.ending.store(true, Ordering::SeqCst);
+        drop(self.requests);
+        // A worker that panicked has nothing left under way.
+        let _ = self.thread.join();
+    }
+}
+
+/// What starts and stops the commands on the [`Worker`]'s thread: the
+/// commands' own fields as they stood when the first was asked for.
+struct Hands {
+    cwd: PathBuf,
+    ends: Sender<Fate>,
+    groups: Arc<Mutex<Vec<Group>>>,
+    reaper: Option<Reaper>,
+    occupied: fn(u32) -> bool,
+    lag: Duration,
+    start_lag: Duration,
+}
+
+/// The process group one command's `sh` leads.
+#[derive(Debug, Clone)]
 struct Group {
     id: ToolCallId,
     leader: u32,
-    /// Whether `sh` has ended: from then on `leader` is never signalled as a
-    /// process, since once it is reaped and the group empties the number can
-    /// be given to anyone's. Set under the lock while `sh` is still a zombie
-    /// holding its number, before it is reaped, so that nothing holding the
-    /// lock can signal the number after the reap.
+    /// Where the group stands, behind a lock of the group's own, held across
+    /// every signal sent to it and every look at whether it has emptied — and
+    /// never the list's — so that neither crosses its `sh` being reaped or
+    /// its being let go of, and a slow one at one group holds up no other.
+    state: Arc<Mutex<State>>,
+}
+
+/// Where one command's group stands.
+#[derive(Debug, Default)]
+struct State {
+    /// Whether `sh` has ended: from then on the leader is never signalled as
+    /// a process, since once it is reaped and the group empties the number
+    /// can be given to anyone's. Set while `sh` is still a zombie holding its
+    /// number, before it is reaped, so that nothing holding the lock can
+    /// signal the number after the reap.
     reaped: bool,
     /// Whether the command's end has been read — `sh` reaped and its output
     /// read as far as it will be: until then a stop is still the call's.
     /// The group is let go of once `sh` is reaped and the group is seen
     /// empty, whether or not this has been read.
     ended: bool,
+    /// Whether the group has been seen empty with its `sh` reaped, and so is
+    /// signalled no more: its number may be anyone's. Taken off the list
+    /// after.
+    let_go: bool,
 }
 
 impl Group {
     /// Whether the leader's number is still `sh`'s, and so may be signalled
     /// as a process.
+    #[cfg(test)]
     fn shell_running(&self) -> bool {
-        !self.reaped
+        self.state.lock().is_ok_and(|state| !state.reaped)
     }
 }
 
@@ -267,7 +364,9 @@ impl Commands {
             backend_groups: None,
             occupied,
             lag: Duration::ZERO,
+            start_lag: Duration::ZERO,
             lookout: None,
+            worker: None,
             sign_in: None,
         }
     }
@@ -318,6 +417,34 @@ impl Commands {
             occupied: self.occupied,
         }));
     }
+
+    /// Hands `request` to the thread that starts and stops the commands,
+    /// started the first time it is asked for; or says why it could not be.
+    fn hand(&mut self, request: Request) -> Result<(), ShellError> {
+        self.look_out();
+        let worker = match self.worker.take() {
+            Some(worker) => worker,
+            None => Worker::start(self.hands())?,
+        };
+        let worker = self.worker.insert(worker);
+        worker
+            .requests
+            .send(request)
+            .map_err(|_| "the thread that starts commands has ended".into())
+    }
+
+    /// What the [`Worker`] starts and stops the commands with.
+    fn hands(&self) -> Hands {
+        Hands {
+            cwd: self.cwd.clone(),
+            ends: self.ends.clone(),
+            groups: Arc::clone(&self.groups),
+            reaper: self.reaper.clone(),
+            occupied: self.occupied,
+            lag: self.lag,
+            start_lag: self.start_lag,
+        }
+    }
 }
 
 /// Adds to `backend` each group the backend has started since the last
@@ -353,63 +480,94 @@ fn let_go_of_the_backend_once_empty(
 }
 
 impl Shell for Commands {
+    /// Handed to the commands' own thread, which starts it and says through
+    /// [`Shell::drain`] where it could not.
     fn run(&mut self, id: &ToolCallId, command: &str) -> Result<(), ShellError> {
-        self.start(id, Line::Given(command), &BTreeMap::new())
-            .map(drop)
+        self.hand(Request::Run {
+            id: id.clone(),
+            command: command.to_owned(),
+        })
     }
 
-    /// Started at once, as a command is, and handed its line once a thread
-    /// of its own has decided it: `sh` waits for it on its standard input,
-    /// stopped and reaped meanwhile as any command is.
+    /// Started as a command is, and handed its line once a thread of its own
+    /// has decided it: `sh` waits for it on its standard input, stopped and
+    /// reaped meanwhile as any command is.
     fn sign_in(&mut self, id: &ToolCallId) -> Result<(), ShellError> {
         let Some(sign_in) = self.sign_in.clone() else {
             return Err("this session's backend has no sign-in niobe can run".into());
         };
-        if let Some(fed) = self.start(id, Line::Fed, &sign_in.env)? {
-            hand_over(sign_in, fed);
-        }
-        Ok(())
+        self.hand(Request::SignIn {
+            id: id.clone(),
+            sign_in,
+        })
     }
 
     /// Asks the group the command leads to end, and kills it if it has not
     /// within [`GRACE`]. Its end, with what it printed up to then, is read by
-    /// the thread already waiting on it.
+    /// the thread already waiting on it. Where the commands' thread cannot
+    /// be started nothing is running to stop.
     fn stop(&mut self, id: &ToolCallId) {
-        self.stop_group(id);
+        let _ = self.hand(Request::Stop { id: id.clone() });
     }
 
     /// The groups that have emptied are let go of by the lookout, which the
     /// first drain starts, and never here: see [`Lookout`].
-    fn drain(&mut self) -> Vec<Ran> {
+    fn drain(&mut self) -> Vec<Fate> {
         self.look_out();
         self.ended.try_iter().collect()
     }
 }
 
-impl Commands {
+impl Hands {
+    /// Does what `request` asks, on the [`Worker`]'s thread.
+    fn serve(&self, request: Request) {
+        match request {
+            Request::Run { id, command } => {
+                if let Err(error) = self.start(&id, Line::Given(&command), &BTreeMap::new()) {
+                    self.not_run(id, &error);
+                }
+            }
+            Request::SignIn { id, sign_in } => match self.start(&id, Line::Fed, &sign_in.env) {
+                Ok(Some(fed)) => hand_over(sign_in, fed),
+                Ok(None) => {}
+                Err(error) => self.not_run(id, &error),
+            },
+            Request::Stop { id } => self.stop(&id),
+        }
+    }
+
+    /// Says through [`Shell::drain`] that the call `id` could not be started.
+    fn not_run(&self, id: ToolCallId, error: &ShellError) {
+        // The shell has gone: the session ended, with nobody left to tell.
+        let _ = self.ends.send(Fate::NotRun {
+            id,
+            why: error.to_string(),
+        });
+    }
+
     /// Starts `command` under `sh` with `env` set, recorded as the call `id`,
     /// in a group of its own the reaper is told of, and waits for its end on
     /// a thread of its own.
     ///
     /// Hands back where a [`Line::Fed`] line is to be written.
     fn start(
-        &mut self,
+        &self,
         id: &ToolCallId,
         line: Line<'_>,
         env: &BTreeMap<String, String>,
     ) -> Result<Option<ChildStdin>, ShellError> {
-        self.look_out();
+        std::thread::sleep(self.start_lag);
         let mut child = spawn(&self.cwd, line, env)?;
         let leader = child.id();
         let printed = child.stdout.take();
         let fed = child.stdin.take();
+        let group = Group {
+            id: id.clone(),
+            leader,
+            state: Arc::default(),
+        };
         if let Ok(mut groups) = self.groups.lock() {
-            groups.push(Group {
-                id: id.clone(),
-                leader,
-                reaped: false,
-                ended: false,
-            });
+            groups.push(group.clone());
         }
         if let Some(reaper) = &self.reaper {
             reaper.watch_command(leader);
@@ -423,56 +581,61 @@ impl Commands {
         let lag = self.lag;
         std::thread::spawn(move || {
             let shell_ending = || {
-                if let Ok(mut groups) = groups.lock() {
-                    for group in groups.iter_mut().filter(|group| group.leader == leader) {
-                        group.reaped = true;
-                    }
+                if let Ok(mut state) = group.state.lock() {
+                    state.reaped = true;
                     if let Some(reaper) = &reaper {
                         reaper.shell_ended(leader);
                     }
                 }
             };
             let shell_reaped = || {
-                if let Ok(mut groups) = groups.lock() {
-                    let_go_of_the_empty(&mut groups, reaper.as_ref(), occupied);
-                }
+                let_go_of(
+                    &groups,
+                    std::slice::from_ref(&group),
+                    reaper.as_ref(),
+                    occupied,
+                );
             };
             let ran = wait(id, &mut child, printed, lag, shell_ending, shell_reaped);
-            if let Ok(mut groups) = groups.lock() {
-                for group in groups.iter_mut().filter(|group| group.leader == leader) {
-                    group.ended = true;
-                }
-                let_go_of_the_empty(&mut groups, reaper.as_ref(), occupied);
+            if let Ok(mut state) = group.state.lock() {
+                state.ended = true;
             }
+            let_go_of(
+                &groups,
+                std::slice::from_ref(&group),
+                reaper.as_ref(),
+                occupied,
+            );
             // The shell has gone: the session ended while this ran, and there
             // is nobody left to tell.
-            let _ = ends.send(ran);
+            let _ = ends.send(Fate::Ran(ran));
         });
         Ok(fed)
     }
 
     /// [`Shell::stop`].
-    fn stop_group(&mut self, id: &ToolCallId) {
-        let Some(leader) = ask_to_end(&self.groups, id) else {
+    fn stop(&self, id: &ToolCallId) {
+        let Some(group) = ask_to_end(&self.groups, id) else {
             return;
         };
         let groups = Arc::clone(&self.groups);
         let reaper = self.reaper.clone();
         let occupied = self.occupied;
-        let id = id.clone();
         std::thread::spawn(move || {
             std::thread::sleep(GRACE);
-            // Only while it is still listed, looked at again first: a group
-            // is taken off the list once it is seen empty, so a group killed
+            // Looked at again first, and only while it is not let go of: a
+            // group is let go of once it is seen empty, so a group killed
             // here cannot be one a new process has taken the number of.
-            if let Ok(mut groups) = groups.lock() {
-                let_go_of_the_empty(&mut groups, reaper.as_ref(), occupied);
-                if groups
-                    .iter()
-                    .any(|group| group.id == id && group.leader == leader)
-                {
-                    kill(leader);
-                }
+            let_go_of(
+                &groups,
+                std::slice::from_ref(&group),
+                reaper.as_ref(),
+                occupied,
+            );
+            if let Ok(state) = group.state.lock()
+                && !state.let_go
+            {
+                kill(group.leader);
             }
         });
     }
@@ -487,6 +650,9 @@ impl Drop for Commands {
     /// ends when asked, is not held up. A command's own shell is ended
     /// outright first, as [`Shell::stop`] ends it, so that a line whose shell
     /// traps the signal does not go on to its next step while the quit waits.
+    ///
+    /// What was asked for and not yet started is not started: the quit waits
+    /// on the commands' thread for the one start or stop under way, no more.
     ///
     /// The backend's groups still occupied are stopped the same way, in the
     /// same grace: the commands are dropped after the backend, whose CLI
@@ -503,7 +669,12 @@ impl Drop for Commands {
     /// the machine, and a command that daemonises itself has asked to
     /// outlive what started it.
     fn drop(&mut self) {
-        // First: the lookout holds the reaper, which is let go of with the
+        // First, so that no group is added once the quit has asked every
+        // group to end.
+        if let Some(worker) = self.worker.take() {
+            worker.stop();
+        }
+        // Then the lookout: it holds the reaper, which is let go of with the
         // commands, and the looks made here are the last.
         let named = match self.lookout.take() {
             Some(lookout) => lookout.stop(),
@@ -527,10 +698,12 @@ impl Commands {
     /// Asks every group still occupied to end, a command's own `sh` killed
     /// outright first.
     fn ask_everything_to_end(&self) {
-        if let Ok(mut groups) = self.groups.lock() {
-            let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
-            for group in groups.iter() {
-                if group.shell_running() {
+        let_go_of_the_empty(&self.groups, self.reaper.as_ref(), self.occupied);
+        for group in listed(&self.groups) {
+            if let Ok(state) = group.state.lock()
+                && !state.let_go
+            {
+                if !state.reaped {
                     end_the_shell(group.leader);
                 }
                 stop(group.leader);
@@ -554,10 +727,9 @@ impl Commands {
     /// for the looks the kill makes before it signals to decide.
     fn nothing_left(&self, until: Instant) -> bool {
         let emptied = |leader: u32| Instant::now() < until && !(self.occupied)(leader);
-        let commands = self.groups.lock().map_or(true, |groups| {
-            groups
-                .iter()
-                .all(|group| group.ended && emptied(group.leader))
+        let commands = listed(&self.groups).iter().all(|group| {
+            let ended = group.state.lock().map_or(true, |state| state.ended);
+            ended && emptied(group.leader)
         });
         commands
             && self
@@ -566,14 +738,16 @@ impl Commands {
                 .map_or(true, |backend| backend.iter().all(|&group| emptied(group)))
     }
 
-    /// Kills every group still occupied. Under the lock, as in `stop`, and
-    /// looked at again first: a group that emptied while the quit waited is
-    /// let go of rather than killed, so a group killed here is still the
-    /// session's own.
+    /// Kills every group still occupied. Each looked at again first, and
+    /// killed under its own lock, as in `stop`: a group that emptied while
+    /// the quit waited is let go of rather than killed, so a group killed
+    /// here is still the session's own.
     fn kill_what_is_left(&self) {
-        if let Ok(mut groups) = self.groups.lock() {
-            let_go_of_the_empty(&mut groups, self.reaper.as_ref(), self.occupied);
-            for group in groups.iter() {
+        let_go_of_the_empty(&self.groups, self.reaper.as_ref(), self.occupied);
+        for group in listed(&self.groups) {
+            if let Ok(state) = group.state.lock()
+                && !state.let_go
+            {
                 kill(group.leader);
             }
         }
@@ -586,44 +760,88 @@ impl Commands {
     }
 }
 
-/// Takes off `groups` each group whose `sh` has ended with nothing it
+/// The groups `groups` lists now, copied out so that its lock is not held
+/// while they are signalled or looked at.
+fn listed(groups: &Mutex<Vec<Group>>) -> Vec<Group> {
+    groups
+        .lock()
+        .map(|groups| groups.clone())
+        .unwrap_or_default()
+}
+
+/// Lets go of each group `groups` lists whose `sh` has ended with nothing it
 /// started still running, as `occupied` says, and tells `reaper` so.
-///
-/// A group's number is not given to a new process while anyone is in it, so
-/// until it is seen empty it can only be signalled as the command's own.
 fn let_go_of_the_empty(
-    groups: &mut Vec<Group>,
+    groups: &Mutex<Vec<Group>>,
     reaper: Option<&Reaper>,
     occupied: fn(u32) -> bool,
 ) {
-    groups.retain(|group| {
-        let kept = !group.reaped || occupied(group.leader);
-        if !kept && let Some(reaper) = reaper {
-            reaper.forget(group.leader);
+    let_go_of(groups, &listed(groups), reaper, occupied);
+}
+
+/// Lets go of each of `these` whose `sh` has ended with nothing it started
+/// still running, as `occupied` says: marked under its own lock, so that
+/// nothing signals it after, the reaper told, and taken off `groups`.
+///
+/// A group's number is not given to a new process while anyone is in it, so
+/// until it is seen empty it can only be signalled as the command's own.
+fn let_go_of(
+    groups: &Mutex<Vec<Group>>,
+    these: &[Group],
+    reaper: Option<&Reaper>,
+    occupied: fn(u32) -> bool,
+) {
+    let mut gone = Vec::new();
+    for group in these {
+        let Ok(mut state) = group.state.lock() else {
+            continue;
+        };
+        if state.reaped && !state.let_go && !occupied(group.leader) {
+            state.let_go = true;
+            if let Some(reaper) = reaper {
+                reaper.forget(group.leader);
+            }
         }
-        kept
-    });
+        if state.let_go {
+            gone.push(Arc::clone(&group.state));
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    // By the group, never by the number: a group let go of may still be
+    // listed beside a new one whose `sh` was given its number.
+    if let Ok(mut groups) = groups.lock() {
+        groups.retain(|group| !gone.iter().any(|state| Arc::ptr_eq(state, &group.state)));
+    }
 }
 
 /// Asks the group the command recorded as `id` leads to end, while its end
-/// has not been read, and hands back its leader.
+/// has not been read, and hands it back.
 ///
 /// The line's own shell is ended outright, and first: one that has a trap on
 /// the signal, or defers it while it waits on a step, would otherwise go on
 /// to the next step of the line once the one it stopped has ended. What it
-/// started is asked and given the grace. Under the lock, so that a shell
-/// reaped meanwhile, whose number may already be another process's, is not
-/// signalled as one.
-fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<u32> {
-    let groups = groups.lock().ok()?;
+/// started is asked and given the grace. Under the group's own lock, so that
+/// a shell reaped meanwhile, whose number may already be another process's,
+/// is not signalled as one, nor a group let go of.
+fn ask_to_end(groups: &Mutex<Vec<Group>>, id: &ToolCallId) -> Option<Group> {
     let group = groups
+        .lock()
+        .ok()?
         .iter()
-        .find(|group| group.id == *id && !group.ended)?;
-    if group.shell_running() {
+        .find(|group| group.id == *id)
+        .cloned()?;
+    let state = group.state.lock().ok()?;
+    if state.ended || state.let_go {
+        return None;
+    }
+    if !state.reaped {
         end_the_shell(group.leader);
     }
     stop(group.leader);
-    Some(group.leader)
+    drop(state);
+    Some(group)
 }
 
 /// The shell every command the session runs is started under, by its path:
@@ -1043,6 +1261,14 @@ mod tests {
             self.lag = lag;
             self
         }
+
+        /// The same commands, each one's `sh` started `lag` after it was
+        /// asked for: what a security agent that looks at every program
+        /// started does to the start.
+        fn started_late(mut self, lag: Duration) -> Self {
+            self.start_lag = lag;
+            self
+        }
     }
 
     /// Runs `command` in `cwd` and waits for it to end.
@@ -1055,10 +1281,36 @@ mod tests {
     }
 
     fn ended(commands: &mut Commands, patience: Duration) -> Option<Ran> {
+        match fate(commands, patience)? {
+            Fate::Ran(ran) => Some(ran),
+            Fate::NotRun { id, why } => panic!("{id:?} was not run: {why}"),
+        }
+    }
+
+    /// The ends of the next `count` commands to end, each drain taken whole,
+    /// within [`PATIENCE`].
+    fn ends(commands: &mut Commands, count: usize) -> Vec<Ran> {
+        let until = Instant::now() + PATIENCE;
+        let mut ended = Vec::new();
+        while ended.len() < count && Instant::now() < until {
+            for fate in commands.drain() {
+                match fate {
+                    Fate::Ran(ran) => ended.push(ran),
+                    Fate::NotRun { id, why } => panic!("{id:?} was not run: {why}"),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ended
+    }
+
+    /// What became of the next command to end or fail to start, within
+    /// `patience`.
+    fn fate(commands: &mut Commands, patience: Duration) -> Option<Fate> {
         let until = Instant::now() + patience;
         while Instant::now() < until {
-            if let Some(ran) = commands.drain().pop() {
-                return Some(ran);
+            if let Some(fate) = commands.drain().pop() {
+                return Some(fate);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2108,8 +2360,9 @@ mod tests {
     }
 
     /// A reaper that has stopped reading holds up nothing that tells it, and
-    /// so not the operator's stop: a command's end tells the reaper while it
-    /// holds the list of commands, which a stop takes.
+    /// so not the operator's stop, nor the command run after it: a command's
+    /// end tells the reaper while it holds its group's lock, which a stop of
+    /// it takes on the thread that starts every command.
     #[test]
     fn a_stop_is_not_held_up_by_a_reaper_that_stopped_reading() {
         let dir = tempfile::tempdir().expect("a temporary directory can be created");
@@ -2142,6 +2395,19 @@ mod tests {
         let asked = Instant::now();
 
         commands.stop(&id);
+        let next = ToolCallId::new("next");
+        commands
+            .run(&next, "true")
+            .expect("the command is handed on");
+        let until = asked + Duration::from_secs(10);
+        let mut ran_next = false;
+        while !ran_next && Instant::now() < until {
+            ran_next = commands
+                .drain()
+                .iter()
+                .any(|fate| matches!(fate, Fate::Ran(ran) if ran.id == next));
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         let took = asked.elapsed();
         let _ = stopped.send(());
@@ -2150,8 +2416,129 @@ mod tests {
             let _ = rustix::process::kill_process(deaf, rustix::process::Signal::KILL);
         }
         assert!(
-            took < Duration::from_secs(10),
-            "the stop waited {took:?} on a reaper that reads nothing"
+            ran_next && took < Duration::from_secs(10),
+            "the stop and the next command waited {took:?} on a reaper that reads nothing"
+        );
+    }
+
+    /// Starting a program waited more than a second on a Mac where a
+    /// security agent looks at each one started, and so may a signal, and
+    /// the shell's loop that hands a command over draws nothing while it
+    /// waits: a command, a sign-in and a stop of each are handed on at once,
+    /// each stop applying to what was handed over before it.
+    #[test]
+    fn a_command_a_sign_in_and_their_stops_are_handed_on_at_once_however_slow_the_start() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let slow = Duration::from_secs(3);
+        let mut commands = Commands::at(dir.path())
+            .signing_in_with(SignIn::new(|| "exec sleep 300".to_owned(), BTreeMap::new()))
+            .started_late(slow);
+        let command = ToolCallId::new("command");
+        let sign_in = ToolCallId::new("sign-in");
+
+        let asked = Instant::now();
+        commands
+            .run(&command, "sleep 300")
+            .expect("the command is handed on");
+        commands
+            .sign_in(&sign_in)
+            .expect("the sign-in is handed on");
+        commands.stop(&command);
+        commands.stop(&sign_in);
+        let took = asked.elapsed();
+        let mut ended = ends(&mut commands, 2);
+        ended.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        assert!(
+            took < slow / 2,
+            "handing over a command and a sign-in and stopping them waited {took:?}"
+        );
+        let [first, second] = ended.as_slice() else {
+            panic!("two ends: {ended:?}");
+        };
+        assert_eq!((&first.id, &second.id), (&command, &sign_in));
+        for ran in [first, second] {
+            assert_eq!(
+                ran.error.as_deref(),
+                Some("ended by signal 9"),
+                "the stop missed what was handed over before it: {ran:?}"
+            );
+        }
+    }
+
+    /// A command whose `sh` cannot be started says so through the drain, on
+    /// a later tick, as a call that never ran; and the next still runs.
+    #[test]
+    fn a_command_that_cannot_be_started_says_why_through_the_drain() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let mut commands = Commands::at(&dir.path().join("removed"));
+        let id = ToolCallId::new("t");
+
+        commands.run(&id, "true").expect("the command is handed on");
+
+        let Some(Fate::NotRun { id: not_run, why }) = fate(&mut commands, PATIENCE) else {
+            panic!("a command that could not start was not said as one");
+        };
+        assert_eq!(not_run, id);
+        assert!(why.starts_with("cannot start sh: "), "{why}");
+    }
+
+    /// Asking whether a group has emptied waited up to half a second on a
+    /// loaded Mac, and the lookout asked it holding the list of groups that
+    /// a start and a stop take too. The stand-in holds the lookout's look at
+    /// the group a finished command left occupied until the test lets it
+    /// go, ten seconds at most, while another command is run and stopped.
+    #[test]
+    fn a_command_is_run_and_stopped_while_the_lookout_waits_on_a_look() {
+        static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn held(leader: u32) -> bool {
+            let until = Instant::now() + Duration::from_secs(10);
+            while HOLDING.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until {
+                HELD.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            occupied(leader)
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let left = dir.path().join("left-running");
+        let started = dir.path().join("started");
+        let mut commands = Commands::at(dir.path()).occupied_by(held);
+        ran_in(
+            &mut commands,
+            &format!(
+                "(exec >/dev/null 2>&1; sleep 300 & echo $! > {})",
+                left.display()
+            ),
+        );
+        let child = pid_in(&left);
+        HOLDING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + PATIENCE;
+        while !HELD.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let id = ToolCallId::new("t");
+
+        let asked = Instant::now();
+        commands
+            .run(
+                &id,
+                &format!("echo $$ > {}; exec sleep 300", started.display()),
+            )
+            .expect("the command is handed on");
+        let shell = pid_in(&started);
+        commands.stop(&id);
+        gone(shell, "the stopped command's sh outlived its stop");
+        let took = asked.elapsed();
+
+        HOLDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(commands);
+        gone(
+            child,
+            "what the first command left running outlived the session",
+        );
+        assert!(
+            took < Duration::from_secs(5),
+            "a run and a stop waited {took:?} on the lookout's look"
         );
     }
 

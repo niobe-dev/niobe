@@ -105,8 +105,9 @@ fn watch(sleep: Option<&Path>) -> String {
 ///
 /// Told through a queue a thread of its own writes to the pipe, in the order
 /// it was told, so that telling it never waits: it is told under the locks
-/// the shell's loop takes to stop a command, and a reaper that stopped
-/// reading would otherwise hold the loop up behind a full pipe. A line still
+/// the commands' thread takes to start and stop a command, and a reaper that
+/// stopped reading would otherwise hold every command after up behind a full
+/// pipe. A line still
 /// queued when the session is killed outright is lost with it, which only a
 /// reaper that is not reading leaves for longer than the write takes.
 #[derive(Debug, Clone)]

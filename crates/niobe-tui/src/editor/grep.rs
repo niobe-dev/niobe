@@ -146,12 +146,14 @@ impl Editor {
     }
 
     /// What is pasted while the dialog is up: its first line, into the line
-    /// that takes what is typed.
+    /// that takes what is typed, the bar saying what of the rest was left
+    /// out.
     pub(super) fn paste_into_grep(&mut self, pasted: &str) -> bool {
         let Some(grep) = self.grep.as_mut() else {
             return false;
         };
         push_capped(grep.typed_into(), pasted.lines().next().unwrap_or_default());
+        self.say_lines_left_out(pasted);
         true
     }
 

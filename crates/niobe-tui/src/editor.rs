@@ -870,7 +870,8 @@ impl Editor {
 
     /// Text pasted while the Editor is on screen, which goes to whatever is
     /// being typed into: quick open, or the search — its first line, as
-    /// much of it as the query holds — or the file being edited. Pasted
+    /// much of it as the query holds, the bar saying what of the rest was
+    /// left out — or the file being edited. Pasted
     /// into a file being read, it changes nothing and says how to edit it.
     /// Returns whether any of them took it.
     pub(crate) fn on_paste(&mut self, pasted: &str) -> bool {
@@ -881,11 +882,13 @@ impl Editor {
         if let Some(quick) = self.quick.as_mut() {
             push_capped(&mut quick.query, line);
             self.refilter();
+            self.say_lines_left_out(pasted);
             return true;
         }
         if let Some(find) = self.find.as_mut() {
             find.push(line);
             self.search(true, false);
+            self.say_lines_left_out(pasted);
             return true;
         }
         if self.edits_shown() {
@@ -1559,6 +1562,23 @@ impl Editor {
     /// Whether a save is on its way.
     pub(crate) fn saving(&self) -> bool {
         self.buffers.iter().any(Buffer::is_saving)
+    }
+
+    /// Says on the bar how many lines of `pasted` past its first, which a
+    /// query took, were left out — those with something on them — as the
+    /// composer says what it left out of a paste.
+    fn say_lines_left_out(&mut self, pasted: &str) {
+        let left_out = pasted
+            .lines()
+            .skip(1)
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let said = match left_out {
+            0 => return,
+            1 => "1 line was left out of the paste".to_owned(),
+            n => format!("{n} lines were left out of the paste"),
+        };
+        self.said = Some(format!("{said}: a query is one line"));
     }
 
     /// What the Editor has to say since this was last asked.
@@ -3731,6 +3751,49 @@ mod tests {
         editor.on_key(ctrl('p'));
         assert!(editor.on_paste("app\nsecond line"));
         assert_eq!(editor.quick().map(Quick::query), Some("app"));
+    }
+
+    /// A query is one line, so a paste of several keeps its first, and the
+    /// bar says how many lines with something on them were left out rather
+    /// than drop them unseen, as the composer says what it left out of a
+    /// paste; a paste that left out nothing but blank lines says nothing.
+    #[test]
+    fn a_paste_of_several_lines_into_a_query_keeps_the_first_and_says_the_rest_was_left_out() {
+        let mut editor = listed(&["a.txt"]);
+        editor.open("a.txt");
+        read(&mut editor, "a.txt", "a\n");
+
+        editor.on_key(ctrl('p'));
+        assert!(editor.on_paste("app\n"));
+        assert_eq!(
+            editor.take_said(),
+            None,
+            "a line break at its end leaves nothing out"
+        );
+        assert!(editor.on_paste("\nsecond\n \nthird\n\n"));
+        assert_eq!(editor.quick().map(Quick::query), Some("app"));
+        assert_eq!(
+            editor.take_said().as_deref(),
+            Some("2 lines were left out of the paste: a query is one line")
+        );
+        editor.on_key(key(KeyCode::Esc));
+
+        editor.on_key(ctrl('f'));
+        assert!(editor.on_paste("needle\nhay"));
+        assert_eq!(editor.find().map(|find| find.query()), Some("needle"));
+        assert_eq!(
+            editor.take_said().as_deref(),
+            Some("1 line was left out of the paste: a query is one line")
+        );
+        editor.on_key(key(KeyCode::Esc));
+
+        editor.on_key(ctrl('e'));
+        assert!(editor.on_paste("fn main\n{"));
+        assert_eq!(editor.grep().map(super::grep::Grep::query), Some("fn main"));
+        assert_eq!(
+            editor.take_said().as_deref(),
+            Some("1 line was left out of the paste: a query is one line")
+        );
     }
 
     fn alt(c: char) -> KeyEvent {

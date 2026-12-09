@@ -119,6 +119,22 @@ pub struct Ran {
     pub error: Option<String>,
 }
 
+/// What became of a command handed to a [`Shell`], as [`Shell::drain`] says
+/// it: it ran to an end, or it never started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// It ran, and ended so.
+    Ran(Ran),
+    /// It could not be started, and nothing of it ran: `id` is the call it
+    /// was recorded as, and `why` says why, as it reads to the operator.
+    NotRun {
+        /// The call it was recorded as.
+        id: ToolCallId,
+        /// Why it could not be started.
+        why: String,
+    },
+}
+
 /// The most of what one command printed that the agent is handed, in bytes:
 /// as much as the agent's own CLI hands it of a shell call before cutting
 /// it, so a command run here costs the context what the agent running it
@@ -189,30 +205,37 @@ fn fenced(text: &str, info: &str) -> String {
 
 /// Something that runs the operator's commands.
 ///
-/// Both halves are non-blocking for the reason [`crate::bridge::Bridge`]'s
-/// are: the event loop has a terminal to draw on every tick.
+/// Every half is non-blocking for the reason [`crate::bridge::Bridge`]'s
+/// are: the event loop has a terminal to draw on every tick. Starting a
+/// program, and signalling one, can wait a second where a security agent
+/// looks at each, so what is handed over is started and stopped elsewhere,
+/// in the order it was handed over, and what came of it arrives through
+/// [`Shell::drain`].
 pub trait Shell: std::fmt::Debug {
-    /// Starts `command`, recorded as the call `id`. Returns once it has
-    /// started, not once it has ended: the end arrives through
-    /// [`Shell::drain`].
+    /// Hands over `command`, to be started as the call `id`. Returns once it
+    /// is on its way, not once it has started or ended: either end, a run
+    /// or a failure to start, arrives through [`Shell::drain`]. An error
+    /// here says it was refused at once and is on its way nowhere.
     fn run(&mut self, id: &ToolCallId, command: &str) -> Result<(), ShellError>;
 
-    /// Starts the backend's own sign-in, recorded as the call `id`, as
-    /// [`Shell::run`] starts a command: it ends through [`Shell::drain`] and
-    /// [`Shell::stop`] stops it. What it runs, and with what environment, is
-    /// the binary's to say, since only it knows the backend's CLI and the
-    /// profile the session runs under; the shell never sees either.
+    /// Hands over the backend's own sign-in, to be started as the call `id`,
+    /// as [`Shell::run`] hands over a command: it ends through
+    /// [`Shell::drain`] and [`Shell::stop`] stops it. What it runs, and with
+    /// what environment, is the binary's to say, since only it knows the
+    /// backend's CLI and the profile the session runs under; the shell never
+    /// sees either.
     fn sign_in(&mut self, id: &ToolCallId) -> Result<(), ShellError>;
 
-    /// Stops the command recorded as the call `id`, with whatever it started.
-    /// Returns once it has been told, not once it has ended: its end arrives
-    /// through [`Shell::drain`] like any other. A command that has already
-    /// ended, or was never started, is left alone.
+    /// Stops the command recorded as the call `id`, with whatever it started,
+    /// after everything handed over before it, so a stop that follows a run
+    /// stops that run. Returns once it is on its way, not once the command has
+    /// ended: its end arrives through [`Shell::drain`] like any other. A
+    /// command that has already ended, or was never started, is left alone.
     fn stop(&mut self, id: &ToolCallId);
 
-    /// Every command that has ended since the last call, in the order they
-    /// ended. Never blocks.
-    fn drain(&mut self) -> Vec<Ran>;
+    /// What became of every command that ended, or could not be started,
+    /// since the last call, in that order. Never blocks.
+    fn drain(&mut self) -> Vec<Fate>;
 }
 
 /// No shell: a recorded log being looked at rather than continued, where
@@ -231,7 +254,7 @@ impl Shell for NoShell {
 
     fn stop(&mut self, _id: &ToolCallId) {}
 
-    fn drain(&mut self) -> Vec<Ran> {
+    fn drain(&mut self) -> Vec<Fate> {
         Vec::new()
     }
 }

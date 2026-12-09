@@ -30,7 +30,7 @@ use crate::overview::{NoOverview, Overview};
 use crate::preferences::{Preferences, Unkept};
 use crate::resources::{Resources, Unmeasured};
 use crate::rules::{Forgotten, Reach, Rules};
-use crate::shell::{NoShell, Shell};
+use crate::shell::{Fate, NoShell, Shell};
 use crate::terminal::{
     Shutdown, Stop, TerminalGuard, install_panic_hook, stop_until_continued, stops_can_be_continued,
 };
@@ -1090,12 +1090,13 @@ fn say_how_rules_were_kept(app: &mut App, rules: &mut dyn Rules) {
 }
 
 /// Hands the commands the operator ran, and the sign-ins they asked for, to
-/// `shell`, and records one it would not start as a call that failed, so that nothing typed after `!` is
-/// left looking as though it were running; then hands it the commands the
-/// operator stopped.
+/// `shell`, and records one it refused at once as a call that failed, so that
+/// nothing typed after `!` is left looking as though it were running; then
+/// hands it the commands the operator stopped. One that could not be started
+/// after it was handed over says so through [`fold_commands`].
 ///
-/// Before [`send_produced`], so a command that would not start is kept as a
-/// start and a failed end in the one pass, in that order.
+/// Before [`send_produced`], so a command refused at once is kept as a start
+/// and a failed end in the one pass, in that order.
 fn run_commands(app: &mut App, shell: &mut dyn Shell) {
     for (id, command) in app.take_commands() {
         if let Err(error) = shell.run(&id, &command) {
@@ -1191,7 +1192,8 @@ fn fold_images(app: &mut App, images: &mut dyn Images) {
     }
 }
 
-/// Records how each command that has ended since the last tick ended. What
+/// Records how each command that has ended since the last tick ended, and
+/// each that could not be started as a call that failed. What
 /// that produces is kept with everything else the operator produced, by the
 /// next [`send_produced`].
 ///
@@ -1199,9 +1201,14 @@ fn fold_images(app: &mut App, images: &mut dyn Images) {
 /// write, move or delete any file, and nothing else reports what it did, so
 /// waiting out the watch's own cadence would leave the pane behind it.
 fn fold_commands(app: &mut App, shell: &mut dyn Shell, watch: &mut dyn Watch) {
-    for ran in shell.drain() {
-        app.ran(ran);
-        watch.changed();
+    for fate in shell.drain() {
+        match fate {
+            Fate::Ran(ran) => {
+                app.ran(ran);
+                watch.changed();
+            }
+            Fate::NotRun { id, why } => app.not_run(&id, &why),
+        }
     }
 }
 
@@ -1538,11 +1545,13 @@ mod tests {
     }
 
     /// A shell that starts every command, or refuses every one, and ends
-    /// whatever it is told to.
+    /// whatever it is told to: `unstarted` first, as commands it could not
+    /// start once handed them, then `ends`.
     #[derive(Debug, Default)]
     struct Running {
         started: Vec<(ToolCallId, String)>,
         signing_in: Vec<ToolCallId>,
+        unstarted: Vec<(ToolCallId, String)>,
         ends: Vec<crate::shell::Ran>,
         stopped: Vec<ToolCallId>,
         refuse: bool,
@@ -1569,8 +1578,13 @@ mod tests {
             self.stopped.push(id.clone());
         }
 
-        fn drain(&mut self) -> Vec<crate::shell::Ran> {
-            std::mem::take(&mut self.ends)
+        fn drain(&mut self) -> Vec<Fate> {
+            let unstarted = self
+                .unstarted
+                .drain(..)
+                .map(|(id, why)| Fate::NotRun { id, why });
+            let ran = self.ends.drain(..).map(Fate::Ran);
+            unstarted.chain(ran).collect()
         }
     }
 
@@ -1750,6 +1764,41 @@ mod tests {
                 Some("not run: cannot start sh".to_owned())
             )]
         );
+    }
+
+    /// A command is started off the loop, so a failure to start it arrives
+    /// on a later tick, through the drain, and is kept as one refused at once
+    /// is — after a stop the operator asked for meanwhile, which stopped
+    /// nothing, since nothing of it ran.
+    #[test]
+    fn a_command_the_shell_could_not_start_after_taking_it_is_kept_as_a_call_that_failed() {
+        let mut app = app_that_ran("make check");
+        let mut kept = Kept::default();
+        let mut shell = Running::default();
+        run_commands(&mut app, &mut shell);
+        let [(id, _)] = shell.started.as_slice() else {
+            panic!("the command did not reach the shell: {:?}", shell.started);
+        };
+        let id = id.clone();
+        app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        run_commands(&mut app, &mut shell);
+        shell
+            .unstarted
+            .push((id, "cannot start sh: No such file or directory".to_owned()));
+        let mut watch = Watching::default();
+
+        fold_commands(&mut app, &mut shell, &mut watch);
+        send_produced(&mut app, &mut kept, &mut Detached, &mut Forgotten);
+
+        assert_eq!(
+            ended_calls(&kept),
+            [(
+                ToolOutcome::Failed,
+                Some("not run: cannot start sh: No such file or directory".to_owned())
+            )]
+        );
+        assert_eq!(watch.nudges, 0, "a command that never ran changed nothing");
+        assert_eq!(app.take_stops(), [], "nothing is left to stop");
     }
 
     #[test]
