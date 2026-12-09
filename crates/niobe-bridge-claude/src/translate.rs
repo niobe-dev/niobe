@@ -184,6 +184,18 @@ enum Running {
     No,
 }
 
+/// One model a bill names, as a reconciliation reads it.
+#[derive(Debug)]
+struct ModelBilled<'u> {
+    /// The ids the bill names the model by, in the order they sort, with
+    /// what the bill holds under each.
+    bills: Vec<(&'u str, Counts)>,
+    /// The ids of the model the bill does not name that messages were filed
+    /// under: its family, or the model as the provider spells it in its
+    /// messages.
+    filed_apart: BTreeSet<String>,
+}
+
 /// Token counts, summed the way both sides of a reconciliation sum them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Counts {
@@ -4126,7 +4138,10 @@ impl Translator {
 
     /// Counts the running totals `outcome` states as already reported,
     /// reporting none of them: the first bill of a resumed session whose
-    /// earlier spend is unknown. See [`Translator::resuming`].
+    /// earlier spend is unknown. See [`Translator::resuming`]. The messages
+    /// filed under another id of a model it bills — the family, or the
+    /// model as the provider spells it in its messages — are in those
+    /// totals, and nothing of them is left filed apart.
     ///
     /// A model the bill states no cost for, or a cost no bill can be, is
     /// measured from the first bill that states one it can be
@@ -4156,6 +4171,17 @@ impl Translator {
             return;
         }
         self.count_on(&outcome.model_usage);
+        // The bill's running totals hold the messages filed under another
+        // id of a model it bills, which are its base as much as its own
+        // id's: left filed, the next bill would read them as filed beyond
+        // it and take what it adds past its own messages out of them.
+        for model in self.models_billed(&outcome.model_usage) {
+            for id in model.filed_apart {
+                if let Some(seen) = self.reported.get_mut(&id) {
+                    seen.tokens = Counts::default();
+                }
+            }
+        }
         for (model, usage) in &outcome.model_usage {
             let seen = self.reported.entry(model.clone()).or_default();
             seen.tokens = Counts::from(usage);
@@ -4344,34 +4370,10 @@ impl Translator {
         &mut self,
         model_usage: &BTreeMap<String, wire::ModelUsage>,
     ) -> Vec<(String, BTreeSet<String>)> {
-        let mut families: BTreeMap<Spelling<'_>, Vec<(&str, Counts)>> = BTreeMap::new();
-        for (id, usage) in model_usage {
-            let family = usage.canonical_model.as_deref().unwrap_or(id);
-            families
-                .entry(Spelling::of(family))
-                .or_default()
-                .push((id, Counts::from(usage)));
-        }
-        let unbilled: Vec<String> = self
-            .reported
-            .keys()
-            .filter(|id| !model_usage.contains_key(*id))
-            .cloned()
-            .collect();
-        let mut spelled: BTreeMap<Spelling<'_>, Vec<&str>> = BTreeMap::new();
-        for id in &unbilled {
-            spelled.entry(Spelling::of(id)).or_default().push(id);
-        }
         let mut moved: Vec<(String, BTreeSet<String>)> = Vec::new();
         let mut gave: BTreeMap<String, usize> = BTreeMap::new();
-        for (family, bills) in families {
-            let filed_apart: BTreeSet<&str> = std::iter::once(family)
-                .chain(bills.iter().map(|&(id, _)| Spelling::of(id)))
-                .filter_map(|spelling| spelled.get(&spelling))
-                .flatten()
-                .copied()
-                .collect();
-            for (source, target, take) in self.transfers(&filed_apart, &bills) {
+        for model in self.models_billed(model_usage) {
+            for (source, target, take) in self.transfers(&model.filed_apart, &model.bills) {
                 self.shift(source, target, take);
                 let at = *gave.entry(source.to_owned()).or_insert_with(|| {
                     moved.push((source.to_owned(), BTreeSet::new()));
@@ -4383,6 +4385,42 @@ impl Translator {
             }
         }
         moved
+    }
+
+    /// Each model `model_usage` bills, with the ids of it the bill does not
+    /// name that messages were filed under: those whose [`Spelling`] is the
+    /// model's family or an id the bill names, as
+    /// [`Translator::file_messages_under_their_bill`] reads them.
+    fn models_billed<'u>(
+        &self,
+        model_usage: &'u BTreeMap<String, wire::ModelUsage>,
+    ) -> Vec<ModelBilled<'u>> {
+        let mut families: BTreeMap<Spelling<'_>, Vec<(&str, Counts)>> = BTreeMap::new();
+        for (id, usage) in model_usage {
+            let family = usage.canonical_model.as_deref().unwrap_or(id);
+            families
+                .entry(Spelling::of(family))
+                .or_default()
+                .push((id, Counts::from(usage)));
+        }
+        let mut spelled: BTreeMap<Spelling<'_>, Vec<&str>> = BTreeMap::new();
+        for id in self.reported.keys() {
+            if !model_usage.contains_key(id) {
+                spelled.entry(Spelling::of(id)).or_default().push(id);
+            }
+        }
+        families
+            .into_iter()
+            .map(|(family, bills)| {
+                let filed_apart = std::iter::once(family)
+                    .chain(bills.iter().map(|&(id, _)| Spelling::of(id)))
+                    .filter_map(|spelling| spelled.get(&spelling))
+                    .flatten()
+                    .map(|&id| id.to_owned())
+                    .collect();
+                ModelBilled { bills, filed_apart }
+            })
+            .collect()
     }
 
     /// What each of one model's ids, `bills` in the order the ids sort,
@@ -4399,14 +4437,14 @@ impl Translator {
     /// was.
     fn transfers<'a>(
         &self,
-        filed_apart: &BTreeSet<&'a str>,
+        filed_apart: &'a BTreeSet<String>,
         bills: &[(&'a str, Counts)],
     ) -> Vec<(&'a str, &'a str, Counts)> {
         let mut spare: BTreeMap<&str, Counts> = bills
             .iter()
             .map(|&(id, bill)| (id, bill.beyond(self.filed(id))))
             .collect();
-        for &id in filed_apart {
+        for id in filed_apart {
             spare.entry(id).or_insert_with(|| self.filed(id));
         }
         let mut sources: Vec<(&str, Counts)> = spare.into_iter().collect();
@@ -7671,6 +7709,124 @@ mod tests {
             })
             .collect();
         assert_eq!(filed, ["us.anthropic.claude-opus-5-5"], "{delta:?}");
+    }
+
+    /// The input and output tokens a session resumed from `spent` holds once
+    /// `lines` are folded, as the shell folds them.
+    fn resumed_tokens(spent: &Spent, lines: &[&str]) -> (u64, u64) {
+        let mut translator = Translator::new("work").resuming(spent);
+        let events: Vec<Event> = lines
+            .iter()
+            .flat_map(|line| translator.line(line))
+            .collect();
+        let totals = totals_of(&events);
+        (totals.input, totals.output)
+    }
+
+    /// A resumed session on `claude-opus-5-5` that restored 1,000 input and
+    /// 1,000 output tokens, billed under `billed` through `provider`: a turn
+    /// whose message is 10/100, billed at 1,010/1,100, then one whose
+    /// message is 20/200, billed at 1,530/1,350.
+    fn two_resumed_turns(billed: &str, provider: &str) -> [String; 7] {
+        let bill = |input: u64, output: u64| {
+            format!(
+                r#"{{"type":"result","subtype":"success","modelUsage":{{"{billed}":{{"inputTokens":{input},"outputTokens":{output},"costUSD":0.5,"provider":"{provider}"}}}},"total_cost_usd":0.5}}"#
+            )
+        };
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-opus-5-5"}}}"#;
+        [
+            r#"{"type":"system","subtype":"init","session_id":"s-1","model":"claude-opus-5-5"}"#
+                .to_owned(),
+            start.to_owned(),
+            delta(10, 100),
+            bill(1_010, 1_100),
+            start.to_owned(),
+            delta(20, 200),
+            bill(1_530, 1_350),
+        ]
+    }
+
+    /// What [`two_resumed_turns`] spent this session: the first bill is the
+    /// base, so the first turn is its message alone, 10/100; the second is
+    /// its message, 20/200, and what the CLI spent beyond it, (1,530 −
+    /// 1,010 − 20, 1,350 − 1,100 − 200) = 500/50. That is 530 input and
+    /// 350 output, 880 tokens.
+    const TWO_RESUMED_TURNS: (u64, u64) = (530, 350);
+
+    /// A first bill taken as the base of a spend nobody knows holds the
+    /// turn's messages, though on Bedrock they name `claude-opus-5-5` and the
+    /// bill `us.anthropic.claude-opus-5-5`: they are part of the base, and
+    /// none of them is left to cover what the next bill adds beyond its own
+    /// messages.
+    #[test]
+    fn a_base_bill_under_the_providers_spelling_holds_the_messages_it_covers() {
+        let lines = two_resumed_turns("us.anthropic.claude-opus-5-5", "bedrock");
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        assert_eq!(
+            resumed_tokens(&Spent::unknown("unreadable"), &lines),
+            TWO_RESUMED_TURNS
+        );
+    }
+
+    /// The same first-party: under a session on the 1M-token window a
+    /// sub-agent's message names the family, `opus-5`, and is billed under
+    /// `opus-5[1m]`. Restored 1,000/1,000; the first turn's main message is
+    /// 10/100 and the agent's 50/5, billed at 1,060/1,105; the second's main
+    /// message is 20/200, billed at 1,580/1,355, which is 500/50 beyond it.
+    /// The session holds 60/105 + 20/200 + 500/50 = 580/355.
+    #[test]
+    fn a_base_bill_under_the_window_holds_a_sub_agents_messages_on_the_family() {
+        let bill = |input: u64, output: u64| {
+            format!(
+                r#"{{"type":"result","subtype":"success","modelUsage":{{"opus-5[1m]":{{"inputTokens":{input},"outputTokens":{output},"costUSD":0.5,"canonicalModel":"opus-5"}}}},"total_cost_usd":0.5}}"#
+            )
+        };
+        let (first, second) = (bill(1_060, 1_105), bill(1_580, 1_355));
+        let (main_first, main_second) = (delta(10, 100), delta(20, 200));
+        let lines = [
+            INIT_WINDOW,
+            MAIN_START,
+            &main_first,
+            AGENT_START,
+            AGENT_DELTA,
+            &first,
+            MAIN_START,
+            &main_second,
+            &second,
+        ];
+
+        assert_eq!(
+            resumed_tokens(&Spent::unknown("unreadable"), &lines),
+            (580, 355)
+        );
+    }
+
+    /// Where the spend before the resume is known, the first bill is measured
+    /// from it and the messages under the provider's spelling are moved
+    /// under the bill as on any turn: the same 880 tokens.
+    #[test]
+    fn a_known_spend_counts_the_messages_under_the_providers_spelling_once() {
+        let restored = spent(
+            r#"{"us.anthropic.claude-opus-5-5":{"inputTokens":1000,"outputTokens":1000,"costUSD":0.4,"provider":"bedrock"}}"#,
+        );
+        let lines = two_resumed_turns("us.anthropic.claude-opus-5-5", "bedrock");
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        assert_eq!(resumed_tokens(&restored, &lines), TWO_RESUMED_TURNS);
+    }
+
+    /// A base bill naming the id the messages were filed under holds them by
+    /// that id already: the same 880 tokens.
+    #[test]
+    fn a_base_bill_naming_the_messages_own_id_holds_them() {
+        let lines = two_resumed_turns("claude-opus-5-5", "firstParty");
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        assert_eq!(
+            resumed_tokens(&Spent::unknown("unreadable"), &lines),
+            TWO_RESUMED_TURNS
+        );
     }
 
     /// A shape the CLI repeats after nearly every turn would otherwise fill
