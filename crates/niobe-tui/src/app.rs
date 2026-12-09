@@ -12572,7 +12572,10 @@ impl App {
     /// What a prompt not reaching the backend changes of this shell alone,
     /// the transcript and the session having said so: see [`App::not_sent`].
     fn unsent(&mut self) {
-        self.sent_here = false;
+        // A turn sent from here that still runs — the prompt was sent behind
+        // it — is still the operator's to watch, to stop and to be called
+        // back for; only where none runs did this prompt start nothing.
+        self.sent_here &= self.session.turn_running();
         // A clear that did not reach the backend will not be answered.
         self.clear_sent = false;
         self.effort_not_sent();

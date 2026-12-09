@@ -3419,6 +3419,47 @@ mod tests {
     /// A prompt kept as sent that the backend held and then could not hand
     /// on opens no turn, so the next prompt's turn is its own, live and in
     /// the record read back.
+    /// A prompt sent while a turn from here runs, which reaches no backend,
+    /// leaves that turn the operator's to watch and to stop.
+    #[test]
+    fn a_prompt_that_reaches_no_backend_behind_a_running_turn_leaves_it_stoppable() {
+        for kept in [true, false] {
+            let mut app = App::new(Repo::default()).attached();
+            let mut journal = Kept::default();
+            let mut backend = Attached::default();
+            typed(&mut app, "first");
+            send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+            backend.produces = vec![SessionEvent::AssistantDelta {
+                text: "thinking".into(),
+            }];
+            fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+            assert!(app.activity().is_some(), "kept: {kept}");
+            match kept {
+                true => backend.hold = true,
+                false => backend.refuse_turns = true,
+            }
+            typed(&mut app, "second");
+            if kept {
+                app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+            }
+            send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+            if kept {
+                backend.settles = vec![Err("dropped".to_owned())];
+                fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+            }
+            assert!(app.session().turn_running(), "kept: {kept}");
+            assert!(
+                app.activity().is_some(),
+                "kept: {kept}: the working line is drawn"
+            );
+
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+            assert_eq!(backend.interrupts, 1, "kept: {kept}: Esc stops the turn");
+        }
+    }
+
     #[test]
     fn a_kept_prompt_never_handed_on_opens_no_turn_and_takes_none_of_the_next() {
         let (app, journal) = kept_prompt_never_handed_on(true);
