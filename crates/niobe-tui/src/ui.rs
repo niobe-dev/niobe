@@ -9094,14 +9094,26 @@ fn spend_rate(app: &App) -> Option<String> {
 /// the model's row still carries its tokens, which are measured — and a floor
 /// at nothing where the backend reported it at nothing and something it has
 /// not billed, a sub-agent's work or a record nothing prices, may be its.
+///
+/// Where the backend settled the model at nothing because another id of it
+/// billed its tokens ([`billed_elsewhere`]), the row draws that id's cost
+/// where the id has no row of its own and this row is the only one it
+/// billed, and otherwise says which row the money is in — `in [1m]`, `in
+/// us.anthropic` — since `$0.00` beside tokens that were spent reads as free.
 fn model_cost(totals: &Totals, model: &str, prices: Option<&dyn Prices>) -> String {
     let reported = totals.reported_cost_by_model.get(model).copied();
     let owed = totals.unsettled.get(model);
     if reported.is_none() && owed.is_none() {
         return "—".to_owned();
     }
-    if owed.is_none() && reported == Some(0.0) && billed_under_its_window(totals, model) {
-        return BILLED_UNDER_THE_WINDOW.to_owned();
+    if owed.is_none()
+        && reported == Some(0.0)
+        && let Some(billed) = billed_elsewhere(totals, model)
+    {
+        return match only_row_billed_by(totals, billed) {
+            true => model_cost(totals, billed, prices),
+            false => format!("in {}", text::controls_shown(spelled_beyond(billed, model))),
+        };
     }
     // A sub-agent's work no bill has covered yet may be any model's, and no
     // row can say whose, so while there is any every row is short of it, as
@@ -9125,19 +9137,55 @@ fn model_cost(totals: &Totals, model: &str, prices: Option<&dyn Prices>) -> Stri
     })
 }
 
-/// What a model's row says where its tokens were billed under the 1M-window
-/// id beside it, whose row carries the money.
-const BILLED_UNDER_THE_WINDOW: &str = "in [1m]";
-
-/// Whether `model` has a 1M-window sibling, `<model>[1m]`, that was reported a
-/// cost: the CLI bills a family's tokens there when a sub-agent's messages
-/// name the family and the session runs on the window, and settles the
-/// family at nothing. `$0.00` beside those tokens would read as free.
-fn billed_under_its_window(totals: &Totals, model: &str) -> bool {
+/// Another id of `model` that was reported a cost, under which the backend
+/// billed what was named `model` ([`niobe_core::model::bills`]): the
+/// 1M-window id beside it, where a sub-agent's messages name the family and
+/// the session runs on the window, or the id a cloud provider spells it by,
+/// where the messages name Anthropic's. The backend settles `model` itself
+/// at nothing.
+fn billed_elsewhere<'a>(totals: &'a Totals, model: &str) -> Option<&'a str> {
     totals
         .reported_cost_by_model
-        .get(&format!("{model}[1m]"))
-        .is_some_and(|usd| *usd > 0.0)
+        .iter()
+        .find(|(id, usd)| **usd > 0.0 && niobe_core::model::bills(id, model))
+        .map(|(id, _)| id.as_str())
+}
+
+/// Whether `billed` spent no token of its own, so has no row to draw its
+/// money on, and at most one row's tokens are of what it billed: that row
+/// can draw the money as its own without another drawing it again.
+fn only_row_billed_by(totals: &Totals, billed: &str) -> bool {
+    let mut rows = totals.models_spent().map(|(id, _)| id);
+    let billed_rows = totals
+        .models_spent()
+        .filter(|(id, _)| niobe_core::model::bills(billed, id))
+        .count();
+    !rows.any(|id| id == billed) && billed_rows <= 1
+}
+
+/// What `billed`'s id spells beyond `model`'s, the part that tells the two
+/// rows apart: `[1m]` of `claude-opus-5[1m]` over `claude-opus-5`, and
+/// `us.anthropic` of `us.anthropic.claude-opus-5-5` over `claude-opus-5-5`.
+/// The whole id where nothing is left once the shared ends are taken off.
+fn spelled_beyond<'a>(billed: &'a str, model: &str) -> &'a str {
+    let front: usize = billed
+        .chars()
+        .zip(model.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let (rest, model_rest) = (&billed[front..], &model[front..]);
+    let back: usize = rest
+        .chars()
+        .rev()
+        .zip(model_rest.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    match rest[..rest.len() - back].trim_matches('.') {
+        "" => billed,
+        beyond => beyond,
+    }
 }
 
 /// A cost, labelled for how much of it is known: `$` where a reported cost
@@ -10934,6 +10982,108 @@ mod tests {
             usage("opus-5", 50, Some(0.0), true),
         ]);
         assert_eq!(model_cost(both_free.totals(), "opus-5", None), "$0.00");
+    }
+
+    /// On Bedrock the messages name `claude-opus-5-5` and the bill
+    /// `us.anthropic.claude-opus-5-5`, which the bridge settles the plain id
+    /// against at nothing: the tokens sit on one row and the money on an id
+    /// with no row of its own, since every token it billed was a message's.
+    /// The money is drawn with the tokens, never `$0.00` beside them. Where
+    /// the billed id spent tokens of its own and has a row, the plain row
+    /// says which row its money is in.
+    #[test]
+    fn a_row_billed_under_the_providers_id_for_it_is_not_drawn_free() {
+        let usage = |model: &str, input: u64, cost: Option<f64>, settles: bool| {
+            niobe_core::event::Event::Usage(Usage {
+                input,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: Some(0),
+                reasoning: 0,
+                model: model.to_owned(),
+                cost_usd: cost,
+                settles_model: Some(settles),
+                fast: false,
+            })
+        };
+        // 30,000 input tokens under the plain id, billed under the regional id,
+        // which spent none beyond them, at Opus 5.5's $4.00 per million in
+        // `prices.toml`: 30,000 × 4.00 = 120,000 millionths, $0.12.
+        let session = SessionState::replay(&[
+            usage("claude-opus-5-5", 30_000, None, false),
+            niobe_core::event::Event::ServedElsewhere,
+            usage("us.anthropic.claude-opus-5-5", 0, Some(0.12), true),
+            usage("claude-opus-5-5", 0, Some(0.0), true),
+        ]);
+        assert_eq!(
+            model_cost(session.totals(), "claude-opus-5-5", None),
+            "$0.12"
+        );
+
+        // The same messages with 2,000 tokens the CLI spent beyond them, which
+        // give the regional id a row of its own: 32,000 × 4.00 = 128,000
+        // millionths, $0.128, drawn `$0.13`.
+        let beyond = SessionState::replay(&[
+            usage("claude-opus-5-5", 30_000, None, false),
+            usage("us.anthropic.claude-opus-5-5", 2_000, Some(0.128), true),
+            usage("claude-opus-5-5", 0, Some(0.0), true),
+        ]);
+        assert_eq!(
+            model_cost(beyond.totals(), "claude-opus-5-5", None),
+            "in us.anthropic"
+        );
+        assert_eq!(
+            model_cost(beyond.totals(), "us.anthropic.claude-opus-5-5", None),
+            "$0.13"
+        );
+    }
+
+    /// A bill with no row of its own that covered two rows' tokens is drawn
+    /// on neither, which would count it twice: each says where it is.
+    #[test]
+    fn a_bill_two_rows_share_is_pointed_at_rather_than_drawn_twice() {
+        let usage = |model: &str, input: u64, cost: Option<f64>| {
+            niobe_core::event::Event::Usage(Usage {
+                input,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+                cache_write_1h: Some(0),
+                reasoning: 0,
+                model: model.to_owned(),
+                cost_usd: cost,
+                settles_model: Some(cost.is_some()),
+                fast: false,
+            })
+        };
+        let session = SessionState::replay(&[
+            usage("claude-opus-5", 100, None),
+            usage("anthropic.claude-opus-5", 50, None),
+            usage("us.anthropic.claude-opus-5", 0, Some(0.9)),
+            usage("claude-opus-5", 0, Some(0.0)),
+            usage("anthropic.claude-opus-5", 0, Some(0.0)),
+        ]);
+        assert_eq!(
+            model_cost(session.totals(), "claude-opus-5", None),
+            "in us.anthropic"
+        );
+        assert_eq!(
+            model_cost(session.totals(), "anthropic.claude-opus-5", None),
+            "in us"
+        );
+    }
+
+    /// What tells two ids apart is cut on characters, never inside one, and
+    /// a control character in it is drawn as one that says where it was.
+    #[test]
+    fn what_tells_two_ids_apart_is_cut_on_characters_and_drawn_safely() {
+        assert_eq!(spelled_beyond("opus-é[1m]", "opus-é"), "[1m]");
+        assert_eq!(spelled_beyond("é.anthropic.opus", "opus"), "é.anthropic");
+        assert_eq!(spelled_beyond("opus-5.", "opus-5"), "opus-5.");
+        assert!(
+            !text::controls_shown(spelled_beyond("opus-5[\u{1b}]", "opus-5")).contains('\u{1b}')
+        );
     }
 
     /// A model's cost carries the same labels the session's does, with an em

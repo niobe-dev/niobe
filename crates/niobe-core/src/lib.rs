@@ -16,6 +16,7 @@ pub mod goal;
 pub mod image;
 pub mod keys;
 pub mod literal;
+pub mod model;
 pub mod path;
 pub mod permission;
 pub mod proposal;

@@ -1131,6 +1131,12 @@ pub(crate) struct Account {
     /// that is on none.
     #[serde(rename = "subscriptionType")]
     pub(crate) subscription_type: Option<String>,
+    /// The API the session goes through, in the spellings a bill's
+    /// [`ModelUsage::provider`] has: `firstParty` for Anthropic's own, and
+    /// otherwise the cloud or gateway in between. Said before any turn,
+    /// where a bill names it only with a turn's result.
+    #[serde(rename = "apiProvider")]
+    pub(crate) api_provider: Option<String>,
 }
 
 /// The settings in force, in the answer to `get_settings`. Recorded from

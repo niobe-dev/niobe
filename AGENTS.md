@@ -119,7 +119,12 @@ reviewers that encode both, for an agent working in this tree.
   search of the repository, what the shell lists of it and previews replaced, and the replacement
   written are made by — a literal query, its case ignored unless it holds a capital, for ASCII
   letters only so an occurrence is a range of the line's own bytes, never across a line.
-  `decision.rs` reads the
+  `model.rs` reads a model id back from how the provider serving it spells it — a Bedrock region
+  and `anthropic.` off the front and only then a version (`-v1:0`) off the end, a Vertex
+  `@<date>` off the end, a window such as `[1m]` kept apart, an id Anthropic's API uses left
+  whole, its release date and all — and says which id bills what a record naming another spent
+  (`bills`), the one rule a bridge matches messages to their bill by and the Usage pane finds
+  where a row's money went by. `decision.rs` reads the
   decisions a reply states — each line that opens `DECISION:`, outside fenced or indented code — which
   the binary asks the agent for and the fold keeps as the agent's own account, never as a
   fact it checked. `goal.rs` is the goal the operator set the agent with `/goal` — set, each check
@@ -524,7 +529,10 @@ reviewers that encode both, for an agent working in this tree.
   compaction leaves, with what it shrank the context from and to; the end of a turn draws
   nothing, the next prompt's bubble being where the next turn starts. `usage.rs` is the arithmetic under the Usage
   pane's breakdown — each model's share in whole percent that add up to 100, what each model
-  is called in a row and what the cache saved — `pace.rs` how fast a plan's window has been
+  is called in a row and what the cache saved, a row of which `ui.rs` draws, where the backend
+  settled its model at nothing because another id of it billed its tokens, with that id's cost
+  where the id has no row and no other row shares it, and otherwise with where the money is
+  (`in [1m]`, `in us.anthropic`) — `pace.rs` how fast a plan's window has been
   used since it began, from its share as it was read and its reset less the window's length, and
   whether at that pace it lasts to the reset or when it runs out, which the line under each window
   says beside how long is left, marked as an estimate — `meter.rs` the two-tone bar every share in that
@@ -643,12 +651,16 @@ reviewers that encode both, for an agent working in this tree.
   any, as the model's `Narration` of what it is doing, which the CLI shows and which is not its
   reply, said before the call it led to — and reads a request the CLI marks
   `authentication_failed` — a login expired, refused or missing — as `SignInNeeded` rather than
-  an error, which the shell offers `/login` for — and reads off a turn's result a provider other
+  an error, which the shell offers `/login` for — and reads off the answer to `initialize`
+  (`apiProvider`), before any turn, or else off a turn's result, a provider other
   than Anthropic's own API serving the session — Bedrock, Vertex, Foundry, a gateway, any provider
-  the result names but `firstParty` — as
+  but `firstParty` — as
   `ServedElsewhere`, after which tokens no bill covers are valued at no rate and the figure reads
   as a floor, the price table holding Anthropic's own rates; a transcript read back carries no
-  provider, so an import still values what no `cost-state` covers at those rates — and reads the CLI's
+  provider, so an import still values what no `cost-state` covers at those rates — and files a
+  message under the id its bill names where the two are one model spelled apart, the window
+  selected or the provider's spelling (`us.anthropic.claude-opus-5-5` over `claude-opus-5-5`,
+  `niobe-core`'s `model::bills`), so the bill covers its tokens once — and reads the CLI's
   own mark of a call it did not run for want of permission, beside the result live and as the
   transcript's `permissionDecision`, as refused, whoever refused it — and reads an `Edit`,
   `Write`, `Bash` or `ExitPlanMode` permission prompt's arguments as what the call would do, and

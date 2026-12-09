@@ -122,6 +122,7 @@ use niobe_core::event::{
     UsageWindows,
 };
 use niobe_core::goal::GoalReport;
+use niobe_core::model::Spelling;
 use niobe_core::path::relative_to;
 use niobe_core::proposal::{Action, Choice, Proposal, Question};
 use niobe_core::session::TestRunRecord;
@@ -830,11 +831,12 @@ pub struct Translator {
     billing: Option<Billing>,
     /// Whether the stream has shown the session billed by use — a key, or a
     /// provider that is not Anthropic's own API — which a profile's `plan`
-    /// gives way to. Kept for the process: the provider is named only with a
-    /// turn's result, and the `init` that every turn repeats names none.
+    /// gives way to. Kept for the process: a turn's result names the provider
+    /// a bill went through, and the `init` that every turn repeats names none.
     served_metered: bool,
-    /// Whether a turn's result has named a provider other than Anthropic's
-    /// own API, which is said once as [`Event::ServedElsewhere`].
+    /// Whether the answer to `initialize` or a turn's result has named a
+    /// provider other than Anthropic's own API, which is said once as
+    /// [`Event::ServedElsewhere`].
     served_elsewhere: bool,
     /// What reads a shell result the CLI saved to a file, where the caller
     /// handed one in. `None` leaves every such result unread.
@@ -1815,6 +1817,9 @@ impl Translator {
                 out.push(Event::Account {
                     plan: account.subscription_type.filter(|plan| !plan.is_empty()),
                 });
+                if let Some(provider) = account.api_provider.as_deref() {
+                    self.served_by(provider, out);
+                }
             }
             if let Some(commands) = answer.commands {
                 out.push(self.listed(commands));
@@ -3210,23 +3215,24 @@ impl Translator {
             wire::StreamBody::MessageStart { message } => {
                 let fast = message.fast();
                 let Some(model) = message.model else { return };
-                let windowed = self
+                let session_bills = self
                     .model
                     .clone()
-                    .filter(|session| is_window_of(session, &model));
+                    .filter(|session| niobe_core::model::bills(session, &model));
                 // A main-agent message naming the family of the session's
                 // model is billed under the session's id, which carries the
-                // window, so its tokens are filed there. Filed under the
-                // family, they would be owed for until a cost under that id
-                // settled them, and none ever does: the turn's cost is
-                // reported under the billed id, and the shell would price the
-                // same tokens a second time on top of it.
+                // window or the provider's spelling of the model, so its
+                // tokens are filed there. Filed under the family, they would
+                // be owed for until a cost under that id settled them, and
+                // none ever does: the turn's cost is reported under the
+                // billed id, and the shell would price the same tokens a
+                // second time on top of it.
                 // The message before it on the same stream never said what it
                 // finished at: its stream was cut off.
                 if let Some(left) = self.in_flight.remove(&stream) {
                     self.cut_off(&stream, left, CarriedOn::Yes, out);
                 }
-                let billed = match (stream.as_deref(), windowed) {
+                let billed = match (stream.as_deref(), session_bills) {
                     (None, Some(session)) => session,
                     (None, None) => {
                         self.set_model(model.clone(), out);
@@ -3904,9 +3910,8 @@ impl Translator {
                 .flat_map(|served| served.values())
                 .filter_map(|usage| usage.provider.as_deref())
         };
-        if !self.served_elsewhere && providers().any(|provider| provider != FIRST_PARTY) {
-            self.served_elsewhere = true;
-            out.push(Event::ServedElsewhere);
+        for provider in providers() {
+            self.served_by(provider, out);
         }
         let streamed = billing_of(self.api_key_source.as_deref(), providers());
         self.served_metered |= streamed == Some(Billing::Metered);
@@ -3920,6 +3925,16 @@ impl Translator {
         {
             self.billing = Some(billing);
             out.push(Event::Billing { billing });
+        }
+    }
+
+    /// Says, once, that the session is served elsewhere where `provider` —
+    /// as the answer to `initialize` or a turn's bill names it — is not
+    /// Anthropic's own API.
+    fn served_by(&mut self, provider: &str, out: &mut Vec<Event>) {
+        if !self.served_elsewhere && provider != FIRST_PARTY {
+            self.served_elsewhere = true;
+            out.push(Event::ServedElsewhere);
         }
     }
 
@@ -4313,24 +4328,50 @@ impl Translator {
     /// everything filed under the family instead would report the family's
     /// own growth again, and moving nothing would report the window's.
     ///
+    /// A session served by Bedrock or Vertex names a model in its messages
+    /// and in its bill by two of the provider's spellings — messages naming
+    /// `claude-opus-5-5` or `anthropic.claude-haiku-4-5-20251001-v1:0` billed
+    /// as `us.anthropic.claude-opus-5-5` or
+    /// `us.anthropic.claude-haiku-4-5-20251001-v1:0` — so ids are matched by
+    /// the [`Spelling`] they come to: what was filed under an id the bill
+    /// does not name is the model's where it is spelled as the family or as
+    /// an id the bill names. An id Anthropic's own API uses is its own
+    /// spelling, so there the family alone is matched, as by its id.
+    ///
     /// Each model's ids are gathered once and reconciled once, in steps that
     /// grow with the number of ids rather than with its square.
     fn file_messages_under_their_bill(
         &mut self,
         model_usage: &BTreeMap<String, wire::ModelUsage>,
     ) -> Vec<(String, BTreeSet<String>)> {
-        let mut families: BTreeMap<&str, Vec<(&str, Counts)>> = BTreeMap::new();
+        let mut families: BTreeMap<Spelling<'_>, Vec<(&str, Counts)>> = BTreeMap::new();
         for (id, usage) in model_usage {
             let family = usage.canonical_model.as_deref().unwrap_or(id);
             families
-                .entry(family)
+                .entry(Spelling::of(family))
                 .or_default()
                 .push((id, Counts::from(usage)));
+        }
+        let unbilled: Vec<String> = self
+            .reported
+            .keys()
+            .filter(|id| !model_usage.contains_key(*id))
+            .cloned()
+            .collect();
+        let mut spelled: BTreeMap<Spelling<'_>, Vec<&str>> = BTreeMap::new();
+        for id in &unbilled {
+            spelled.entry(Spelling::of(id)).or_default().push(id);
         }
         let mut moved: Vec<(String, BTreeSet<String>)> = Vec::new();
         let mut gave: BTreeMap<String, usize> = BTreeMap::new();
         for (family, bills) in families {
-            for (source, target, take) in self.transfers(family, &bills) {
+            let filed_apart: BTreeSet<&str> = std::iter::once(family)
+                .chain(bills.iter().map(|&(id, _)| Spelling::of(id)))
+                .filter_map(|spelling| spelled.get(&spelling))
+                .flatten()
+                .copied()
+                .collect();
+            for (source, target, take) in self.transfers(&filed_apart, &bills) {
                 self.shift(source, target, take);
                 let at = *gave.entry(source.to_owned()).or_insert_with(|| {
                     moved.push((source.to_owned(), BTreeSet::new()));
@@ -4346,7 +4387,7 @@ impl Translator {
 
     /// What each of one model's ids, `bills` in the order the ids sort,
     /// takes of what was filed beyond the bill under another id of it, or
-    /// under the `family` itself where it is not billed: as `(source,
+    /// under an id of it the bill does not name (`filed_apart`): as `(source,
     /// target, tokens)`, target by target in that order and, for each, source
     /// by source in that order.
     ///
@@ -4358,14 +4399,16 @@ impl Translator {
     /// was.
     fn transfers<'a>(
         &self,
-        family: &'a str,
+        filed_apart: &BTreeSet<&'a str>,
         bills: &[(&'a str, Counts)],
     ) -> Vec<(&'a str, &'a str, Counts)> {
         let mut spare: BTreeMap<&str, Counts> = bills
             .iter()
             .map(|&(id, bill)| (id, bill.beyond(self.filed(id))))
             .collect();
-        spare.entry(family).or_insert_with(|| self.filed(family));
+        for &id in filed_apart {
+            spare.entry(id).or_insert_with(|| self.filed(id));
+        }
         let mut sources: Vec<(&str, Counts)> = spare.into_iter().collect();
         let mut targets: Vec<(&str, Counts)> = bills
             .iter()
@@ -4627,17 +4670,6 @@ fn billing_of<'a>(
         }
     }
     (first_party && api_key_source == Some("none")).then_some(Billing::Plan)
-}
-
-/// Whether `session` is `model` with a context window selected, as in
-/// `claude-opus-5[1m]` over `claude-opus-5`.
-///
-/// The CLI's `init` names the session by the first and its messages by the
-/// second, so a message naming the family is not the session moving model.
-fn is_window_of(session: &str, model: &str) -> bool {
-    session
-        .strip_prefix(model)
-        .is_some_and(|window| window.starts_with('[') && window.ends_with(']'))
 }
 
 /// The mode the CLI reports, as one of the three Niobe models.
@@ -7556,6 +7588,91 @@ mod tests {
     const SECOND_TURN_ON_THE_WINDOW: &str = r#"{"type":"result","subtype":"success","usage":{"input_tokens":40,"output_tokens":4},"modelUsage":{"opus-5":{"inputTokens":100,"outputTokens":10,"costUSD":0.5,"canonicalModel":"opus-5"},"opus-5[1m]":{"inputTokens":40,"outputTokens":4,"costUSD":0.3,"canonicalModel":"opus-5"}},"total_cost_usd":0.8}"#;
     const MAIN_ON_THE_WINDOW_AGENT_ON_THE_FAMILY: &str = r#"{"type":"result","subtype":"success","usage":{"input_tokens":150,"output_tokens":15},"modelUsage":{"opus-5[1m]":{"inputTokens":100,"outputTokens":10,"costUSD":0.6,"canonicalModel":"opus-5"},"opus-5":{"inputTokens":50,"outputTokens":5,"costUSD":0.3,"canonicalModel":"opus-5"}},"total_cost_usd":0.9}"#;
 
+    /// One main-agent message on `model` that wrote `cache_write` tokens to
+    /// the cache, as a Bedrock session's `message_start` and `message_delta`.
+    fn bedrock_message(model: &str, input: u64, cache_write: u64, output: u64) -> [String; 2] {
+        [
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"message_start","message":{{"model":"{model}"}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"message_delta","usage":{{"input_tokens":{input},"cache_creation_input_tokens":{cache_write},"output_tokens":{output}}}}}}}"#
+            ),
+        ]
+    }
+
+    /// On Bedrock the CLI's messages name Haiku 4.5 as
+    /// `anthropic.claude-haiku-4-5-20251001-v1:0` and the turn's bill as the
+    /// region's `us.anthropic.claude-haiku-4-5-20251001-v1:0`, as Anthropic's
+    /// Bedrock documentation spells a base model and its inference profile;
+    /// the two are one model, so the bill covers the message, whether or not
+    /// it names a family in `canonicalModel`.
+    ///
+    /// The message: 20 input, 18,000 written to the cache, 400 output. The
+    /// bill: 1,500 input, 18,000 written, 500 output, priced at the `us.`
+    /// profile's rates in `prices.toml` — $1.10 in, $1.375 written, $5.50
+    /// out per million — as 1,500 × 1.10 + 18,000 × 1.375 + 500 × 5.50 =
+    /// 1,650 + 24,750 + 2,750 = 29,150 millionths, $0.02915. Counted once,
+    /// the session holds the bill's counts — the message's and the 1,480
+    /// input and 100 output the CLI spent beyond it — all of it paid.
+    #[test]
+    fn a_bedrock_message_and_the_regional_bill_it_is_in_are_counted_once() {
+        for canonical in [r#","canonicalModel":"claude-haiku-4-5""#, ""] {
+            let message =
+                bedrock_message("anthropic.claude-haiku-4-5-20251001-v1:0", 20, 18_000, 400);
+            let bill = format!(
+                r#"{{"type":"result","subtype":"success","usage":{{"input_tokens":20,"cache_creation_input_tokens":18000,"output_tokens":400}},"modelUsage":{{"us.anthropic.claude-haiku-4-5-20251001-v1:0":{{"inputTokens":1500,"outputTokens":500,"cacheCreationInputTokens":18000,"costUSD":0.02915,"provider":"bedrock"{canonical}}}}},"total_cost_usd":0.02915}}"#
+            );
+            let totals = folded(&[
+                r#"{"type":"system","subtype":"init","session_id":"s-1","model":"anthropic.claude-haiku-4-5-20251001-v1:0"}"#,
+                &message[0],
+                &message[1],
+                &bill,
+            ]);
+
+            assert_eq!(
+                (totals.input, totals.cache_write, totals.output),
+                (1_500, 18_000, 500),
+                "{canonical}: {totals:?}"
+            );
+            assert!(
+                (totals.reported_cost_usd - 0.029_15).abs() < 1e-9,
+                "{canonical}: {}",
+                totals.reported_cost_usd
+            );
+            assert!(totals.cost_fully_reported(), "{canonical}: {totals:?}");
+            assert!(totals.unsettled.is_empty(), "{canonical}: {totals:?}");
+        }
+    }
+
+    /// A session the CLI started on Bedrock's id for a model names the model
+    /// by Anthropic's id in its messages, which are billed under the
+    /// session's: they are filed there, and the session has not moved model.
+    #[test]
+    fn a_message_naming_anthropics_id_for_the_bedrock_session_model_is_filed_under_the_session() {
+        let mut translator = Translator::new("work");
+        translator.line(
+            r#"{"type":"system","subtype":"init","session_id":"s-1","model":"us.anthropic.claude-opus-5-5"}"#,
+        );
+        let [start, delta] = bedrock_message("claude-opus-5-5", 5, 20_000, 100);
+        let started = translator.line(&start);
+        assert!(
+            !started
+                .iter()
+                .any(|event| matches!(event, Event::SessionMeta(_))),
+            "{started:?}"
+        );
+        let delta = translator.line(&delta);
+        let filed: Vec<&str> = delta
+            .iter()
+            .filter_map(|event| match event {
+                Event::Usage(usage) => Some(usage.model.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(filed, ["us.anthropic.claude-opus-5-5"], "{delta:?}");
+    }
+
     /// A shape the CLI repeats after nearly every turn would otherwise fill
     /// the transcript with the same sentence; once says that Niobe is not
     /// reading it, and a second kind is still news.
@@ -8798,15 +8915,6 @@ mod tests {
         );
 
         assert_eq!(events, []);
-    }
-
-    #[test]
-    fn a_window_is_a_bracketed_suffix_on_the_same_id() {
-        assert!(is_window_of("claude-opus-5[1m]", "claude-opus-5"));
-        assert!(!is_window_of("claude-opus-5", "claude-opus-5"));
-        assert!(!is_window_of("claude-opus-5-1", "claude-opus-5"));
-        assert!(!is_window_of("claude-opus-5[1m]", "claude-opus"));
-        assert!(!is_window_of("claude-opus-5[1m", "claude-opus-5"));
     }
 
     #[test]
@@ -14924,6 +15032,34 @@ error: could not compile `demo` (lib test) due to 1 previous error";
                 .iter()
                 .any(|event| matches!(event, Event::Account { .. })),
             "an answer that says nothing of the account leaves the plan as it was"
+        );
+    }
+
+    /// The answer to `initialize` names the provider the session goes through
+    /// before any turn, so a session on Bedrock values none of its first
+    /// turn's owed tokens at Anthropic's list price while it waits for the
+    /// turn's bill; one on Anthropic's API, or an answer naming none, says
+    /// nothing of the kind, and the turn's result says it no second time.
+    #[test]
+    fn the_answer_to_initialize_says_a_session_is_served_elsewhere_before_any_turn() {
+        let elsewhere = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::ServedElsewhere))
+                .count()
+        };
+        let mut bedrock = Translator::new("work");
+        let answered = bedrock.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-1","response":{"commands":[],"account":{"apiProvider":"bedrock"}}}}"#);
+        assert_eq!(elsewhere(&answered), 1, "{answered:?}");
+        assert_eq!(elsewhere(&bedrock.line(&served_by("bedrock"))), 0);
+
+        assert_eq!(
+            elsewhere(&Translator::new("max").line(INITIALIZED_SIGNED_IN)),
+            0
+        );
+        assert_eq!(
+            elsewhere(&Translator::new("work").line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-1","response":{"commands":[],"account":{}}}}"#)),
+            0
         );
     }
 
