@@ -2517,11 +2517,29 @@ impl SessionState {
     /// started — the session's own for `None` — never a command the operator
     /// ran with `!`, which is not the agent's.
     pub fn newest_in_flight(&self, agent: Option<&AgentId>) -> Option<&ToolCallId> {
-        self.in_flight_tools
-            .iter()
-            .filter(|(_, call)| call.agent.as_ref() == agent && !call.is_operators())
-            .max_by_key(|(_, call)| call.order)
-            .map(|(id, _)| id)
+        self.newest_in_flight_by_agent().get(&agent).copied()
+    }
+
+    /// [`SessionState::newest_in_flight`] for every agent with a call in
+    /// flight, read in one pass over the calls: a reader that asked for each
+    /// agent alone looked over every call once per agent.
+    pub fn newest_in_flight_by_agent(&self) -> BTreeMap<Option<&AgentId>, &ToolCallId> {
+        let mut newest: BTreeMap<Option<&AgentId>, (u64, &ToolCallId)> = BTreeMap::new();
+        for (id, call) in &self.in_flight_tools {
+            if call.is_operators() {
+                continue;
+            }
+            let held = newest
+                .entry(call.agent.as_ref())
+                .or_insert((call.order, id));
+            if call.order >= held.0 {
+                *held = (call.order, id);
+            }
+        }
+        newest
+            .into_iter()
+            .map(|(agent, (_, id))| (agent, id))
+            .collect()
     }
 
     /// What [`SessionState::touches_revision`] watches besides the events
@@ -8084,6 +8102,39 @@ mod tests {
         state.apply(&ended_ok("old", "Read"));
         assert_eq!(
             state.newest_in_flight(None),
+            None,
+            "the operator's is not one"
+        );
+    }
+
+    /// Every agent's newest call in flight is read in one pass, as the one
+    /// [`SessionState::newest_in_flight`] gives for each agent alone.
+    #[test]
+    fn every_agents_newest_call_in_flight_is_the_one_asked_for_alone() {
+        let mut state = SessionState::new();
+        state.apply(&prompt());
+        assert!(state.newest_in_flight_by_agent().is_empty());
+        state.apply(&start("old", "Read", None));
+        state.apply(&start("a-old", "Read", Some("a1")));
+        state.apply(&start("b", "Grep", Some("b1")));
+        state.apply(&start("a-new", "Grep", Some("a1")));
+        state.apply(&start("new", "Grep", None));
+        state.apply(&start("op1", OPERATOR_SHELL, None));
+        let (a, b) = (AgentId::new("a1"), AgentId::new("b1"));
+        let newest = state.newest_in_flight_by_agent();
+        assert_eq!(newest.len(), 3, "{newest:?}");
+        for agent in [None, Some(&a), Some(&b)] {
+            assert_eq!(
+                newest.get(&agent).copied(),
+                state.newest_in_flight(agent),
+                "{agent:?}"
+            );
+        }
+        assert_eq!(newest.get(&Some(&a)), Some(&&ToolCallId::from("a-new")));
+        state.apply(&ended_ok("new", "Grep"));
+        state.apply(&ended_ok("old", "Read"));
+        assert_eq!(
+            state.newest_in_flight_by_agent().get(&None),
             None,
             "the operator's is not one"
         );

@@ -77,7 +77,8 @@ pub(crate) type CallOf<'a> = (&'a str, &'a Call);
 /// the order they started, with the time each started.
 ///
 /// What each does is its newest call in flight, by the fold
-/// ([`SessionState::newest_in_flight`]): where `touches` — the fold's
+/// ([`SessionState::newest_in_flight_by_agent`], read once for every row):
+/// where `touches` — the fold's
 /// [`SessionState::open_touches`] — say that call works, or else what `call`
 /// says of it, and between calls where it has none. `tag` names an agent:
 /// the session's own for `None`.
@@ -93,8 +94,9 @@ pub(crate) fn at_work<'a>(
     for touch in touches {
         first.entry(touch.call).or_insert(touch);
     }
+    let newest = session.newest_in_flight_by_agent();
     let row_of = |agent: Option<&AgentId>, since: Option<Stamp>| {
-        let open = session.newest_in_flight(agent).and_then(|id| {
+        let open = newest.get(&agent).copied().and_then(|id| {
             let (head, call) = call(id).filter(|(_, call)| call.running())?;
             Some((id, head, call))
         });

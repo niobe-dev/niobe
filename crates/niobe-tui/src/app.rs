@@ -2118,11 +2118,6 @@ impl AgentEntries {
         self.entries.get(agent).map_or(&[], Vec::as_slice)
     }
 
-    /// Each agent's entry, by its place, in order.
-    fn iter(&self) -> std::collections::btree_map::Iter<'_, usize, AgentId> {
-        self.agents.iter()
-    }
-
     /// Forgets every entry, as the transcript does.
     fn clear(&mut self) {
         self.agents.clear();
@@ -4819,32 +4814,29 @@ impl App {
     /// `running cargo test`, `reading ui.rs` — or `None` where it has none
     /// running.
     pub fn agent_doing(&self, id: &AgentId) -> Option<String> {
-        self.agent_entries
-            .iter()
-            .rev()
-            .filter(|(_, agent)| *agent == id)
-            .find_map(|(&at, _)| {
-                let entry = self.entries.get(at)?;
-                let call = entry.calls.iter().rev().find(|call| call.running())?;
-                Some(crate::doing::brief(&entry.head, call))
-            })
+        self.agent_entries.of(id).iter().rev().find_map(|&at| {
+            let entry = self.entries.get(at)?;
+            let call = entry.calls.iter().rev().find(|call| call.running())?;
+            Some(crate::doing::brief(&entry.head, call))
+        })
     }
 
     /// How many tool calls sub-agent `id` has made so far, running ones
     /// included, as the transcript holds them under its entries.
     pub fn agent_calls(&self, id: &AgentId) -> usize {
         self.agent_entries
+            .of(id)
             .iter()
-            .filter(|(_, agent)| *agent == id)
-            .filter_map(|(&at, _)| self.entries.get(at))
+            .filter_map(|&at| self.entries.get(at))
             .map(|entry| entry.calls.len())
             .sum()
     }
 
     /// Every sub-agent's tag, in the order [`App::agents`] lists them: the
-    /// word the transcript's rows name it by.
-    pub fn agent_tags(&self) -> Vec<String> {
-        self.agents.tags().to_vec()
+    /// word the transcript's rows name it by. Lent rather than copied: the
+    /// foot of the transcript reads them on every frame.
+    pub fn agent_tags(&self) -> &[String] {
+        self.agents.tags()
     }
 
     /// Names the entries of the agents `renamed` lists again, now that the
@@ -5005,7 +4997,7 @@ impl App {
         self.agents
             .iter()
             .zip(self.agent_tags())
-            .map(|(agent, tag)| (tag, agent.task().to_owned()))
+            .map(|(agent, tag)| (tag.clone(), agent.task().to_owned()))
             .collect()
     }
 
@@ -6333,7 +6325,7 @@ impl App {
             .zip(self.agent_tags())
             .map(|(agent, tag)| Choice {
                 value: agent.id.to_string(),
-                name: Some(tag),
+                name: Some(tag.clone()),
                 note: Some(match agent.is_running() {
                     true => format!("{} · running", agent.task()),
                     false => agent.task().to_owned(),

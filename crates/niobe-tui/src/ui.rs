@@ -7392,7 +7392,7 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
     let mut rows = Vec::new();
     // Tagged among every agent the session spawned, so that an agent keeps
     // the tag the transcript names it by when another one stops.
-    let (running, tags): (Vec<&SubAgent>, Vec<String>) = app
+    let (running, tags): (Vec<&SubAgent>, Vec<&String>) = app
         .agents()
         .iter()
         .zip(app.agent_tags())
@@ -7443,7 +7443,7 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
         rows.push(agent_row(
             AgentLine {
                 face: agent_face(app.stamp(), seat),
-                tag: &tag,
+                tag,
                 task: agent.task(),
                 doing: doing.as_deref(),
                 model,
@@ -13317,7 +13317,7 @@ mod tests {
 
         let everything = drawn_as(&mut app, None);
         assert!(everything.contains("later reply"), "{everything}");
-        let tag = app.agent_tags().swap_remove(0);
+        let tag = app.agent_tags()[0].clone();
         let narrowed = drawn_as(&mut app, Some(&tag));
         assert_eq!(narrowed.matches("first words").count(), 1, "{narrowed}");
         assert_eq!(narrowed.matches("later reply").count(), 1, "{narrowed}");

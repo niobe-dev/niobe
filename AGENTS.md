@@ -64,7 +64,7 @@ reviewers that encode both, for an agent working in this tree.
   well as for the whole session, and of the calls
   still running where each works (`open_touches`, the newest call's first), which a call that ends
   or is cut short leaves, and each agent's newest of them by the order they started
-  (`newest_in_flight`), never a `!` command, and a number that moves only when where they work,
+  (`newest_in_flight`, and every agent's in one pass, `newest_in_flight_by_agent`), never a `!` command, and a number that moves only when where they work,
   what the session changed, a question, the turn or the sub-agents running may have moved
   (`touches_revision`), so a reader builds what it marks again only then, and of each file the
   session changed where those lines sit in it now (`FileChanges::marks`), each added line with
@@ -1473,7 +1473,8 @@ Where tests live:
     is the largest flipbook a theme file holds, against 16 ms, and a long line typed or pasted into
     the composer: a paste as long as the composer holds against 50 ms, a key typed into it
     against 16 ms, and keys read together against a linear ratio — and thousands of sub-agents
-    spawned live, each making a call, against a linear ratio — and a
+    spawned live, each making a call, against a linear ratio — and the transcript's foot with fifty
+    sub-agents running among two thousand of twenty calls each against 16 ms — and a
     100,000-line file written from scratch, applied and drawn against 50 ms, and the question for a
     one-line write of four megabytes, and for a command carrying the 100,000 lines in a heredoc,
     drawn against 50 ms — and a question holding 24 MB in its tool's name, its reason, its target,
@@ -1489,7 +1490,8 @@ Where tests live:
     nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
     a list of them that gained or lost a file taken in, a working tree of as many changed files
     that moved taken in, a page of four-kilobyte lines of nothing but punctuation highlighted, a search of them answered with a thousand lines listed and walked, a key typed into quick open over
-    them, and 2,000 calls at work over them with an event folded before each frame, and with
+    them, and 2,000 calls at work over them with an event folded before each frame, shared among
+    twenty sub-agents and among nearly as many as the calls, and with
     2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
     of 31 frames so that a frame the scheduler interrupted cannot fail it. The frames are timed

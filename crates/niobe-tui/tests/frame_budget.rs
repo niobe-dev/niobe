@@ -1469,6 +1469,77 @@ fn a_session_busy_with_sub_agents_redraws_inside_a_frame_budget() {
     );
 }
 
+/// Sub-agents a session spawned in [`a_few_running_agents_among_thousands_redraw_inside_a_frame_budget`],
+/// and how many of them are still running.
+const SPAWNED_IN_ALL: usize = 2_050;
+const STILL_RUNNING: usize = 50;
+
+/// The calls each of them made.
+const CALLS_EACH: usize = 20;
+
+/// The foot of the transcript says what each running sub-agent is doing and
+/// how many calls it has made, on every frame. Finding those by looking
+/// over every sub-agent's entry for each running agent took 46 ms a frame
+/// for fifty running among two thousand.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_few_running_agents_among_thousands_redraw_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = running_session();
+    for n in 0..SPAWNED_IN_ALL {
+        app.apply(&Event::AgentSpawn {
+            id: format!("p{n}").into(),
+            parent: None,
+            kind: Some("Explore".into()),
+            label: format!("task {n}"),
+        });
+    }
+    for call in 0..CALLS_EACH {
+        for n in 0..SPAWNED_IN_ALL {
+            let name = ["Read", "Grep"][call % 2].to_owned();
+            app.apply(&Event::ToolCallStart {
+                id: format!("p{n}-{call}").into(),
+                name: name.clone(),
+                input: "{}".into(),
+                summary: Some("src/a.rs".into()),
+                agent: Some(format!("p{n}").into()),
+                touches: Vec::new(),
+            });
+            app.apply(&Event::ToolCallEnd {
+                id: format!("p{n}-{call}").into(),
+                name,
+                input: "{}".into(),
+                output: String::new(),
+                bytes: 0,
+                outcome: niobe_core::ToolOutcome::Ok,
+                summary: None,
+                exit_code: None,
+                error: None,
+                command: None,
+                untrimmed: None,
+            });
+        }
+    }
+    for n in STILL_RUNNING..SPAWNED_IN_ALL {
+        app.apply(&Event::AgentExit {
+            id: format!("p{n}").into(),
+            outcome: niobe_core::event::AgentOutcome::Completed,
+        });
+    }
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("20 calls"), "{frame}");
+
+    let median = median_frame(&mut app, &[(200, 60)]);
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame with {STILL_RUNNING} of {SPAWNED_IN_ALL} agents running, \
+         {CALLS_EACH} calls each, at 200x60 took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// How many sub-agents the shorter run of
 /// [`sub_agents_spawned_live_fold_in_time_linear_in_their_number`] spawns;
 /// the longer spawns four times as many.
@@ -2478,9 +2549,30 @@ const CALLS_AT_WORK: usize = 2_000;
 /// The sub-agents those calls are shared among.
 const AGENTS_AT_WORK: usize = 20;
 
+/// The sub-agents those calls are shared among where each runs one: a row
+/// of the Editor's Agents pane each, every one asking the fold for its
+/// newest call in flight.
+const MANY_AGENTS_AT_WORK: usize = 1_999;
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
 fn two_thousand_calls_at_work_over_fifty_thousand_files_redraw_the_editor_inside_a_frame_budget() {
+    calls_at_work_redraw_the_editor_inside_a_frame_budget(AGENTS_AT_WORK);
+}
+
+/// The same calls, nearly each a sub-agent's own: the Agents pane is built
+/// again whenever where they work moves, and finding each agent's newest
+/// call by looking over every call in flight took 57 ms a frame.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn two_thousand_calls_of_as_many_agents_redraw_the_editor_inside_a_frame_budget() {
+    calls_at_work_redraw_the_editor_inside_a_frame_budget(MANY_AGENTS_AT_WORK);
+}
+
+/// [`CALLS_AT_WORK`] calls over [`EDITOR_FILES`] files, shared among
+/// `agents` sub-agents and the session's own, redrawn in the Editor with a
+/// call started or ended before each frame.
+fn calls_at_work_redraw_the_editor_inside_a_frame_budget(agents: usize) {
     use niobe_core::{Touch, TouchKind};
 
     let _alone = ALONE
@@ -2491,7 +2583,7 @@ fn two_thousand_calls_at_work_over_fifty_thousand_files_redraw_the_editor_inside
     app.apply(&Event::UserMessage {
         text: "go".to_owned(),
     });
-    for n in 0..AGENTS_AT_WORK {
+    for n in 0..agents {
         app.apply(&Event::AgentSpawn {
             id: format!("worker-{n}").into(),
             parent: None,
@@ -2507,8 +2599,7 @@ fn two_thousand_calls_at_work_over_fifty_thousand_files_redraw_the_editor_inside
             name: "Read".to_owned(),
             input: "{}".to_owned(),
             summary: Some(path.clone()),
-            agent: (n % (AGENTS_AT_WORK + 1) != 0)
-                .then(|| format!("worker-{}", n % AGENTS_AT_WORK).into()),
+            agent: (n % (agents + 1) != 0).then(|| format!("worker-{}", n % agents).into()),
             touches: vec![Touch {
                 path,
                 kind: kinds[n % kinds.len()],
@@ -2566,8 +2657,9 @@ fn two_thousand_calls_at_work_over_fifty_thousand_files_redraw_the_editor_inside
 
     assert!(
         median <= FRAME_BUDGET,
-        "the median Editor frame with {CALLS_AT_WORK} calls at work over {EDITOR_FILES} files, \
-         an event folded before each, took {median:?}, over the {FRAME_BUDGET:?} budget"
+        "the median Editor frame with {CALLS_AT_WORK} calls of {agents} agents at work over \
+         {EDITOR_FILES} files, an event folded before each, took {median:?}, over the \
+         {FRAME_BUDGET:?} budget"
     );
 }
 
