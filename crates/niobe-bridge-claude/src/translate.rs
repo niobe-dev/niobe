@@ -185,7 +185,7 @@ enum Running {
 
 /// Token counts, summed the way both sides of a reconciliation sum them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Counts {
+pub(crate) struct Counts {
     input: u64,
     output: u64,
     cache_read: u64,
@@ -220,7 +220,7 @@ impl Counts {
         ]
     }
 
-    fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
@@ -229,7 +229,7 @@ impl Counts {
 
     /// What `other` has that this does not. Saturating: a total that went
     /// backwards is read as nothing new rather than as a negative count.
-    fn beyond(self, other: Self) -> Self {
+    pub(crate) fn beyond(self, other: Self) -> Self {
         Self {
             input: other.input.saturating_sub(self.input),
             output: other.output.saturating_sub(self.output),
@@ -248,8 +248,19 @@ impl Counts {
         }
     }
 
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         self == Self::default()
+    }
+}
+
+impl From<&Usage> for Counts {
+    fn from(usage: &Usage) -> Self {
+        Self {
+            input: usage.input,
+            output: usage.output,
+            cache_read: usage.cache_read,
+            cache_write: usage.cache_write,
+        }
     }
 }
 
@@ -4172,12 +4183,7 @@ impl Translator {
 
     /// Reports a message's usage under `model`, counted as filed there.
     fn file(&mut self, model: String, mut record: Usage, out: &mut Vec<Event>) {
-        let counts = Counts {
-            input: record.input,
-            output: record.output,
-            cache_read: record.cache_read,
-            cache_write: record.cache_write,
-        };
+        let counts = Counts::from(&record);
         self.reported
             .entry(model.clone())
             .or_default()
@@ -4467,7 +4473,7 @@ impl Translator {
     /// A usage record for tokens the bill reported beside a cost no bill can
     /// be: no money, and settling nothing, so they stay owed rather than
     /// read as covered.
-    fn uncosted_record(&self, model: String, tokens: Counts) -> Event {
+    pub(crate) fn uncosted_record(&self, model: String, tokens: Counts) -> Event {
         Event::Usage(Usage {
             input: tokens.input,
             output: tokens.output,
@@ -4623,9 +4629,17 @@ fn billing_of<'a>(
 /// The CLI's `init` names the session by the first and its messages by the
 /// second, so a message naming the family is not the session moving model.
 fn is_window_of(session: &str, model: &str) -> bool {
-    session
-        .strip_prefix(model)
-        .is_some_and(|window| window.starts_with('[') && window.ends_with(']'))
+    session != model && family(session) == model
+}
+
+/// The model `id` names, less any bracketed choice the CLI bills it under —
+/// `claude-opus-5` for `claude-opus-5[1m]`: a message names the first and a
+/// bill the second, for the same requests.
+pub(crate) fn family(id: &str) -> &str {
+    match id.split_once('[') {
+        Some((family, _)) if id.ends_with(']') => family,
+        Some(_) | None => id,
+    }
 }
 
 /// The mode the CLI reports, as one of the three Niobe models.

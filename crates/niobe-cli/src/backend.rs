@@ -1326,9 +1326,13 @@ fn sign_in_line(options: &Options) -> String {
 /// What a CLI started again is started with: `next`, as the session that
 /// stopped hands it on, from what the CLI's transcript in `transcripts` last
 /// recorded the conversation spending, for the reason [`resumed_options`]
-/// reads it.
+/// reads it — unless the session hands it on as unknown, which it does where
+/// the CLI before was killed outright and wrote no record for the
+/// transcript to hold (see [`Session::next`]).
 fn carried_on(mut next: Options, transcripts: Option<&Path>) -> Options {
-    if let Some(id) = &next.resume {
+    if let Some(id) = &next.resume
+        && next.spent.is_known()
+    {
         next.spent = spent_in(transcripts, id);
     }
     next
@@ -4450,6 +4454,45 @@ mod tests {
 
         assert_eq!(carried.spent.cost_usd("opus-5"), Some(0.25));
         assert_eq!(carried.resume.as_deref(), Some("s-9"));
+    }
+
+    /// A CLI killed outright wrote no `cost-state`, so the transcript's last
+    /// one is the process's before it — 2 input, 3 output, 10,341 cache read
+    /// and 9,370 cache write tokens of Sonnet, $0.0395822 — and the CLI
+    /// started again may have restored nothing. Its first bill, 2, 3, 12,071
+    /// and 11,518, $0.0485202, holds more than that record in every count,
+    /// so measured from it the turn would read as 1,730 cache read and 2,148
+    /// cache write tokens for $0.008938, whole, short by the record. The
+    /// spend the stopped session hands on as unknown is kept, and the first
+    /// bill counts nothing and leaves the figure a floor.
+    #[test]
+    fn a_cli_started_again_after_one_killed_outright_keeps_its_spend_unknown() {
+        let claude = tempfile::tempdir().expect("a temporary directory");
+        let root = Path::new("/repo");
+        let dir = transcript::directory(claude.path(), root);
+        std::fs::create_dir_all(&dir).expect("the project directory is made");
+        std::fs::write(
+            dir.join("s-9.jsonl"),
+            r#"{"type":"cost-state","startTime":1791023440453,"totalCostUSD":0.0395822,"modelUsage":{"claude-sonnet-5-5":{"inputTokens":2,"outputTokens":3,"cacheReadInputTokens":10341,"cacheCreationInputTokens":9370,"costUSD":0.0395822}}}"#,
+        )
+        .expect("the transcript is written");
+        let mut next = Options::new(root, "max");
+        next.resume = Some("s-9".to_owned());
+        next.spent = Spent::unknown("the CLI before this one was stopped by SIGKILL");
+
+        let carried = carried_on(next, Some(&dir));
+
+        let mut translator = niobe_bridge_claude::Translator::new("max").resuming(&carried.spent);
+        let mut events = translator.line(
+            r#"{"type":"system","subtype":"init","session_id":"s-9","model":"claude-sonnet-5-5"}"#,
+        );
+        events.extend(translator.line(
+            r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s-9","modelUsage":{"claude-sonnet-5-5":{"inputTokens":2,"outputTokens":3,"cacheReadInputTokens":12071,"cacheCreationInputTokens":11518,"costUSD":0.0485202}},"total_cost_usd":0.0485202}"#,
+        ));
+        let state = niobe_core::SessionState::replay(&events);
+        assert!(!state.totals().cost_fully_reported(), "{events:#?}");
+        assert_eq!(state.totals().reported_cost_usd, 0.0, "{events:#?}");
+        assert!(!carried.spent.is_known());
     }
 
     #[test]

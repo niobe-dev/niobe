@@ -1930,8 +1930,15 @@ impl Session {
     ///
     /// The options are the ones this session was started with, resuming its
     /// conversation in the mode and on the model in force when it stopped.
-    /// What the CLI will restore as already spent is left empty: it is read
-    /// from the CLI's transcript, which is the caller's to find.
+    /// What the CLI will restore as already spent is left empty where the
+    /// CLI left on the signal: it is read from the CLI's transcript, which
+    /// is the caller's to find, and which the CLI wrote its running totals to
+    /// as it left. Where the signal killed it outright it wrote none, and
+    /// nothing says whether the CLI started again restores the transcript's
+    /// last `cost-state`, which holds none of this one's spend, or nothing:
+    /// a bill measured from that record could read as whole while short by
+    /// it. The spend is [`Spent::unknown`] then, so the first bill is the
+    /// base and the session's figure a floor, which the caller keeps.
     pub fn next(&self) -> Option<Options> {
         self.stopped_between_turns.then(|| Options {
             // A lock a panic left holds the set all the same, and one read
@@ -1941,8 +1948,21 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
+            spent: self.spent_carried_on(),
             ..self.next.clone()
         })
+    }
+
+    /// What [`Session::next`] says the CLI started again restores: nothing
+    /// yet, for the caller to read from the transcript, or unknown where the
+    /// CLI was killed outright and wrote nothing there.
+    fn spent_carried_on(&self) -> Spent {
+        match &self.killed_outright {
+            Some(how) => Spent::unknown(format!(
+                "the `claude` CLI before this one {how} and wrote no record of what it spent"
+            )),
+            None => Spent::default(),
+        }
     }
 
     /// Word that the line being written has waited on the CLI for longer
@@ -6069,6 +6089,30 @@ read -r rest
         let state = niobe_core::session::SessionState::replay(&events);
         assert!(state.background_commands().is_empty(), "{events:#?}");
         assert!(session.next().is_some());
+    }
+
+    /// A CLI killed outright between turns wrote no `cost-state`, so nothing
+    /// says whether the CLI started after it restores the transcript's last
+    /// one or nothing: what it carries on from is unknown, and its first bill
+    /// is its base rather than measured from a record that may not be it. One
+    /// that left on the signal wrote its record, which is read as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_killed_outright_between_turns_is_carried_on_with_its_spend_unknown() {
+        for (leave, known) in [
+            ("trap 'exit 143' TERM\nkill -TERM $$", true),
+            ("kill -KILL $$", false),
+        ] {
+            let (mut session, mut events, _dir) = carried_on(
+                &format!("read -r initialize\nread -r turn\n{ONE_TURN}\n{leave}\n"),
+                true,
+            );
+            events.extend(drained_to_the_end(&mut session));
+
+            let next = session.next().expect("the session can carry on");
+            assert_eq!(next.spent.is_known(), known, "{leave}: {events:#?}");
+            assert_eq!(next.resume.as_deref(), Some("s-9"), "{leave}");
+        }
     }
 
     /// A CLI killed outright between turns ran no way out, and the shell
