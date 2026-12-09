@@ -779,11 +779,7 @@ reviewers that encode both, for an agent working in this tree.
   bill, rather than bill the earlier session again — and a process that ended without its
   `cost-state` said to have ended (`ProcessEnded`) at the first record stamped once the next one
   started, as a live session is told when its CLI is stopped between turns, so what it spent stays
-  owed rather than read as covered by the next process's bill, and where the next process
-  restored the `cost-state` before it, `startTime` and all, so its messages read as that
-  accounting's, what they reported of a model beyond what the accounting added, kind by kind, is
-  counted from them and owed for, and that process said to have ended before the accounting —
-  and a record the CLI was cut off writing, even inside a character,
+  owed rather than read as covered by the next process's bill — and a record the CLI was cut off writing, even inside a character,
   is left out while the rest still reads, and only a regular file of at most 256 MiB is read,
   so a FIFO or a vast file in the CLI's directory is refused rather than waited on or held in
   memory — and no more than a million records, the session's and its sub-agents' together, the

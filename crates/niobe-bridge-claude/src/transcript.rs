@@ -80,7 +80,7 @@ use crate::conformance;
 use crate::spilled;
 use crate::stamp;
 use crate::translate::Spent;
-use crate::translate::{self, Counts, RecordedAgent, Translator};
+use crate::translate::{self, RecordedAgent, Translator};
 use crate::wire;
 
 /// The directory under the CLI's own configuration directory that holds one
@@ -508,14 +508,7 @@ const COST_STATE_LONGEST: usize = 1024 * 1024;
 /// resumed process's first turn reports on top of. Nothing where the CLI never
 /// wrote a `cost-state`, which is a session it did not leave cleanly.
 ///
-/// The last `cost-state` record alone is the one the CLI restores, if it
-/// restores any. A process killed outright writes none, so after one the
-/// last record is the process's before it, which holds nothing of the killed
-/// one's spend, and nothing says whether the CLI started next restores it or
-/// counts from nothing. A session carried on past such a kill is handed its
-/// spend as unknown instead of this ([`crate::Session::next`]); read back,
-/// what the killed process's messages reported beyond the accounting after
-/// them is counted from them and owed for. Where the last record
+/// The last `cost-state` record alone is the one the CLI restores. Where it
 /// cannot be read — a field of a shape this build does not know, or a record
 /// the CLI was cut off writing — the spend is [`Spent::unknown`] and not an
 /// older record's figure, which would count the turns in between again as
@@ -1433,10 +1426,6 @@ struct Fold {
     /// Whether a message since the operator last spoke was left to an
     /// accounting still ahead to count.
     awaited: bool,
-    /// What the messages left to the accounting still ahead reported, by
-    /// the model each names less any choice it is billed under
-    /// ([`translate::family`]): see [`Fold::beyond_the_accounting`].
-    awaited_spend: BTreeMap<String, Counts>,
     /// Whether a turn that has ended since the last accounting left messages
     /// to the next one, which then bills more than the turn it lands in.
     awaited_before: bool,
@@ -1514,7 +1503,6 @@ impl Fold {
             restored_start: None,
             lost: Lost::Nothing,
             awaited: false,
-            awaited_spend: BTreeMap::new(),
             awaited_before: false,
             counted: BTreeMap::new(),
             last_usage: BTreeMap::new(),
@@ -1730,10 +1718,6 @@ impl Fold {
         // it would put a model that does not exist in front of the operator
         // would overwrite the one the session is really on.
         let written_by_cli = message.model.as_deref() == Some(NO_MODEL);
-        let family = message
-            .model
-            .as_deref()
-            .map(|model| translate::family(model).to_owned());
         if let Some(model) = message.model.filter(|model| model != NO_MODEL) {
             self.fold(wire::Message::StreamEvent(wire::StreamEvent {
                 event: wire::StreamBody::MessageStart {
@@ -1827,19 +1811,8 @@ impl Fold {
             .or(message.usage)
             .filter(|_| !written_by_cli);
         let accounted = self.accounted();
-        if let Some(usage) = &usage
-            && first_time
-            && accounted
-        {
+        if usage.is_some() && first_time && accounted {
             self.awaited = true;
-            // A message naming no model cannot be held against any model's
-            // part of the accounting, and is left to it.
-            if let Some(family) = family {
-                self.awaited_spend
-                    .entry(family)
-                    .or_default()
-                    .add(Counts::from(usage));
-            }
         }
         if let Some(usage) = usage
             && first_time
@@ -2128,10 +2101,8 @@ impl Fold {
     /// the last accounting's running totals over into a process that resumes
     /// the session, so each covers every message written before it, in this
     /// process or an earlier one that wrote an accounting of its own — and
-    /// none of a process that ended without one, whether stamped before the
-    /// start this accounting names ([`Fold::accounted`]) or after it, where
-    /// its process restored the accounting before
-    /// ([`Fold::beyond_the_accounting`]); see `tests/fixtures/README.md`.
+    /// none of a process that ended without one; see
+    /// `tests/fixtures/README.md` and [`Fold::accounted`].
     fn cost(&mut self, record: CostState) {
         self.accountings.pop_front();
         // What was counted from messages since the last accounting is in no
@@ -2214,48 +2185,7 @@ impl Fold {
         if spans_turns {
             billed.retain(|event| !matches!(event, Event::TurnEnded));
         }
-        self.beyond_the_accounting(&billed);
         self.out.append(&mut billed);
-    }
-
-    /// Counts from the messages what they reported beyond what the
-    /// accounting they were left to holds of their model, `billed` being
-    /// what that accounting was read to add: spend of a process that ended
-    /// without an accounting, whose successor restored the one before it —
-    /// `startTime` and all, so nothing marks those messages as outside it.
-    ///
-    /// What no accounting holds is counted with no cost and stays owed for,
-    /// since the process that spent it is said to have ended before the
-    /// accounting settles its model: the session's figure is a floor rather
-    /// than read as whole. Where the accounting holds at least what the
-    /// messages reported, nothing is counted again. A count is compared
-    /// kind by kind, so a process whose own spend went on past the lost one's
-    /// in one kind still shows the lost one's in another.
-    fn beyond_the_accounting(&mut self, billed: &[Event]) {
-        let mut held: BTreeMap<&str, Counts> = BTreeMap::new();
-        for event in billed {
-            if let Event::Usage(usage) = event {
-                held.entry(translate::family(&usage.model))
-                    .or_default()
-                    .add(Counts::from(usage));
-            }
-        }
-        let beyond: Vec<(String, Counts)> = std::mem::take(&mut self.awaited_spend)
-            .into_iter()
-            .map(|(model, reported)| {
-                let held = held.get(model.as_str()).copied().unwrap_or_default();
-                (model, held.beyond(reported))
-            })
-            .filter(|(_, beyond)| !beyond.is_empty())
-            .collect();
-        if beyond.is_empty() {
-            return;
-        }
-        for (model, tokens) in beyond {
-            let record = self.translator.uncosted_record(model, tokens);
-            self.out.push(record);
-        }
-        self.out.push(Event::ProcessEnded);
     }
 
     /// The CLI's title, whenever it differs from the last one: the CLI writes
@@ -5272,9 +5202,9 @@ mod tests {
     }
 
     /// A CLI that ended without writing its accounting — killed, or gone
-    /// with the machine — leaves nothing of its own for the session's next
-    /// process to restore, so that process's `cost-state` may count from its
-    /// own start, which it records. Measured on the machine this was written on, 28
+    /// with the machine — leaves nothing for the session's next process to
+    /// restore, so that process's `cost-state` counts from its own start,
+    /// which it records. Measured on the machine this was written on, 28
     /// October 2026: of 1,218 accountings, three followed messages stamped
     /// before the process that wrote them started. In two the accounting
     /// matched the messages after the start to within the compactions it
@@ -5527,99 +5457,6 @@ mod tests {
             (3, 40),
             "{events:#?}"
         );
-    }
-
-    /// A process killed outright writes no accounting, and the one that
-    /// resumes after it may restore the accounting before it, `startTime` and
-    /// all, so the killed process's reply is stamped after the start the
-    /// next accounting names and that accounting does not hold it. In the
-    /// shapes `resumed-open-transcript.jsonl` recorded: the first process
-    /// accounts for 2 input, 3 output, 10,341 cache read and 9,370 cache
-    /// write tokens of Sonnet, $0.0395822; the second replies with 2, 3,
-    /// 12,071 and 11,518 and is killed; the third restores the first's totals
-    /// and replies with 2, 3, 12,071 and 12,221, and its accounting holds the
-    /// first's and its own — 4, 6, 22,412 and 21,591, $0.0895822 with $0.05
-    /// of its own. The second reply's tokens are counted from its message,
-    /// owed for, and the session is 6, 9, 34,483 and 33,109 tokens, at least
-    /// $0.0895822.
-    #[test]
-    fn a_reply_the_next_accounting_does_not_hold_is_counted_from_its_message_and_owed_for() {
-        let reply = |id: &str, stamp: &str, [input, output, read, write]: [u64; 4]| {
-            format!(
-                r#"{{"type":"assistant","timestamp":"{stamp}","message":{{"id":"{id}","role":"assistant","model":"claude-sonnet-5-5","content":[{{"type":"text","text":"said"}}],"usage":{{"input_tokens":{input},"output_tokens":{output},"cache_read_input_tokens":{read},"cache_creation_input_tokens":{write}}}}}}}"#
-            )
-        };
-        let accounting = |[input, output, read, write]: [u64; 4], usd: f64| {
-            format!(
-                r#"{{"type":"cost-state","startTime":1791023440453,"totalCostUSD":{usd},"modelUsage":{{"claude-sonnet-5-5":{{"inputTokens":{input},"outputTokens":{output},"cacheReadInputTokens":{read},"cacheCreationInputTokens":{write},"costUSD":{usd}}}}}}}"#
-            )
-        };
-        let stamped = |stamp: &str, record: String| {
-            record.replacen('{', &format!(r#"{{"timestamp":"{stamp}","#), 1)
-        };
-        let events = imported(&[
-            &stamped("2026-10-03T10:30:43.502Z", prompt("one")),
-            &reply("msg_a", "2026-10-03T10:30:44.000Z", [2, 3, 10_341, 9_370]),
-            &accounting([2, 3, 10_341, 9_370], 0.039_582_2),
-            &stamped("2026-10-03T10:30:48.676Z", prompt("two")),
-            &reply("msg_b", "2026-10-03T10:30:49.000Z", [2, 3, 12_071, 11_518]),
-            &stamped("2026-10-03T10:30:51.857Z", prompt("three")),
-            &reply("msg_c", "2026-10-03T10:30:52.000Z", [2, 3, 12_071, 12_221]),
-            &accounting([4, 6, 22_412, 21_591], 0.089_582_2),
-        ]);
-
-        let state = niobe_core::SessionState::replay(&events);
-        let totals = state.totals();
-        assert_eq!(
-            (
-                totals.input,
-                totals.output,
-                totals.cache_read,
-                totals.cache_write
-            ),
-            (6, 9, 34_483, 33_109),
-            "{events:#?}"
-        );
-        assert!(
-            (totals.reported_cost_usd - 0.089_582_2).abs() < 1e-9,
-            "{}",
-            totals.reported_cost_usd
-        );
-        assert!(!totals.cost_fully_reported(), "{events:#?}");
-        let owed = totals.unsettled["claude-sonnet-5-5"].total();
-        assert_eq!(
-            (owed.input, owed.output, owed.cache_read, owed.cache_write),
-            (2, 3, 12_071, 11_518),
-            "{events:#?}"
-        );
-    }
-
-    /// Where the accounting after a run of replies does hold them, none is
-    /// counted again from its message, and the session reads whole: the
-    /// second process of `resumed-open-transcript.jsonl` left on its own and
-    /// wrote 4, 6, 22,412 and 20,888 tokens, $0.0881024.
-    #[test]
-    fn replies_the_next_accounting_holds_are_counted_once_and_the_session_reads_whole() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/resumed-open-transcript.jsonl");
-        let recorded = std::fs::read_to_string(&path).expect("the recording reads");
-        let closed: Vec<&str> = recorded.lines().take(6).collect();
-
-        let events = imported(&closed);
-
-        let totals = niobe_core::SessionState::replay(&events).totals().clone();
-        assert_eq!(
-            (
-                totals.input,
-                totals.output,
-                totals.cache_read,
-                totals.cache_write
-            ),
-            (4, 6, 22_412, 20_888),
-            "{events:#?}"
-        );
-        assert!(totals.cost_fully_reported(), "{events:#?}");
-        assert!(!events.contains(&Event::ProcessEnded), "{events:#?}");
     }
 
     /// A process that resumed the session without carrying the last
