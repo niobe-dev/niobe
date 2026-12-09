@@ -6478,13 +6478,22 @@ impl App {
     }
 
     /// Goes on with what waited for every save, once none is on its way and
-    /// nothing is left unsaved.
+    /// nothing is left unsaved — or, where something was edited again while
+    /// the saves were written, asks about it again. Left waiting, it would
+    /// go on at whatever save came next, long after the operator stopped
+    /// leaving.
     fn leave_if_saved(&mut self) {
-        if self.editor.saving() || !self.editor.unsaved().is_empty() {
+        if self.editor.saving() {
             return;
         }
-        if let Some(leaving) = self.leave_once_saved.take() {
-            self.go_on(leaving);
+        let Some(leaving) = self.leave_once_saved.take() else {
+            return;
+        };
+        match self.editor.unsaved().is_empty() {
+            true => self.go_on(leaving),
+            false => {
+                self.ask_about_unsaved(leaving);
+            }
         }
     }
 
@@ -25645,6 +25654,42 @@ mod tests {
             assert!(app.should_quit(), "{quit:?}");
             assert!(app.take_file_saves().is_empty());
         }
+    }
+
+    /// A key typed while "Save and quit" writes the file leaves it unsaved
+    /// again: the question is asked again, and a save made later is only a
+    /// save.
+    #[test]
+    fn edits_made_while_save_and_quit_writes_ask_again_rather_than_quit_on_a_later_save() {
+        let saved = |app: &mut App, version: &str| {
+            app.set_saved(crate::files::Saved {
+                changed: None,
+                path: "a.rs".to_owned(),
+                outcome: crate::files::Outcome::Written(crate::files::Version::new(
+                    version.to_owned(),
+                )),
+            });
+        };
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        choose_value(&mut app, SAVE_FIRST);
+        assert_eq!(app.take_file_saves().len(), 1);
+        app.on_key(key(KeyCode::Char('y')));
+        saved(&mut app, "v2");
+        assert!(!app.should_quit(), "a.rs is unsaved again");
+        assert_eq!(
+            app.picking().map(|picker| picker.purpose),
+            Some(Purpose::Unsaved),
+            "the question is asked again"
+        );
+
+        choose_value(&mut app, STAY);
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(app.take_file_saves().len(), 1);
+        saved(&mut app, "v3");
+
+        assert!(!app.should_quit(), "a save made later is only a save");
+        assert_eq!(app.hint(), Some("Saved a.rs"));
     }
 
     #[test]
