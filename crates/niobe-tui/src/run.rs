@@ -929,13 +929,8 @@ fn send_produced(
                     }
                 }
                 Err(error) => {
-                    let why = error.to_string();
-                    match app.not_sent(&why) {
-                        true => journal.append(&SessionEvent::PromptNotSent {
-                            text: text.clone(),
-                            why: Some(why),
-                        }),
-                        false => journal.append(&event),
+                    for kept in app.not_sent(text, &error.to_string()) {
+                        journal.append(&kept);
                     }
                 }
             },
@@ -979,6 +974,7 @@ fn send_produced(
             | SessionEvent::CommandsHanded { .. }
             | SessionEvent::SessionMeta(_)
             | SessionEvent::PromptNotSent { .. }
+            | SessionEvent::PromptUndelivered { .. }
             | SessionEvent::Looked
             | SessionEvent::Goal { .. }
             | SessionEvent::Titled { .. }
@@ -1346,6 +1342,9 @@ mod tests {
         reconnects: Vec<String>,
         produces: Vec<SessionEvent>,
         refuse: bool,
+        /// Whether a turn sent is refused while every other request is
+        /// taken.
+        refuse_turns: bool,
         /// Whether a turn sent is held rather than taken.
         hold: bool,
         /// What became of the turns held, said by the next drain.
@@ -1356,7 +1355,7 @@ mod tests {
 
     impl Bridge for Attached {
         fn send(&mut self, prompt: &str, images: &[Image]) -> Result<Sent, BridgeError> {
-            if self.refuse {
+            if self.refuse || self.refuse_turns {
                 return Err("the subprocess has gone".into());
             }
             self.sent.push(prompt.to_owned());
@@ -3363,6 +3362,84 @@ mod tests {
         );
         app.on_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE));
         assert!(app.picking().is_none(), "no prompt is offered to rewind to");
+    }
+
+    /// Sends "two" with a mode change folded after it, so that it is kept as
+    /// sent, through a backend that then says it never reached it — held
+    /// and settled as not handed on where `held`, refused outright where not
+    /// — and then "three", whose turn the backend runs to its end.
+    fn kept_prompt_never_handed_on(held: bool) -> (App, Kept) {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached {
+            hold: held,
+            refuse_turns: !held,
+            ..Attached::default()
+        };
+        typed(&mut app, "two");
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.settles = match held {
+            true => vec![Err("the `claude` CLI could not be started again".to_owned())],
+            false => Vec::new(),
+        };
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        assert!(
+            !app.session().turn_running(),
+            "a turn nobody started is drawn running"
+        );
+        assert_eq!(
+            app.caption(),
+            None,
+            "a prompt nothing read names the session"
+        );
+
+        backend.hold = false;
+        backend.refuse_turns = false;
+        typed(&mut app, "three");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert!(
+            !app.entries().iter().any(|entry| entry.queued),
+            "three is drawn queued behind a turn nobody started"
+        );
+        backend.produces = vec![SessionEvent::TurnEnded];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        (app, journal)
+    }
+
+    /// The prompts each turn the session ended was opened by.
+    fn turn_prompts(session: &niobe_core::SessionState) -> Vec<Option<String>> {
+        session
+            .turns()
+            .iter()
+            .map(|turn| turn.prompt.clone())
+            .collect()
+    }
+
+    /// A prompt kept as sent that the backend held and then could not hand
+    /// on opens no turn, so the next prompt's turn is its own, live and in
+    /// the record read back.
+    #[test]
+    fn a_kept_prompt_never_handed_on_opens_no_turn_and_takes_none_of_the_next() {
+        let (app, journal) = kept_prompt_never_handed_on(true);
+
+        assert_eq!(turn_prompts(app.session()), [Some("three".to_owned())]);
+        let read = niobe_core::SessionState::replay(&journal.events);
+        assert_eq!(turn_prompts(&read), turn_prompts(app.session()));
+        assert_eq!(&read, app.session(), "it reads back as it was live");
+        assert_eq!(said(&read_back(&journal.events)), said(&app));
+    }
+
+    /// The same for a prompt kept as sent that the backend refused outright.
+    #[test]
+    fn a_kept_prompt_the_backend_refused_opens_no_turn_and_takes_none_of_the_next() {
+        let (app, journal) = kept_prompt_never_handed_on(false);
+
+        assert_eq!(turn_prompts(app.session()), [Some("three".to_owned())]);
+        let read = niobe_core::SessionState::replay(&journal.events);
+        assert_eq!(turn_prompts(&read), turn_prompts(app.session()));
+        assert_eq!(&read, app.session(), "it reads back as it was live");
+        assert_eq!(said(&read_back(&journal.events)), said(&app));
     }
 
     #[test]

@@ -7,8 +7,9 @@
 //! folded one event at a time, with the figures every pane derives from
 //! checked after each against what must hold whatever arrived. Background
 //! commands and sub-agents run across turns and clears, usage lands after a
-//! turn's end, prompts reach no backend, and a session is left, or ends on a
-//! fatal error, between any two events.
+//! turn's end, prompts reach no backend — some only once they were kept as
+//! sent — and a session is left, or ends on a fatal error, between any two
+//! events.
 //!
 //! The expected figures are kept by a model in this file, counted from the
 //! events themselves, so a fold that drifts cannot agree with itself. The
@@ -122,7 +123,7 @@ fn agent(rng: &mut Rng) -> Option<AgentId> {
 }
 
 /// How many kinds of event [`event`] draws from.
-const KINDS: u64 = 41;
+const KINDS: u64 = 42;
 
 fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
     let call = ToolCallId::new(rng.pick(CALLS));
@@ -280,6 +281,12 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             fatal: true,
         },
         39 => Event::ProcessEnded,
+        // Every prompt reads "go", so this is said of the running turn's
+        // oldest prompt wherever one is, and of none elsewhere.
+        40 => Event::PromptUndelivered {
+            text: "go".to_owned(),
+            why: "gone".to_owned(),
+        },
         _ => Event::Cleared,
     }
 }
@@ -372,6 +379,24 @@ struct Model {
     running_agents: std::collections::BTreeSet<AgentId>,
     /// What started the last compaction since the last turn was recorded.
     compacted: Option<CompactTrigger>,
+    /// The running turn while nothing says the backend runs it: opened by
+    /// a prompt, with no word or call of the session's own agent and no
+    /// commands handed on since, and the prompts it took.
+    unheard: Option<Unheard>,
+    /// Whether the last event took back the turn a prompt opened, which no
+    /// prompt of it reached the backend.
+    took_back: bool,
+}
+
+/// A turn opened by a prompt that the backend has not been heard running:
+/// how many prompts it took, and the counts as they stood before it opened,
+/// which it gives back where none of them reached the backend.
+struct Unheard {
+    prompts: u64,
+    no_turn: u64,
+    between: u64,
+    began_at: Option<Option<UsageWindow>>,
+    window_said: bool,
 }
 
 fn tokens(usage: &Usage) -> u64 {
@@ -381,6 +406,7 @@ fn tokens(usage: &Usage) -> u64 {
 impl Model {
     /// Moves the model on by `event`, given the fold as it was before it.
     fn before(&mut self, before: &SessionState, event: &Event) {
+        self.took_back = false;
         match event {
             Event::Cleared => {
                 let agents = std::mem::take(&mut self.running_agents);
@@ -473,6 +499,13 @@ impl Model {
             Event::UserMessage { .. } | Event::CommandsHanded { .. }
                 if !before.turn_running() && !self.clear_open =>
             {
+                self.unheard = matches!(event, Event::UserMessage { .. }).then(|| Unheard {
+                    prompts: 1,
+                    no_turn: self.no_turn,
+                    between: self.between,
+                    began_at: self.began_at,
+                    window_said: self.window_said,
+                });
                 self.began_at = Some(self.five_hour.filter(|_| !self.left));
                 self.window_said = false;
                 self.no_turn += self.between;
@@ -506,6 +539,12 @@ impl Model {
                     false => self.between += tokens(usage),
                 }
             }
+            Event::UserMessage { .. } => {
+                if let Some(unheard) = &mut self.unheard {
+                    unheard.prompts += 1;
+                }
+            }
+            Event::PromptUndelivered { .. } => self.undelivered(),
             Event::FileChange {
                 path,
                 added,
@@ -521,11 +560,27 @@ impl Model {
             }
             _ => {}
         }
+        // Heard at work, the backend runs the turn whatever became of the
+        // prompts before; ended or cleared, it is no longer running.
+        let heard = matches!(event, Event::CommandsHanded { .. })
+            || (event.is_main_agent_at_work() && !self.clear_open);
+        if heard
+            || matches!(
+                event,
+                Event::TurnEnded
+                    | Event::SessionLeft
+                    | Event::Error { fatal: true, .. }
+                    | Event::Cleared
+            )
+        {
+            self.unheard = None;
+        }
         // A prompt that reached nothing, the operator looking, a turn
         // forecast and a prompt taken in or dropped happen in no conversation.
         if !matches!(
             event,
             Event::PromptNotSent { .. }
+                | Event::PromptUndelivered { .. }
                 | Event::Looked
                 | Event::TurnFollows
                 | Event::PromptTaken
@@ -535,6 +590,27 @@ impl Model {
                 event,
                 Event::TurnEnded | Event::SessionLeft | Event::Error { fatal: true, .. }
             );
+        }
+    }
+
+    /// The running turn's oldest prompt reached no backend: a turn nobody
+    /// was heard running is the next prompt's, or else gives back what it
+    /// took, its tokens falling between turns again.
+    fn undelivered(&mut self) {
+        let Some(unheard) = &mut self.unheard else {
+            return;
+        };
+        if unheard.prompts > 1 {
+            unheard.prompts -= 1;
+            return;
+        }
+        if let Some(unheard) = self.unheard.take() {
+            self.between += unheard.between + self.in_turn;
+            self.in_turn = 0;
+            self.no_turn = unheard.no_turn;
+            self.began_at = unheard.began_at;
+            self.window_said |= unheard.window_said;
+            self.took_back = true;
         }
     }
 
@@ -986,7 +1062,21 @@ fn fold_checked(seed: u64, events: &[Event]) -> SessionState {
         let turns = state.turns().len();
         let cleared = matches!(event, Event::Cleared);
         let revision = state.touches_revision();
+        let was_running = state.turn_running();
         state.apply(event);
+        // A turn a prompt opened that reached no backend is taken back, and
+        // only such a turn — or one that may be the turn that typed a clear,
+        // which counts as no turn of its own either way.
+        if model.took_back {
+            assert!(!state.turn_running(), "seed {seed}, event {at} ({event:?})");
+            open.prompted -= 1;
+        }
+        if matches!(event, Event::PromptUndelivered { .. }) {
+            assert!(
+                model.took_back || state.clearing() || state.turn_running() == was_running,
+                "a turn taken back that a prompt did not open, seed {seed}, event {at}"
+            );
+        }
         assert!(
             state.touches_revision() >= revision,
             "where the calls work went back a revision at event {at} of seed {seed} ({event:?})"

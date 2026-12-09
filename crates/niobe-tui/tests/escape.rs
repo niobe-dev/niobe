@@ -506,7 +506,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
     }));
     all.extend(check("not-sent", |p| {
         let mut app = running_session();
-        app.not_sent(&format!("boom {p}"));
+        app.not_sent(&format!("go {p}"), &format!("boom {p}"));
         app
     }));
     assert!(all.is_empty(), "{all:#?}");

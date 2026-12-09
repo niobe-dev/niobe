@@ -2560,9 +2560,6 @@ pub struct App {
     /// fold says is running may be one read back from a record, which nothing
     /// is working on now; only one sent from here can be shown as working.
     sent_here: bool,
-    /// Whether the first prompt of the session never reached the backend,
-    /// which leaves it out of the session's caption: nothing was asked.
-    first_prompt_unsent: bool,
     /// Whether an event has come in through [`App::apply`] rather than from
     /// the operator.
     heard: bool,
@@ -3093,7 +3090,6 @@ impl App {
             mode_kept: None,
             started_in: Mode::Ask,
             sent_here: false,
-            first_prompt_unsent: false,
             heard: false,
             clock: None,
             now: None,
@@ -3410,6 +3406,7 @@ impl App {
             | Event::UserMessage { .. }
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
@@ -3506,7 +3503,6 @@ impl App {
             find.from_anchor = None;
             find.current = None;
         }
-        self.first_prompt_unsent = false;
         self.turn_began_at = None;
         // An agent carried over was not spawned by the next turn.
         self.turn_began_with = (self.agents.len(), 0);
@@ -3848,6 +3844,16 @@ impl App {
                     Some(why) => self.say_not_sent(why),
                     None => self.say_not_attached(),
                 }
+            }
+            // Its bubble is where it was folded in and kept as sent; what
+            // became of it is said where the backend said so, read back as
+            // it was said live. It waits behind nothing now.
+            Event::PromptUndelivered { why, .. } => {
+                self.unqueue_unsent();
+                if self.queued_prompts.is_empty() {
+                    self.prompt_queued = false;
+                }
+                self.say_not_sent(why);
             }
 
             Event::AssistantDelta { text } => match self.streaming_agent_entry() {
@@ -8540,14 +8546,10 @@ impl App {
     }
 
     /// What the session is about: the title the backend gave it, or else the
-    /// first thing the operator asked, as [`SessionState::caption`] has it —
-    /// unless that first prompt never reached the backend. `None` where
-    /// nothing says yet.
+    /// first thing the operator asked that reached the backend, as
+    /// [`SessionState::caption`] has it. `None` where nothing says yet.
     pub fn caption(&self) -> Option<String> {
-        match self.first_prompt_unsent && self.session.title().is_none() {
-            true => None,
-            false => self.session.caption(),
-        }
+        self.session.caption()
     }
 
     /// Whether [`App::caption`] is a title the backend made, and not the
@@ -9202,6 +9204,7 @@ impl App {
             | Event::SessionMeta(_)
             | Event::Error { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
@@ -12512,25 +12515,46 @@ impl App {
         }
     }
 
-    /// Says in the transcript that a turn never reached the backend, so that a
-    /// prompt with no reply is not read as a backend thinking about it.
+    /// Says in the transcript that `text`, the prompt last sent, never
+    /// reached the backend, for `error`, so that a prompt with no reply is
+    /// not read as a backend thinking about it; and hands back what the
+    /// record is to keep of it, in order.
     ///
     /// Where the prompt is the last thing folded in, the session goes back to
     /// how it stood before it, since nothing was asked: no turn opened, and
-    /// the prompt is not one of the session's. `true` then, and the record
-    /// is to keep it as an [`Event::PromptNotSent`] saying why, which folds
-    /// to the same. `false` where something was folded in after it, and the
-    /// record keeps it as sent.
-    pub fn not_sent(&mut self, error: &str) -> bool {
-        let taken_back = match self.before_prompt.take() {
+    /// the prompt is not one of the session's. The record keeps it as an
+    /// [`Event::PromptNotSent`] saying why, which folds to the same. Where
+    /// something was folded in after it, it cannot be taken back out: the
+    /// record keeps it as sent and, after it, the
+    /// [`Event::PromptUndelivered`] folded in here, which takes back the turn
+    /// and the captions it gave, live and read back alike.
+    pub fn not_sent(&mut self, text: &str, error: &str) -> Vec<Event> {
+        let kept = match self.before_prompt.take() {
             Some(before) => {
                 self.put_back(before);
-                true
+                self.unqueue_unsent();
+                self.say_not_sent(error);
+                vec![Event::PromptNotSent {
+                    text: text.to_owned(),
+                    why: Some(error.to_owned()),
+                }]
             }
-            None => false,
+            None => {
+                let undelivered = Event::PromptUndelivered {
+                    text: text.to_owned(),
+                    why: error.to_owned(),
+                };
+                self.fold_event(&undelivered);
+                vec![
+                    Event::UserMessage {
+                        text: text.to_owned(),
+                    },
+                    undelivered,
+                ]
+            }
         };
-        self.said_not_sent(taken_back, error);
-        taken_back
+        self.unsent();
+        kept
     }
 
     /// Holds the session as it stood before a prompt again, numbered past
@@ -12545,18 +12569,13 @@ impl App {
         self.prompt_queued = before.prompt_queued;
     }
 
-    /// Says a prompt did not reach the backend, the session already put back
-    /// to before it where `taken_back`: see [`App::not_sent`].
-    fn said_not_sent(&mut self, taken_back: bool, error: &str) {
+    /// What a prompt not reaching the backend changes of this shell alone,
+    /// the transcript and the session having said so: see [`App::not_sent`].
+    fn unsent(&mut self) {
         self.sent_here = false;
         // A clear that did not reach the backend will not be answered.
         self.clear_sent = false;
-        if !taken_back && self.session.user_messages() == 1 {
-            self.first_prompt_unsent = true;
-        }
-        self.unqueue_unsent();
         self.effort_not_sent();
-        self.say_not_sent(error);
         self.scroll_to_tail();
     }
 
@@ -12651,6 +12670,9 @@ impl App {
     /// counted among those F6 offers — and is dated now, which is when the
     /// backend took it. One not handed on is folded in and kept as a prompt
     /// that reached no backend ([`Event::PromptNotSent`]), opening nothing.
+    /// A [`HeldTurn::Kept`] prompt, folded in and kept as sent already, is
+    /// said to have reached none after all ([`Event::PromptUndelivered`]),
+    /// which takes back the turn it opened.
     pub fn held_settled(&mut self, outcomes: Vec<Result<(), String>>) -> Vec<Event> {
         let count = outcomes.len().min(self.held_turns.len());
         let mut settled: VecDeque<(HeldTurn, Result<(), String>)> =
@@ -12679,9 +12701,12 @@ impl App {
                     self.count_sent(&text);
                     self.effort_handed_on(effort);
                 }
-                (HeldTurn::Kept { effort, .. }, Err(why)) => {
-                    self.said_not_sent(false, &why);
+                (HeldTurn::Kept { text, effort }, Err(why)) => {
+                    let said = Event::PromptUndelivered { text, why };
+                    self.fold_event(&said);
+                    self.unsent();
                     self.effort_dropped(effort, &mut settled);
+                    kept.push(said);
                 }
                 (HeldTurn::Handed { commands, text }, outcome) => {
                     let said = match outcome {
@@ -15401,7 +15426,7 @@ mod tests {
         let mut app = sent(sent(app, "first"), "second");
         assert_eq!(queued(&app), ["first", "second"]);
 
-        app.not_sent("the pipe closed");
+        app.not_sent("second", "the pipe closed");
         assert_eq!(queued(&app), ["first"]);
         app.apply(&Event::PromptTaken);
         assert_eq!(queued(&app), Vec::<&str>::new());
@@ -21186,7 +21211,7 @@ mod tests {
     #[test]
     fn what_the_shell_says_went_wrong_needs_the_operator_and_a_clear_leaves_nothing_to_read() {
         let mut app = sent(app().attached(), "go");
-        app.not_sent("the pipe closed");
+        app.not_sent("go", "the pipe closed");
         assert_eq!(attention(&app).last(), Some(&Attention::NeedsYou));
 
         app.apply(&Event::Cleared);
@@ -21414,7 +21439,7 @@ mod tests {
     #[test]
     fn a_prompt_that_never_reached_the_backend_is_not_shown_as_working() {
         let mut app = sent(app().attached(), "go");
-        app.not_sent("the pipe is closed");
+        app.not_sent("go", "the pipe is closed");
         assert_eq!(app.activity(), None);
     }
 
@@ -26317,7 +26342,10 @@ mod tests {
         let mut app = sent(app, "edit it");
         assert!(app.editor_mut().marks().activity("src/a.rs").is_none());
         assert!(
-            app.not_sent("the pipe closed"),
+            matches!(
+                app.not_sent("edit it", "the pipe closed").as_slice(),
+                [Event::PromptNotSent { .. }]
+            ),
             "the prompt was the last thing in"
         );
 
@@ -27574,7 +27602,7 @@ mod tests {
         app.take_preferences();
 
         submitted(&mut app, "/effort auto");
-        app.not_sent("the pipe closed");
+        app.not_sent("/effort auto", "the pipe closed");
 
         assert_eq!(app.take_preferences(), []);
         assert_eq!(app.effort(), Some("max"), "the level in force is unchanged");
@@ -28110,8 +28138,9 @@ mod tests {
         for _ in 0..3 {
             app.settle_clear();
             for event in app.take_produced() {
-                if matches!(event, Event::UserMessage { .. }) {
-                    taken_back.push(app.not_sent("the session has ended"));
+                if let Event::UserMessage { text } = &event {
+                    let kept = app.not_sent(text, "the session has ended");
+                    taken_back.push(matches!(kept.as_slice(), [Event::PromptNotSent { .. }]));
                 }
             }
         }
@@ -28221,7 +28250,7 @@ mod tests {
         let mut app = offering(&["clear"]);
         app.perform(crate::menu::Action::NewSession);
         app.take_produced();
-        app.not_sent("the CLI is not running");
+        app.not_sent("/clear", "the CLI is not running");
         typed(&mut app, "foo");
         app.on_key(key(KeyCode::Enter));
 
@@ -29667,9 +29696,12 @@ mod tests {
 
             press(&mut app);
             assert_eq!(app.take_produced(), [said("/clear")], "{name}");
-            let taken_back = app.not_sent("the `claude` session has ended");
+            let kept = app.not_sent("/clear", "the `claude` session has ended");
 
-            assert!(taken_back, "{name}: the record would keep it as sent");
+            assert!(
+                matches!(kept.as_slice(), [Event::PromptNotSent { .. }]),
+                "{name}: the record would keep it as sent"
+            );
             assert!(!app.session().turn_running(), "{name}: a turn is open");
             assert_eq!(
                 app.session().fatal_error(),

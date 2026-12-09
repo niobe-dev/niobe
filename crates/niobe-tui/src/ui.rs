@@ -9914,7 +9914,7 @@ mod tests {
 
         typed(&mut app, "hello there");
         app.submit();
-        app.not_sent("the `claude` session has ended");
+        app.not_sent("hello there", "the `claude` session has ended");
         assert_eq!(row_of(&app).last(), Some(&"○ ended".to_owned()));
         assert_eq!(
             session_caption(app.caption(), &app.repo().name, 80),
@@ -9942,7 +9942,7 @@ mod tests {
         });
 
         app.perform(crate::menu::Action::NewSession);
-        app.not_sent("the `claude` session has ended");
+        app.not_sent("/clear", "the `claude` session has ended");
 
         assert_eq!(row_of(&app).last(), Some(&"○ ended".to_owned()));
     }

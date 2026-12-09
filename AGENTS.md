@@ -244,8 +244,10 @@ reviewers that encode both, for an agent working in this tree.
   the backend says what became of each, when each is folded in and kept as sent or as never
   sent, after what happened while it was held, live and read back alike — but one something
   else was folded in after before the backend held it, which is kept as sent at once and, if
-  never handed on, said not sent live and kept as sent in the record, as a prompt the backend
-  refused that cannot be taken back is — `ui.rs`
+  never handed on, kept after that as reaching no backend after all (`PromptUndelivered`),
+  which the fold takes back the turn it opened and the captions it gave for, still counting it
+  among the prompts sent, live and read back alike, as a prompt the backend refused that cannot
+  be taken back is — `ui.rs`
   draws it, the menu row naming the project the session runs in, by its directory, centred
   between the menus and the model and drawn as a block in the menus' hot colour, cut or left
   off where the row has no room once the model and the session's state are drawn, and

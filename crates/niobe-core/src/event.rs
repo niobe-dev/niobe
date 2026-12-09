@@ -827,6 +827,29 @@ pub enum Event {
         why: Option<String>,
     },
 
+    /// A prompt already folded in as an [`Event::UserMessage`] reached no
+    /// backend after all: the backend refused it, or held it and could not
+    /// hand it on, once something else had been folded in after it, so that
+    /// it could no longer be kept as an [`Event::PromptNotSent`] in its place.
+    ///
+    /// It is still one of the session's prompts — the operator sent it, as
+    /// they did one the backend withdrew ([`Event::PromptWithdrawn`]), and
+    /// the history of prompts they recall lists it — but while the turn it
+    /// opened or joined still runs, the oldest prompt of that turn with this
+    /// text captions neither the session nor the turn, the next prompt the
+    /// turn took doing so where there is one, and a turn it opened is that
+    /// next prompt's, or else no turn, as it would have been had the prompt
+    /// been kept as never sent: unless the session's own agent has been heard
+    /// at work in it since, or the operator's commands were handed on into
+    /// it, which makes it a turn the backend runs. A turn that has ended is
+    /// not rewritten.
+    PromptUndelivered {
+        /// The prompt as typed, as the message it was kept as holds it.
+        text: String,
+        /// Why it reached no backend, in the words the bridge said it with.
+        why: String,
+    },
+
     /// What the session is about, in a few words the backend had for it.
     ///
     /// The last one stands, so a backend that re-titles a session moves the
@@ -1589,6 +1612,7 @@ impl Event {
             | Event::UserMessage { .. }
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
@@ -1655,6 +1679,7 @@ impl Event {
             | Event::UserMessage { .. }
             | Event::CommandsHanded { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
             | Event::PromptSuggested { .. }
             | Event::ToolCallEnd { .. }
@@ -2277,6 +2302,21 @@ mod tests {
         };
         let line = serde_json::to_string(&event).expect("an event serializes");
         assert_eq!(line, r#"{"type":"prompt_not_sent","text":"hello"}"#);
+        let read: Event = serde_json::from_str(&line).expect("what was written reads back");
+        assert_eq!(read, event);
+    }
+
+    #[test]
+    fn a_prompt_that_reached_no_backend_after_all_survives_the_round_trip() {
+        let event = Event::PromptUndelivered {
+            text: "hello".to_owned(),
+            why: "the subprocess has gone".to_owned(),
+        };
+        let line = serde_json::to_string(&event).expect("an event serializes");
+        assert_eq!(
+            line,
+            r#"{"type":"prompt_undelivered","text":"hello","why":"the subprocess has gone"}"#
+        );
         let read: Event = serde_json::from_str(&line).expect("what was written reads back");
         assert_eq!(read, event);
     }

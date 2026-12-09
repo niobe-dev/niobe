@@ -881,6 +881,48 @@ struct TurnMark {
     five_hour: Option<UsageWindow>,
 }
 
+/// A prompt the running turn took, which the backend may yet be said never
+/// to have received ([`Event::PromptUndelivered`]): what folding it in did
+/// to the turn and the captions, to be undone then.
+#[derive(Debug, Clone, PartialEq)]
+struct Unconfirmed {
+    text: String,
+    /// How the session stood before the prompt opened the running turn,
+    /// where it did and the session's own agent has not been heard at work
+    /// in that turn since.
+    opened: Option<Unopened>,
+    /// Whether it is the running turn's first prompt, which captions it.
+    captions_turn: bool,
+    /// Whether it is the session's first prompt, which captions it.
+    first: bool,
+    /// The goal it let go of, which had ended and was kept until the next
+    /// prompt.
+    goal: Option<Goal>,
+}
+
+impl Unconfirmed {
+    /// Does as well what `earlier`, a prompt of the same turn that reached
+    /// no backend, did first: had that one never been folded in, this one
+    /// would have done it.
+    fn take_over(&mut self, earlier: Unconfirmed) {
+        self.opened = self.opened.take().or(earlier.opened);
+        self.captions_turn |= earlier.captions_turn;
+        self.first |= earlier.first;
+        self.goal = self.goal.take().or(earlier.goal);
+    }
+}
+
+/// What opening a turn changes, as it stood before a prompt did: see
+/// [`Unconfirmed::opened`].
+#[derive(Debug, Clone, PartialEq)]
+struct Unopened {
+    turn_began: Option<TurnMark>,
+    window_reported: bool,
+    usage_reported: bool,
+    fatal_error: Option<String>,
+    suggestion: Option<String>,
+}
+
 /// A count kept beside the fold that is no part of what it holds: two folds
 /// equal in everything else are equal whatever it reads, as a session read
 /// back from its record is the one it was live, however many events that
@@ -916,6 +958,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::SessionMeta(_)
         | Event::Error { .. } => true,
         Event::PromptNotSent { .. }
+        | Event::PromptUndelivered { .. }
         | Event::ProcessEnded
         | Event::EditsHanded { .. }
         | Event::Titled { .. }
@@ -1045,6 +1088,10 @@ pub struct SessionState {
     /// The first prompt the operator sent in the running turn, for its
     /// record. `None` between turns and until one is sent.
     turn_prompt: Option<String>,
+    /// The prompts the running turn took, oldest first, any of which the
+    /// backend may yet be said never to have received. Empty between turns:
+    /// a turn that ended is not rewritten.
+    unconfirmed: Vec<Unconfirmed>,
     /// Where the last turn ended, which is where a turn that ends without
     /// having been seen to begin is counted from.
     turn_last_ended: TurnMark,
@@ -1194,6 +1241,12 @@ impl SessionState {
         {
             return;
         }
+        // Nor is a prompt kept as sent reaching none after all, which takes
+        // back what folding it in did.
+        if let Event::PromptUndelivered { text, .. } = event {
+            self.undelivered(text);
+            return;
+        }
         // A guess at the next prompt is not something that happened in the
         // conversation either. One made while a turn runs is about a
         // conversation that has already moved past it.
@@ -1207,6 +1260,11 @@ impl SessionState {
         let shape = self.touch_shape();
         if self.opens_a_turn(event) {
             self.turn_running = true;
+        }
+        if self.confirms_the_turn(event) {
+            for prompt in &mut self.unconfirmed {
+                prompt.opened = None;
+            }
         }
         self.fold(event);
         if moves_touches(event) || self.touch_shape() != shape {
@@ -1240,6 +1298,80 @@ impl SessionState {
     /// [`Event::CommandsHanded`] opens.
     fn opens_a_turn(&self, event: &Event) -> bool {
         event.is_main_agent_at_work() && !self.turn_running && !self.clear_open
+    }
+
+    /// Whether `event` says the running turn is one the backend works on,
+    /// whatever became of the prompts it took before: its own agent heard
+    /// at work in it, as [`SessionState::opens_a_turn`] reads that, or the
+    /// operator's commands handed on into it. No prompt that reached no
+    /// backend takes such a turn with it.
+    fn confirms_the_turn(&self, event: &Event) -> bool {
+        matches!(event, Event::CommandsHanded { .. })
+            || (event.is_main_agent_at_work() && !self.clear_open)
+    }
+
+    /// The oldest prompt the running turn took with `text` reached no
+    /// backend ([`Event::PromptUndelivered`]): what folding it in did to the
+    /// turn and the captions is done by the next prompt the turn took, which
+    /// would have done it had this one never been folded, or else taken
+    /// back. It stays counted among the session's prompts, which the
+    /// operator sent. Nothing where the turn took no such prompt.
+    fn undelivered(&mut self, text: &str) {
+        let Some(at) = self
+            .unconfirmed
+            .iter()
+            .position(|prompt| prompt.text == text)
+        else {
+            return;
+        };
+        let prompt = self.unconfirmed.remove(at);
+        self.touches.0 = self.touches.0.wrapping_add(1);
+        match self.unconfirmed.get_mut(at) {
+            Some(next) => {
+                if prompt.first {
+                    self.first_prompt = Some(next.text.clone());
+                }
+                if prompt.captions_turn {
+                    self.turn_prompt = Some(next.text.clone());
+                }
+                next.take_over(prompt);
+            }
+            None => self.take_back(prompt),
+        }
+    }
+
+    /// Takes back what folding `prompt` in did, no later prompt of the turn
+    /// doing it instead: the captions it gave, the ended goal it let go of
+    /// and the turn it opened, where the backend was heard in none.
+    fn take_back(&mut self, prompt: Unconfirmed) {
+        if prompt.first {
+            self.first_prompt = None;
+        }
+        if prompt.captions_turn {
+            self.turn_prompt = None;
+        }
+        if self.goal.is_none() {
+            self.goal = prompt.goal;
+        }
+        if let Some(before) = prompt.opened {
+            self.turn_running = false;
+            self.turn_began = before.turn_began;
+            self.window_reported |= before.window_reported;
+            self.usage_reported |= before.usage_reported;
+            self.fatal_error = self.fatal_error.take().or(before.fatal_error);
+            self.suggestion = self.suggestion.take().or(before.suggestion);
+        }
+    }
+
+    /// What opening a turn changes, as it stands now.
+    fn unopened(&self) -> Unopened {
+        Unopened {
+            turn_began: self.turn_began,
+            window_reported: self.window_reported,
+            usage_reported: self.usage_reported,
+            fatal_error: self.fatal_error.clone(),
+            suggestion: self.suggestion.clone(),
+        }
     }
 
     /// Something was sent for the agent to answer: it opens a turn, or
@@ -1316,6 +1448,14 @@ impl SessionState {
             // comes: joined, what the conversation spent before the prompt is
             // its first turn's, as it is live.
             Event::UserMessage { text } => {
+                let unconfirmed = Unconfirmed {
+                    text: text.clone(),
+                    opened: (!self.turn_running).then(|| self.unopened()),
+                    captions_turn: self.turn_prompt.is_none(),
+                    first: self.first_prompt.is_none(),
+                    goal: self.goal.clone().filter(|goal| !goal.is_pursued()),
+                };
+                self.unconfirmed.push(unconfirmed);
                 bump(&mut self.user_messages);
                 self.goal = self.goal.take().filter(Goal::is_pursued);
                 if self.first_prompt.is_none() {
@@ -1650,10 +1790,12 @@ impl SessionState {
             Event::Notice { .. } | Event::LimitReached { .. } => {}
             // Passed over in `apply`, before the fold: the turn it forecasts
             // is counted when it comes, from what it does, and the prompt
-            // taken in or dropped was counted when it was sent.
+            // taken in or dropped was counted when it was sent; one that
+            // reached no backend after all is taken back there.
             // What the agent says of its work is words on the screen, and
             // no figure or state of the session's.
             Event::Looked
+            | Event::PromptUndelivered { .. }
             | Event::TurnFollows
             | Event::PromptTaken
             | Event::PromptWithdrawn
@@ -1991,6 +2133,7 @@ impl SessionState {
     /// as a turn.
     fn close_what_the_turn_left(&mut self) {
         self.clear_open = false;
+        self.unconfirmed.clear();
         // A process that ran a turn to its end without saying how it is
         // billed is not going to say for that turn.
         self.bill_what_waited();
@@ -2474,7 +2617,9 @@ impl SessionState {
     }
 
     /// What the session is about, on one line: the last title the backend
-    /// gave it, or else the first line of the operator's first message.
+    /// gave it, or else the first line of the operator's first message —
+    /// passing over one said to have reached no backend after all
+    /// ([`Event::PromptUndelivered`]).
     ///
     /// A title follows the backend, which may re-title a session; a caption
     /// taken from the first message is written once and stays, because what
@@ -6383,6 +6528,153 @@ mod tests {
         let later = SessionState::replay(&[unsent, said("fix the retry loop")]);
         assert_eq!(later.caption().as_deref(), Some("fix the retry loop"));
         assert_eq!(later.user_messages(), 1);
+    }
+
+    fn undelivered(text: &str) -> Event {
+        Event::PromptUndelivered {
+            text: text.to_owned(),
+            why: "the subprocess has gone".to_owned(),
+        }
+    }
+
+    /// The prompts each ended turn was opened by, oldest first.
+    fn turn_prompts(state: &SessionState) -> Vec<Option<&str>> {
+        state
+            .turns()
+            .iter()
+            .map(|turn| turn.prompt.as_deref())
+            .collect()
+    }
+
+    /// A prompt kept as sent because something was folded in after it, and
+    /// then said to have reached no backend, leaves the session as one kept
+    /// as never sent in its place would — no turn, no caption, and what
+    /// opening a turn put by, the error that ended the process and the
+    /// backend's guess at the next prompt, as it was — but for counting it
+    /// among the prompts the operator sent.
+    #[test]
+    fn a_prompt_kept_as_sent_that_reached_no_backend_folds_as_one_never_sent() {
+        let before = [
+            suggested("add a test"),
+            Event::Error {
+                message: "the CLI left".to_owned(),
+                fatal: true,
+            },
+        ];
+        let mode = Event::ModeSelected { mode: Mode::Plan };
+        let kept: Vec<Event> = before
+            .iter()
+            .cloned()
+            .chain([said("two"), mode.clone(), undelivered("two")])
+            .collect();
+        let unsent: Vec<Event> = before
+            .iter()
+            .cloned()
+            .chain([
+                Event::PromptNotSent {
+                    text: "two".to_owned(),
+                    why: None,
+                },
+                mode,
+            ])
+            .collect();
+        let mut state = SessionState::replay(&kept);
+        let mut never_sent = SessionState::replay(&unsent);
+        never_sent.user_messages = 1;
+
+        assert_eq!(state, never_sent);
+        assert!(!state.turn_running(), "a turn nobody started runs");
+        assert_eq!(state.caption(), None);
+        state.apply(&said("three"));
+        state.apply(&Event::TurnEnded);
+        assert_eq!(turn_prompts(&state), [Some("three")]);
+    }
+
+    /// A prompt that joined a turn already running takes nothing of it with
+    /// it when it turns out never to have reached the backend: the turn
+    /// runs on, captioned by the prompt that opened it.
+    #[test]
+    fn a_prompt_that_joined_a_running_turn_and_reached_no_backend_leaves_it_running() {
+        let mut state = SessionState::replay(&[
+            said("one"),
+            Event::AssistantDelta {
+                text: "On it".to_owned(),
+            },
+            said("two"),
+            Event::ModeSelected { mode: Mode::Plan },
+            undelivered("two"),
+        ]);
+
+        assert!(state.turn_running(), "the turn one opened was stopped");
+        assert_eq!(state.user_messages(), 2, "the operator sent both");
+        state.apply(&Event::TurnEnded);
+        assert_eq!(turn_prompts(&state), [Some("one")]);
+    }
+
+    /// A turn the session's own agent was heard at work in after a prompt
+    /// opened it is one the backend started of itself where that prompt
+    /// reached it not: it runs on, captioned by no prompt.
+    #[test]
+    fn a_turn_the_agent_was_heard_in_runs_on_without_the_prompt_that_reached_no_backend() {
+        let mut state = SessionState::replay(&[
+            said("two"),
+            Event::ModeSelected { mode: Mode::Plan },
+            Event::AssistantDelta {
+                text: "The tests finished".to_owned(),
+            },
+            undelivered("two"),
+        ]);
+
+        assert!(state.turn_running());
+        assert_eq!(state.caption(), None);
+        state.apply(&Event::TurnEnded);
+        assert_eq!(turn_prompts(&state), [None]);
+    }
+
+    /// Of two prompts kept in one turn, the first reaching no backend leaves
+    /// the turn to the second, which opens and captions it; both reaching
+    /// none leave no turn at all.
+    #[test]
+    fn the_next_prompt_of_a_turn_opens_it_where_the_one_before_reached_no_backend() {
+        let kept = [
+            said("two"),
+            Event::ModeSelected { mode: Mode::Plan },
+            said("three"),
+            Event::ModeSelected { mode: Mode::Ask },
+            undelivered("two"),
+        ];
+        let mut state = SessionState::replay(&kept);
+
+        assert!(state.turn_running(), "three's turn was taken with two");
+        assert_eq!(state.caption().as_deref(), Some("three"));
+        let mut neither = state.clone();
+        state.apply(&Event::TurnEnded);
+        assert_eq!(turn_prompts(&state), [Some("three")]);
+
+        neither.apply(&undelivered("three"));
+        assert!(!neither.turn_running());
+        assert_eq!(neither.caption(), None);
+        assert_eq!(neither.user_messages(), 2, "the operator sent both");
+    }
+
+    /// A turn that has ended is history: a prompt of it said afterwards to
+    /// have reached no backend changes nothing of it, nor anything else.
+    #[test]
+    fn a_prompt_said_undelivered_after_its_turn_ended_rewrites_nothing() {
+        let ended = [said("two"), Event::TurnEnded];
+        let state = SessionState::replay(ended.iter().chain([&undelivered("two")]));
+
+        assert_eq!(state, SessionState::replay(&ended));
+        assert_eq!(turn_prompts(&state), [Some("two")]);
+    }
+
+    /// Said for a prompt the running turn never took, it changes nothing.
+    #[test]
+    fn a_prompt_said_undelivered_that_was_never_folded_in_changes_nothing() {
+        let running = [said("one"), Event::ModeSelected { mode: Mode::Plan }];
+        let state = SessionState::replay(running.iter().chain([&undelivered("two")]));
+
+        assert_eq!(state, SessionState::replay(&running));
     }
 
     #[test]

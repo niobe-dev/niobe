@@ -417,6 +417,7 @@ fn run_waiting(
                 | Event::UserMessage { .. }
                 | Event::CommandsHanded { .. }
                 | Event::PromptNotSent { .. }
+                | Event::PromptUndelivered { .. }
                 | Event::Titled { .. }
                 | Event::PromptSuggested { .. }
                 | Event::AssistantDelta { .. }

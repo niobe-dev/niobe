@@ -62,6 +62,10 @@ fn one_of_each() -> Vec<Event> {
             text: text("lost"),
             why: Some(text("the subprocess has gone")),
         },
+        Event::PromptUndelivered {
+            text: text("kept"),
+            why: text("the subprocess has gone"),
+        },
         Event::Titled {
             title: text("A title"),
         },
@@ -327,6 +331,7 @@ fn every_variant_is_listed() {
             Event::UserMessage { .. } => "user_message",
             Event::CommandsHanded { .. } => "commands_handed",
             Event::PromptNotSent { .. } => "prompt_not_sent",
+            Event::PromptUndelivered { .. } => "prompt_undelivered",
             Event::Titled { .. } => "titled",
             Event::PromptSuggested { .. } => "prompt_suggested",
             Event::AssistantDelta { .. } => "assistant_delta",
@@ -381,7 +386,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 54, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 55, "every variant has one value: {seen:?}");
 }
 
 #[test]

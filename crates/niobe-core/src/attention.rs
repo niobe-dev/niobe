@@ -39,6 +39,7 @@ impl Attention {
             | Event::Error { .. }
             | Event::SignInNeeded { .. }
             | Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
             | Event::PromptWithdrawn
             | Event::ModelRefused { .. } => Self::NeedsYou,
 
@@ -152,6 +153,11 @@ mod tests {
             why: None,
         };
         assert_eq!(Attention::of(&unsent), Attention::NeedsYou);
+        let undelivered = Event::PromptUndelivered {
+            text: "go".to_owned(),
+            why: "the subprocess has gone".to_owned(),
+        };
+        assert_eq!(Attention::of(&undelivered), Attention::NeedsYou);
         assert_eq!(
             Attention::of(&Event::PromptWithdrawn),
             Attention::NeedsYou,
