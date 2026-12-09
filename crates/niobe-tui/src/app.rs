@@ -2658,6 +2658,9 @@ pub struct App {
     /// it is sent until that turn is done, so a command waits for it as for
     /// a running turn.
     owed: Owed,
+    /// Whether, as the last event was folded, the shell waited on a turn:
+    /// one running, or one the backend owes ([`App::awaits_turn`]).
+    waited_on_turn: bool,
     /// The prompts sent while a clear waits, oldest first, each with the
     /// images it was sent with, which the shell holds until it has been
     /// answered: the backend takes a prompt that arrives behind a clear into
@@ -2813,8 +2816,9 @@ pub struct App {
     interrupt: bool,
     /// Whether a stop was asked of the turn running, so that a second Ctrl+C
     /// in the same turn leads to a quit and one in the next turn stops that
-    /// turn. Taken down as the turn ends rather than told from the count of
-    /// turns ended: the turn that typed a clear ends recording none, and a
+    /// turn. Taken down as the shell stops waiting on a turn rather than told
+    /// from the count of turns ended — a turn the backend owed can end with
+    /// none opened in the fold, stopped before its first word — the turn that typed a clear ends recording none, and a
     /// stop asked of it would otherwise be read as asked of the new
     /// conversation's first turn, whose own stop would then never be sent.
     stop_asked: bool,
@@ -3241,6 +3245,7 @@ impl App {
             sent_since: 0,
             clear_sent: false,
             owed: Owed::Nothing,
+            waited_on_turn: false,
             after_clear: Vec::new(),
             rewinds: Vec::new(),
             rewinding: None,
@@ -3294,9 +3299,10 @@ impl App {
     /// transcript entry it produces, if it produces one.
     pub fn apply(&mut self, event: &Event) {
         self.heard = true;
-        self.fold_event(event);
+        self.keeping_browser_row(|app| app.fold_one(event));
         self.clear_answered(event);
         self.follow_owed_turn(event);
+        self.note_wait();
         // A model the backend refused is not what the next session should
         // open on: it keeps the one the backend went back to, where a change
         // it took put it there, and otherwise none, leaving the backend's own.
@@ -3328,10 +3334,24 @@ impl App {
         self.heard
     }
 
-    /// Folds one event in, from wherever it came, keeping the open history
-    /// dialog's cursor on the row it was on.
+    /// Folds in one event the shell produced itself, keeping the open
+    /// history dialog's cursor on the row it was on. One the backend sent
+    /// goes through [`App::apply`], which also follows the turn it owes.
     fn fold_event(&mut self, event: &Event) {
         self.keeping_browser_row(|app| app.fold_one(event));
+        self.note_wait();
+    }
+
+    /// Takes down a stop asked once the shell no longer waits on a turn, and
+    /// keeps whether the turn it waited on ended stopped. Read only after a
+    /// turn's end has moved what the backend owes: a turn that said another
+    /// follows ends with the shell still waiting.
+    fn note_wait(&mut self) {
+        let awaits = self.awaits_turn();
+        if self.waited_on_turn && !awaits {
+            self.ended_stopped = std::mem::take(&mut self.stop_asked);
+        }
+        self.waited_on_turn = awaits;
     }
 
     /// Folds one event in: see [`App::fold_event`].
@@ -3364,7 +3384,6 @@ impl App {
         // count it too.
         let repeated_end =
             matches!(event, Event::ToolCallEnd { id, .. } if self.session.call_ended(id));
-        let was_running = self.session.turn_running();
         // Each question waiting, with the entry of the call it is about,
         // read before the event can take the call out of the transcript's
         // reach.
@@ -3376,9 +3395,6 @@ impl App {
             .collect();
         self.session.apply(event);
         self.editor_heard(event);
-        if was_running && !self.session.turn_running() {
-            self.ended_stopped = std::mem::take(&mut self.stop_asked);
-        }
         // The fold carries no times, so when each decision was stated is kept
         // here: the ones the event added get this moment, and a clear that
         // started them over drops theirs.
@@ -10265,8 +10281,7 @@ impl App {
     /// that end while a turn runs wait for it and go together, rather than
     /// being taken in behind the operator's own prompts.
     pub fn take_handed(&mut self) -> Option<(Vec<String>, String)> {
-        let waits = self.session.turn_running()
-            || self.owed == Owed::Due
+        let waits = self.awaits_turn()
             || self.clear_sent
             || !self.after_clear.is_empty()
             || !self.held_turns.is_empty();
@@ -12338,8 +12353,18 @@ impl App {
         })
     }
 
+    /// Whether a turn sent from here is under way: running, or owed by the
+    /// backend on a turn that said another follows — the CLI already runs a
+    /// prompt it held, though the shell has not heard a word of it — so the
+    /// working line, Esc, Ctrl+C and the stop are the same in the gap.
     fn working(&self) -> bool {
-        self.attached && self.sent_here && self.session.turn_running()
+        self.attached && self.sent_here && self.awaits_turn()
+    }
+
+    /// Whether the shell waits on a turn, wherever it was sent from: one
+    /// running, or one the backend owes and has not begun.
+    fn awaits_turn(&self) -> bool {
+        self.session.turn_running() || self.owed == Owed::Due
     }
 
     /// The operator first, then the newest call still running, then the reply

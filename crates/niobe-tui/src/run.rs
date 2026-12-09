@@ -4039,6 +4039,81 @@ mod tests {
         assert!(!app.should_quit());
     }
 
+    /// Two prompts sent, the first turn ended saying another follows: the
+    /// backend is already running the second, which no word of it has
+    /// reached the shell from yet.
+    fn app_owed_the_queued_turn() -> (App, Kept, Attached) {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+        typed(&mut app, "one");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        typed(&mut app, "two");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.produces = vec![SessionEvent::TurnFollows, SessionEvent::TurnEnded];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        (app, journal, backend)
+    }
+
+    #[test]
+    fn esc_between_a_turn_and_the_queued_turn_it_follows_with() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.interrupts, 1);
+        assert!(app.pulse().working, "the queued turn is not shown working");
+    }
+
+    #[test]
+    fn ctrl_c_and_stop_between_a_turn_and_the_queued_turn_stop_it_once() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        app.perform(crate::menu::Action::Stop);
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.interrupts, 1);
+        assert!(!app.should_quit(), "Ctrl+C asked for a quit, not a stop");
+    }
+
+    #[test]
+    fn a_stop_of_a_queued_turn_that_never_opened_does_not_hold_back_the_next_one() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        // The stop reached the queued turn before a word of it did.
+        backend.produces = vec![SessionEvent::TurnEnded];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        assert!(!app.pulse().working, "the stopped turn still reads working");
+
+        typed(&mut app, "three");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.interrupts, 2, "the next turn's stop was not asked");
+    }
+
+    #[test]
+    fn the_operator_is_called_back_once_the_queued_turn_ends_and_not_before() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+        app.alerts_seen();
+        assert_eq!(app.take_alert(), None, "rung while the queued turn runs");
+
+        backend.produces = vec![
+            SessionEvent::AssistantMessage {
+                text: "done".to_owned(),
+                agent: None,
+            },
+            SessionEvent::TurnEnded,
+        ];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+
+        assert_eq!(app.take_alert(), Some(crate::alert::Alert::TurnEnded));
+    }
+
     #[test]
     fn a_server_the_operator_asked_to_reconnect_reaches_the_backend_once() {
         let mut app = App::new(Repo::default()).attached();
