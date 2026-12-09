@@ -921,6 +921,11 @@ struct Unopened {
     usage_reported: bool,
     fatal_error: Option<String>,
     suggestion: Option<String>,
+    /// [`SessionState::ended_last`] and [`SessionState::left_last`], while
+    /// nothing that happened in the conversation has been folded in since
+    /// the prompt: after that, `false`, as that would have left them.
+    ended_last: bool,
+    left_last: bool,
 }
 
 /// A count kept beside the fold that is no part of what it holds: two folds
@@ -1092,6 +1097,11 @@ pub struct SessionState {
     /// backend may yet be said never to have received. Empty between turns:
     /// a turn that ended is not rewritten.
     unconfirmed: Vec<Unconfirmed>,
+    /// How many of the prompts sent since the last clear were said to have
+    /// reached no backend after all: still among
+    /// [`SessionState::user_messages`], and none of them a prompt the new
+    /// conversation's first turn carried.
+    undelivered_prompts: u64,
     /// Where the last turn ended, which is where a turn that ends without
     /// having been seen to begin is counted from.
     turn_last_ended: TurnMark,
@@ -1261,9 +1271,17 @@ impl SessionState {
         if self.opens_a_turn(event) {
             self.turn_running = true;
         }
-        if self.confirms_the_turn(event) {
-            for prompt in &mut self.unconfirmed {
-                prompt.opened = None;
+        let confirms = self.confirms_the_turn(event);
+        for prompt in &mut self.unconfirmed {
+            match (&mut prompt.opened, confirms) {
+                (Some(_), true) => prompt.opened = None,
+                // Something happened in the conversation after the prompt,
+                // which would have said the last event was no end.
+                (Some(before), false) => {
+                    before.ended_last = false;
+                    before.left_last = false;
+                }
+                (None, _) => {}
             }
         }
         self.fold(event);
@@ -1325,6 +1343,7 @@ impl SessionState {
             return;
         };
         let prompt = self.unconfirmed.remove(at);
+        bump(&mut self.undelivered_prompts);
         self.touches.0 = self.touches.0.wrapping_add(1);
         match self.unconfirmed.get_mut(at) {
             Some(next) => {
@@ -1360,6 +1379,8 @@ impl SessionState {
             self.usage_reported |= before.usage_reported;
             self.fatal_error = self.fatal_error.take().or(before.fatal_error);
             self.suggestion = self.suggestion.take().or(before.suggestion);
+            self.ended_last = before.ended_last;
+            self.left_last = before.left_last;
         }
     }
 
@@ -1371,6 +1392,8 @@ impl SessionState {
             usage_reported: self.usage_reported,
             fatal_error: self.fatal_error.clone(),
             suggestion: self.suggestion.clone(),
+            ended_last: self.ended_last,
+            left_last: self.left_last,
         }
     }
 
@@ -2100,8 +2123,8 @@ impl SessionState {
         // A prompt sent, or tokens spent, after the clear belong to the new
         // conversation, and the turn that carried them ends here: it is its
         // first, and the turns would otherwise not add up to the session's
-        // total.
-        if self.user_messages > 0 || self.usage_reported {
+        // total. A prompt that reached no backend is carried by no turn.
+        if self.user_messages > self.undelivered_prompts || self.usage_reported {
             self.end_turn(cut);
             return;
         }
@@ -6581,6 +6604,7 @@ mod tests {
         let mut state = SessionState::replay(&kept);
         let mut never_sent = SessionState::replay(&unsent);
         never_sent.user_messages = 1;
+        never_sent.undelivered_prompts = 1;
 
         assert_eq!(state, never_sent);
         assert!(!state.turn_running(), "a turn nobody started runs");
@@ -6675,6 +6699,81 @@ mod tests {
         let state = SessionState::replay(running.iter().chain([&undelivered("two")]));
 
         assert_eq!(state, SessionState::replay(&running));
+    }
+
+    /// The prompt `text` kept as never sent.
+    fn never_sent(text: &str) -> Event {
+        Event::PromptNotSent {
+            text: text.to_owned(),
+            why: None,
+        }
+    }
+
+    /// The turn that typed a clear, ended with nothing sent or spent after
+    /// the clear but a prompt that reached no backend, is no turn of the new
+    /// conversation, as with that prompt kept as never sent: live, and read
+    /// back from the clear.
+    #[test]
+    fn a_clears_turn_with_only_a_prompt_that_reached_no_backend_after_it_is_no_turn() {
+        let kept = [
+            said("/clear"),
+            Event::Cleared,
+            said("two"),
+            Event::Looked,
+            undelivered("two"),
+            Event::TurnEnded,
+        ];
+        let unsent = [
+            said("/clear"),
+            Event::Cleared,
+            never_sent("two"),
+            Event::Looked,
+            Event::TurnEnded,
+        ];
+
+        assert_eq!(turn_prompts(&SessionState::replay(&unsent)), []);
+        assert_eq!(turn_prompts(&SessionState::replay(&kept)), []);
+        assert_eq!(turn_prompts(&SessionState::replay(&kept[1..])), []);
+    }
+
+    /// An end said again after a prompt that reached no backend, with only
+    /// the operator looking between, is still the end before said again,
+    /// as with that prompt kept as never sent; and a session left before
+    /// such a prompt reads as left.
+    #[test]
+    fn an_end_said_again_past_a_prompt_that_reached_no_backend_is_no_second_turn() {
+        let unsent = [
+            said("one"),
+            Event::TurnEnded,
+            never_sent("two"),
+            Event::Looked,
+        ];
+        let kept = [
+            said("one"),
+            Event::TurnEnded,
+            said("two"),
+            Event::Looked,
+            undelivered("two"),
+        ];
+        let late_end = |events: &[Event]| {
+            let mut state = SessionState::replay(events);
+            state.apply(&Event::TurnEnded);
+            state.turns().len()
+        };
+
+        assert_eq!(late_end(&unsent), 1);
+        assert_eq!(late_end(&kept), 1, "the late end made a turn");
+
+        let left = [
+            said("one"),
+            Event::SessionLeft,
+            said("two"),
+            undelivered("two"),
+        ];
+        assert!(
+            SessionState::replay(&left).left(),
+            "the session reads as not left"
+        );
     }
 
     #[test]

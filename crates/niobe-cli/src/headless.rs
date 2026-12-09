@@ -245,11 +245,15 @@ fn run_waiting(
     let mut failure: Option<String> = None;
     let mut limited: Option<String> = None;
 
-    let asked = Event::UserMessage {
-        text: prompt.to_owned(),
-    };
-    keep(journal, &mut state, &asked);
+    // Kept once it is known whether the backend took it: one it refused is
+    // kept as the prompt that reached no backend it was, which opens no turn
+    // the record would read as running for ever.
     if let Err(error) = bridge.send(prompt, &[]) {
+        let unsent = Event::PromptNotSent {
+            text: prompt.to_owned(),
+            why: Some(error.to_string()),
+        };
+        keep(journal, &mut state, &unsent);
         return Turn {
             outcome: Outcome::Failed(format!("the prompt did not reach the backend: {error}")),
             reply,
@@ -257,6 +261,10 @@ fn run_waiting(
             state,
         };
     }
+    let asked = Event::UserMessage {
+        text: prompt.to_owned(),
+    };
+    keep(journal, &mut state, &asked);
 
     // Every event of a batch is recorded, those after the one that ends the
     // turn included, so the store holds all the backend said; the first
@@ -640,6 +648,8 @@ mod tests {
         /// Whether it can be asked to stop a turn, and how often it was.
         stoppable: bool,
         interrupted: usize,
+        /// Whether it refuses the prompt it is sent.
+        refuses: bool,
     }
 
     impl Bridge for Scripted {
@@ -648,6 +658,9 @@ mod tests {
             prompt: &str,
             _: &[niobe_core::image::Image],
         ) -> Result<niobe_tui::Sent, BridgeError> {
+            if self.refuses {
+                return Err("the subprocess has gone".into());
+            }
             self.sent.push(prompt.to_owned());
             Ok(niobe_tui::Sent::Taken)
         }
@@ -786,6 +799,42 @@ mod tests {
             "the prompt is recorded before anything the backend said"
         );
         assert_eq!(journal.0.last(), Some(&Event::TurnEnded));
+    }
+
+    /// A prompt the backend would not take is recorded as one that reached
+    /// no backend, so the session read back has no turn running for ever.
+    #[test]
+    fn a_prompt_the_backend_refused_is_kept_as_never_sent_and_opens_no_turn() {
+        let mut bridge = Scripted {
+            refuses: true,
+            ..Scripted::default()
+        };
+        let mut journal = Kept::default();
+        let turn = run(
+            &mut bridge,
+            &mut journal,
+            &Allowlist::new(),
+            "fix the test",
+            None,
+            &mut || {},
+            &mut || None,
+        );
+
+        assert!(
+            matches!(turn.outcome, Outcome::Failed(_)),
+            "{:?}",
+            turn.outcome
+        );
+        assert_eq!(
+            journal.0,
+            [Event::PromptNotSent {
+                text: "fix the test".to_owned(),
+                why: Some("the subprocess has gone".to_owned()),
+            }]
+        );
+        let read_back = SessionState::replay(&journal.0);
+        assert!(!read_back.turn_running(), "a turn nobody started runs");
+        assert_eq!(read_back, turn.state, "it reads back as it ran");
     }
 
     #[test]

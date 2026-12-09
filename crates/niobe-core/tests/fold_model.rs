@@ -54,6 +54,9 @@ const CALLS: &[&str] = &["c1", "c2", "c3", "c4", "c5"];
 const AGENTS: &[&str] = &["a1", "a2", "a3"];
 const MODELS: &[&str] = &["opus", "sonnet", "haiku"];
 const TOOLS: &[&str] = &["Read", "Edit", "Bash", "Task", OPERATOR_SHELL];
+/// What the operator types, mostly the same words, so that a prompt said to
+/// have reached no backend is often one of several alike in its turn.
+const PROMPTS: &[&str] = &["go", "go", "stop"];
 
 fn usage(rng: &mut Rng) -> Usage {
     let cost = match rng.below(6) {
@@ -129,7 +132,7 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
     let call = ToolCallId::new(rng.pick(CALLS));
     match kinds[rng.below(kinds.len() as u64) as usize] {
         0 | 1 => Event::UserMessage {
-            text: "go".to_owned(),
+            text: rng.pick(PROMPTS).to_owned(),
         },
         2 => Event::CommandsHanded {
             commands: vec!["ls".to_owned()],
@@ -281,10 +284,10 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             fatal: true,
         },
         39 => Event::ProcessEnded,
-        // Every prompt reads "go", so this is said of the running turn's
-        // oldest prompt wherever one is, and of none elsewhere.
+        // Said of the running turn's oldest prompt with these words where
+        // there is one, and of none elsewhere.
         40 => Event::PromptUndelivered {
-            text: "go".to_owned(),
+            text: rng.pick(&["go", "stop"]).to_owned(),
             why: "gone".to_owned(),
         },
         _ => Event::Cleared,
@@ -384,19 +387,42 @@ struct Model {
     /// commands handed on since, and the prompts it took.
     unheard: Option<Unheard>,
     /// Whether the last event took back the turn a prompt opened, which no
-    /// prompt of it reached the backend.
-    took_back: bool,
+    /// prompt of it reached the backend, and if so whether that prompt was
+    /// counted as opening one: not where the turn that typed a clear may
+    /// have been running.
+    took_back: Option<bool>,
 }
 
 /// A turn opened by a prompt that the backend has not been heard running:
-/// how many prompts it took, and the counts as they stood before it opened,
-/// which it gives back where none of them reached the backend.
+/// the prompts it took, oldest first, and the counts as they stood before
+/// it opened, which it gives back where none of them reached the backend.
 struct Unheard {
-    prompts: u64,
+    prompts: Vec<String>,
+    /// Whether it was opened while the turn that typed a clear may run,
+    /// which moves none of the counts.
+    clearing: bool,
     no_turn: u64,
     between: u64,
     began_at: Option<Option<UsageWindow>>,
     window_said: bool,
+    /// Whether the last event before the prompt ended a turn, while nothing
+    /// that happened in the conversation has come since.
+    ended_last: bool,
+}
+
+/// Whether `event` happens in no conversation: a prompt that reached
+/// nothing, the operator looking, a turn forecast, a prompt taken in or
+/// dropped.
+fn in_no_conversation(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PromptNotSent { .. }
+            | Event::PromptUndelivered { .. }
+            | Event::Looked
+            | Event::TurnFollows
+            | Event::PromptTaken
+            | Event::PromptWithdrawn
+    )
 }
 
 fn tokens(usage: &Usage) -> u64 {
@@ -406,7 +432,12 @@ fn tokens(usage: &Usage) -> u64 {
 impl Model {
     /// Moves the model on by `event`, given the fold as it was before it.
     fn before(&mut self, before: &SessionState, event: &Event) {
-        self.took_back = false;
+        self.took_back = None;
+        if let Some(unheard) = &mut self.unheard
+            && !in_no_conversation(event)
+        {
+            unheard.ended_last = false;
+        }
         match event {
             Event::Cleared => {
                 let agents = std::mem::take(&mut self.running_agents);
@@ -499,13 +530,10 @@ impl Model {
             Event::UserMessage { .. } | Event::CommandsHanded { .. }
                 if !before.turn_running() && !self.clear_open =>
             {
-                self.unheard = matches!(event, Event::UserMessage { .. }).then(|| Unheard {
-                    prompts: 1,
-                    no_turn: self.no_turn,
-                    between: self.between,
-                    began_at: self.began_at,
-                    window_said: self.window_said,
-                });
+                self.unheard = match event {
+                    Event::UserMessage { text } => Some(self.unheard(text, false)),
+                    _ => None,
+                };
                 self.began_at = Some(self.five_hour.filter(|_| !self.left));
                 self.window_said = false;
                 self.no_turn += self.between;
@@ -539,12 +567,17 @@ impl Model {
                     false => self.between += tokens(usage),
                 }
             }
-            Event::UserMessage { .. } => {
+            // Read back from a clear, the turn that typed it is not seen
+            // running, and a prompt opens one that moves no count.
+            Event::UserMessage { text } if !before.turn_running() => {
+                self.unheard = Some(self.unheard(text, true));
+            }
+            Event::UserMessage { text } => {
                 if let Some(unheard) = &mut self.unheard {
-                    unheard.prompts += 1;
+                    unheard.prompts.push(text.clone());
                 }
             }
-            Event::PromptUndelivered { .. } => self.undelivered(),
+            Event::PromptUndelivered { text, .. } => self.undelivered(text),
             Event::FileChange {
                 path,
                 added,
@@ -575,17 +608,7 @@ impl Model {
         {
             self.unheard = None;
         }
-        // A prompt that reached nothing, the operator looking, a turn
-        // forecast and a prompt taken in or dropped happen in no conversation.
-        if !matches!(
-            event,
-            Event::PromptNotSent { .. }
-                | Event::PromptUndelivered { .. }
-                | Event::Looked
-                | Event::TurnFollows
-                | Event::PromptTaken
-                | Event::PromptWithdrawn
-        ) {
+        if !in_no_conversation(event) {
             self.ended_last = matches!(
                 event,
                 Event::TurnEnded | Event::SessionLeft | Event::Error { fatal: true, .. }
@@ -593,24 +616,43 @@ impl Model {
         }
     }
 
-    /// The running turn's oldest prompt reached no backend: a turn nobody
-    /// was heard running is the next prompt's, or else gives back what it
-    /// took, its tokens falling between turns again.
-    fn undelivered(&mut self) {
+    /// A turn the prompt `text` opens now, `clearing` where the turn that
+    /// typed a clear may run.
+    fn unheard(&self, text: &str, clearing: bool) -> Unheard {
+        Unheard {
+            prompts: vec![text.to_owned()],
+            clearing,
+            no_turn: self.no_turn,
+            between: self.between,
+            began_at: self.began_at,
+            window_said: self.window_said,
+            ended_last: self.ended_last,
+        }
+    }
+
+    /// The running turn's oldest prompt reading `text` reached no backend: a
+    /// turn nobody was heard running is the next prompt's, or else gives
+    /// back what it took, its tokens falling between turns again.
+    fn undelivered(&mut self, text: &str) {
         let Some(unheard) = &mut self.unheard else {
             return;
         };
-        if unheard.prompts > 1 {
-            unheard.prompts -= 1;
+        if let Some(at) = unheard.prompts.iter().position(|prompt| prompt == text) {
+            unheard.prompts.remove(at);
+        }
+        if !unheard.prompts.is_empty() {
             return;
         }
         if let Some(unheard) = self.unheard.take() {
-            self.between += unheard.between + self.in_turn;
-            self.in_turn = 0;
-            self.no_turn = unheard.no_turn;
-            self.began_at = unheard.began_at;
-            self.window_said |= unheard.window_said;
-            self.took_back = true;
+            if !unheard.clearing {
+                self.between += unheard.between + self.in_turn;
+                self.in_turn = 0;
+                self.no_turn = unheard.no_turn;
+                self.began_at = unheard.began_at;
+                self.window_said |= unheard.window_said;
+            }
+            self.ended_last = unheard.ended_last;
+            self.took_back = Some(!unheard.clearing);
         }
     }
 
@@ -1065,17 +1107,16 @@ fn fold_checked(seed: u64, events: &[Event]) -> SessionState {
         let was_running = state.turn_running();
         state.apply(event);
         // A turn a prompt opened that reached no backend is taken back, and
-        // only such a turn — or one that may be the turn that typed a clear,
-        // which counts as no turn of its own either way.
-        if model.took_back {
-            assert!(!state.turn_running(), "seed {seed}, event {at} ({event:?})");
-            open.prompted -= 1;
-        }
+        // only such a turn.
         if matches!(event, Event::PromptUndelivered { .. }) {
-            assert!(
-                model.took_back || state.clearing() || state.turn_running() == was_running,
-                "a turn taken back that a prompt did not open, seed {seed}, event {at}"
+            assert_eq!(
+                model.took_back.is_some(),
+                was_running && !state.turn_running(),
+                "a turn taken back, seed {seed}, event {at}"
             );
+        }
+        if model.took_back == Some(true) {
+            open.prompted -= 1;
         }
         assert!(
             state.touches_revision() >= revision,
