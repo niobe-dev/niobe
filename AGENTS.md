@@ -332,7 +332,8 @@ reviewers that encode both, for an agent working in this tree.
   sending nothing — but naming none in a file with unsaved edits, since the CLI reads the
   lines from disk, and saying that Ctrl+S saves it first; Ctrl+P
   opening one by a few letters of its path in a dialog, ranked in `editor/quick.rs`, the best
-  fifty put in order and a query that grew matched among what it matched, and Ctrl+F finding in
+  fifty put in order and a query that grew matched among what it matched — and matched again,
+  its cursor kept on its path, whenever the repository lists other files — and Ctrl+F finding in
   one — `editor/buffer.rs` the cursor's moves by glyphs and the search, by characters with case
   ignored unless the query holds a capital, never off a character or inside a glyph, a line that
   cannot hold it passed over before it is laid out, each query held to a kibibyte — drawn by

@@ -395,6 +395,7 @@ impl Editor {
             TreeView::Changes => work_moved,
         };
         let under = shown_moved.then(|| self.row_path()).flatten();
+        let quick_under = list_moved.then(|| self.quick_path()).flatten();
         if work_moved {
             self.worked = Some(worked);
             self.work(working);
@@ -403,6 +404,7 @@ impl Editor {
             self.files = files.to_vec();
             self.lowered = None;
             self.tree = tree.clone();
+            self.rematch_quick(quick_under.as_deref());
         }
         if shown_moved {
             self.place_tree_cursor(under.as_deref());
@@ -1674,6 +1676,36 @@ impl Editor {
         quick.shown = matched.shown;
         quick.matched = matched.all;
         quick.letters = letters;
+    }
+
+    /// The path under quick open's cursor, where it is up and shows one.
+    fn quick_path(&self) -> Option<String> {
+        let quick = self.quick.as_ref()?;
+        let at = *quick.shown.get(quick.cursor)?;
+        self.files.get(at).cloned()
+    }
+
+    /// Matches quick open's query again against the list just taken in, its
+    /// cursor back on `under` where that is still shown: what it held were
+    /// places in the list before, which name other paths in this one.
+    fn rematch_quick(&mut self, under: Option<&str>) {
+        let Some(quick) = self.quick.as_mut() else {
+            return;
+        };
+        quick.letters.clear();
+        quick.matched = None;
+        self.refilter();
+        let Some(quick) = self.quick.as_mut() else {
+            return;
+        };
+        if let Some(at) = under.and_then(|under| {
+            quick
+                .shown
+                .iter()
+                .position(|&at| self.files.get(at).is_some_and(|path| path == under))
+        }) {
+            quick.cursor = at;
+        }
     }
 
     fn choose_quick(&mut self) {
@@ -3567,6 +3599,56 @@ mod tests {
         assert_eq!(editor.take_asked(), ["crates/tui/src/ui.rs"]);
         let cursor = editor.tree_view().0;
         assert_eq!(rows(&editor)[cursor], "crates/tui/src/ui.rs");
+    }
+
+    /// The agents write and delete files while quick open is up, and what it
+    /// shows are places in the repository's list: the list taken in again
+    /// matches the query again, never reads the old places in the new list.
+    #[test]
+    fn quick_open_matches_again_when_the_repository_lists_other_files() {
+        let mut editor = listed(&["src/lib.rs", "src/main.rs"]);
+        editor.on_key(ctrl('p'));
+        typed(&mut editor, "lib");
+        editor.on_key(key(KeyCode::Down));
+        relist(
+            &mut editor,
+            &["src/a.rs", "src/lib.rs", "src/main.rs"],
+            &[],
+            2,
+        );
+
+        let quick = editor.quick().expect("quick open is still up");
+        let shown: Vec<&str> = quick
+            .shown()
+            .iter()
+            .map(|&at| editor.files[at].as_str())
+            .collect();
+        assert_eq!(shown, ["src/lib.rs"]);
+        typed(&mut editor, ".");
+        let quick = editor.quick().expect("quick open is still up");
+        assert_eq!(quick.shown().len(), 1, "a longer query still finds it");
+        editor.on_key(key(KeyCode::Enter));
+        assert_eq!(editor.take_asked(), ["src/lib.rs"]);
+    }
+
+    /// The cursor stays on the path it was on where that path is still shown.
+    #[test]
+    fn quick_opens_cursor_keeps_its_path_when_the_list_moves() {
+        let mut editor = listed(&["src/lib.rs", "src/libs.rs"]);
+        editor.on_key(ctrl('p'));
+        typed(&mut editor, "lib");
+        editor.on_key(key(KeyCode::Down));
+        let quick = editor.quick().expect("quick open is up");
+        let under = editor.files[quick.shown()[quick.cursor()]].clone();
+        relist(
+            &mut editor,
+            &["a/lib.rs", "src/lib.rs", "src/libs.rs"],
+            &[],
+            2,
+        );
+
+        let quick = editor.quick().expect("quick open is still up");
+        assert_eq!(editor.files[quick.shown()[quick.cursor()]], under);
     }
 
     #[test]
