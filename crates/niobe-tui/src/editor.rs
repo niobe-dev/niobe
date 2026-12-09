@@ -1360,10 +1360,7 @@ impl Editor {
 
     /// The edits the session before kept that no file open here holds
     /// unsaved: their file was not read yet, or they are not text it opens.
-    /// Quitting without saving names, and lets go of, only the files open
-    /// with unsaved edits ([`Editor::unsaved`]), so these are kept whatever
-    /// the operator chose.
-    pub(crate) fn kept_unshown(&self) -> Vec<crate::files::Unsaved> {
+    fn kept_unshown(&self) -> Vec<crate::files::Unsaved> {
         let held: HashSet<&str> = self.unsaved().into_iter().collect();
         self.recovering
             .values()

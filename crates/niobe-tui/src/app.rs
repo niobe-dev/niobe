@@ -2061,9 +2061,10 @@ pub struct App {
     /// Whether the Editor asked for the clipboard's text since the loop last
     /// looked.
     clipboard_asked: bool,
-    /// Whether the operator chose to quit without saving what the Editor
-    /// held, so that nothing of it is kept for the next session.
-    discarded: bool,
+    /// The files whose unsaved edits the operator chose to quit without
+    /// saving — those the question named — which are not kept for the next
+    /// session. `None` until they chose so.
+    discarded: Option<Vec<String>>,
     /// The view on screen.
     screen: crate::screen::Screen,
     /// The view on screen before this one, which Ctrl+L goes back to.
@@ -2304,8 +2305,9 @@ pub struct App {
     /// The session the operator chose to open in place of this one, which
     /// the loop hands back as it ends.
     opening: Option<Target>,
-    /// What the question about unsaved edits holds up, while it is asked.
-    leaving: Option<Leaving>,
+    /// What the question about unsaved edits holds up, while it is asked,
+    /// and the files with unsaved edits it named.
+    leaving: Option<(Leaving, Vec<String>)>,
     /// What goes on once every save asked for before it is written.
     leave_once_saved: Option<Leaving>,
     /// The file the question about a refused save is about, while it is
@@ -2928,7 +2930,7 @@ impl App {
             mention_index: crate::mention::Files::new(&repo.files),
             listed_files: std::sync::Arc::new(Listing::of(&repo.files)),
             clipboard_asked: false,
-            discarded: false,
+            discarded: None,
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
@@ -6414,13 +6416,14 @@ impl App {
             more: 0,
             effort: None,
         });
-        self.leaving = Some(leaving);
+        let named = unsaved.iter().map(|path| (*path).to_owned()).collect();
+        self.leaving = Some((leaving, named));
         true
     }
 
     /// What was chosen about the Editor's unsaved edits.
     fn chose_for_unsaved(&mut self, chosen: &str) {
-        let Some(leaving) = self.leaving.take() else {
+        let Some((leaving, named)) = self.leaving.take() else {
             return;
         };
         match chosen {
@@ -6430,7 +6433,7 @@ impl App {
                 self.leave_if_saved();
             }
             DISCARD => {
-                self.discarded = true;
+                self.discarded = Some(named);
                 self.go_on(leaving);
             }
             _ => {}
@@ -6438,14 +6441,17 @@ impl App {
     }
 
     /// What the Editor holds unsaved as the session ends, to keep for the
-    /// next one. Where the operator chose to quit without saving, only what
-    /// that question named is let go of: the edits the session before kept
-    /// that no file open here holds yet are kept still, as the bar said.
+    /// next one. Where the operator chose to quit without saving, only the
+    /// files that question named are let go of: the edits the session before
+    /// kept that no file open here held yet are kept still, as the bar said,
+    /// and so are those that landed in a file after the question was asked,
+    /// which it never named.
     pub fn unsaved_to_keep(&self) -> Vec<crate::files::Unsaved> {
-        match self.discarded {
-            true => self.editor.kept_unshown(),
-            false => self.editor.unsaved_texts(),
+        let mut unsaved = self.editor.unsaved_texts();
+        if let Some(named) = &self.discarded {
+            unsaved.retain(|kept| !named.contains(&kept.path));
         }
+        unsaved
     }
 
     /// The shell, opening the files the session before ended with unsaved
@@ -25908,6 +25914,35 @@ mod tests {
         assert_eq!(app.editor.unsaved(), ["a.rs"], "b.rs is not read yet");
 
         app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        choose_value(&mut app, DISCARD);
+
+        assert!(app.should_quit());
+        assert_eq!(app.unsaved_to_keep(), [kept]);
+    }
+
+    /// A file of the session before's that is read while the question is up
+    /// holds its edits unsaved from then on, but the question did not name
+    /// it: quitting without saving keeps it.
+    #[test]
+    fn quitting_without_saving_keeps_edits_that_landed_after_the_question_was_asked() {
+        let kept = crate::files::Unsaved {
+            path: "c.rs".to_owned(),
+            bytes: b"left\n".to_vec(),
+            base: Some(crate::files::Version::new("v1".to_owned())),
+        };
+        let mut app = editor_unsaved().recovering(vec![kept.clone()]);
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        app.set_opened(crate::files::Opened {
+            path: "c.rs".to_owned(),
+            content: crate::files::Content::of("c.rs", b"disk\n".to_vec()),
+            version: Some(crate::files::Version::new("v1".to_owned())),
+        });
+        assert_eq!(
+            app.editor.unsaved(),
+            ["a.rs", "c.rs"],
+            "c.rs landed unsaved"
+        );
+
         choose_value(&mut app, DISCARD);
 
         assert!(app.should_quit());
