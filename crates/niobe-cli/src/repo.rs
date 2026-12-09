@@ -655,19 +655,28 @@ fn git_dirs(root: &Path) -> Vec<PathBuf> {
 /// Whether `target`, a real path, is in a git directory of the repository
 /// whose real root is `real_root`, or is one: below a part of its path
 /// under the root named `.git` — the repository's own, a nested
-/// repository's — or below one of `git_dirs` ([`git_dirs`]).
+/// repository's — or below one of `git_dirs` ([`git_dirs`]) and not below
+/// the root.
 ///
 /// Git reads what is there as its own state, so a file at one of niobe's
 /// fixed names is one to git too: `sessions.db` under `refs/heads` is a
 /// branch that names no commit, and fails every `git branch` after it. The
 /// name is matched with its case ignored, as a filesystem that ignores case
-/// opens `.GIT` as `.git`.
+/// opens `.GIT` as `.git`. A git directory can hold the work tree itself —
+/// `git -C proj.git worktree add main` puts one inside a bare clone — and
+/// what is below the root is then the operator's tree, not git's state; the
+/// rest of that directory, its refs and hooks among it, is still git's.
 fn in_git_dir(real_root: &Path, git_dirs: &[PathBuf], target: &Path) -> bool {
-    let below_dot_git = target.strip_prefix(real_root).is_ok_and(|rest| {
-        rest.components()
-            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-    });
-    below_dot_git || git_dirs.iter().any(|dir| target.starts_with(dir))
+    let Ok(rest) = target.strip_prefix(real_root) else {
+        return git_dirs.iter().any(|dir| target.starts_with(dir));
+    };
+    let below_dot_git = rest
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+    below_dot_git
+        || git_dirs
+            .iter()
+            .any(|dir| target.starts_with(dir) && !real_root.starts_with(dir))
 }
 
 /// The refusal for `path`, which leads to `target`, in a git directory.
@@ -5757,6 +5766,84 @@ mod tests {
 
         assert!(said.contains("git directory"), "{said}");
         assert!(names_in(&store.join("refs").join("heads")).is_empty());
+    }
+
+    /// A bare clone with its worktree inside it, as `git clone --bare up
+    /// proj.git && git -C proj.git worktree add main main` lays one out:
+    /// the temporary directory, the common directory `proj.git` and the
+    /// worktree `proj.git/main`.
+    fn bare_with_worktree_inside() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = repository();
+        let common = dir.path().join("proj.git");
+        run(
+            dir.path(),
+            &[
+                "clone",
+                "--bare",
+                &dir.path().join("origin").display().to_string(),
+                &common.display().to_string(),
+            ],
+        );
+        run(&common, &["worktree", "add", "main", "main"]);
+        let work = common.join("main");
+        (dir, common, work)
+    }
+
+    /// The worktree inside a bare clone's common directory is the
+    /// operator's tree, not git's state: niobe's files are written there as
+    /// in any checkout.
+    #[test]
+    fn a_worktree_inside_a_bare_clone_takes_niobes_files() {
+        let (_dir, _common, work) = bare_with_worktree_inside();
+
+        assert_eq!(writes_inside(&work, &config_path(&work)), Ok(()));
+        open_or_create_store(&work).expect("the store is made in the worktree");
+        assert_eq!(writes_inside(&work, &config_path(&work)), Ok(()));
+        let trim = crate::trim_for(&work, true).expect("the outputs are kept in the worktree");
+        assert!(trim.is_some_and(|trim| trim.dir.is_dir()));
+    }
+
+    /// A `.niobe` linked to an ordinary directory of such a worktree is
+    /// followed, as it is in any checkout.
+    #[cfg(unix)]
+    #[test]
+    fn a_niobe_directory_linked_within_a_worktree_inside_a_bare_clone_is_followed() {
+        let (_dir, _common, work) = bare_with_worktree_inside();
+        std::fs::create_dir(work.join("kept")).expect("the directory is made");
+        std::os::unix::fs::symlink("kept", work.join(DIR))
+            .expect("a link can be made in a temporary directory");
+
+        open_or_create_store(&work).expect("the store is made through the link");
+        crate::trim_for(&work, true).expect("the outputs are kept through the link");
+        assert_eq!(writes_inside(&work, &config_path(&work)), Ok(()));
+        assert!(work.join("kept").join(STORE_FILE).is_file());
+    }
+
+    /// From a worktree inside a bare clone, the clone's hooks and refs are
+    /// still git's own, and refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_niobe_directory_linked_from_a_worktree_into_its_bare_clones_state_is_refused() {
+        let (_dir, common, work) = bare_with_worktree_inside();
+        let heads = common.join("refs").join("heads");
+        let hooks = common.join("hooks");
+        let (heads_before, hooks_before) = (names_in(&heads), names_in(&hooks));
+        for target in ["../hooks", "../refs/heads"] {
+            let _ = std::fs::remove_file(work.join(DIR));
+            std::os::unix::fs::symlink(target, work.join(DIR))
+                .expect("a link can be made in a temporary directory");
+
+            assert!(open_or_create_store(&work).is_err(), "{target}");
+            assert!(crate::trim_for(&work, true).is_err(), "{target}");
+            assert!(
+                writes_inside(&work, &config_path(&work)).is_err(),
+                "{target}"
+            );
+        }
+
+        assert_eq!(names_in(&heads), heads_before);
+        assert_eq!(names_in(&hooks), hooks_before);
+        run(&work, &["branch", "--list"]);
     }
 
     #[test]
