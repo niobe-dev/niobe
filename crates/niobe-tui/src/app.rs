@@ -6438,10 +6438,12 @@ impl App {
     }
 
     /// What the Editor holds unsaved as the session ends, to keep for the
-    /// next one — nothing where the operator chose to quit without saving.
+    /// next one. Where the operator chose to quit without saving, only what
+    /// that question named is let go of: the edits the session before kept
+    /// that no file open here holds yet are kept still, as the bar said.
     pub fn unsaved_to_keep(&self) -> Vec<crate::files::Unsaved> {
         match self.discarded {
-            true => Vec::new(),
+            true => self.editor.kept_unshown(),
             false => self.editor.unsaved_texts(),
         }
     }
@@ -25889,6 +25891,27 @@ mod tests {
         app.on_key(key(KeyCode::Enter));
         assert!(app.should_quit(), "quit without saving");
         assert_eq!(app.unsaved_to_keep(), [], "nothing kept of what was let go");
+    }
+
+    /// Quitting without saving lets go of the edits the question named — the
+    /// files open with unsaved edits — and never of the edits the session
+    /// before kept that are not over a file yet, which it did not name and
+    /// the bar said were kept.
+    #[test]
+    fn quitting_without_saving_keeps_the_edits_the_session_before_left_that_it_did_not_name() {
+        let kept = crate::files::Unsaved {
+            path: "b.rs".to_owned(),
+            bytes: b"left\n".to_vec(),
+            base: Some(crate::files::Version::new("v1".to_owned())),
+        };
+        let mut app = editor_unsaved().recovering(vec![kept.clone()]);
+        assert_eq!(app.editor.unsaved(), ["a.rs"], "b.rs is not read yet");
+
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        choose_value(&mut app, DISCARD);
+
+        assert!(app.should_quit());
+        assert_eq!(app.unsaved_to_keep(), [kept]);
     }
 
     #[test]

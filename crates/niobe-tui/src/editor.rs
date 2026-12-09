@@ -1354,15 +1354,23 @@ impl Editor {
                 })
             })
             .collect();
-        let held: HashSet<String> = unsaved.iter().map(|held| held.path.clone()).collect();
-        unsaved.extend(
-            self.recovering
-                .values()
-                .chain(&self.unheld)
-                .filter(|kept| !held.contains(&kept.path))
-                .cloned(),
-        );
+        unsaved.extend(self.kept_unshown());
         unsaved
+    }
+
+    /// The edits the session before kept that no file open here holds
+    /// unsaved: their file was not read yet, or they are not text it opens.
+    /// Quitting without saving names, and lets go of, only the files open
+    /// with unsaved edits ([`Editor::unsaved`]), so these are kept whatever
+    /// the operator chose.
+    pub(crate) fn kept_unshown(&self) -> Vec<crate::files::Unsaved> {
+        let held: HashSet<&str> = self.unsaved().into_iter().collect();
+        self.recovering
+            .values()
+            .chain(&self.unheld)
+            .filter(|kept| !held.contains(kept.path.as_str()))
+            .cloned()
+            .collect()
     }
 
     /// Ctrl+K: the lines selected in the file shown, or the cursor's line,
