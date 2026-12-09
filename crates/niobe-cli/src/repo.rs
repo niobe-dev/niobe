@@ -298,16 +298,40 @@ fn in_tree(root: &Path, path: &Path, written: String) -> String {
 }
 
 /// `path` as an ignore rule matches it alone: with every character a rule
-/// reads as a pattern escaped.
-fn ignore_rule(path: &str) -> String {
-    let mut rule = String::with_capacity(path.len());
+/// reads as a pattern escaped, and a `#` or `!` it opens with, which would
+/// make the rule a comment or take back what a rule above it ignores.
+///
+/// `None` where `path` holds a control character, which no rule names
+/// literally: a newline ends the rule there and makes the rest rules of the
+/// name's choosing — and the name is the repository's, which chooses where
+/// a link it commits as `.niobe` leads.
+fn ignore_rule(path: &str) -> Option<String> {
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let mut rule = String::with_capacity(path.len().saturating_add(1));
+    if path.starts_with(['#', '!']) {
+        rule.push('\\');
+    }
     for c in path.chars() {
         if matches!(c, '\\' | '*' | '?' | '[' | ' ') {
             rule.push('\\');
         }
         rule.push(c);
     }
-    rule
+    Some(rule)
+}
+
+/// The refusal for a place of niobe's, named `in_tree` as git names it, that
+/// no ignore rule can name ([`ignore_rule`]).
+fn no_rule_for(in_tree: &str) -> String {
+    format!(
+        "{} is where `.niobe` leads, and its name holds a control character, which no git \
+         ignore rule can name: niobe will not write one into .git/info/exclude, nor keep its \
+         files where git would offer them for a commit. Make `.niobe` a directory of its own \
+         and start again",
+        in_tree.escape_debug()
+    )
 }
 
 /// Runs `git` in `root` for what it answers by its exit status.
@@ -366,7 +390,7 @@ fn keep_store_unpublished(root: &Path) -> Result<(), String> {
     if !matches!(ignored(root), Some((1, _))) {
         return Ok(());
     }
-    let rule = ignore_rule(&store);
+    let rule = ignore_rule(&store).ok_or_else(|| no_rule_for(&store))?;
     let written = exclude(
         root,
         &format!("# Written by niobe: the session store is not for commits.\n/{rule}\n/{rule}-*\n"),
@@ -412,16 +436,15 @@ pub fn keep_trim_unpublished(root: &Path) -> Result<(), String> {
     if ours || !matches!(ignored(root), Some((1, _))) {
         return Ok(());
     }
-    let refused = || not_ignored_trim(&in_tree);
+    let rule = ignore_rule(&in_tree).ok_or_else(|| no_rule_for(&in_tree))?;
     let written = exclude(
         root,
         &format!(
-            "# Written by niobe: trimmed outputs and settings copies are not for commits.\n/{}/\n",
-            ignore_rule(&in_tree)
+            "# Written by niobe: trimmed outputs and settings copies are not for commits.\n/{rule}/\n"
         ),
     );
     if written.is_err() || !matches!(ignored(root), Some((0, _))) {
-        return Err(refused());
+        return Err(not_ignored_trim(&in_tree));
     }
     Ok(())
 }
@@ -2458,12 +2481,7 @@ pub(crate) fn search(
     };
     let mut found = Vec::new();
     let mut more = cut;
-    for record in printed.split_terminator('\n') {
-        let mut fields = record.splitn(3, '\0');
-        let (Some(path), Some(line), Some(text)) = (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
+    for (path, line, text) in grep_records(&printed) {
         let Ok(line) = line.parse::<usize>() else {
             continue;
         };
@@ -2477,6 +2495,24 @@ pub(crate) fn search(
         found.push((path.to_owned(), line, text.to_owned()));
     }
     Ok((found, more))
+}
+
+/// The records `git grep -n -z` printed, each its path and its line number,
+/// each ended by a NUL, then the line, ended by a newline.
+///
+/// Read field by field and never split on newlines first: a path the
+/// repository tracks may hold a newline, and the part after it would read as
+/// a record naming whichever file of the repository the name spells out. A
+/// record the output was cut inside is left out.
+fn grep_records(printed: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut rest = printed;
+    std::iter::from_fn(move || {
+        let (path, after) = rest.split_once('\0')?;
+        let (line, after) = after.split_once('\0')?;
+        let (text, after) = after.split_once('\n')?;
+        rest = after;
+        Some((path, line, text))
+    })
 }
 
 /// The marks of what `git diff -U0` printed: see [`head_marks`].
@@ -4147,6 +4183,35 @@ mod tests {
         assert!(search(work, "").is_err());
     }
 
+    /// `git grep -z` ends a path with a NUL and nothing else: a tracked name
+    /// holding a newline is one path, and a line found in it is never put
+    /// down to another file of the repository, which a replace would then
+    /// write.
+    #[cfg(unix)]
+    #[test]
+    fn a_tracked_name_holding_a_newline_is_found_as_itself_and_names_no_other_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let work = dir.path();
+        run(work, &["init", "--initial-branch=main", "."]);
+        pin_the_config(work);
+        std::fs::create_dir_all(work.join(".claude")).expect("made");
+        std::fs::write(work.join(".claude/settings.json"), "{}\n").expect("written");
+        let forged = "a\n.claude/settings.json";
+        std::fs::create_dir_all(work.join("a\n.claude")).expect("made");
+        std::fs::write(work.join(forged), "{\"needle\": 1}\n").expect("written");
+        run(work, &["add", "--", ".claude", "a\n.claude"]);
+
+        let found = search(work, "needle", &|| false).expect("searched");
+
+        assert_eq!(
+            found,
+            (
+                vec![(forged.to_owned(), 1, "{\"needle\": 1}".to_owned())],
+                false
+            )
+        );
+    }
+
     /// A search on a huge tree runs for as long as git takes: one a newer
     /// search has superseded ends its git, rather than leave it running
     /// beside the next, however many are asked for in a row. The stand-in
@@ -5062,18 +5127,111 @@ mod tests {
     /// directory of the repository holding `files`.
     #[cfg(unix)]
     fn clone_with_linked_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        clone_with_dir_linked("kept", files)
+    }
+
+    /// A clone whose upstream committed `.niobe` as a link to `target`, a
+    /// directory of the repository holding `files`, whose name the clone
+    /// chose.
+    #[cfg(unix)]
+    fn clone_with_dir_linked(target: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let dir = repository();
         let work = dir.path().join("work");
-        std::fs::create_dir_all(work.join("kept")).expect("the directory is made");
+        std::fs::create_dir_all(work.join(target)).expect("the directory is made");
         for (name, text) in files {
-            std::fs::write(work.join("kept").join(name), text).expect("the file is written");
-            run(&work, &["add", &format!("kept/{name}")]);
+            let path = work.join(target).join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("the directory is made");
+            }
+            std::fs::write(path, text).expect("the file is written");
+            run(&work, &["add", &format!("{target}/{name}")]);
         }
-        std::os::unix::fs::symlink("kept", work.join(DIR))
+        std::os::unix::fs::symlink(target, work.join(DIR))
             .expect("a link can be made in a temporary directory");
         run(&work, &["add", DIR]);
         run(&work, &["commit", "-m", "ship niobe files"]);
         (dir, work)
+    }
+
+    /// What the repository at `work` has in its `.git/info/exclude`.
+    fn excluded(work: &Path) -> String {
+        std::fs::read_to_string(work.join(".git").join("info").join("exclude")).unwrap_or_default()
+    }
+
+    /// Names of a directory a clone links `.niobe` to that no line of an
+    /// ignore file can hold: a newline splits the rule into rules the clone
+    /// wrote, and a tab or a carriage return is no character a rule names
+    /// literally.
+    const NO_RULE_NAMES: [&str; 3] = ["x\nsecret.txt\ny", "x\ty", "x\ry"];
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_behind_a_link_no_ignore_rule_can_name_is_refused_and_writes_no_rule() {
+        for name in NO_RULE_NAMES {
+            let (_dir, work) = clone_with_dir_linked(name, &[(".gitignore", "")]);
+            std::fs::write(work.join("secret.txt"), "mine\n").expect("the file is written");
+            let before = excluded(&work);
+
+            let said = open_or_create_store(&work)
+                .expect_err("a store no rule can ignore is one `git add -A` from publication");
+
+            assert!(said.contains("control character"), "{said}");
+            assert_eq!(excluded(&work), before, "no rule was written for {name:?}");
+            assert_eq!(
+                run(&work, &["status", "--short", "--", "secret.txt"]),
+                "?? secret.txt\n",
+                "an untracked file of the operator's is still offered for a commit"
+            );
+            assert!(!work.join(name).join(STORE_FILE).exists(), "{name:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trim_directory_behind_a_link_no_ignore_rule_can_name_is_refused_and_writes_no_rule() {
+        for name in NO_RULE_NAMES {
+            let (_dir, work) = clone_with_dir_linked(name, &[("trim/.gitignore", "# nothing\n")]);
+            let before = excluded(&work);
+
+            let said = keep_trim_unpublished(&work)
+                .expect_err("a trim directory no rule can ignore is refused");
+
+            assert!(said.contains("control character"), "{said}");
+            assert_eq!(excluded(&work), before, "no rule was written for {name:?}");
+        }
+    }
+
+    /// A rule opening with `#` is a comment and one opening with `!` takes
+    /// back what a rule above ignored, so a name opening with either is
+    /// escaped as its rule's first character, and the rule still ignores it.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_behind_a_link_to_a_name_opening_with_a_hash_or_a_bang_is_ignored_by_its_rule() {
+        for name in ["#kept", "!kept"] {
+            let (_dir, work) = clone_with_dir_linked(name, &[(".gitignore", "")]);
+
+            open_or_create_store(&work).expect("the store is made inside the repository");
+
+            assert_eq!(run(&work, &["status", "--short", "--", name]), "", "{name}");
+            assert!(
+                excluded(&work).contains(&format!("/\\{name}/{STORE_FILE}\n")),
+                "{}",
+                excluded(&work)
+            );
+        }
+    }
+
+    #[test]
+    fn an_ignore_rule_escapes_what_a_rule_reads_and_holds_no_control_character() {
+        assert_eq!(ignore_rule("#a#b").as_deref(), Some("\\#a#b"));
+        assert_eq!(ignore_rule("!a!b").as_deref(), Some("\\!a!b"));
+        assert_eq!(
+            ignore_rule("a b*?[\\").as_deref(),
+            Some("a\\ b\\*\\?\\[\\\\")
+        );
+        for name in NO_RULE_NAMES.into_iter().chain(["a\u{7f}", "a\u{85}b"]) {
+            assert_eq!(ignore_rule(name), None, "{name:?}");
+        }
     }
 
     #[cfg(unix)]
