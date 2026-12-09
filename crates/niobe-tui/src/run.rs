@@ -3260,6 +3260,87 @@ mod tests {
         assert!(!app.session().turn_running());
     }
 
+    /// The backend offering `/clear`, which the shell then sends.
+    fn app_offering_clear() -> App {
+        let mut app = App::new(Repo::default()).attached();
+        app.apply(&SessionEvent::Commands {
+            commands: vec![niobe_core::event::SlashCommand {
+                name: "clear".into(),
+                description: String::new(),
+                argument_hint: None,
+                mid_prompt: false,
+            }],
+        });
+        app
+    }
+
+    /// What the record kept of each prompt, in order: its words and whether
+    /// it was kept as never sent.
+    fn prompts_kept(journal: &Kept) -> Vec<(&str, bool)> {
+        journal
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::UserMessage { text } => Some((text.as_str(), false)),
+                SessionEvent::PromptNotSent { text, .. } => Some((text.as_str(), true)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn esc_drops_held_clear_but_sends_the_prompt_that_waited_for_it() {
+        let mut app = app_offering_clear();
+        let mut journal = Kept::default();
+        let mut backend = Attached {
+            hold: true,
+            ..Attached::default()
+        };
+        typed(&mut app, "/clear");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        typed(&mut app, "fresh start question");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.settles = vec![Err("stopped".into())];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        app.settle_clear();
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.sent, ["/clear"]);
+        assert_eq!(
+            prompts_kept(&journal),
+            [("/clear", true), ("fresh start question", true)]
+        );
+        assert_eq!(app.held_label(), None);
+        assert_eq!(app.session().user_messages(), 0);
+    }
+
+    #[test]
+    fn a_clear_the_backend_refused_sends_nothing_that_waited_for_it() {
+        let mut app = app_offering_clear();
+        let mut journal = Kept::default();
+        let mut backend = Attached {
+            refuse_turns: true,
+            ..Attached::default()
+        };
+        typed(&mut app, "/clear");
+        typed(&mut app, "fresh start question");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        backend.refuse_turns = false;
+        app.settle_clear();
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert!(backend.sent.is_empty(), "sent: {:?}", backend.sent);
+        assert_eq!(
+            prompts_kept(&journal),
+            [("/clear", true), ("fresh start question", true)]
+        );
+        assert_eq!(app.held_label(), None);
+    }
+
     /// A prompt the backend holds is not in the transcript, which shows what
     /// the backend has: the rule above the composer says it is held until
     /// the backend says what became of it, and the bubble is drawn then.

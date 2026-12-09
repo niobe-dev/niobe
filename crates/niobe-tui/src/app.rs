@@ -2186,6 +2186,10 @@ const WITHDRAWN: &str = "not sent — withdrawn before the agent took it in";
 /// before the backend answered that clear.
 const HELD_AT_THE_END: &str = "the session ended before the conversation started over";
 
+/// Why a prompt held behind a clear was not sent, where that clear never
+/// reached the backend: it was dropped, or the backend refused it.
+const CLEAR_NOT_SENT: &str = "the /clear it waited for did not reach the backend";
+
 /// Whether a turn is running, and how long the session has been that way.
 ///
 /// The menu row's state segment, which is the one place the shell says the
@@ -2668,6 +2672,8 @@ pub struct App {
     /// backend says it started that one, the prompt would go with the
     /// conversation put away. The images are held with it rather than handed
     /// on, so they go to the backend with the prompt and with no other turn.
+    /// Where the clear never reached the backend they are kept as never
+    /// sent ([`App::clear_not_sent`]).
     after_clear: Vec<(String, Vec<niobe_core::image::Image>)>,
     /// A prompt opening with a command the backend did not list, held back
     /// once: Enter on it again sends it.
@@ -3729,10 +3735,7 @@ impl App {
     pub fn leave(&mut self) {
         // Held behind a clear the backend never answered, they reached no
         // backend, and the record says so rather than losing them.
-        for (text, images) in std::mem::take(&mut self.after_clear) {
-            let why = Some(HELD_AT_THE_END.to_owned());
-            self.produce_turn(Event::PromptNotSent { text, why }, images);
-        }
+        self.not_sent_after_clear(HELD_AT_THE_END);
         let taking_up = std::mem::take(&mut self.taken_up);
         let taken_up = taking_up && self.heard && !self.session.left();
         if taken_up || self.session.turn_running() || !self.session.running_agents().is_empty() {
@@ -12741,8 +12744,9 @@ impl App {
         // it — is still the operator's to watch, to stop and to be called
         // back for; only where none runs did this prompt start nothing.
         self.sent_here &= self.session.turn_running();
-        // A clear that did not reach the backend will not be answered.
-        self.clear_sent = false;
+        // While a clear waits, no other prompt goes to the backend: the one
+        // that did not reach it is the clear.
+        self.clear_not_sent();
         self.effort_not_sent();
         self.scroll_to_tail();
     }
@@ -12856,7 +12860,8 @@ impl App {
                     kept.push(said);
                 }
                 (HeldTurn::Prompt { text, effort }, Err(why)) => {
-                    self.held_not_sent(&text);
+                    let clear = crate::menu::typed_command(&text)
+                        .is_some_and(|(typed, _)| typed.name == "clear");
                     self.effort_dropped(effort, &mut settled);
                     let said = Event::PromptNotSent {
                         text,
@@ -12864,6 +12869,9 @@ impl App {
                     };
                     self.fold_event(&said);
                     kept.push(said);
+                    if clear {
+                        self.clear_not_sent();
+                    }
                 }
                 (HeldTurn::Kept { text, effort }, Ok(())) => {
                     self.count_sent(&text);
@@ -12899,11 +12907,24 @@ impl App {
         kept
     }
 
-    /// Takes back the clear a held prompt that never reached the backend
-    /// was, which nothing will answer now.
-    fn held_not_sent(&mut self, text: &str) {
-        if crate::menu::typed_command(text).is_some_and(|(typed, _)| typed.name == "clear") {
-            self.clear_sent = false;
+    /// Takes back the clear sent from here, which never reached the
+    /// backend and so will not start the conversation over, where one
+    /// waits. The prompts held for the conversation it would have started
+    /// reach no backend either: sent now they would go into the one the
+    /// operator meant to put away. Each is kept as never sent, after the
+    /// clear, live and read back alike.
+    fn clear_not_sent(&mut self) {
+        if std::mem::take(&mut self.clear_sent) {
+            self.not_sent_after_clear(CLEAR_NOT_SENT);
+        }
+    }
+
+    /// Folds in and hands to the record every prompt held behind a clear as
+    /// one that reached no backend, for `why`.
+    fn not_sent_after_clear(&mut self, why: &str) {
+        for (text, images) in std::mem::take(&mut self.after_clear) {
+            let why = Some(why.to_owned());
+            self.produce_turn(Event::PromptNotSent { text, why }, images);
         }
     }
 
