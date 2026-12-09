@@ -1764,8 +1764,9 @@ struct BeforePrompt {
 /// A turn the backend holds ([`crate::bridge::Sent::Held`]) until it says
 /// whether it handed it on: in neither the session nor the record, nor
 /// among the prompts a rewind is numbered by, until it does — but a
-/// [`HeldTurn::Kept`] prompt, which could not be taken back and is kept as
-/// sent at once. See [`App::held_settled`].
+/// [`HeldTurn::Kept`] prompt, which could not be taken back and is in the
+/// session and the record at once, though still counted for a rewind only
+/// once handed on. See [`App::held_settled`].
 #[derive(Debug)]
 enum HeldTurn {
     /// A prompt, taken back out of the session as soon as the backend said
@@ -1777,9 +1778,11 @@ enum HeldTurn {
     /// A prompt that could not be taken back out, as something else had been
     /// folded in after it by the time the backend said it held it: kept as
     /// sent then, as a refused prompt that cannot be taken back is, and
-    /// counted among the prompts sent at `sent_at`.
+    /// counted among the prompts sent once the backend hands it on — in the
+    /// order it hands the turns it held on, which is the order a rewind
+    /// numbers them in.
     Kept {
-        sent_at: usize,
+        text: String,
         effort: Option<HeldEffort>,
     },
     /// What the operator's commands did.
@@ -2468,9 +2471,10 @@ pub struct App {
     /// The server a reconnect was asked of that the backend has not answered
     /// for: the hint says so until its answer arrives or a key replaces it.
     reconnecting: Option<String>,
-    /// Every prompt the loop handed to the backend, oldest first, by its
+    /// Every prompt the backend took, in the order it took them, by its
     /// first line: F6 puts the files back as they were before one of them,
-    /// named to the backend by where it is in this list.
+    /// named to the backend by where it is in this list. A prompt it held is
+    /// put here only as it hands it on, so nothing here is ever taken out.
     sent: Vec<String>,
     /// Where in `sent` the conversation in front of the model starts: a
     /// prompt before a clear belongs to a conversation the backend has put
@@ -7131,6 +7135,13 @@ impl App {
     /// can put the files back before.
     pub fn sent_to_backend(&mut self, prompt: &str) {
         self.effort_before_sent = None;
+        self.count_sent(prompt);
+    }
+
+    /// Counts `prompt` among those F6 offers, after every one the backend
+    /// took before it: called as the backend takes each, so the list is in
+    /// the order the backend numbers a rewind by.
+    fn count_sent(&mut self, prompt: &str) {
         let first = prompt.trim().lines().next().unwrap_or_default();
         self.sent.push(crate::text::truncate(first, REWIND_LABEL));
     }
@@ -12543,7 +12554,8 @@ impl App {
     /// of the session's prompts and is not counted among those F6 offers,
     /// and the rule above the composer says it is held. Where something
     /// else was folded in after it first, it is kept as sent, as a prompt
-    /// the backend refused then is ([`App::not_sent`]).
+    /// the backend refused then is ([`App::not_sent`]), though F6 counts it
+    /// only once the backend hands it on, after those it held before it.
     ///
     /// The effort it set goes with it, and is kept for the next session
     /// only once it is handed on.
@@ -12559,10 +12571,10 @@ impl App {
                 None
             }
             None => {
-                let sent_at = self.sent.len();
-                self.sent_to_backend(text);
-                self.held_turns
-                    .push_back(HeldTurn::Kept { sent_at, effort });
+                self.held_turns.push_back(HeldTurn::Kept {
+                    text: text.to_owned(),
+                    effort,
+                });
                 Some(Event::UserMessage {
                     text: text.to_owned(),
                 })
@@ -12646,13 +12658,11 @@ impl App {
                     self.fold_event(&said);
                     kept.push(said);
                 }
-                (HeldTurn::Kept { effort, .. }, Ok(())) => self.effort_handed_on(effort),
-                (HeldTurn::Kept { sent_at, effort }, Err(why)) => {
-                    // The backend never read it, and numbers the prompts it
-                    // did read without it.
-                    if sent_at < self.sent.len() {
-                        self.sent.remove(sent_at);
-                    }
+                (HeldTurn::Kept { text, effort }, Ok(())) => {
+                    self.count_sent(&text);
+                    self.effort_handed_on(effort);
+                }
+                (HeldTurn::Kept { effort, .. }, Err(why)) => {
                     self.said_not_sent(false, &why);
                     self.effort_dropped(effort, &mut settled);
                 }

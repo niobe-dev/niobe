@@ -44,9 +44,12 @@ pub enum Sent {
     /// the session, the record and the prompts a rewind is numbered by until
     /// it is settled, and then folds it in where it is settled, as sent or as
     /// one never sent — but where something else was folded in after it
-    /// first, when it is kept as sent at once, as a refused prompt that
-    /// cannot be taken back is. [`Bridge::interrupt`] while turns are held is asked to
-    /// drop them, settled as never sent, whether or not a turn runs.
+    /// first, when it is kept in the session and the record as sent at once,
+    /// as a refused prompt that cannot be taken back is, and still counted
+    /// for a rewind only as it is settled. Turns held are settled in the
+    /// order they were sent, which is the order a rewind numbers them in.
+    /// [`Bridge::interrupt`] while turns are held is asked to drop them,
+    /// settled as never sent, whether or not a turn runs.
     Held,
 }
 

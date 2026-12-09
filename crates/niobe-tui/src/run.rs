@@ -1350,6 +1350,8 @@ mod tests {
         hold: bool,
         /// What became of the turns held, said by the next drain.
         settles: Vec<Result<(), String>>,
+        /// The prompts the files were asked to be put back before.
+        rewinds: Vec<usize>,
     }
 
     impl Bridge for Attached {
@@ -1417,6 +1419,14 @@ mod tests {
                 return Err("the subprocess has gone".into());
             }
             self.reconnects.push(server.to_owned());
+            Ok(())
+        }
+
+        fn rewind(&mut self, prompt: usize) -> Result<(), BridgeError> {
+            if self.refuse {
+                return Err("the subprocess has gone".into());
+            }
+            self.rewinds.push(prompt);
             Ok(())
         }
 
@@ -2847,6 +2857,115 @@ mod tests {
             .collect();
         assert_eq!(offered, [("1", Some("three")), ("0", Some("one"))]);
         assert_eq!(app.session().turns().len(), 2, "{:#?}", journal.events);
+    }
+
+    /// The prompts F6 offers, newest first, each by the number it is named
+    /// to the backend by and its label; none where the list did not open.
+    fn rewinds_offered(app: &mut App) -> Vec<(String, String)> {
+        app.on_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE));
+        app.picking()
+            .map(|picker| {
+                picker
+                    .options
+                    .iter()
+                    .map(|choice| {
+                        (
+                            choice.value.clone(),
+                            choice.name.clone().unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sends `one` and lets its turn end, so that what follows is sent
+    /// between turns.
+    fn one_sent(app: &mut App, journal: &mut Kept, backend: &mut Attached) {
+        typed(app, "one");
+        send_produced(app, journal, backend, &mut Forgotten);
+        backend.produces = vec![SessionEvent::TurnEnded];
+        fold_backend(app, journal, backend, &mut Unwatched);
+    }
+
+    /// The backend hands its held turns on in the order they were sent, and
+    /// a rewind names a prompt by where it is among those: a prompt kept as
+    /// sent at once, since something was folded in after it, is still after
+    /// the held prompt sent before it, however the two were folded in.
+    #[test]
+    fn a_rewind_names_held_prompts_in_the_order_the_backend_handed_them_on() {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+        one_sent(&mut app, &mut journal, &mut backend);
+        backend.hold = true;
+        typed(&mut app, "two");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        typed(&mut app, "three");
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.settles = vec![Ok(()), Ok(())];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+
+        assert_eq!(backend.sent, ["one", "two", "three"]);
+        let offered = rewinds_offered(&mut app);
+        let named = |at: &str, prompt: &str| (at.to_owned(), prompt.to_owned());
+        assert_eq!(
+            offered,
+            [named("2", "three"), named("1", "two"), named("0", "one")]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert_eq!(backend.rewinds, [1], "before two, as the backend counts it");
+    }
+
+    /// Prompts kept as sent at once that the backend then never hands on
+    /// leave the prompts a rewind counts as the backend counts them, however
+    /// many there were.
+    #[test]
+    fn held_prompts_kept_as_sent_and_never_handed_on_are_none_a_rewind_counts() {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+        one_sent(&mut app, &mut journal, &mut backend);
+        backend.hold = true;
+        for prompt in ["two", "three"] {
+            typed(&mut app, prompt);
+            app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+            send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        }
+        let never = "the `claude` CLI could not be started again";
+        backend.settles = vec![Err(never.to_owned()), Err(never.to_owned())];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+
+        assert_eq!(
+            rewinds_offered(&mut app),
+            [("0".to_owned(), "one".to_owned())]
+        );
+    }
+
+    /// Without a hold, every prompt is counted as it is sent.
+    #[test]
+    fn prompts_the_backend_takes_at_once_are_named_in_the_order_they_were_sent() {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+        one_sent(&mut app, &mut journal, &mut backend);
+        typed(&mut app, "two");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        typed(&mut app, "three");
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        let named = |at: &str, prompt: &str| (at.to_owned(), prompt.to_owned());
+        assert_eq!(
+            rewinds_offered(&mut app),
+            [named("2", "three"), named("1", "two"), named("0", "one")]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert_eq!(backend.rewinds, [2]);
     }
 
     /// Of turns held together, the backend can hand on the first and fail
