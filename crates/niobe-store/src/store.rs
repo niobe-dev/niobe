@@ -154,6 +154,7 @@ SELECT s.id, s.started_at, COUNT(e.seq),
                       END) IN ('user_message', 'commands_handed',
                                'operator_edit', 'assistant_message',
                                'tool_call_end')
+                     AND typeof(e.at) = 'integer'
                 THEN e.at
            END) AS used_at,
        (SELECT json_extract(f.event, '$.text')
@@ -685,13 +686,19 @@ impl Store {
         let rows = statement.query_map(params![session.0], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
+                stored_millis(row.get_ref(1)?),
                 stored_bytes(row.get_ref(2)?),
             ))
         })?;
 
+        // A row whose time is not a whole number is dated by the row before
+        // it, so one torn cell neither keeps the session from opening nor
+        // moves its event to another day.
+        let mut last_at = 0;
         rows.map(|row| {
             let (seq, at, json) = row?;
+            let at = at.unwrap_or(last_at);
+            last_at = at;
             let seq = seq.unsigned_abs();
             // One row this build cannot read — written by a newer niobe,
             // torn, or not text at all — stands as a warning in its place
@@ -753,9 +760,9 @@ impl Store {
         let rows = statement.query_map([], |row| {
             Ok(SessionSummary {
                 id: SessionId(row.get(0)?),
-                started_at: from_unix_millis(row.get(1)?),
+                started_at: stored_millis(row.get_ref(1)?).map_or(UNIX_EPOCH, from_unix_millis),
                 events: row.get::<_, i64>(2)?.unsigned_abs(),
-                used_at: row.get::<_, Option<i64>>(3)?.map(from_unix_millis),
+                used_at: stored_millis(row.get_ref(3)?).map(from_unix_millis),
                 first_prompt: stored_text(row.get_ref(4)?),
                 title: stored_text(row.get_ref(5)?),
             })
@@ -808,6 +815,7 @@ impl Store {
                          THEN json_extract(event, '$.type') = 'user_message'
                               AND json_type(event, '$.text') = 'text'
                     END
+                AND typeof(at) = 'integer'
               ORDER BY at DESC, session_id DESC, seq DESC",
         )?;
         let rows = statement.query_map([], |row| {
@@ -840,7 +848,9 @@ impl Store {
         let mut statement = self.conn.prepare(LAST_USAGE_WINDOWS)?;
         let mut rows = statement.query(params![profile])?;
         while let Some(row) = rows.next()? {
-            let at = from_unix_millis(row.get(0)?);
+            let Some(at) = stored_millis(row.get_ref(0)?).map(from_unix_millis) else {
+                continue;
+            };
             let json = stored_bytes(row.get_ref(1)?);
             if let Ok(Event::UsageWindows(windows)) = serde_json::from_slice(&json)
                 && !windows.is_empty()
@@ -995,6 +1005,16 @@ fn unix_millis(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+/// A time cell as the store writes it, a whole number of milliseconds, or
+/// `None` for anything else a torn or planted row holds there: reading it as
+/// a number would fail the whole statement, and with it every session.
+fn stored_millis(value: rusqlite::types::ValueRef<'_>) -> Option<i64> {
+    match value {
+        rusqlite::types::ValueRef::Integer(millis) => Some(millis),
+        _ => None,
+    }
 }
 
 fn from_unix_millis(millis: i64) -> SystemTime {

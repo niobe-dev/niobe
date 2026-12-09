@@ -576,3 +576,48 @@ fn a_conversation_id_that_is_a_number_hides_no_other_conversation() {
         []
     );
 }
+
+/// A time that is not a whole number — a torn row, or one planted with
+/// `sqlite3` into a store the agent can write — hides no other session,
+/// prompt or event: each reader passes over the cell or dates the row by the
+/// one before it, as a row that is not JSON is passed over.
+#[test]
+fn a_torn_time_hides_no_session_no_prompt_and_no_event() {
+    for at in [
+        rusqlite::types::Value::Text("abc".into()),
+        rusqlite::types::Value::Real(1.5),
+    ] {
+        let (_dir, path) = scratch();
+        let broken = {
+            let store = Store::open(&path).expect("the store opens");
+            let broken = store.create_session().expect("a session is made");
+            store.append(broken, &user("before")).expect("appended");
+            let fine = store.create_session().expect("a session is made");
+            store.append(fine, &user("fine")).expect("appended");
+            broken
+        };
+        raw(&path)
+            .execute(
+                "INSERT INTO events (session_id, seq, at, event) VALUES (?1, 2, ?2, ?3)",
+                rusqlite::params![
+                    raw_id(broken),
+                    at,
+                    r#"{"type":"user_message","text":"torn"}"#
+                ],
+            )
+            .expect("the row is planted");
+        let store = Store::open(&path).expect("the store opens");
+
+        let sessions = store.sessions().expect("the list survives one torn time");
+        assert_eq!(sessions.len(), 2, "{at:?}");
+        let prompts = store.prompts().expect("the prompts survive one torn time");
+        assert_eq!(
+            prompts.len(),
+            2,
+            "{at:?}: the torn row's prompt is passed over"
+        );
+        let events = store.events(broken).expect("the session still opens");
+        assert_eq!(events.len(), 2, "{at:?}");
+        assert_eq!(events[1].at, events[0].at, "dated by the row before it");
+    }
+}
