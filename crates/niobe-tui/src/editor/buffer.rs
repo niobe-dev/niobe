@@ -20,7 +20,7 @@ use crate::files::{self, Content, Spot, Version};
 use crate::syntax::State;
 use crate::text;
 
-use super::edit::{History, Saving};
+use super::edit::History;
 use super::marks::Moved;
 
 /// How long the lines a file read again came out different are flashed.
@@ -139,8 +139,6 @@ pub(crate) struct Buffer {
     /// What the file holds now, where it changed on disk since it was read
     /// and it has edits of its own that reading it again would lose.
     pub(super) disk: Option<Disk>,
-    /// Which edits the save on its way holds, where one is.
-    pub(super) saving: Option<Saving>,
     /// What its edits moved since the session's changes to it were last
     /// held against its lines.
     pub(super) relocate: Relocate,
@@ -217,7 +215,6 @@ impl Buffer {
             history: History::default(),
             anchor: None,
             disk: None,
-            saving: None,
             relocate: Relocate::Kept,
         }
     }
@@ -235,7 +232,7 @@ impl Buffer {
 
     /// Whether a save of it is on its way.
     pub(crate) fn is_saving(&self) -> bool {
-        self.saving.is_some()
+        self.history.is_saving()
     }
 
     /// The selection's other end from the cursor, where something is
@@ -267,7 +264,7 @@ impl Buffer {
         };
         self.content = Some(disk.content);
         self.version = disk.version;
-        self.history = History::default();
+        self.history.read_again();
         self.anchor = None;
         self.lexed = None;
         self.flash = None;
@@ -379,7 +376,7 @@ impl Buffer {
         self.flash = flash_of(before.as_ref(), self.content.as_ref(), now);
         self.lexed = None;
         self.version = version;
-        self.history = History::default();
+        self.history.read_again();
         self.anchor = None;
         self.disk = None;
         self.relocate = Relocate::Kept;

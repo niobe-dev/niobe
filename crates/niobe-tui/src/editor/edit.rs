@@ -12,9 +12,10 @@
 //! took out and what it put in, and undoing a step is the replacement the
 //! other way round.
 //!
-//! The history knows which of its steps the file on disk holds, so a buffer
-//! is unsaved exactly while what it holds is not what was read or last
-//! saved: undone back to there, it is saved again.
+//! The history knows which of its steps the file on disk holds, and which a
+//! save on its way will have it hold, so a buffer is unsaved exactly while
+//! what it holds is not what was read or last saved, or is not what a save
+//! still being written puts there: undone back to there, it is saved again.
 
 use std::collections::VecDeque;
 
@@ -59,9 +60,10 @@ pub(crate) struct History {
     /// step taken out of it since, or one made after undoing past it, leaves
     /// none that does.
     clean: Option<usize>,
-    /// How many steps have been made or joined, which says whether the
-    /// steps a save held are still the ones done.
-    made: u64,
+    /// Where a save is on its way, how many of `done` it writes, kept as
+    /// `clean` is — `Some(None)` where no number reaches it any more. Once
+    /// it is written, that is what the file holds.
+    writing: Option<Option<usize>>,
 }
 
 impl History {
@@ -73,6 +75,16 @@ impl History {
             ..Self::default()
         }
     }
+
+    /// Forgets every step, for text read in place of the buffer's, which
+    /// the file holds. A save on its way stays on its way, though no state
+    /// of the history is known to be what it writes.
+    pub(crate) fn read_again(&mut self) {
+        *self = Self {
+            writing: self.writing.map(|_| None),
+            ..Self::default()
+        };
+    }
 }
 
 impl Default for History {
@@ -81,54 +93,69 @@ impl Default for History {
             done: VecDeque::new(),
             undone: Vec::new(),
             clean: Some(0),
-            made: 0,
+            writing: None,
         }
     }
-}
-
-/// Which steps a save held, so that once it is written the history knows
-/// which of its states the file holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Saving {
-    done: usize,
-    made: u64,
 }
 
 impl History {
-    /// Whether the buffer holds what the file on disk does not.
+    /// Whether the buffer holds what the file on disk does not, or will not
+    /// once the save on its way is written.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.clean != Some(self.done.len())
+        let now = Some(self.done.len());
+        self.clean != now || self.writing.is_some_and(|writing| writing != now)
     }
 
-    /// The steps a save made now holds.
-    pub(crate) fn saving(&self) -> Saving {
-        Saving {
-            done: self.done.len(),
-            made: self.made,
+    /// Whether a save is on its way.
+    pub(crate) fn is_saving(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// A save of what the buffer holds now is on its way.
+    pub(crate) fn save_sent(&mut self) {
+        self.writing = Some(Some(self.done.len()));
+    }
+
+    /// The save on its way was written: the file holds the state it was
+    /// sent from, wherever undo and redo have moved the buffer since — or
+    /// none the history reaches, where a step made since took that away.
+    pub(crate) fn save_written(&mut self) {
+        if let Some(writing) = self.writing.take() {
+            self.clean = writing;
         }
     }
 
-    /// A save made at `saving` was written: the file holds what the buffer
-    /// held then, where the buffer can still get back to it — no step has
-    /// been made or joined since. Otherwise no state the history can reach
-    /// is known to be the file's.
-    pub(crate) fn saved(&mut self, saving: Saving) {
-        self.clean = (saving.made == self.made).then_some(saving.done);
+    /// The save on its way was not written: the file holds what it did.
+    pub(crate) fn save_not_written(&mut self) {
+        self.writing = None;
+    }
+
+    /// Whether the file holds, or a save on its way writes, the state
+    /// `at` steps in.
+    fn on_disk(&self, at: usize) -> bool {
+        self.clean == Some(at) || self.writing == Some(Some(at))
+    }
+
+    /// The states the file holds or a save on its way writes, to keep as
+    /// the steps move under them.
+    fn disk_states(&mut self) -> impl Iterator<Item = &mut Option<usize>> {
+        std::iter::once(&mut self.clean).chain(self.writing.as_mut())
     }
 
     /// Records `step`, joining it to the one before where both are
-    /// characters typed one after the other — but never across the state
-    /// the file on disk holds, which undo has to be able to stop at, and
-    /// never a space typed after something else, so a step is a word.
+    /// characters typed one after the other — but never across a state
+    /// the file on disk holds or a save on its way writes, which undo has
+    /// to be able to stop at, and never a space typed after something else,
+    /// so a step is a word.
     fn push(&mut self, step: Step) {
         self.undone.clear();
-        if self.clean.is_some_and(|clean| clean > self.done.len()) {
-            self.clean = None;
+        let now = self.done.len();
+        for state in self.disk_states() {
+            *state = state.filter(|at| *at <= now);
         }
-        self.made = self.made.wrapping_add(1);
-        let at_clean = self.clean == Some(self.done.len());
+        let on_disk = self.on_disk(now);
         if let Some(last) = self.done.back_mut()
-            && !at_clean
+            && !on_disk
             && joins(last, &step)
         {
             last.inserted.push_str(&step.inserted);
@@ -138,7 +165,9 @@ impl History {
         self.done.push_back(step);
         if self.done.len() > MOST_STEPS {
             self.done.pop_front();
-            self.clean = self.clean.and_then(|clean| clean.checked_sub(1));
+            for state in self.disk_states() {
+                *state = state.and_then(|at| at.checked_sub(1));
+            }
         }
     }
 }
@@ -832,8 +861,8 @@ mod tests {
         let mut file = buffer("a\n");
         at(&mut file, 0, 1);
         let _ = file.put_in("b", true);
-        let saving = file.history.saving();
-        file.history.saved(saving);
+        file.history.save_sent();
+        file.history.save_written();
         assert!(!file.is_dirty());
         let _ = file.put_in("c", true);
         assert!(file.is_dirty(), "not joined to the saved step");
@@ -850,10 +879,40 @@ mod tests {
     fn a_save_written_after_another_edit_leaves_the_buffer_unsaved() {
         let mut file = buffer("a\n");
         let _ = file.put_in("b", true);
-        let saving = file.history.saving();
+        file.history.save_sent();
         let _ = file.put_in("c", true);
-        file.history.saved(saving);
+        file.history.save_written();
         assert!(file.is_dirty());
+    }
+
+    #[test]
+    fn a_save_on_its_way_past_the_most_steps_lands_on_the_state_it_was_sent_from() {
+        let mut file = buffer("\n");
+        let _ = file.put_in("x\n", false);
+        file.history.save_sent();
+        for _ in 0..MOST_STEPS {
+            let _ = file.put_in("y\n", false);
+        }
+        file.history.save_written();
+        assert!(file.is_dirty());
+        assert!(file.undo());
+        assert!(file.is_dirty());
+        while file.undo() {}
+        assert_eq!(held(&file), "x\n\n", "the oldest step kept is the first y");
+        assert!(!file.is_dirty(), "as the save wrote it");
+    }
+
+    #[test]
+    fn a_save_on_its_way_of_steps_undone_and_made_over_reaches_no_state() {
+        let mut file = buffer("a\n");
+        let _ = file.put_in("b", true);
+        file.history.save_sent();
+        assert!(file.undo());
+        let _ = file.put_in("c", true);
+        file.history.save_written();
+        assert!(file.is_dirty());
+        assert!(file.undo());
+        assert!(file.is_dirty(), "the file holds the b nothing reaches");
     }
 
     /// A small seeded generator, so a failing stream can be named by its seed.

@@ -1481,7 +1481,7 @@ impl Editor {
             bytes: text.bytes(),
             base,
         });
-        buffer.saving = Some(buffer.history.saving());
+        buffer.history.save_sent();
         None
     }
 
@@ -1534,26 +1534,27 @@ impl Editor {
     /// dropped.
     pub(crate) fn saved(&mut self, saved: Saved) -> Option<SaveNews> {
         let buffer = self.buffer_mut(&saved.path)?;
-        let saving = buffer.saving.take();
         Some(match saved.outcome {
             Outcome::Written(version) => {
                 buffer.version = Some(version);
                 buffer.disk = None;
-                if let Some(saving) = saving {
-                    buffer.history.saved(saving);
-                }
+                buffer.history.save_written();
                 // What the last commit does not hold moved with the write.
                 self.heads.push(saved.path.clone());
                 SaveNews::Written(saved.path)
             }
             Outcome::Changed { now, version } => {
+                buffer.history.save_not_written();
                 buffer.disk = Some(buffer::Disk {
                     content: now,
                     version,
                 });
                 SaveNews::Changed(saved.path)
             }
-            Outcome::Refused(why) => SaveNews::Refused(saved.path, why),
+            Outcome::Refused(why) => {
+                buffer.history.save_not_written();
+                SaveNews::Refused(saved.path, why)
+            }
         })
     }
 
@@ -2706,6 +2707,104 @@ mod tests {
         editor.take_disk("a.rs");
         assert_eq!(text_of(&editor), "one\ntheirs\n");
         assert!(editor.unsaved().is_empty(), "the edits are gone");
+    }
+
+    /// A save is answered on a later tick, and the file holds what it wrote
+    /// from then on — so an edit undone while it is on its way leaves the
+    /// buffer holding what the file will not.
+    #[test]
+    fn an_edit_undone_while_its_save_is_on_its_way_reads_unsaved_before_and_after_it_lands() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        assert_eq!(editor.take_saves().len(), 1);
+        editor.on_key(ctrl('z'));
+        assert_eq!(text_of(&editor), "one\n");
+        assert_eq!(
+            editor.unsaved(),
+            ["a.rs"],
+            "the file is being written as xone"
+        );
+        assert_eq!(
+            editor.saved(written("a.rs", "v2")),
+            Some(SaveNews::Written("a.rs".to_owned()))
+        );
+        assert_eq!(editor.unsaved(), ["a.rs"], "the file holds xone");
+        editor.on_key(ctrl('y'));
+        assert_eq!(text_of(&editor), "xone\n");
+        assert!(editor.unsaved().is_empty(), "done again to what was saved");
+        editor.on_key(ctrl('z'));
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+    }
+
+    #[test]
+    fn a_character_typed_while_a_save_is_on_its_way_undoes_back_to_what_it_saved() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        let _ = editor.take_saves();
+        typed(&mut editor, "y");
+        let _ = editor.saved(written("a.rs", "v2"));
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+        editor.on_key(ctrl('z'));
+        assert_eq!(text_of(&editor), "xone\n", "not joined to the word saved");
+        assert!(editor.unsaved().is_empty(), "what the file holds");
+    }
+
+    #[test]
+    fn an_edit_undone_once_its_save_landed_reads_unsaved_and_done_again_reads_saved() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        let _ = editor.take_saves();
+        let _ = editor.saved(written("a.rs", "v2"));
+        editor.on_key(ctrl('z'));
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+        editor.on_key(ctrl('y'));
+        assert!(editor.unsaved().is_empty());
+    }
+
+    #[test]
+    fn a_save_the_file_did_not_take_leaves_an_edit_undone_meanwhile_reading_as_the_file_does() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        let _ = editor.take_saves();
+        editor.on_key(ctrl('z'));
+        let _ = editor.saved(Saved {
+            changed: None,
+            path: "a.rs".to_owned(),
+            outcome: Outcome::Refused("disk full".to_owned()),
+        });
+        assert!(
+            editor.unsaved().is_empty(),
+            "the file still holds what it was read as"
+        );
+        editor.on_key(ctrl('y'));
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+    }
+
+    #[test]
+    fn a_file_read_again_before_its_save_lands_keeps_the_edit_undone_meanwhile() {
+        let mut editor = editing("one\n");
+        typed(&mut editor, "x");
+        editor.on_key(ctrl('s'));
+        let _ = editor.take_saves();
+        editor.on_key(ctrl('z'));
+        editor.opened(
+            Opened {
+                path: "a.rs".to_owned(),
+                content: Content::of("a.rs", b"xone\n".to_vec()),
+                version: Some(Version::new("v2".to_owned())),
+            },
+            None,
+        );
+        assert_eq!(text_of(&editor), "one\n", "the undo is not read over");
+        let _ = editor.saved(written("a.rs", "v2"));
+        assert_eq!(editor.unsaved(), ["a.rs"]);
+        editor.on_key(ctrl('y'));
+        assert_eq!(text_of(&editor), "xone\n");
+        assert!(editor.unsaved().is_empty(), "what the file holds");
     }
 
     #[test]

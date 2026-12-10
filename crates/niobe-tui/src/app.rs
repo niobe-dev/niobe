@@ -26248,6 +26248,32 @@ mod tests {
     }
 
     #[test]
+    fn quitting_after_undoing_an_edit_whose_save_is_on_its_way_asks_first() {
+        let mut app = editor_unsaved();
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(app.take_file_saves().len(), 1);
+        app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(!app.should_quit(), "xone is being written over one");
+        assert_eq!(
+            app.picking().map(|picker| picker.purpose),
+            Some(Purpose::Unsaved)
+        );
+        choose_value(&mut app, STAY);
+        app.set_saved(crate::files::Saved {
+            changed: None,
+            path: "a.rs".to_owned(),
+            outcome: crate::files::Outcome::Written(crate::files::Version::new("v2".to_owned())),
+        });
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(!app.should_quit(), "the file holds the edit undone");
+        assert_eq!(
+            app.picking().map(|picker| picker.purpose),
+            Some(Purpose::Unsaved)
+        );
+    }
+
+    #[test]
     fn ctrl_z_in_a_file_being_edited_undoes_rather_than_suspends_and_suspends_from_the_tree() {
         let mut app = editor_unsaved();
         app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
