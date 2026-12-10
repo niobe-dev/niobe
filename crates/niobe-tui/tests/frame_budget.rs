@@ -23,6 +23,9 @@ use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen};
 use niobe_core::event::Event;
 use niobe_tui::app::{App, Arrival, COMPOSER_CAP, WorkingFile};
 use niobe_tui::theme::{Depth, builtins};
+use niobe_tui::ui;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A frame is drawn inside a 60 Hz budget at the largest supported snapshot
@@ -534,6 +537,11 @@ const UNCHANGED_BUDGET: Duration = Duration::from_millis(2);
 /// changed. Walking every entry to find that out took longer than drawing
 /// the screenful: 8 to 9 ms a frame in a recorded session of 15,000 events,
 /// every frame, and every key typed waited behind it.
+///
+/// Timed on one terminal drawn again, as the loop draws: a new test terminal
+/// a frame, as [`median_frame`] makes, allocates and renders three screens of
+/// cells besides, which cost a third of this budget and moved by a quarter
+/// with nothing but where the stack lay.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
 fn a_very_long_session_redraws_unchanged_in_a_fraction_of_a_frame() {
@@ -541,9 +549,19 @@ fn a_very_long_session_redraws_unchanged_in_a_fraction_of_a_frame() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = a_long_day(running_session());
-    let _ = screen(&mut app, 200, 60);
-
-    let median = median_frame(&mut app, &[(200, 60)]);
+    let mut terminal =
+        Terminal::new(TestBackend::new(200, 60)).expect("a test backend cannot fail");
+    let mut redraw = || {
+        let started = Instant::now();
+        terminal
+            .draw(|frame| ui::draw(frame, &mut app))
+            .expect("a test backend cannot fail");
+        started.elapsed()
+    };
+    let _ = redraw();
+    let mut frames: Vec<Duration> = (0..FRAMES).map(|_| redraw()).collect();
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
 
     assert!(
         median <= UNCHANGED_BUDGET,
