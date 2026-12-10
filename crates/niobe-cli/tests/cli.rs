@@ -2380,11 +2380,10 @@ fn trusting_from_a_pipe_without_yes_shows_what_the_file_sets_and_records_nothing
     assert!(stdout(&setup.run(&["profiles"])).contains("not trusted"));
 }
 
-/// A listing longer than a terminal shows at once has scrolled what it
-/// begins with away by the time the question under it is asked, so it is not
-/// asked: the file is read, and `--yes` trusts it.
+/// A listing however long is asked about as a short one is: piped, it is
+/// refused only for want of a terminal to answer on, never for its length.
 #[test]
-fn a_listing_too_long_to_read_before_the_question_is_not_asked_about() {
+fn a_long_listing_is_asked_about_as_a_short_one_is() {
     let setup = Configured::new(
         USER_CONFIG,
         &format!(
@@ -2398,11 +2397,7 @@ fn a_listing_too_long_to_read_before_the_question_is_not_asked_about() {
 
     assert!(!output.status.success());
     let said = stderr(&output);
-    assert!(
-        said.contains("longer than a terminal shows at once"),
-        "{said}"
-    );
-    assert!(said.contains("niobe trust --yes"), "{said}");
+    assert!(said.contains("there is no terminal to ask on"), "{said}");
     assert!(
         !setup
             .user

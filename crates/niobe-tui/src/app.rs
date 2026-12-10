@@ -3027,12 +3027,6 @@ const TOO_SOON_HINT: &str =
 const TYPED_AT_TRUST_HINT: &str = "Not taken as an answer: typed at the question. Choose with \
      ↑↓ or 1/2, pause, then press Enter";
 
-/// What the trust question says when trusting was chosen while not all of
-/// what the file sets was on screen: nothing was trusted, and where to read it
-/// all.
-const UNSEEN_AT_TRUST_HINT: &str = "Not trusted: not all of what it sets fits here. Run `niobe \
-     trust` in this repository to read it all and answer there, or make the terminal taller";
-
 /// What the trust question says when an Enter came straight after trusting
 /// was chosen, as the one that sends a prompt of `1` does: it answers
 /// nothing, and the cursor is back on "not now".
@@ -6248,7 +6242,6 @@ impl App {
             }
             trust::Reply::Typed => self.hint = Some(TYPED_AT_TRUST_HINT.to_owned()),
             trust::Reply::Hasty => self.hint = Some(HASTY_AT_TRUST_HINT.to_owned()),
-            trust::Reply::Unseen => self.hint = Some(UNSEEN_AT_TRUST_HINT.to_owned()),
             trust::Reply::Moved => {}
         }
     }
@@ -24617,11 +24610,11 @@ mod tests {
         app
     }
 
-    /// Trust agrees to what the operator was shown: a config that sets more
-    /// than the question has room for is not trusted from it, however the
-    /// answer is chosen, and the operator is told where to read it all.
+    /// A config that sets more than the question has room for is trusted
+    /// from it as any other is: the rows that fit are shown, the rest
+    /// counted, and Yes is the answer it gives.
     #[test]
-    fn a_config_that_sets_more_than_the_question_shows_is_not_trusted_from_it() {
+    fn a_config_that_sets_more_than_the_question_shows_is_trusted_from_it() {
         let shown = Instant::now();
         let grants = (0..40)
             .map(|n| (format!("profile p{n}"), format!("env SECRET_{n}=x")))
@@ -24631,10 +24624,8 @@ mod tests {
         read(&mut app, b"\x1b[A", shown + ASK_QUIET * 2);
         read(&mut app, b"\r", shown + ASK_QUIET * 3);
 
-        assert_eq!(app.trust_answer(), None);
-        assert!(app.trusting().is_some());
-        assert_eq!(app.hint(), Some(UNSEEN_AT_TRUST_HINT));
-        assert!(!app.should_quit());
+        assert_eq!(app.trust_answer(), Some(crate::trust::Answer::Trust));
+        assert!(app.should_quit());
     }
 
     #[test]

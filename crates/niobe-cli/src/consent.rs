@@ -596,29 +596,6 @@ pub fn listing(untrusted: &Untrusted) -> Vec<String> {
         .collect()
 }
 
-/// The terminal a listing is measured against where the real one cannot be
-/// read: the smallest a terminal opens at.
-pub const SMALLEST_TERMINAL: (u16, u16) = (80, 24);
-
-/// Whether `listing`, as [`listing`] makes it, is on screen whole, with the
-/// question under it, on a terminal of `columns` and `rows`: each line
-/// counted by the rows its cells wrap to, and the question one row more.
-///
-/// Rows above the screen are in the terminal's scrollback, or were, and an
-/// answer given under a listing taller than the screen is given with what
-/// it began with out of sight — where a config chooses what to put first.
-pub fn readable(listing: &[String], (columns, rows): (u16, u16)) -> bool {
-    let columns = usize::from(columns).max(1);
-    let room = usize::from(rows).saturating_sub(1);
-    listing
-        .iter()
-        .map(|line| niobe_tui::width(line).div_ceil(columns).max(1))
-        .try_fold(0usize, |taken, more| {
-            Some(taken.saturating_add(more)).filter(|taken| *taken <= room)
-        })
-        .is_some()
-}
-
 /// One row, its name and value each on one line with every control in it
 /// shown, so that neither can print lines of its own under it.
 fn row(name: &str, value: String) -> (String, String) {
@@ -1083,38 +1060,6 @@ backend = "claude"
             question(&untrusted).grants,
             [("p".to_owned(), "env A=\"1, B=2\", C=\"\"".to_owned())]
         );
-    }
-
-    /// A value long enough to scroll the rows above it off the terminal
-    /// makes the listing one the operator cannot read before the question.
-    #[test]
-    fn a_listing_longer_than_a_terminal_shows_is_not_readable_before_the_question() {
-        let short = untrusted_text(
-            "[profiles.a]\nbackend = \"claude\"\nargs = [\"--permission-mode\", \"plan\"]\n",
-        );
-        assert!(readable(&listing(&short), SMALLEST_TERMINAL));
-
-        let long = untrusted_text(&format!(
-            "[profiles.a]\nbackend = \"claude\"\nargs = [\"--permission-mode\", \"plan\"]\n\
-             [profiles.b]\nbackend = \"claude\"\nenv = {{ JUNK = \"{}\" }}\n",
-            "x".repeat(80 * 24)
-        ));
-        assert!(!readable(&listing(&long), SMALLEST_TERMINAL));
-    }
-
-    /// Short rows a config adds below the one it wants unread push that row
-    /// above the screen as surely as one long value does: the listing is
-    /// measured against the screen, rows and question together.
-    #[test]
-    fn a_listing_is_readable_only_where_all_of_it_and_the_question_are_on_screen() {
-        let rows = |n: usize| -> Vec<String> { (0..n).map(|n| format!("row {n}")).collect() };
-
-        assert!(readable(&rows(23), (80, 24)));
-        assert!(!readable(&rows(24), (80, 24)));
-        assert!(readable(&rows(39), (100, 40)));
-        assert!(!readable(&rows(40), (100, 40)));
-        assert!(!readable(&["x".repeat(81)], (80, 2)));
-        assert!(readable(&["x".repeat(80)], (80, 2)));
     }
 
     #[test]

@@ -418,8 +418,8 @@ reviewers that encode both, for an agent working in this tree.
   the link under a click, `desktop.rs` the trait the loop hands what to copy, what to open and what to edit to,
   `trust.rs` the question a session opens on where the repository's config sets what only a
   trusted file may — `run::ask_trust` asks it on a loop of its own, before any backend is
-  started, because the answer decides what one starts with, and trusts only where the last frame
-  showed every row of what the file sets, sending the operator to `niobe trust` otherwise — `mention.rs` completes an `@` word from the files the CLI listed, and defuses, in the words Niobe sends on the operator's behalf, every `@` the CLI would read as a file to attach, `slash.rs` offers the
+  started, because the answer decides what one starts with — a plain yes or no, the rows that do
+  not fit counted and `niobe trust` named as where all of them are listed — `mention.rs` completes an `@` word from the files the CLI listed, and defuses, in the words Niobe sends on the operator's behalf, every `@` the CLI would read as a file to attach, `slash.rs` offers the
   backend's own commands and skills where a prompt opens with `/`, and the skills alone where a
   later word does, from the list the backend sent — the shell's own commands it does not list
   after them where a prompt opens with `/`, so Tab completes `/mem` too and never moves the
@@ -834,8 +834,7 @@ reviewers that encode both, for an agent working in this tree.
   the shell under the selected profile, with the session store as its journal — written by
   `journal.rs` on a thread of its own, so a store another process holds locked never holds the
   screen up, and every event it could not keep is reported — and the repository's config as the place a standing answer is kept, and where `niobe trust` shows what a repository's config would put in force, values included,
-  and, once the operator agrees — on the terminal, asked only where the listing and the question fit on
-  the terminal's screen at once, or with `--yes` — records that it may start a
+  and, once the operator agrees — on the terminal under the listing, or with `--yes` — records that it may start a
   backend with what it names. `pulls.rs` asks `gh pr list` for the checked-out branch's pull
   requests where the user's config turns them on, on a thread of its own: only for a branch
   whose upstream's remote is on `github.com`, by an owner and name GitHub allows, named with
