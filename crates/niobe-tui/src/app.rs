@@ -3365,20 +3365,24 @@ impl App {
         self.before_prompt = None;
         let turns = self.session.turns().len();
         let waits = matches!(event, Event::UserMessage { .. })
-            && (self.session.clearing() || self.session.turn_running());
+            && (self.session.clearing() || self.awaits_turn());
         if matches!(event, Event::UserMessage { .. }) {
-            match (self.session.clearing(), self.session.turn_running()) {
+            match (self.session.clearing(), self.session.turn_running(), waits) {
                 // The prompt waits behind the turn that typed a clear, which
                 // live was running and read back from the clear was not seen
                 // to: either way it opens the new conversation, which is timed
                 // from here, and the turn it then runs is timed from that
-                // turn's end, as a prompt sent mid-turn is.
-                (true, _) => {
+                // turn's end, as a prompt sent mid-turn is. So does one sent
+                // behind a turn the backend owes and has not begun, which the
+                // backend holds until that turn is done: that turn ran from
+                // the end before it where a prompt waited there, and is timed
+                // from here at the latest where none did.
+                (true, _, _) | (false, false, true) => {
                     self.turn_began_at = self.turn_began_at.or(self.at);
                     self.prompt_queued = true;
                 }
-                (false, true) => self.prompt_queued = true,
-                (false, false) => {
+                (false, true, _) => self.prompt_queued = true,
+                (false, false, false) => {
                     self.turn_began_at = self.at;
                     self.turn_began_with = (self.agents.len(), self.entries.len());
                 }
@@ -3865,12 +3869,13 @@ impl App {
     }
 
     /// Keeps the prompts drawn queued in step with `event`. A prompt that
-    /// `waits` — sent while a turn ran or a clear was under way — is drawn
-    /// queued; the backend taking one in takes the mark off the oldest, its
-    /// dropping one takes it off the oldest and says it was not sent, and
-    /// the end of the turn they waited behind, or of the session, off every
-    /// one, since the backend starts what it still holds as soon as that
-    /// turn has ended and nothing will start it once the session has.
+    /// `waits` — sent while a turn ran, or was owed by the backend and not
+    /// begun, or a clear was under way — is drawn queued; the backend
+    /// taking one in takes the mark off the oldest, its dropping one takes
+    /// it off the oldest and says it was not sent, and the end of the turn
+    /// they waited behind, or of the session, off every one, since the
+    /// backend starts what it still holds as soon as that turn has ended
+    /// and nothing will start it once the session has.
     fn follow_queue(&mut self, event: &Event, waits: bool) {
         if waits {
             let at = self.entries.len().saturating_sub(1);
@@ -12748,10 +12753,11 @@ impl App {
     /// What a prompt not reaching the backend changes of this shell alone,
     /// the transcript and the session having said so: see [`App::not_sent`].
     fn unsent(&mut self) {
-        // A turn sent from here that still runs — the prompt was sent behind
-        // it — is still the operator's to watch, to stop and to be called
-        // back for; only where none runs did this prompt start nothing.
-        self.sent_here &= self.session.turn_running();
+        // A turn sent from here that still runs, or that the backend owes
+        // and has not begun — the prompt was sent behind it — is still the
+        // operator's to watch, to stop and to be called back for; only where
+        // the shell waits on none did this prompt start nothing.
+        self.sent_here &= self.awaits_turn();
         // While a clear waits, no other prompt goes to the backend: the one
         // that did not reach it is the clear.
         self.clear_not_sent();
@@ -23249,6 +23255,36 @@ mod tests {
         app.apply_at(&Event::TurnEnded, millis(630_000));
 
         assert_eq!(app.worked(), Some(Duration::from_secs(90)));
+    }
+
+    /// A prompt sent before a word of the turn the backend owes on a prompt
+    /// it held waits behind that turn, which ran from the end before it.
+    #[test]
+    fn a_prompt_sent_before_the_queued_turn_begins_leaves_it_timed_from_the_end_before() {
+        let mut app = app();
+        app.apply_at(&said("one"), millis(1_000));
+        app.apply_at(&said("two"), millis(2_000));
+        app.apply_at(&Event::TurnFollows, millis(30_000));
+        app.apply_at(&Event::TurnEnded, millis(31_000));
+        app.apply_at(&said("three"), millis(40_000));
+        app.apply_at(&Event::TurnEnded, millis(50_000));
+
+        assert_eq!(app.worked(), Some(Duration::from_secs(49)));
+    }
+
+    /// Where nothing the operator sent waited at the end that owes a turn —
+    /// background work ended under it — a prompt sent before a word of that
+    /// turn times it from the prompt rather than leaving it untimed.
+    #[test]
+    fn a_prompt_sent_before_a_turn_owed_on_background_work_begins_times_it_from_the_prompt() {
+        let mut app = app();
+        app.apply_at(&said("one"), millis(1_000));
+        app.apply_at(&Event::TurnFollows, millis(30_000));
+        app.apply_at(&Event::TurnEnded, millis(31_000));
+        app.apply_at(&said("two"), millis(40_000));
+        app.apply_at(&Event::TurnEnded, millis(50_000));
+
+        assert_eq!(app.worked(), Some(Duration::from_secs(40)));
     }
 
     #[test]

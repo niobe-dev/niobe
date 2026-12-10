@@ -4195,6 +4195,98 @@ mod tests {
         assert_eq!(app.take_alert(), Some(crate::alert::Alert::TurnEnded));
     }
 
+    /// The backend's first word of the turn it owes, which opens it in the
+    /// fold: the prompt it held taken in, then the reply.
+    fn the_queued_turn_begins() -> Vec<SessionEvent> {
+        vec![
+            SessionEvent::PromptTaken,
+            SessionEvent::AssistantMessage {
+                text: "x".to_owned(),
+                agent: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_prompt_refused_while_the_queued_turn_is_due_leaves_that_turn_stoppable() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+        assert!(app.pulse().working);
+        backend.refuse_turns = true;
+        typed(&mut app, "three");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.refuse_turns = false;
+        assert!(app.pulse().working, "the queued turn is drawn idle");
+
+        backend.produces = the_queued_turn_begins();
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        assert!(app.pulse().working, "the queued turn is drawn idle");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.interrupts, 1, "Esc did not stop the queued turn");
+    }
+
+    /// The same for a prompt kept as sent, a mode change folded after it,
+    /// that the backend held while it started again and then never read.
+    #[test]
+    fn a_held_prompt_never_read_while_the_queued_turn_is_due_leaves_that_turn_stoppable() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+        backend.hold = true;
+        typed(&mut app, "three");
+        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        backend.hold = false;
+        backend.settles = vec![Err("the `claude` CLI could not be started again".to_owned())];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        assert_eq!(
+            app.entries().last().map(|entry| entry.head.as_str()),
+            Some("not sent")
+        );
+        assert!(app.pulse().working, "the queued turn is drawn idle");
+
+        backend.produces = the_queued_turn_begins();
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.interrupts, 1, "Esc did not stop the queued turn");
+    }
+
+    /// A prompt sent once the backend has taken in the one it held, before
+    /// a word of the turn that runs it, waits behind that turn, and is drawn
+    /// so until the backend takes it in too.
+    #[test]
+    fn a_prompt_sent_while_the_queued_turn_is_due_is_drawn_queued_behind_it() {
+        let (mut app, mut journal, mut backend) = app_owed_the_queued_turn();
+        backend.produces = vec![SessionEvent::PromptTaken];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        let three = |app: &App| {
+            app.entries()
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == crate::app::EntryKind::User && entry.body == "three")
+                .map(|entry| entry.queued)
+        };
+
+        typed(&mut app, "three");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert_eq!(three(&app), Some(true), "three is not drawn queued");
+
+        backend.produces = vec![
+            SessionEvent::AssistantMessage {
+                text: "x".to_owned(),
+                agent: None,
+            },
+            SessionEvent::PromptTaken,
+        ];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        assert_eq!(
+            three(&app),
+            Some(false),
+            "three is drawn queued once taken in"
+        );
+    }
+
     #[test]
     fn a_server_the_operator_asked_to_reconnect_reaches_the_backend_once() {
         let mut app = App::new(Repo::default()).attached();
