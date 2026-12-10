@@ -10204,13 +10204,21 @@ impl App {
     /// [`App::take_handed`].
     fn command_ended(&mut self, mut ran: crate::shell::Ran, ending: CommandEnding) {
         let cut = ending == CommandEnding::Cut;
+        // A command this shell only read back the start of — the session that
+        // ran it was killed, and taking it up ends it — is not among those it
+        // runs: its start, as the fold keeps it, says what it was.
         let command = match self
             .running_commands
             .iter()
             .position(|(id, _)| *id == ran.id)
         {
             Some(at) => self.running_commands.remove(at).1,
-            None => String::new(),
+            None => self
+                .session
+                .in_flight_tools()
+                .operators_command(&ran.id)
+                .unwrap_or_default()
+                .to_owned(),
         };
         let signed_in = self.signing_in.take_if(|id| *id == ran.id).is_some();
         if (self.running_commands.is_empty() && self.hint.as_deref() == Some(&stop_hint()))
@@ -23353,6 +23361,52 @@ mod tests {
         );
         assert!(app.session().in_flight_tools().is_empty());
         assert_eq!(app.session().tools().failed, 0);
+    }
+
+    /// A command a kill cut, ended as the session is taken up again, is the
+    /// command that ran — kept for good in the record as the same end, and
+    /// the same test run, a quit gives it, and counted as the same kind of
+    /// work — though this shell only read its start back and never ran it.
+    #[test]
+    fn a_command_ended_on_resume_is_kept_as_the_command_a_quit_would_end() {
+        use niobe_core::work::Work;
+        let work =
+            |app: &App| -> Vec<Work> { app.session().tools().by_work.keys().cloned().collect() };
+        for command in ["cargo build", "cargo test"] {
+            let mut quit = app().runs_commands();
+            typed(&mut quit, &format!("!{command}"));
+            quit.on_key(key(KeyCode::Enter));
+            let [(id, _)] = quit
+                .take_commands()
+                .try_into()
+                .expect("the command was run");
+            quit.take_produced();
+            quit.abandon_commands();
+            let by_quit = quit.take_produced();
+
+            let mut taken_up = app();
+            taken_up.apply(&Event::ToolCallStart {
+                id,
+                name: crate::shell::OPERATOR_SHELL.to_owned(),
+                input: command.to_owned(),
+                summary: None,
+                agent: None,
+                touches: Vec::new(),
+            });
+            taken_up.resumed();
+
+            assert!(
+                matches!(
+                    by_quit.first(),
+                    Some(Event::ToolCallEnd { input, command: Some(ran), .. })
+                        if input == command && ran == command
+                ),
+                "{by_quit:?}"
+            );
+            assert_eq!(taken_up.take_produced(), by_quit, "{command}");
+            assert_eq!(work(&quit), [Work::Building], "{command}");
+            assert_eq!(work(&taken_up), work(&quit), "{command}");
+        }
     }
 
     /// A record of a turn cut by a kill while a command ran: the prompt, a

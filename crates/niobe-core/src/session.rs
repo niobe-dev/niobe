@@ -588,6 +588,11 @@ impl FileChanges {
 struct InFlight {
     /// The tool, as the backend spells it.
     name: String,
+    /// The command as the operator typed it, where this is one of the
+    /// operator's: what its end is to be kept with when the shell that ran
+    /// it is not the one that ends it. `None` for the backend's calls, whose
+    /// arguments the fold has no use for and which can run to megabytes.
+    command: Option<String>,
     /// Where the call's last start said it works, at most
     /// [`Touch::MOST_PER_CALL`] of them, a touch whose path is longer than
     /// [`Touch::MOST_BYTES`] left out.
@@ -638,6 +643,13 @@ impl<'a> InFlightTools<'a> {
         Q: Ord + ?Sized,
     {
         self.0.get(id).map(|call| &call.name)
+    }
+
+    /// The command the operator's call `id` runs, as its last start said
+    /// it, where `id` is one of the operator's `!` commands and still
+    /// running. `None` for a backend's call.
+    pub fn operators_command(&self, id: &ToolCallId) -> Option<&'a str> {
+        self.0.get(id)?.command.as_deref()
     }
 
     /// Whether call `id` is running.
@@ -1524,11 +1536,12 @@ impl SessionState {
             Event::ToolCallStart {
                 id,
                 name,
+                input,
                 agent,
                 touches,
                 ..
             } => {
-                self.call_started(id, name, agent.as_ref(), touches);
+                self.call_started(id, name, input, agent.as_ref(), touches);
                 if agent.is_some() {
                     self.agent_worked();
                 }
@@ -1910,17 +1923,20 @@ impl SessionState {
     }
 
     /// Folds a call's start in. A start said again for a call already running
-    /// is one call, where its last start says it works, in the place its
-    /// first start took and under the agent either named; one for a call
-    /// that has ended starts it again, as the newest call.
+    /// is one call, where its last start says it works and running the
+    /// command its last start names, in the place its first start took and
+    /// under the agent either named; one for a call that has ended starts it
+    /// again, as the newest call.
     fn call_started(
         &mut self,
         id: &ToolCallId,
         name: &str,
+        input: &str,
         agent: Option<&AgentId>,
         touches: &[Touch],
     ) {
         self.ended_tools.remove(id);
+        let command = (name == OPERATOR_SHELL).then(|| input.to_owned());
         let touches: Vec<Touch> = touches
             .iter()
             .filter(|touch| Touch::fits(&touch.path))
@@ -1930,6 +1946,7 @@ impl SessionState {
         match self.in_flight_tools.get_mut(id) {
             Some(call) => {
                 name.clone_into(&mut call.name);
+                call.command = command;
                 call.touches = touches;
                 if let Some(agent) = agent {
                     call.agent = Some(agent.clone());
@@ -1943,6 +1960,7 @@ impl SessionState {
                     id.clone(),
                     InFlight {
                         name: name.to_owned(),
+                        command,
                         touches,
                         agent: agent.cloned(),
                         order,
@@ -4643,6 +4661,66 @@ mod tests {
                 <= state.agents_spawned()
         );
         assert!(state.permissions_denied() <= state.permission_requests());
+    }
+
+    /// A command the operator ran is named by its start alone until it ends,
+    /// across a clear, and by the last start where one is said again; a
+    /// backend's call keeps no command here.
+    #[test]
+    fn an_operators_command_running_is_the_command_its_start_said() {
+        let operators = |input: &str| Event::ToolCallStart {
+            id: "op1".into(),
+            name: OPERATOR_SHELL.to_owned(),
+            input: input.to_owned(),
+            summary: None,
+            agent: None,
+            touches: Vec::new(),
+        };
+        let mut state = SessionState::new();
+        state.apply(&operators("cargo build"));
+        state.apply(&Event::ToolCallStart {
+            id: "t1".into(),
+            name: "Bash".to_owned(),
+            input: "cargo test".to_owned(),
+            summary: None,
+            agent: None,
+            touches: Vec::new(),
+        });
+        assert!(
+            state
+                .in_flight_tools()
+                .contains_key(&ToolCallId::from("t1"))
+        );
+        assert_eq!(
+            state
+                .in_flight_tools()
+                .operators_command(&ToolCallId::from("t1")),
+            None
+        );
+
+        state.apply(&Event::Cleared);
+        assert_eq!(
+            state
+                .in_flight_tools()
+                .operators_command(&ToolCallId::from("op1")),
+            Some("cargo build")
+        );
+
+        state.apply(&operators("cargo build --release"));
+        assert_eq!(
+            state
+                .in_flight_tools()
+                .operators_command(&ToolCallId::from("op1")),
+            Some("cargo build --release")
+        );
+
+        state.apply(&ended_ok("op1", OPERATOR_SHELL));
+        assert_eq!(
+            state
+                .in_flight_tools()
+                .operators_command(&ToolCallId::from("op1")),
+            None
+        );
     }
 
     #[test]
