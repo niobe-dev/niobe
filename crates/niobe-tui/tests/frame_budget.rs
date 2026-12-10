@@ -3035,6 +3035,80 @@ fn a_key_typed_into_the_editors_search_of_a_hundred_thousand_lines_lands_inside_
     );
 }
 
+/// A file of a hundred thousand rules drawn in dashes — `// ` and 77 of
+/// them, the last `tail` where one is given — and the median key typed into
+/// its search after forty dashes that makes the query match nowhere: every
+/// line holds the query's first forty characters at nearly every place, so
+/// a search that compares the query again from each place the line could
+/// hold it reads each line once for each of the query's characters.
+fn a_key_typed_into_the_editors_search_of_rules_of_dashes(tail: &str) -> Duration {
+    let mut app = editor_over_a_large_repository();
+    app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let rule = format!("// {}{tail}\n", "-".repeat(77 - tail.chars().count()));
+    let source = rule.repeat(100_000);
+    for asked in app.take_file_requests() {
+        app.set_opened(niobe_tui::Opened {
+            version: None,
+            content: niobe_tui::Content::of(&asked, source.clone().into_bytes()),
+            path: asked,
+        });
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    app.on_paste(&"-".repeat(40));
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            let took = started.elapsed();
+            app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            took
+        })
+        .collect();
+    app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("not found"), "{frame}");
+    frames.sort_unstable();
+    frames[FRAMES / 2]
+}
+
+/// A key typed into the search of a file of rules of dashes, plain ASCII,
+/// whose lines are compared by their bytes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_the_editors_search_of_lines_of_one_repeated_character_lands_inside_a_frame_budget()
+ {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let median = a_key_typed_into_the_editors_search_of_rules_of_dashes("");
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median key typed into the search of 100,000 rules of dashes took {median:?}, over \
+         the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// The same with an `é` ending each rule, so that every line is read by its
+/// characters, lowercased, rather than by its bytes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_key_typed_into_the_editors_search_of_lines_of_one_repeated_character_and_an_accent_lands_inside_a_frame_budget()
+ {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let median = a_key_typed_into_the_editors_search_of_rules_of_dashes("é");
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median key typed into the search of 100,000 rules of dashes ending in an accent \
+         took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// A minified bundle: one line of four megabytes, which the Editor lays out
 /// only the start of, so a key and the frame after it cost what a line of
 /// that start does rather than what the whole line would.

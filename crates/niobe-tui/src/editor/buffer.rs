@@ -10,8 +10,12 @@
 //! query in a line as it is drawn, ignoring case unless the query holds a
 //! capital, by characters, so that a place it finds is a place in the line
 //! whatever lowercasing does to a character's length, and covers whole
-//! glyphs. A line that cannot hold the query is passed over before anything
-//! of it is laid out, so a search of a long file costs a pass over its bytes.
+//! glyphs. A line is read for the query once, whatever the query — never
+//! compared with it again from each place it could start, which over a line
+//! of one character repeated costs the line's length times the query's — and
+//! one that cannot hold it, by its own characters lowercased one at a time,
+//! is passed over before anything of it is laid out, so a search of a long
+//! file costs a pass over its bytes.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -707,19 +711,63 @@ pub(super) fn find_in(
 pub(crate) struct Matcher {
     /// The query as typed where case counts, and lowercased where not.
     query: String,
-    exact: bool,
+    case: Case,
+    /// Whether the query is ASCII, as it must be for a line of plain ASCII
+    /// to hold it.
+    ascii: bool,
+    /// Whether it holds a character the Editor may draw in place of another
+    /// ([`drawn_in_place`]), so that a line may hold it as drawn and not as
+    /// the file holds it.
+    stands_in: bool,
+}
+
+/// Whether case counts in a search, and where it does not, how a line is
+/// read for the lowercased query.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Case {
+    /// The query holds a capital: a line is searched as it is.
+    #[default]
+    Counts,
+    /// It holds none.
+    Ignored(Folding),
+}
+
+/// The lowercased query read once into what finds every place it is in a
+/// line in one pass over the line's bytes, whatever the query, each ASCII
+/// capital read as its lowercase: the query is compared again from no place
+/// the line could hold it, which over a line of one character repeated
+/// costs the line's length times the query's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Folding {
+    /// A query of at most 64 bytes: for each byte, a bit for each place in
+    /// the query it is at, in either case, so that a line is read with one
+    /// word holding a bit for each start of the query matched so far.
+    Bits {
+        masks: Box<[u64; 256]>,
+        /// The bit of the query's last byte.
+        last: u64,
+    },
+    /// A longer one: for each count of its bytes matched, how many are
+    /// still matched once the next byte is not the query's.
+    Table(Vec<usize>),
 }
 
 impl Matcher {
     /// `query`, matched ignoring case unless it holds a capital.
     pub(crate) fn new(query: &str) -> Self {
-        let exact = query.chars().any(char::is_uppercase);
+        let (query, case) = match query.chars().any(char::is_uppercase) {
+            true => (query.to_owned(), Case::Counts),
+            false => {
+                let query = query.to_lowercase();
+                let case = Case::Ignored(Folding::of(query.as_bytes()));
+                (query, case)
+            }
+        };
         Self {
-            query: match exact {
-                true => query.to_owned(),
-                false => query.to_lowercase(),
-            },
-            exact,
+            ascii: query.is_ascii(),
+            stands_in: query.chars().any(drawn_in_place),
+            query,
+            case,
         }
     }
 
@@ -733,43 +781,26 @@ impl Matcher {
     /// `plain` saying whether it is printable ASCII and tabs
     /// ([`crate::files::Text::is_plain`]).
     ///
-    /// A line of printable ASCII and tabs draws as itself with the tabs
-    /// made spaces, so it holds the query only where its bytes do — or,
-    /// for a query holding a space, where a tab may have become one. Any
-    /// other line may: a character outside ASCII can lowercase into it.
+    /// A line draws as itself but for the characters [`files::shown`] draws
+    /// in place of others — spaces for a tab, a picture of a control, `�` —
+    /// so it holds the query only where its own characters do, lowercased
+    /// one at a time where case is ignored — or, for a query holding one of
+    /// those, where the line may have become it: a line of printable ASCII
+    /// where it holds a tab, any other line always. A line of printable
+    /// ASCII holds no query outside ASCII. Each is read once, whatever the
+    /// query.
     pub(crate) fn may_hold(&self, line: &str, plain: bool) -> bool {
-        if self.query.is_empty() {
+        if self.query.is_empty() || (plain && !self.ascii) {
             return false;
-        }
-        if !plain {
-            return true;
         }
         let raw = files::laid_out(line);
-        if !self.query.is_ascii() {
-            return false;
-        }
-        if self.query.contains(' ') && raw.contains('\t') {
+        if self.stands_in && (!plain || raw.contains('\t')) {
             return true;
         }
-        if self.exact {
-            return raw.contains(self.query.as_str());
+        match &self.case {
+            Case::Counts => raw.contains(self.query.as_str()),
+            Case::Ignored(folding) => folding.holds(self.query.as_bytes(), raw),
         }
-        // Each place the query's first letter is, in either case, found by
-        // the standard library's byte search rather than a window at a
-        // time, and the window there compared.
-        let query = self.query.as_bytes();
-        let held_at = |at: usize| {
-            raw.as_bytes()
-                .get(at..at + query.len())
-                .is_some_and(|window| window.eq_ignore_ascii_case(query))
-        };
-        let first = query.first().copied().unwrap_or(b' ');
-        let (lower, upper) = (
-            char::from(first.to_ascii_lowercase()),
-            char::from(first.to_ascii_uppercase()),
-        );
-        raw.match_indices(lower).any(|(at, _)| held_at(at))
-            || (upper != lower && raw.match_indices(upper).any(|(at, _)| held_at(at)))
     }
 
     /// The byte ranges of `shown` the query matches, apart and in order,
@@ -778,64 +809,14 @@ impl Matcher {
         if self.query.is_empty() {
             return Vec::new();
         }
-        let found = match self.exact {
-            true => shown
+        let found = match &self.case {
+            Case::Counts => shown
                 .match_indices(self.query.as_str())
                 .map(|(at, found)| at..at + found.len())
                 .collect(),
-            false => self.folded_ranges(shown),
+            Case::Ignored(folding) => folding.ranges(self.query.as_bytes(), shown),
         };
         whole_glyphs(shown, found)
-    }
-
-    /// The places the query is in `shown`, case ignored a character at a
-    /// time.
-    fn folded_ranges(&self, shown: &str) -> Vec<Range<usize>> {
-        let mut found = Vec::new();
-        if shown.is_ascii() && self.query.is_ascii() {
-            let (held, query) = (shown.as_bytes(), self.query.as_bytes());
-            let mut at = 0;
-            while let Some(window) = held.get(at..at + query.len()) {
-                match window.eq_ignore_ascii_case(query) {
-                    true => {
-                        found.push(at..at + query.len());
-                        at += query.len();
-                    }
-                    false => at += 1,
-                }
-            }
-            return found;
-        }
-        let mut chars = shown.char_indices().peekable();
-        while let Some((at, _)) = chars.next() {
-            if let Some(end) = self.folded_at(shown, at) {
-                found.push(at..end);
-                while chars.next_if(|(next, _)| *next < end).is_some() {}
-            }
-        }
-        found
-    }
-
-    /// Where a match of the lowercased query that starts at byte `from` of
-    /// `shown` ends: after the character the query ends in, even where it
-    /// ends partway through what that character lowercases to.
-    fn folded_at(&self, shown: &str, from: usize) -> Option<usize> {
-        let mut wanted = self.query.chars().peekable();
-        for (at, c) in shown.get(from..)?.char_indices() {
-            for lower in c.to_lowercase() {
-                match wanted.peek() {
-                    Some(want) if *want == lower => {
-                        wanted.next();
-                    }
-                    Some(_) => return None,
-                    None => break,
-                }
-            }
-            if wanted.peek().is_none() {
-                return Some(from + at + c.len_utf8());
-            }
-        }
-        None
     }
 
     /// The columns of `shown` where the query starts, in one pass over it.
@@ -857,6 +838,226 @@ impl Matcher {
         columns.extend(starts.map(|_| column));
         columns
     }
+}
+
+impl Folding {
+    /// What reads a line for `query`, lowercased.
+    fn of(query: &[u8]) -> Self {
+        match query.len().checked_sub(1) {
+            Some(top) if top < 64 => {
+                let mut masks = Box::new([0; 256]);
+                for (at, byte) in query.iter().enumerate() {
+                    masks[usize::from(*byte)] |= 1 << at;
+                    masks[usize::from(byte.to_ascii_uppercase())] |= 1 << at;
+                }
+                Self::Bits {
+                    masks,
+                    last: 1 << top,
+                }
+            }
+            Some(_) | None => Self::Table(fallback(query)),
+        }
+    }
+
+    /// The places `query`, lowercased, is in `line`, case ignored a
+    /// character at a time: each starts where a character's lowercase starts
+    /// and ends after the character the query ends in, even where it ends
+    /// partway through what that character lowercases to, and each is the
+    /// first such place after the one before it. The line is lowercased once
+    /// and read once.
+    fn ranges(&self, query: &[u8], line: &str) -> Vec<Range<usize>> {
+        let folded = Folded::of(line);
+        let mut found = Vec::new();
+        let mut from = 0;
+        self.ends(query, folded.text.as_bytes(), |end| {
+            let start = end - query.len();
+            if let (true, Place::Start(first)) = (start >= from, folded.place(start)) {
+                let to = match folded.place(end) {
+                    Place::Start(to) => to,
+                    Place::Inside(lowered) => lowered.line.end,
+                };
+                found.push(first..to);
+                from = end;
+            }
+            true
+        });
+        found
+    }
+
+    /// Whether [`Folding::ranges`] finds `query` anywhere in `line`: for a
+    /// query of a word's bytes, worked out as the line is read, each
+    /// character lowercased as it comes, so that nothing of it is kept.
+    fn holds(&self, query: &[u8], line: &str) -> bool {
+        match self {
+            Self::Bits { masks, last } => {
+                let bytes = line.as_bytes();
+                let (mut held, mut at): (u64, usize) = (0, 0);
+                loop {
+                    while let Some(&byte) = bytes.get(at).filter(|byte| byte.is_ascii()) {
+                        held = ((held << 1) | 1) & masks[usize::from(byte)];
+                        if held & last != 0 {
+                            return true;
+                        }
+                        at += 1;
+                    }
+                    let Some(c) = line.get(at..).and_then(|rest| rest.chars().next()) else {
+                        return false;
+                    };
+                    at += c.len_utf8();
+                    let mut start = 1;
+                    for lower in c.to_lowercase() {
+                        for byte in lower.encode_utf8(&mut [0; 4]).bytes() {
+                            held = ((held << 1) | start) & masks[usize::from(byte)];
+                            if held & last != 0 {
+                                return true;
+                            }
+                            start = 0;
+                        }
+                    }
+                }
+            }
+            Self::Table(_) => !self.ranges(query, line).is_empty(),
+        }
+    }
+
+    /// Hands `found` where each place `query`, lowercased, is in `bytes`
+    /// ends, a byte past its last, in order and overlapping ones too, until
+    /// it answers false: one pass over `bytes`, each read once.
+    fn ends(&self, query: &[u8], bytes: &[u8], mut found: impl FnMut(usize) -> bool) {
+        if query.is_empty() {
+            return;
+        }
+        match self {
+            Self::Bits { masks, last } => {
+                let mut held: u64 = 0;
+                for (at, byte) in bytes.iter().enumerate() {
+                    held = ((held << 1) | 1) & masks[usize::from(*byte)];
+                    if held & last != 0 && !found(at + 1) {
+                        return;
+                    }
+                }
+            }
+            Self::Table(fallback) => {
+                let fall = |matched: usize| fallback.get(matched - 1).copied().unwrap_or(0);
+                let mut matched = 0;
+                for (at, byte) in bytes.iter().enumerate() {
+                    let byte = byte.to_ascii_lowercase();
+                    while matched > 0 && query.get(matched) != Some(&byte) {
+                        matched = fall(matched);
+                    }
+                    if query.get(matched) == Some(&byte) {
+                        matched += 1;
+                    }
+                    if matched == query.len() {
+                        if !found(at + 1) {
+                            return;
+                        }
+                        matched = fall(matched);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For each count of `query`'s bytes from one, the most of its start,
+/// shorter than that, that the count ends with: how much of a match is kept
+/// where the byte after it is not the query's.
+fn fallback(query: &[u8]) -> Vec<usize> {
+    let mut table: Vec<usize> = Vec::with_capacity(query.len());
+    let mut kept = 0;
+    for (at, byte) in query.iter().enumerate() {
+        if at == 0 {
+            table.push(0);
+            continue;
+        }
+        while kept > 0 && query.get(kept) != Some(byte) {
+            kept = table.get(kept - 1).copied().unwrap_or(0);
+        }
+        if query.get(kept) == Some(byte) {
+            kept += 1;
+        }
+        table.push(kept);
+    }
+    table
+}
+
+/// A line lowercased a character at a time, and where what each character
+/// outside ASCII lowercased to is: a character of ASCII lowercases to one
+/// byte, which keeps its place after the last of those.
+struct Folded {
+    text: String,
+    wide: Vec<Lowered>,
+}
+
+/// A character outside ASCII of a [`Folded`] line: the bytes of what it
+/// lowercased to, and its own bytes in the line.
+struct Lowered {
+    folded: Range<usize>,
+    line: Range<usize>,
+}
+
+/// Where a byte of a [`Folded`] line falls.
+enum Place<'a> {
+    /// Where a character's lowercase starts, or at the end: the byte of the
+    /// line the character starts at.
+    Start(usize),
+    /// Past the start of what a character outside ASCII lowercased to.
+    Inside(&'a Lowered),
+}
+
+impl Folded {
+    /// `line`, each of its characters lowercased, a run of ASCII at a time.
+    fn of(line: &str) -> Self {
+        let mut text = String::with_capacity(line.len());
+        let mut wide = Vec::new();
+        let mut rest = line;
+        while !rest.is_empty() {
+            let run = rest.bytes().position(|byte| !byte.is_ascii());
+            let (ascii, after) = rest
+                .split_at_checked(run.unwrap_or(rest.len()))
+                .unwrap_or((rest, ""));
+            let from = text.len();
+            text.push_str(ascii);
+            if let Some(pushed) = text.get_mut(from..) {
+                pushed.make_ascii_lowercase();
+            }
+            let mut chars = after.chars();
+            if let Some(c) = chars.next() {
+                let at = line.len() - after.len();
+                let start = text.len();
+                text.extend(c.to_lowercase());
+                wide.push(Lowered {
+                    folded: start..text.len(),
+                    line: at..at + c.len_utf8(),
+                });
+            }
+            rest = chars.as_str();
+        }
+        Self { text, wide }
+    }
+
+    /// Where byte `at` of its text falls.
+    fn place(&self, at: usize) -> Place<'_> {
+        let before = self
+            .wide
+            .partition_point(|lowered| lowered.folded.start <= at);
+        match before.checked_sub(1).and_then(|last| self.wide.get(last)) {
+            None => Place::Start(at),
+            Some(lowered) if at == lowered.folded.start => Place::Start(lowered.line.start),
+            Some(lowered) if at >= lowered.folded.end => {
+                Place::Start(lowered.line.end + (at - lowered.folded.end))
+            }
+            Some(lowered) => Place::Inside(lowered),
+        }
+    }
+}
+
+/// Whether the Editor may draw `c` in place of another character of a line
+/// ([`files::shown`]): a space for a tab, a picture for a control, and `�`
+/// for a control or a character that draws as nothing.
+fn drawn_in_place(c: char) -> bool {
+    matches!(c, ' ' | '\u{2400}'..='\u{2424}' | '\u{fffd}')
 }
 
 /// `found`, places in `shown` in order, each widened to the glyphs it
@@ -958,11 +1159,6 @@ mod tests {
         assert!(matcher.may_hold("a NEEDLE here", true));
         assert!(matcher.may_hold("a nEeDlE here", true));
         assert!(
-            matcher.may_hold("the K\u{212a}elvin sign", false),
-            "not ASCII"
-        );
-        assert!(matcher.may_hold("a\u{1b}[31m", false), "a control");
-        assert!(
             !Matcher::new("Needle").may_hold("a needle here", true),
             "case counts"
         );
@@ -972,6 +1168,206 @@ mod tests {
         );
         assert!(!Matcher::new("ß").may_hold("plain ascii", true));
         assert!(!Matcher::new("").may_hold("anything", false), "empty");
+    }
+
+    #[test]
+    fn any_other_line_is_passed_over_where_its_own_characters_lowercased_cannot_hold_the_query() {
+        assert!(
+            Matcher::new("kelvin").may_hold("the \u{212a}elvin sign", false),
+            "the Kelvin sign lowercases to a k"
+        );
+        assert!(Matcher::new("i").may_hold("\u{130}", false), "İ to an i");
+        assert!(!Matcher::new("needle").may_hold("the \u{212a}elvin sign", false));
+        assert!(
+            !Matcher::new("\u{307}").may_hold("\u{130}", false),
+            "the dot İ lowercases to is no character's start"
+        );
+        let control = "a\u{1b}[31m";
+        assert!(!Matcher::new("needle").may_hold(control, false));
+        assert!(Matcher::new("[31m").may_hold(control, false));
+        assert!(
+            Matcher::new("\u{241b}[").may_hold(control, false),
+            "an escape is drawn as its picture"
+        );
+        assert!(
+            Matcher::new("a b").may_hold("\u{e9}\tb", false),
+            "a tab may be the space"
+        );
+    }
+
+    /// What a line drawn holds of a query, worked out the way it was before
+    /// the search read a line once: the query compared again from each place
+    /// it could start, lowercasing the line as it goes. Every search is held
+    /// to finding what this finds.
+    fn compared_from_each_place(query: &str, shown: &str) -> Vec<Range<usize>> {
+        let exact = query.chars().any(char::is_uppercase);
+        let query = match exact {
+            true => query.to_owned(),
+            false => query.to_lowercase(),
+        };
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let found = match exact {
+            true => shown
+                .match_indices(query.as_str())
+                .map(|(at, found)| at..at + found.len())
+                .collect(),
+            false => {
+                let folded_at = |from: usize| {
+                    let mut wanted = query.chars().peekable();
+                    for (at, c) in shown.get(from..)?.char_indices() {
+                        for lower in c.to_lowercase() {
+                            match wanted.peek() {
+                                Some(want) if *want == lower => {
+                                    wanted.next();
+                                }
+                                Some(_) => return None,
+                                None => break,
+                            }
+                        }
+                        if wanted.peek().is_none() {
+                            return Some(from + at + c.len_utf8());
+                        }
+                    }
+                    None
+                };
+                let mut found = Vec::new();
+                let mut chars = shown.char_indices().peekable();
+                while let Some((at, _)) = chars.next() {
+                    if let Some(end) = folded_at(at) {
+                        found.push(at..end);
+                        while chars.next_if(|(next, _)| *next < end).is_some() {}
+                    }
+                }
+                found
+            }
+        };
+        whole_glyphs(shown, found)
+    }
+
+    /// A line of printable ASCII and tabs, as [`files::Text::is_plain`] reads it.
+    fn plain(line: &str) -> bool {
+        line.bytes()
+            .all(|byte| (0x20..0x7f).contains(&byte) || byte == b'\t')
+    }
+
+    /// Lines and queries made, from a fixed seed, of characters a search is
+    /// easy to get wrong on: the capitals that lowercase to more bytes, to
+    /// fewer and to two characters (İ), the Kelvin sign, the final sigma,
+    /// combining marks, a wide glyph, tabs, a control and a character that
+    /// draws as nothing — and runs of one character, long queries past the
+    /// 64 bytes a query is read a word at a time for, and a query that holds
+    /// all but the end of a run.
+    fn seeded_cases() -> Vec<(String, String)> {
+        const CHARS: [char; 28] = [
+            'a', 'b', 'A', 'B', 'x', '-', ' ', '\t', 'i', 'I', 'k', 'e', '\u{e9}', '\u{c9}',
+            '\u{301}', '\u{df}', '\u{1e9e}', '\u{130}', '\u{307}', '\u{3a3}', '\u{3c3}', '\u{3c2}',
+            '\u{212a}', '\u{23a}', '\u{2c65}', '\u{754c}', '\u{1b}', '\u{200b}',
+        ];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % below as u64).expect("below a usize")
+        };
+        let mut cases = Vec::new();
+        for _ in 0..2_000 {
+            let line: String = match next(4) {
+                0 => {
+                    let c = CHARS[next(CHARS.len())];
+                    let mut line: String = std::iter::repeat_n(c, next(90)).collect();
+                    line.push(CHARS[next(CHARS.len())]);
+                    line
+                }
+                _ => (0..next(120)).map(|_| CHARS[next(CHARS.len())]).collect(),
+            };
+            let chars: Vec<char> = line.chars().collect();
+            for _ in 0..4 {
+                let query: String = match next(3) {
+                    0 => (0..1 + next(4)).map(|_| CHARS[next(CHARS.len())]).collect(),
+                    1 if !chars.is_empty() => {
+                        let from = next(chars.len());
+                        let to = from + 1 + next(chars.len() - from);
+                        let mut query: String = chars[from..to].iter().collect();
+                        if next(2) == 0 {
+                            query = query.to_lowercase();
+                        }
+                        if next(2) == 0 {
+                            query.pop();
+                            query.push(CHARS[next(CHARS.len())]);
+                        }
+                        query
+                    }
+                    _ => {
+                        let c = chars.first().copied().unwrap_or('a');
+                        let mut query: String = std::iter::repeat_n(c, 1 + next(80)).collect();
+                        query.push(CHARS[next(CHARS.len())]);
+                        query
+                    }
+                };
+                cases.push((line.clone(), query));
+            }
+        }
+        cases
+    }
+
+    #[test]
+    fn a_line_read_once_finds_every_match_comparing_the_query_from_each_place_finds() {
+        let mut long = 0;
+        for (line, query) in seeded_cases() {
+            let matcher = Matcher::new(&query);
+            long += usize::from(matcher.query.len() > 64);
+            assert_eq!(
+                matcher.ranges(&line),
+                compared_from_each_place(&query, &line),
+                "{query:?} in {line:?}"
+            );
+            let shown = files::shown(&line);
+            let drawn = !compared_from_each_place(&query, &shown).is_empty();
+            let held = matcher.may_hold(&line, plain(&line));
+            assert!(held || !drawn, "{query:?} is in {shown:?} as drawn");
+            if !matcher.stands_in {
+                let own = !compared_from_each_place(&query, &line).is_empty();
+                assert_eq!(held, own, "{query:?} in {line:?} by its own characters");
+            }
+        }
+        assert!(long > 300, "{long} queries past a word");
+    }
+
+    #[test]
+    fn every_character_the_editor_draws_in_place_of_another_is_one_a_query_may_hold_it_by() {
+        // Each character alone, and those drawn otherwise beside others: a
+        // joiner between letters, a selector after one, a long run of marks.
+        let lines = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .map(String::from)
+            .chain(
+                [
+                    "a\u{200d}b",
+                    "a\u{fe0f}",
+                    &format!("a{}", "\u{301}".repeat(40)),
+                ]
+                .map(String::from),
+            );
+        let mut checked = 0;
+        for line in lines {
+            let shown = files::shown(&line);
+            for (held, drawn) in line.chars().zip(shown.chars()) {
+                if held != drawn {
+                    checked += 1;
+                    assert!(
+                        drawn_in_place(drawn),
+                        "{held:?} is drawn as {drawn:?}, which a query is not read for"
+                    );
+                }
+            }
+        }
+        assert!(
+            checked > 1_000,
+            "{checked} characters drawn in place of others"
+        );
     }
 
     #[test]

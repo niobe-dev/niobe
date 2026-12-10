@@ -337,8 +337,9 @@ reviewers that encode both, for an agent working in this tree.
   fifty put in order and a query that grew matched among what it matched — and matched again,
   its cursor kept on its path, whenever the repository lists other files — and Ctrl+F finding in
   one — `editor/buffer.rs` the cursor's moves by glyphs and the search, by characters with case
-  ignored unless the query holds a capital, never off a character or inside a glyph, a line that
-  cannot hold it passed over before it is laid out, each query held to a kibibyte — drawn by
+  ignored unless the query holds a capital, never off a character or inside a glyph, each line
+  read once whatever the query and one that cannot hold it, by its own characters lowercased,
+  passed over before it is laid out, each query held to a kibibyte — drawn by
   `editor/draw.rs`, which lays out nothing but the rows on screen, with the hint the last key left
   and where a question waits, by the keys that reach it, on the foot of the pane drawn, and
   listing the repository only while it is on screen, since for fifty thousand files that is more
@@ -1487,7 +1488,8 @@ Where tests live:
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
     16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
-    nowhere in it, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
+    nowhere in it, and into its search of 100,000 lines of one character repeated, plain or
+    ending in an accent, that hold all but the end of a long query, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
     a list of them that gained or lost a file taken in, a working tree of as many changed files
     that moved taken in, a page of four-kilobyte lines of nothing but punctuation highlighted, a search of them answered with a thousand lines listed and walked, a key typed into quick open over
     them, and 2,000 calls at work over them with an event folded before each frame, shared among
