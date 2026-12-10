@@ -927,7 +927,14 @@ mod tests {
             (
                 "a directory",
                 |path| std::fs::create_dir(path).expect("a directory can be made"),
-                "not a regular file",
+                // Windows refuses to open a directory as a file at all, so the
+                // refusal there is the open's own error rather than the check
+                // made of what was opened.
+                if cfg!(windows) {
+                    "cannot read"
+                } else {
+                    "not a regular file"
+                },
             ),
             (
                 "bytes that are not text",
