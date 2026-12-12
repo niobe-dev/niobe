@@ -72,6 +72,11 @@
 //!   show every one of them finished while it is still working. Measured
 //!   across the CLI's own transcripts on the machine this was written on: 465 of 477
 //!   sub-agent calls were launched that way.
+//! * **A finished sub-agent sent a message works again, under another call.**
+//!   The CLI then names the call that sent the message wherever it named the
+//!   one that spawned the agent, and only its `task_started`, or the report
+//!   beside that call's result, says which agent it is (`Agents`). Read by
+//!   the spawning call alone, the agent stays ended while it works.
 //!
 //! # What is recognised and not yet translated
 //!
@@ -129,6 +134,7 @@ use niobe_core::session::TestRunRecord;
 use niobe_core::test_run;
 use niobe_core::work::{self, Deed};
 
+use crate::agents::{Agents, Spawned};
 use crate::conformance;
 use crate::goal;
 use crate::stamp;
@@ -146,6 +152,10 @@ use crate::woken;
 /// accepts it and still lists it in `init`, so a model that reads the list
 /// can call it.
 const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+/// What the CLI calls a background task that is a sub-agent, where a shell
+/// command is `local_bash`.
+const AGENT_TASK: &str = "local_agent";
 
 /// How far apart two figures for the same money may be before the difference
 /// is reported, in USD.
@@ -176,13 +186,6 @@ const STOPPED: &str = "stopped by the operator";
 
 /// What the transcript says of a turn an interrupt ended.
 const STOPPED_TURN: &str = "The turn was stopped by the operator.";
-
-/// Whether a sub-agent this session spawned is still working.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Running {
-    Yes,
-    No,
-}
 
 /// One model a bill names, as a reconciliation reads it.
 #[derive(Debug)]
@@ -619,9 +622,8 @@ pub struct Translator {
     /// The calls whose prompts the CLI withdrew since the last drain, which
     /// whatever answers prompts must stop holding as asked.
     withdrawn: Vec<ToolCallId>,
-    /// The sub-agents this session has spawned, by the id of the call that
-    /// spawned each, and whether each is still running.
-    agents: BTreeMap<String, Running>,
+    /// The sub-agents this session has spawned, and which are at work.
+    agents: Agents,
     /// The shell commands the CLI moved to the background and has not said
     /// the end of, by the id of the call that started each: its command.
     background: BTreeMap<String, String>,
@@ -932,7 +934,7 @@ impl Translator {
             limited_agents: BTreeMap::new(),
             asked: Vec::new(),
             withdrawn: Vec::new(),
-            agents: BTreeMap::new(),
+            agents: Agents::default(),
             background: BTreeMap::new(),
             background_ended: BTreeSet::new(),
             agent_models: BTreeMap::new(),
@@ -2112,6 +2114,7 @@ impl Translator {
             Some("permission_denied") => self.denied(system, out),
             Some("task_notification") => self.task_notification(system, out),
             Some("task_progress") => self.task_progress(system, out),
+            Some("task_started") => self.task_started(system, out),
             // The CLI's own request state. `compacting` is the one that says
             // what the session is doing: summarising the conversation rather
             // than answering, and whatever state follows it — no state at
@@ -2147,15 +2150,12 @@ impl Translator {
             // Claude Code 2.1.278 reports it. Passed over, each for its own
             // reason:
             //
-            // * `task_started` restates the call that started the task, which
-            //   is already a spawn for a sub-agent and a tool call for anything
-            //   else.
             // * `task_updated` patches the task's status by the CLI's own task
             //   id and names no call. The same end arrives as a
             //   `task_notification` that does, and that is the one read.
             // * `background_tasks_changed` lists what is running now, which is
             //   what the spawns and exits already fold to.
-            Some("task_started" | "task_updated" | "background_tasks_changed") => {}
+            Some("task_updated" | "background_tasks_changed") => {}
             // The CLI saying its permission classifier is still deciding on a
             // call (`status` `checking`, sent when the check has run past four
             // seconds) and that it has (`done`). The call is already on screen
@@ -2243,12 +2243,6 @@ impl Translator {
         self.unread_said.insert(key).then(|| unread(message))
     }
 
-    /// Whether `id` is the call that spawned one of this session's
-    /// sub-agents, running or not.
-    fn is_agent(&self, id: Option<&str>) -> bool {
-        id.is_some_and(|id| self.agents.contains_key(id))
-    }
-
     /// The notices for what the CLI's notifications in `text` told the agent
     /// that nothing this session reported says: a monitor's events and end,
     /// and background work started before the session could see it start.
@@ -2258,7 +2252,7 @@ impl Translator {
         woken::notifications(text)
             .filter(|notification| {
                 !crate::transcript::tag(notification, "tool-use-id").is_some_and(|id| {
-                    self.is_agent(Some(id))
+                    self.agents.of(id).is_some()
                         || self.background.contains_key(id)
                         || self.background_ended.contains(id)
                 })
@@ -2299,8 +2293,12 @@ impl Translator {
     /// after it.
     fn task_notification(&mut self, system: wire::System, out: &mut Vec<Event>) {
         let Some(id) = system.tool_use_id else { return };
-        let answer = system.summary.as_deref().and_then(opening_line);
-        self.agent_progress(&id, None, total_tokens(system.usage.as_ref()), answer, out);
+        let agent = self.agents.at_work_under(&id).map(str::to_owned);
+        if let Some(agent) = &agent {
+            let answer = system.summary.as_deref().and_then(opening_line);
+            let tokens = total_tokens(system.usage.as_ref());
+            self.agent_progress(agent, None, tokens, answer, out);
+        }
         let mut stopped =
             self.task_stopped(&id, system.status.as_deref(), system.summary.as_deref());
         let ended = stopped.iter().any(|event| {
@@ -2309,7 +2307,10 @@ impl Translator {
                 Event::AgentExit { .. } | Event::BackgroundCommandEnded { .. }
             )
         });
-        if ended && self.main_background.remove(&id) && self.turn_under_way {
+        if ended
+            && self.main_background.remove(agent.as_ref().unwrap_or(&id))
+            && self.turn_under_way
+        {
             self.untaken_end = true;
         }
         out.append(&mut stopped);
@@ -2319,7 +2320,10 @@ impl Translator {
     /// large its conversation has grown. Passed over for a task that is not a
     /// sub-agent this session spawned and is still running.
     fn task_progress(&mut self, system: wire::System, out: &mut Vec<Event>) {
-        let Some(id) = system.tool_use_id else { return };
+        let agent = system
+            .tool_use_id
+            .and_then(|call| self.agents.at_work_under(&call).map(str::to_owned));
+        let Some(id) = agent else { return };
         let step = system.description.as_deref().and_then(opening_line);
         self.agent_progress(&id, None, total_tokens(system.usage.as_ref()), step, out);
     }
@@ -2358,7 +2362,73 @@ impl Translator {
 
     /// Whether call `id` spawned a sub-agent that has not ended.
     fn is_running(&self, id: &str) -> bool {
-        self.agents.get(id) == Some(&Running::Yes)
+        self.agents.is_running(id)
+    }
+
+    /// The CLI's word that a task of its own has started. One that is a
+    /// sub-agent's is what joins the task id the CLI knows the agent by to
+    /// the call it is reported under, and is the only word that a finished
+    /// agent sent a message is at work again. Passed over for any other task,
+    /// whose own call has said it already.
+    fn task_started(&mut self, system: wire::System, out: &mut Vec<Event>) {
+        if system.task_type.as_deref() != Some(AGENT_TASK) {
+            return;
+        }
+        let (Some(task), Some(call)) = (system.task_id, system.tool_use_id) else {
+            return;
+        };
+        let spawned = Spawned {
+            parent: None,
+            label: labelled(
+                system.subagent_type.as_deref(),
+                system.description.as_deref(),
+            )
+            .unwrap_or_else(|| task.clone()),
+            kind: system.subagent_type,
+        };
+        let main = self
+            .tool_calls
+            .get(&call)
+            .is_none_or(|call| call.agent.is_none());
+        self.agent_task(&task, &call, spawned, main, out);
+    }
+
+    /// Takes in that the sub-agent the CLI calls `task` is at work under
+    /// `call`, which `main` says is the session's own, saying so where it
+    /// had ended.
+    fn agent_task(
+        &mut self,
+        task: &str,
+        call: &str,
+        spawned: Spawned,
+        main: bool,
+        out: &mut Vec<Event>,
+    ) {
+        if let Some(id) = self.agents.at_work(task, call, spawned) {
+            self.runs_again(&id, main, out);
+        }
+    }
+
+    /// Places a sub-agent that was set to work again before the call that
+    /// spawned it was known, by `envelope`, a message that names both.
+    fn agent_heard(&mut self, envelope: &wire::Envelope, out: &mut Vec<Event>) {
+        let (Some(task), Some(id)) = (&envelope.agent_id, &envelope.parent_tool_use_id) else {
+            return;
+        };
+        if let Some(id) = self.agents.heard(task, id) {
+            self.runs_again(&id, true, out);
+        }
+    }
+
+    /// Says that the sub-agent call `id` spawned, which had ended, is at work
+    /// again. Its model is said again with its next message, since the spawn
+    /// starts what is known of it over.
+    fn runs_again(&mut self, id: &str, main: bool, out: &mut Vec<Event>) {
+        self.agent_models.remove(id);
+        if main {
+            self.main_background.insert(id.to_owned());
+        }
+        out.extend(self.agents.spawned(id).map(|spawned| spawned.event(id)));
     }
 
     /// The events for the CLI saying that the background task call `id`
@@ -2367,9 +2437,8 @@ impl Translator {
     ///
     /// A notice, where `id` put a shell command in the background
     /// ([`background_ended`]). Nothing, where it did neither that nor spawn a
-    /// sub-agent. Nothing either for a sub-agent that has already ended — one
-    /// that is sent another message runs again and notifies again, and only
-    /// the first end is one this session saw begin.
+    /// sub-agent or set one to work again. Nothing either for a sub-agent
+    /// that has already ended, or that works under another call by now.
     ///
     /// The live stream spells the statuses `completed`, `failed` and
     /// `stopped`, which are the CLI's own schema for the message; its
@@ -2390,7 +2459,7 @@ impl Translator {
             });
             return out;
         }
-        if !self.is_agent(Some(id)) {
+        if self.agents.of(id).is_none() {
             return out;
         }
         let outcome = match status {
@@ -2406,7 +2475,9 @@ impl Translator {
                 return out;
             }
         };
-        self.agent_ended(id, outcome, &mut out);
+        if let Some(agent) = self.agents.at_work_under(id).map(str::to_owned) {
+            self.agent_ended(&agent, outcome, &mut out);
+        }
         out
     }
 
@@ -2429,7 +2500,7 @@ impl Translator {
                 .and_then(opening_line);
             self.agent_progress(id, None, None, answer, out);
         }
-        self.agents.insert(id.to_owned(), Running::No);
+        self.agents.end(id);
         out.push(Event::AgentExit {
             id: AgentId::new(id.to_owned()),
             outcome,
@@ -2595,6 +2666,7 @@ impl Translator {
     }
 
     fn assistant(&mut self, mut envelope: wire::Envelope, out: &mut Vec<Event>) {
+        self.agent_heard(&envelope, out);
         self.note_snapshot(&envelope);
         if let (Some(agent), Some(model)) = (
             envelope.parent_tool_use_id.as_deref(),
@@ -2693,13 +2765,13 @@ impl Translator {
                         },
                     );
                     if AGENT_TOOLS.contains(&name.as_str()) {
-                        self.agents.insert(id.clone(), Running::Yes);
-                        calls.push(Event::AgentSpawn {
-                            id: AgentId::new(id.clone()),
+                        let spawned = Spawned {
                             parent: agent.clone(),
                             kind: agent_kind(&input),
                             label: label_of(&input).unwrap_or_else(|| rendered.clone()),
-                        });
+                        };
+                        calls.push(spawned.event(&id));
+                        self.agents.spawn(&id, spawned);
                     }
                     calls.push(Event::ToolCallStart {
                         id: ToolCallId::new(id),
@@ -2828,6 +2900,7 @@ impl Translator {
             .filter_map(|meta| meta.id.clone())
             .filter(|id| envelope.refused(id))
             .collect();
+        let agent_at_work = envelope.agent_at_work().map(str::to_owned);
         let reported = envelope.tool_use_result;
         if main {
             self.goal_fed_back(envelope.message.content.as_ref(), out);
@@ -2849,6 +2922,12 @@ impl Translator {
                 continue;
             };
 
+            // Which agent the call spawned or set to work again, as a
+            // transcript says it, which keeps no `task_started`. Live, that
+            // line has said so already.
+            if let Some(task) = &agent_at_work {
+                self.agent_task(task, &tool_use_id, Spawned::default(), main, out);
+            }
             // The request the agent makes with this result carries what had
             // ended by then.
             if main {
@@ -5876,7 +5955,13 @@ fn total_tokens(usage: Option<&wire::TaskUsage>) -> Option<u64> {
 /// the kind of agent it asked for, where it named one, and what it was for.
 fn label_of(input: &serde_json::Value) -> Option<String> {
     let field = |key| input.get(key).and_then(serde_json::Value::as_str);
-    match (field("subagent_type"), field("description")) {
+    labelled(field("subagent_type"), field("description"))
+}
+
+/// What a sub-agent of `kind` given the task `description` describes is
+/// called; `None` where neither is said.
+fn labelled(kind: Option<&str>, description: Option<&str>) -> Option<String> {
+    match (kind, description) {
         (Some(kind), Some(description)) => Some(format!("{kind}: {description}")),
         (Some(kind), None) => Some(kind.to_owned()),
         (None, Some(description)) => Some(description.to_owned()),

@@ -51,6 +51,9 @@ const SHAPES: &[&str] = &[
     // A tool's result given back as blocks rather than a string; its text is
     // what the call's output is read from.
     "block/tool_result/text",
+    // The tools a `ToolSearch` found, each by its name. There is no text in
+    // one, so the call's output holds nothing of it.
+    "block/tool_result/tool_reference",
     "control_request/can_use_tool",
     "rate_limit_event",
     "result/success",
@@ -81,13 +84,16 @@ const SHAPES: &[&str] = &[
     // step it is on. One naming a background command is passed over.
     "system/task_notification",
     "system/task_progress",
+    // Read where the task is a sub-agent's: it names the agent by the CLI's
+    // own id beside the call it works under, which is how one that finished
+    // and was sent a message is known to be at work again.
+    "system/task_started",
     "system/thinking_tokens",
     // Sub-agent and background-task bookkeeping, recorded from Claude Code
     // 2.1.278. Each is passed over on purpose: what it says is already folded
     // from the call, the spawn and the notification. `translate.rs` gives the
     // reason for each.
     "system/background_tasks_changed",
-    "system/task_started",
     "system/task_updated",
     // The CLI's slash-command list: as it stood when the CLI answered the
     // `initialize` a session opens with, and whole again whenever it changes,
@@ -314,6 +320,8 @@ fn every_shape_in_the_recordings_is_one_this_bridge_was_written_for() {
 /// an Activity row with no model or no step, and no error anywhere. Here a
 /// recording that lacks one fails, naming the key.
 const SUB_AGENT_KEYS: &[(&str, &[&str], Kind)] = &[
+    ("system/task_started", &["task_id"], Kind::Text),
+    ("system/task_started", &["task_type"], Kind::Text),
     ("system/task_progress", &["tool_use_id"], Kind::Text),
     ("system/task_progress", &["description"], Kind::Text),
     (

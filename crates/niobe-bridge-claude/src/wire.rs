@@ -91,6 +91,12 @@ pub(crate) struct System {
     /// `task_notification`: the call that started the task, where a call did.
     pub(crate) tool_name: Option<String>,
     pub(crate) tool_use_id: Option<String>,
+    /// On `task_started`: the CLI's own id for the task, and what kind of
+    /// task it is: `local_agent` for a sub-agent, `local_bash` for a command.
+    pub(crate) task_id: Option<String>,
+    pub(crate) task_type: Option<String>,
+    /// On `task_started`: the kind of agent a sub-agent is.
+    pub(crate) subagent_type: Option<String>,
     /// On `permission_denied`: why the call was refused, in the CLI's words.
     pub(crate) decision_reason: Option<String>,
     /// On `task_notification`: how the task stopped — `completed`, `failed` or
@@ -98,7 +104,8 @@ pub(crate) struct System {
     /// which is read only for whether it is `compacting`.
     pub(crate) status: Option<String>,
     /// On `task_progress`: the step the task is on, worded by the CLI from
-    /// the tool call it last made — `Reading catalog/cache.py`.
+    /// the tool call it last made — `Reading catalog/cache.py`. On
+    /// `task_started`: what the task is for.
     pub(crate) description: Option<String>,
     /// On `task_notification`: what a sub-agent answered, in full.
     pub(crate) summary: Option<String>,
@@ -296,6 +303,10 @@ pub(crate) struct Envelope {
     /// answers with — and for nothing else.
     #[serde(default)]
     pub(crate) parent_tool_use_id: Option<String>,
+    /// The CLI's own id for the sub-agent that produced the message, where
+    /// one did: the `task_id` its `task_started` carries.
+    #[serde(default)]
+    pub(crate) agent_id: Option<String>,
     /// On a `user` line that carries a tool result: what the tool reported
     /// about itself, in a shape of the tool's own. Kept as a value because
     /// every tool shapes it differently — an object for most, a bare string
@@ -461,6 +472,16 @@ impl Envelope {
             .and_then(|result| result.get("status"))
             .and_then(serde_json::Value::as_str)
             == Some("async_launched")
+    }
+
+    /// The CLI's own id for the sub-agent the call this line answers spawned,
+    /// or set to work again by a message after it had finished.
+    pub(crate) fn agent_at_work(&self) -> Option<&str> {
+        let report = self.tool_use_result.as_ref()?;
+        report
+            .get("resumedAgentId")
+            .or_else(|| report.get("agentId"))?
+            .as_str()
     }
 }
 

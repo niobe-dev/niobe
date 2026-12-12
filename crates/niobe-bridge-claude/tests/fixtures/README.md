@@ -1857,3 +1857,47 @@ its end — as a shell that quits reads nothing more — and finds the session's
 figure a floor after each guess and whole after each `result`, and the last
 guess, which no `result` follows, owed under `claude-sonnet-5-5`, the id the
 bills name.
+
+## `resumed-agent.jsonl`
+
+One sub-agent spawned, finished, and sent another message, recorded from
+Claude Code 2.1.345 on 12 December 2026 with `claude-sonnet-5-5` and the agent
+on `claude-haiku-5-5`, in an empty directory. Two prompts: spawn an agent in
+the background that echoes `one`; once it has finished, send it a message to
+sleep three seconds and echo `two`. The lines are the CLI's own. The only
+edits: `system`/`init` cut down to the keys that say what ran;
+`system`/`commands_changed`, `system`/`thinking_tokens` and
+`rate_limit_event` left out, since they hold the machine's commands or
+nothing the recording is for; and the paths rewritten to `/repo` and
+`/tmp/tasks`.
+
+It exists for how the CLI reports an agent at work a second time. Its task id
+stays, `a7a2689a8a483bdf3`, and its own messages go on naming the `Agent` call
+that spawned it, but `task_started`, `task_progress` and `task_notification`
+name the `SendMessage` call:
+
+```sh
+jq -nc --argjson calls \
+  '["toolu_01452RiiCM1aJMxeGyqPYd8K", "toolu_01TxT4Lc74vHBmEziF11Sff3"]' '
+  foreach inputs as $l ({calls: 0};
+    .calls += ([$l | select(.type == "assistant") | .message.content[] |
+                select(.type == "tool_use")] | length) |
+    .said = ($l |
+      if .subtype == "task_started" and .task_type == "local_agent"
+      then "at work under " + .tool_use_id
+      elif .subtype == "task_notification" and (.tool_use_id | IN($calls[]))
+      then .status else null end);
+    select(.said) | [.calls, .said])' resumed-agent.jsonl
+```
+
+| Calls made | What the CLI said of the agent |
+| ---------- | ------------------------------ |
+| 1 | at work under `toolu_01452RiiCM1aJMxeGyqPYd8K`, the `Agent` call |
+| 3 | completed |
+| 5 | at work under `toolu_01TxT4Lc74vHBmEziF11Sff3`, the `SendMessage` call |
+| 7 | completed |
+
+`tests/stream.rs` folds it and asserts one agent running from call 1 to 3 and
+from 5 to 7, and none otherwise; and, read from the `SendMessage` call on, as
+a CLI started again on the conversation would send it, the same agent running
+from call 1 to 3, counted from there.

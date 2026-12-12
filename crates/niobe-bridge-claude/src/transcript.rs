@@ -1757,6 +1757,7 @@ impl Fold {
                 usage: None,
             },
             parent_tool_use_id: parent.clone(),
+            agent_id: None,
             tool_use_result: None,
             tool_result_meta: Vec::new(),
             request_id: None,
@@ -2023,6 +2024,7 @@ impl Fold {
                 usage: None,
             },
             parent_tool_use_id: agent.map(str::to_owned),
+            agent_id: None,
             tool_use_result: record.tool_use_result,
             // The CLI keeps no note of an interrupt in its own transcripts,
             // so an interrupted call reads as a failed one there; a refusal it
@@ -4895,6 +4897,46 @@ mod tests {
         format!(
             r#"{{"type":"user","message":{{"role":"user","content":"<task-notification>\n<task-id>a819f5cc82e486a11</task-id>\n<tool-use-id>{id}</tool-use-id>\n<output-file>/tmp/a.output</output-file>\n<status>{status}</status>\n<summary>Agent \"Summarize catalog/cache.py\" finished</summary>\n</task-notification>"}},"origin":{{"kind":"task-notification"}}}}"#
         )
+    }
+
+    /// The message that sets that agent to work again, and the CLI's answer.
+    const MESSAGED: [&str; 2] = [
+        r#"{"type":"assistant","message":{"id":"msg_2","model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"toolu_m","name":"SendMessage","input":{"to":"a819f5cc82e486a11","message":"Now the tests."}}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_m","content":[{"type":"text","text":"Resuming agent a819f5c"}]}]},"toolUseResult":{"success":true,"message":"Resuming agent a819f5c","resumedAgentId":"a819f5cc82e486a11"}}"#,
+    ];
+
+    /// When the agent spawned and ended, in `events`.
+    fn comings_and_goings(events: &[Event]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentSpawn { id, label, .. } => Some(format!("{id} at work: {label}")),
+                Event::AgentExit { id, outcome } => Some(format!("{id} {outcome:?}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sub_agent_in_a_transcript_sent_a_message_after_it_ended_works_again() {
+        let first_end = notification("toolu_a", "completed");
+        let second_end = notification("toolu_m", "completed");
+        let mut lines = LAUNCHED.to_vec();
+        lines.push(&first_end);
+        lines.extend(MESSAGED);
+        let at_work = "toolu_a at work: quick-lookup: Summarize catalog/cache.py";
+        assert_eq!(
+            comings_and_goings(&folded(&lines)),
+            [at_work, "toolu_a Completed", at_work]
+        );
+
+        // The first end told again is not the end of the second run, and the
+        // second run's end told twice ends it once.
+        lines.extend([first_end.as_str(), &second_end, &second_end]);
+        assert_eq!(
+            comings_and_goings(&folded(&lines)),
+            [at_work, "toolu_a Completed", at_work, "toolu_a Completed"]
+        );
     }
 
     #[test]

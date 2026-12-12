@@ -45,6 +45,7 @@
 //!
 //! [`Event`]: niobe_core::event::Event
 
+mod agents;
 mod backward;
 mod base64;
 mod driver;

@@ -766,6 +766,10 @@ reviewers that encode both, for an agent working in this tree.
   too large to hand over to, so a whole test run is counted from it rather than from the
   preview, and the file under `.niobe/trim/` Niobe's hook wrote an output it trimmed to, which the
   call's end carries as its `untrimmed` output, and both the driver and the transcript reader hand it to the translator;
+  `agents.rs` is which sub-agents are at work and the call the CLI reports each one under, which
+  for a finished agent sent another message is the call that sent it, joined to the agent by the
+  CLI's own task id (`task_started`, or the call's report in a transcript), so that the agent is
+  listed as running again, under the id it was spawned with, until that run ends;
   `goal.rs` reads the goal the operator set with `/goal` — set and cleared from the CLI's own reply
   to the command, each check that found it not met from the stop hook's feedback the CLI continues
   the turn with, and a check that found it met, which the stream never carries, from the last

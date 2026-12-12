@@ -3013,3 +3013,91 @@ mod prompt_suggestion {
         );
     }
 }
+
+const RESUMED_AGENT: &str = include_str!("fixtures/resumed-agent.jsonl");
+
+/// The sub-agents running after each line of `recording`, where that
+/// changed, beside how many calls the session had made by then.
+fn running_after_each_line(recording: &str) -> Vec<(usize, u64)> {
+    let mut translator = Translator::new("max").in_dir("/repo");
+    let mut state = SessionState::new();
+    let mut seen = vec![(0, 0)];
+    for line in recording.lines() {
+        for event in translator.line(line) {
+            state.apply(&event);
+        }
+        let running = state.running_agents().len();
+        if seen.last().map(|(before, _)| *before) != Some(running) {
+            seen.push((running, state.tools().started));
+        }
+    }
+    seen
+}
+
+/// The agent is launched by the first call, makes two — `echo one` and the
+/// call that hands its answer back — and ends. Two calls of the session's
+/// own later, the second of them the message that starts it again, it is
+/// running, makes two more and ends. Counted off the recording with the
+/// program in `tests/fixtures/README.md`.
+#[test]
+fn a_finished_sub_agent_sent_another_message_is_running_until_it_ends_again() {
+    assert_eq!(
+        running_after_each_line(RESUMED_AGENT),
+        [(0, 0), (1, 1), (0, 3), (1, 5), (0, 7)]
+    );
+}
+
+#[test]
+fn a_sub_agent_running_again_is_the_same_one_and_names_its_model_again() {
+    let mut translator = Translator::new("max").in_dir("/repo");
+    let said: Vec<String> = RESUMED_AGENT
+        .lines()
+        .flat_map(|line| translator.line(line))
+        .filter_map(|event| match event {
+            Event::AgentSpawn {
+                id, kind, label, ..
+            } => Some(format!("{id} spawned as {kind:?}: {label}")),
+            Event::AgentProgress {
+                id,
+                model: Some(model),
+                ..
+            } => Some(format!("{id} on {model}")),
+            Event::AgentProgress {
+                id,
+                latest: Some(latest),
+                ..
+            } if latest.starts_with("Running") => Some(format!("{id} {latest}")),
+            Event::AgentExit { id, outcome } => Some(format!("{id} {outcome:?}")),
+            _ => None,
+        })
+        .collect();
+    let id = "toolu_01452RiiCM1aJMxeGyqPYd8K";
+    let spawned = format!("{id} spawned as Some(\"general-purpose\"): general-purpose: Echo one");
+    assert_eq!(
+        said,
+        [
+            spawned.clone(),
+            format!("{id} on claude-haiku-5-5"),
+            format!("{id} Running Echo the word one"),
+            format!("{id} Completed"),
+            spawned,
+            format!("{id} on claude-haiku-5-5"),
+            format!("{id} Running Sleep 3 seconds then echo two"),
+            format!("{id} Completed"),
+        ]
+    );
+}
+
+/// The same recording from the message that starts the agent again: what a
+/// CLI started again on the conversation sends about an agent an earlier one
+/// spawned, whose own messages name the call that spawned it.
+#[test]
+fn a_sub_agent_an_earlier_process_spawned_is_running_once_it_is_sent_a_message() {
+    let resumed: String = RESUMED_AGENT
+        .lines()
+        .skip_while(|line| !line.contains("\"SendMessage\",\"input\""))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(resumed.lines().count() > 10, "the recording holds a resume");
+    assert_eq!(running_after_each_line(&resumed), [(0, 0), (1, 1), (0, 3)]);
+}
