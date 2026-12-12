@@ -4660,6 +4660,12 @@ mod tests {
     /// again, it runs `again`. Each start records the arguments it was given
     /// under `dir/seen`. Only `dir/bin` and the system's own directories are
     /// on its PATH, so no real `claude` can be reached.
+    ///
+    /// The profile sets the scheduler's switch to `0`, so that what `again`
+    /// finds it set to is known whatever the environment the test runs in
+    /// holds — a Niobe session hands its own commands
+    /// `CLAUDE_CODE_DISABLE_CRON=1` — and reads `1` only where Niobe turned
+    /// the scheduler off.
     #[cfg(unix)]
     fn stopped_after_one_turn(dir: &Path, again: &str) -> Config {
         use std::os::unix::fs::PermissionsExt;
@@ -4688,7 +4694,8 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in is made executable");
         config(&format!(
-            "[profiles.max]\nbackend = \"claude\"\nenv = {{ PATH = \"{}:/usr/bin:/bin\" }}\n",
+            "[profiles.max]\nbackend = \"claude\"\n\
+             env = {{ PATH = \"{}:/usr/bin:/bin\", CLAUDE_CODE_DISABLE_CRON = \"0\" }}\n",
             bin.display()
         ))
     }
@@ -4948,7 +4955,7 @@ mod tests {
         let (argv, cron, events, loaded) = started_again_after(Recheck::new(|| Rechecked::Go));
 
         assert!(!argv.contains("--setting-sources"), "{argv}");
-        assert_eq!(cron, "", "the operator let it schedule");
+        assert_eq!(cron, "0", "the operator let it schedule");
         assert!(notices(&events).is_empty(), "{events:#?}");
         assert!(loaded);
     }

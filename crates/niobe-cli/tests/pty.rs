@@ -527,6 +527,9 @@ fn shell_command(slave: &File, cwd: &Path) -> Command {
         // Which notification the shell sends is read off it, and the
         // terminal running the tests is not the one under test.
         .env_remove("TERM_PROGRAM")
+        // A Niobe session hands its own commands this switch, which the
+        // stand-ins report; the binary under test is to set it itself.
+        .env_remove("CLAUDE_CODE_DISABLE_CRON")
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
