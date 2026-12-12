@@ -766,12 +766,19 @@ fn whose_each_row_is_shows_where_two_agents_calls_interleave() {
 }
 
 /// Summed up, the transcript leaves what each sub-agent said and called to
-/// the view narrowed to it: the session's hand-off is the agent's row, and
-/// the session's own words are what is read.
+/// the view narrowed to it, and each agent at work is listed once, at the
+/// foot: the hand-off is a count on the line of what the session did.
 #[test]
-fn summed_up_the_sub_agents_work_is_left_to_their_hand_off_rows() {
+fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
     let frame = screen(&mut session_with_two_agents_at_work(), 120, 30);
-    assert!(frame.contains("▾ Agent ×2"), "{frame}");
+    assert!(frame.contains("  Started 2 agents "), "{frame}");
+    assert!(!frame.contains("Agent ×2"), "{frame}");
+    for task in ["Review fetch", "Review cache"] {
+        let named = |line: &&str| line.contains(task) && !line.contains("in parallel");
+        let rows: Vec<&str> = frame.lines().filter(named).collect();
+        assert_eq!(rows.len(), 1, "{task} is listed once:\n{frame}");
+        assert!(rows[0].contains("[•_•] deep"), "{frame}");
+    }
     assert!(frame.contains("Both reviewers are working."), "{frame}");
     for row in ["↳ deep1", "↳ deep2", "deep1 catalog/fetch.py"] {
         assert!(!frame.contains(row), "{row} is on screen:\n{frame}");
@@ -5933,7 +5940,7 @@ fn each_agents_row_says_the_last_thing_it_was_seen_doing() {
     };
 
     assert!(
-        lines[at("[•_•] test ")].contains("▸ Reading tests/stream.rs"),
+        lines[at("[•_•] test ")].contains("▸ reading tests/stream.rs"),
         "{frame}"
     );
     // The agent drawn last hangs from the last branch, and says nothing of

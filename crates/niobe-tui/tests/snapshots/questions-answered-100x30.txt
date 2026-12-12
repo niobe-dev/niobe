@@ -23,7 +23,7 @@
  ┃                                       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  █ │     ▾ diagrams/                │
  ┃                                                             █ │       cache.png          —   — │
  ┃ still running                                               ┃ │     caching.md         +64 −22 │
- ┃   └ [•_•] test Cover tests… ▸ Reading tests/stream… running ┃ │   ▾ server/                    │
+ ┃   └ [•_•] test Cover tests/f… ▸ reading tests/stream.rs   — ┃ │   ▾ server/                    │
  ┃ ─────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                │
  ┃  ask  >  Ask for a change · @ file           Ctrl+J newline ┃ │       manifest.ts      +97  −4 │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └────────────────────────────────┘

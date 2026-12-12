@@ -1938,6 +1938,10 @@ pub struct SubAgent {
     pub context_tokens: Option<u64>,
     /// The last thing it was observed doing, in its backend's words.
     pub latest: Option<String>,
+    /// How many calls it had made when it was last set to work: what it made
+    /// before it finished and was sent another message, and none for an
+    /// agent spawned once.
+    pub calls_before: usize,
 }
 
 impl SubAgent {
@@ -4655,6 +4659,7 @@ impl App {
             Event::AgentSpawn {
                 id, kind, label, ..
             } => {
+                let calls_before = self.agent_calls_ever(id);
                 let spawned = SubAgent {
                     id: id.clone(),
                     kind: kind.clone(),
@@ -4665,6 +4670,7 @@ impl App {
                     model: None,
                     context_tokens: None,
                     latest: None,
+                    calls_before,
                 };
                 let renamed = self.agents.spawn(spawned);
                 if !self.reading_back {
@@ -4829,8 +4835,7 @@ impl App {
     }
 
     /// What sub-agent `id`'s open call is doing, in a few words —
-    /// `running cargo test`, `reading ui.rs` — or `None` where it has none
-    /// running.
+    /// `cargo test`, `reading ui.rs` — or `None` where it has none running.
     pub fn agent_doing(&self, id: &AgentId) -> Option<String> {
         self.agent_entries.of(id).iter().rev().find_map(|&at| {
             let entry = self.entries.get(at)?;
@@ -4839,9 +4844,19 @@ impl App {
         })
     }
 
-    /// How many tool calls sub-agent `id` has made so far, running ones
-    /// included, as the transcript holds them under its entries.
-    pub fn agent_calls(&self, id: &AgentId) -> usize {
+    /// How many tool calls sub-agent `id` has made since it was last set to
+    /// work, running ones included: what its clock is measured over. `None`
+    /// where none was seen of an agent its backend says is at a step, since
+    /// its calls are then not reported rather than not made.
+    pub fn agent_calls(&self, id: &AgentId) -> Option<usize> {
+        let agent = self.agents.get(id)?;
+        let calls = self.agent_calls_ever(id).saturating_sub(agent.calls_before);
+        (calls > 0 || agent.latest.is_none()).then_some(calls)
+    }
+
+    /// How many tool calls sub-agent `id` has made in all, as the transcript
+    /// holds them under its entries.
+    fn agent_calls_ever(&self, id: &AgentId) -> usize {
         self.agent_entries
             .of(id)
             .iter()
@@ -30327,9 +30342,59 @@ mod tests {
         );
         assert_eq!(
             app.agent_doing(&AgentId::new("a1")).as_deref(),
-            Some("running grep"),
+            Some("grep"),
             "what the agent is doing is said briefly"
         );
+    }
+
+    /// An agent sent another message after it finished is timed from then,
+    /// and its calls are counted from then too, live and read back alike. One
+    /// its backend says is at a step, with no call of it seen, made a number
+    /// of calls nobody knows.
+    #[test]
+    fn an_agents_calls_are_counted_from_when_it_was_last_set_to_work() {
+        let spawn = Event::AgentSpawn {
+            id: "a1".into(),
+            parent: None,
+            kind: None,
+            label: "look around".to_owned(),
+        };
+        let call = |id: &str| Event::ToolCallStart {
+            id: id.into(),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            summary: Some("a.py".to_owned()),
+            agent: Some("a1".into()),
+            touches: Vec::new(),
+        };
+        let step = Event::AgentProgress {
+            id: "a1".into(),
+            model: None,
+            context_tokens: None,
+            latest: Some("Reading a.py".to_owned()),
+        };
+        let exit = Event::AgentExit {
+            id: "a1".into(),
+            outcome: AgentOutcome::Completed,
+        };
+        let agent = AgentId::new("a1");
+        let events = [
+            (spawn.clone(), Some(0)),
+            (step, None),
+            (call("r1"), Some(1)),
+            (call("r2"), Some(2)),
+            (exit, Some(2)),
+            (spawn, Some(0)),
+            (call("r3"), Some(1)),
+        ];
+        let mut live = app().attached();
+        for (event, calls) in &events {
+            live.apply(event);
+            assert_eq!(live.agent_calls(&agent), *calls, "after {event:?}");
+        }
+        let mut read_back = app();
+        read_back.extend(events.iter().map(|(event, _)| event));
+        assert_eq!(read_back.agent_calls(&agent), Some(1));
     }
 
     /// A command running again is measured against how long it took the

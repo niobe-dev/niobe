@@ -51,9 +51,9 @@
  ║                                                                                                                                               ║ │     verify.ts                             +9 −11 │
  ║                                                                                                                                               ║ │   CHANGELOG.md                            +0  −0 │
  ║ still running                                                                                                                                 ║ │   …n => tests/fixtures/manifest.v2.json   +6  −3 │
- ║   ├ [•_•] test  Cover tests/fetch.test.ts                                                             ▸ Reading tests/stream.rs sonnet 1m 42s ║ │                                                  │
- ║   ├ [•_•] deep1 Review fetch.py                                                                                                  2 calls · 0s ║ │                                                  │
- ║   └ [•_•] deep2 Review cache.py                                                                                                   1 call · 0s ║ │                                                  │
+ ║   ├ [•_•] test  Cover tests/fetch.test.ts ▸ reading tests/stream.rs                                                    sonnet — calls  1m 42s ║ │                                                  │
+ ║   ├ [•_•] deep1 Review fetch.py                                                                                               2 calls      0s ║ │                                                  │
+ ║   └ [•_•] deep2 Review cache.py                                                                                               1 call       0s ║ │                                                  │
  ║ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ║ │                                                  │
  ║  ask  >  Ask for a change · @ file · Ctrl+F find                                                Shift+Tab cycles · Ctrl+J newline · Tab panes ║ │                                                  │
  ╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝ └──────────────────────────────────────────────────┘

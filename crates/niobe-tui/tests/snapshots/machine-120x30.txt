@@ -23,7 +23,7 @@
  ┃   304 path asserts a body that is no longer sent.                         █ │       0004-etags.md          +34  −1 │
  ┃                                                                           █ │     ▾ diagrams/                      │
  ┃ still running                                                             ┃ │       cache.png                —   — │
- ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │     caching.md               +64 −22 │
+ ┃   └ [•_•] test Cover tests/fet… ▸ reading tests/stream.rs  sonnet  1m 42s ┃ │     caching.md               +64 −22 │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │   ▾ server/                          │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │     ▾ handlers/                      │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘

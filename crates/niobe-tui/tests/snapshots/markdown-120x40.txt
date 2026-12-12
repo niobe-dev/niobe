@@ -33,7 +33,7 @@
  ┃   │ if (res.status === 304) return cached.body;                           █ │       etag.ts                +41 −37 │
  ┃                                                                           █ │     index.ts                  +8  −6 │
  ┃ still running                                                             ┃ │   ▾ tests/                           │
- ┃   └ [•_•] test Cover tests/fetch… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │     ▾ fixtures/                      │
+ ┃   └ [•_•] test Cover tests/fet… ▸ reading tests/stream.rs  sonnet  1m 42s ┃ │     ▾ fixtures/                      │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │       …st_not_modified.json  +97  −0 │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │     etag.test.ts            +122  −8 │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘

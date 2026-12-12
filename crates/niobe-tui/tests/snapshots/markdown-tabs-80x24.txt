@@ -17,7 +17,7 @@
 ┃   │ }                                                                        █
 ┃                                                                              █
 ┃ still running                                                                ┃
-┃   └ [•_•] test Cover tests/fetch.te… ▸ Reading tests/stream.rs sonnet 1m 42s ┃
+┃   └ [•_•] test Cover tests/fetch.… ▸ reading tests/stream.rs  sonnet  1m 42s ┃
 ┃ ──────────────────────────────────────────────────────────────────────────── ┃
 ┃  ask  >  Ask for a change · @ file · Ctrl+F find              Ctrl+J newline ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

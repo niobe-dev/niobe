@@ -1,18 +1,18 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
- ┃                               Review fetch.py and cache.py in parallel.   ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
- ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃ ▾ Agent ×2       deep-reasoner: Review fetch.py, deep-reasoner: R…  240 B ┃ │    in 4d 1h · ~6.1%/d · lasts        │
- ┃   ├ deep-reasoner: Review fetch.py                                  120 B ┃ │ ──────────────────────────────────── │
- ┃   └ deep-reasoner: Review cache.py                                  120 B ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃                                                                           ┃ │ 5h         62% ▓▓░░ resets 16:40     │
+ ┃                              ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃                               Review fetch.py and cache.py in parallel.   ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃                                                                           ┃ │ ──────────────────────────────────── │
+ ┃   Started 2 agents                                                        ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
  ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
  ┃ ◆ Both reviewers are working.                                             ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃ ! denied  deep1 › Bash · curl -sI localhost:8080                          ┃ └──────────────────────────────────────┘
  ┃                                                                           ┃ ┌────────────── Changes ───────────────┐
  ┃   ┌─ ? deep2 asks ─────────────────────────────────────── blocks turn 1 ┐ ┃ │ ⎇ main ↑3                            █
- ┃   │ to run Bash                                                         │ ┃ │ ▾ Working tree  +≥977 −≥259          █
+ ┃   │ to run Bash                                                         │ █ │ ▾ Working tree  +≥977 −≥259          █
  ┃   │ python3 probe.py                                                    │ █ │   ▾ catalog/                         █
  ┃   │                                                                     │ █ │     ▾ cache/                         █
  ┃   │ ▶ 1. Allow once                                      this call only │ █ │       lru.ts                 +31  −9 █

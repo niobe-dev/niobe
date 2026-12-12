@@ -548,14 +548,14 @@
 <rect x="108" y="450" width="9" height="18" fill="#020803"/>
 <rect x="117" y="450" width="36" height="18" fill="#020803"/>
 <text x="117" y="463" textLength="36" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">test</text>
-<rect x="153" y="450" width="171" height="18" fill="#020803"/>
-<text x="153" y="463" textLength="171" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9bffb0"> Cover tests/fetch…</text>
-<rect x="324" y="450" width="27" height="18" fill="#020803"/>
-<text x="324" y="463" textLength="27" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41"> ▸ </text>
-<rect x="351" y="450" width="270" height="18" fill="#020803"/>
-<text x="351" y="463" textLength="270" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">Reading tests/stream.rs sonnet</text>
-<rect x="621" y="450" width="63" height="18" fill="#020803"/>
-<text x="621" y="463" textLength="63" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41"> 1m 42s</text>
+<rect x="153" y="450" width="153" height="18" fill="#020803"/>
+<text x="153" y="463" textLength="153" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9bffb0"> Cover tests/fet…</text>
+<rect x="306" y="450" width="27" height="18" fill="#020803"/>
+<text x="306" y="463" textLength="27" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41"> ▸ </text>
+<rect x="333" y="450" width="279" height="18" fill="#020803"/>
+<text x="333" y="463" textLength="279" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">reading tests/stream.rs  sonnet</text>
+<rect x="612" y="450" width="72" height="18" fill="#020803"/>
+<text x="612" y="463" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">  1m 42s</text>
 <rect x="684" y="450" width="9" height="18" fill="#020803"/>
 <rect x="693" y="450" width="9" height="18" fill="#020803"/>
 <text x="693" y="463" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>

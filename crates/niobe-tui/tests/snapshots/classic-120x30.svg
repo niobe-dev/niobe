@@ -545,12 +545,12 @@
 <text x="45" y="463" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#aaaaaa">└ </text>
 <rect x="63" y="450" width="45" height="18" fill="#0000aa"/>
 <text x="63" y="463" textLength="45" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffff55" font-weight="bold">[•_•]</text>
-<rect x="108" y="450" width="243" height="18" fill="#0000aa"/>
-<text x="108" y="463" textLength="243" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffff55"> test Cover tests/fetch… ▸ </text>
-<rect x="351" y="450" width="270" height="18" fill="#0000aa"/>
-<text x="351" y="463" textLength="270" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#aaaaaa">Reading tests/stream.rs sonnet</text>
-<rect x="621" y="450" width="72" height="18" fill="#0000aa"/>
-<text x="621" y="463" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffff55"> 1m 42s </text>
+<rect x="108" y="450" width="225" height="18" fill="#0000aa"/>
+<text x="108" y="463" textLength="225" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffff55"> test Cover tests/fet… ▸ </text>
+<rect x="333" y="450" width="279" height="18" fill="#0000aa"/>
+<text x="333" y="463" textLength="279" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#aaaaaa">reading tests/stream.rs  sonnet</text>
+<rect x="612" y="450" width="81" height="18" fill="#0000aa"/>
+<text x="612" y="463" textLength="81" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffff55">  1m 42s </text>
 <rect x="693" y="450" width="9" height="18" fill="#0000aa"/>
 <text x="693" y="463" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffffff">║</text>
 <rect x="702" y="450" width="9" height="18" fill="#0000aa"/>

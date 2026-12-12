@@ -3399,7 +3399,8 @@ pub(crate) fn order(
 ///
 /// What a sub-agent did is not the session's to say: its words are its
 /// conversation with the session, which the session's own reply reads for
-/// the operator, and its hand-off stays a row of its own. A run goes on
+/// the operator, and its hand-off is counted with the session's calls, the
+/// agent itself listed at the foot while it runs. A run goes on
 /// across the sub-agents' entries it leaves out, since agents working side
 /// by side interleave with the session's calls without interrupting them.
 fn compacted(entries: &[Entry], order: Vec<Slot>) -> Vec<Slot> {
@@ -7334,10 +7335,10 @@ fn agent_figures(
 /// header's counts are where it went: in a long session a list of every
 /// agent spawned buries the ones at work under the ones that stopped.
 ///
-/// The tag, what it is doing and the model each have a column as wide as the
-/// widest in the list, so the tasks start in one column and the times end in
-/// another. The model is drawn only where the agent's own messages named one,
-/// by its family where no other listed agent's model shares it.
+/// Every column is the list's and not the row's, so each starts in one place
+/// on every row. The model is drawn only where the agent's own messages named
+/// one, by its family where no other listed agent's model shares it, and its
+/// cell is blank where none did.
 ///
 /// What it is doing is the call the agent has open, said briefly
 /// ([`crate::doing`]), and otherwise the last thing its backend reported it
@@ -7366,11 +7367,10 @@ fn agent_rows(
 /// A row for each sub-agent running now: see [`agent_rows`]. Nothing where
 /// none is running.
 ///
-/// Each agent's status says how many calls it has made so far beside how
-/// long it has run: the backend reports no share of an agent's task done, and
+/// Each row ends in how many calls the agent has made so far and how long it
+/// has run: the backend reports no share of an agent's task done, and
 /// a count that keeps rising is what says it is getting on with it.
 fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let mut rows = Vec::new();
     // Tagged among every agent the session spawned, so that an agent keeps
     // the tag the transcript names it by when another one stops.
     let (running, tags): (Vec<&SubAgent>, Vec<&String>) = app
@@ -7380,61 +7380,63 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
         .filter(|(agent, _)| agent.is_running())
         .unzip();
     let models = agent_models(&running);
-    let tag_column = tags.iter().map(|tag| text::width(tag)).max().unwrap_or(0);
-    let model_column = models
+    let calls: Vec<Option<usize>> = running
         .iter()
-        .flatten()
-        .map(|model| text::width(model))
-        .max()
-        .unwrap_or(0);
+        .map(|agent| app.agent_calls(&agent.id))
+        .collect();
     let doing: Vec<Option<String>> = running
         .iter()
-        .map(|agent| app.agent_doing(&agent.id).or_else(|| agent.latest.clone()))
+        .map(|agent| {
+            app.agent_doing(&agent.id)
+                .or_else(|| agent.latest.as_deref().map(crate::doing::observed))
+        })
         .collect();
-    let doing_column = doing
-        .iter()
-        .flatten()
-        .map(|said| text::width(said))
-        .max()
-        .unwrap_or(0)
-        .min(AGENT_DOING_MOST);
-
-    for (seat, (((agent, tag), model), doing)) in running
+    let lines: Vec<AgentLine<'_>> = running
         .into_iter()
         .zip(tags)
         .zip(models)
         .zip(doing)
+        .zip(calls_column(&calls))
         .enumerate()
-    {
-        let status = match app.agent_calls(&agent.id) {
-            0 => agent_status(agent, app.stamp()),
-            1 => format!("1 call · {}", agent_status(agent, app.stamp())),
-            calls => format!("{calls} calls · {}", agent_status(agent, app.stamp())),
-        };
-        // The status is right-aligned at the pane's edge, so it needs no
-        // column of its own: one as wide as `12m 40s` on every row would take
-        // the room of another agent's task.
-        let columns = AgentColumns {
-            tag: tag_column,
-            doing: doing_column,
-            model: model.as_ref().map_or(0, |_| model_column),
-            status: text::width(&status),
-            task: 0,
-        };
-        rows.push(agent_row(
-            AgentLine {
+        .map(
+            |(seat, ((((agent, tag), model), doing), calls))| AgentLine {
                 face: agent_face(app.stamp(), seat),
                 tag,
                 task: agent.task(),
-                doing: doing.as_deref(),
+                doing,
                 model,
-                status: &status,
+                calls,
+                ran: agent_ran(agent, app.stamp()),
             },
-            columns.fitted(width),
-            theme,
-        ));
+        )
+        .collect();
+    let columns = AgentColumns::of(&lines).fitted(width);
+    lines
+        .iter()
+        .map(|line| agent_row(line, columns, theme))
+        .collect()
+}
+
+/// How many calls each agent has made, as one column says it: the numbers
+/// end in one place and the words start in one. An em dash where nothing
+/// says how many, and no column where nothing says it of any of them.
+fn calls_column(calls: &[Option<usize>]) -> Vec<String> {
+    if calls.iter().all(Option::is_none) {
+        return vec![String::new(); calls.len()];
     }
-    rows
+    let said: Vec<(String, &str)> = calls
+        .iter()
+        .map(|calls| match calls {
+            Some(1) => ("1".to_owned(), "call"),
+            Some(calls) => (calls.to_string(), "calls"),
+            None => (NO_FIGURE.to_owned(), "calls"),
+        })
+        .collect();
+    let numbers = said.iter().map(|(n, _)| text::width(n)).max().unwrap_or(0);
+    let words = said.iter().map(|(_, word)| word.len()).max().unwrap_or(0);
+    said.iter()
+        .map(|(n, word)| format!("{n:>numbers$} {word:<words$}"))
+        .collect()
 }
 
 /// A sub-agent's face, which opens its row: a robot's head, so an agent
@@ -7481,121 +7483,141 @@ struct AgentLine<'a> {
     face: &'static str,
     tag: &'a str,
     task: &'a str,
-    doing: Option<&'a str>,
+    doing: Option<String>,
     model: Option<String>,
-    status: &'a str,
+    /// How many calls it has made, as [`calls_column`] words it.
+    calls: String,
+    /// How long it has run.
+    ran: String,
 }
 
-/// The columns an agent's row is drawn in. The task takes what the others
-/// leave of the row.
+/// The columns every agent's row is drawn in.
 #[derive(Debug, Clone, Copy)]
 struct AgentColumns {
     tag: usize,
+    task: usize,
     doing: usize,
     model: usize,
-    status: usize,
-    task: usize,
+    calls: usize,
+    ran: usize,
 }
 
 impl AgentColumns {
-    /// The columns in a row `width` wide, each giving way where it would
-    /// leave the task less than [`AGENT_LABEL_LEAST`]: a row that names the
-    /// model and not what the agent is for says nothing about which agent it
-    /// is. The model gives way first, since what the agent is doing is worth
-    /// more than which model does it; then what it is doing narrows, to
-    /// [`AGENT_DOING_LEAST`], and past that gives way, the model drawn again
-    /// where it fits without it.
+    /// The columns wide enough for every one of `lines`.
+    ///
+    /// What an agent is doing changes with every call it makes, so its
+    /// column is as wide whatever it says: one as wide as its words would
+    /// move every column after it a few times a second.
+    fn of(lines: &[AgentLine<'_>]) -> Self {
+        let widest = |cell: &dyn Fn(&AgentLine<'_>) -> usize| lines.iter().map(cell).max();
+        let column = |cell: &dyn Fn(&AgentLine<'_>) -> usize| widest(cell).unwrap_or(0);
+        let some_doing = lines.iter().any(|line| line.doing.is_some());
+        Self {
+            tag: column(&|line| text::width(line.tag)),
+            task: column(&|line| text::width(line.task)),
+            doing: if some_doing { AGENT_DOING_WANTED } else { 0 },
+            model: column(&|line| line.model.as_deref().map_or(0, text::width)),
+            calls: column(&|line| text::width(&line.calls)),
+            ran: column(&|line| text::width(&line.ran)),
+        }
+    }
+
+    /// The columns in a row `width` wide, filling it: the task has the room
+    /// it needs and what the agent is doing the rest of the row.
+    ///
+    /// Where there is not room for both, the task narrows first, to
+    /// [`AGENT_LABEL_LEAST`], and no further: a row that names the model and
+    /// not what the agent is for says nothing about which agent it is. Then
+    /// the model gives way, since what the agent is doing is worth more than
+    /// which model does it, once that would have under [`AGENT_DOING_FAIR`];
+    /// and under [`AGENT_DOING_LEAST`] it gives way itself, the model drawn
+    /// again where it fits without it.
     fn fitted(self, width: usize) -> Self {
-        let task = |model: usize, doing: usize| {
+        let room = |model: usize| {
             width.saturating_sub(
                 AGENT_GLYPH
                     + self.tag
                     + AGENT_GAP
-                    + gapped(doing, text::width(AGENT_DOING_MARK) + AGENT_GAP)
-                    + gapped(model, 0)
-                    + AGENT_GAP
-                    + self.status,
+                    + gapped(model)
+                    + gapped(self.calls)
+                    + text::width(AGENT_RAN_GAP)
+                    + self.ran,
             )
         };
-        let narrowed = || {
-            let opens = 2 * AGENT_GAP + text::width(AGENT_DOING_MARK);
-            task(0, 0)
-                .checked_sub(AGENT_LABEL_LEAST + opens)
-                .filter(|&room| room >= AGENT_DOING_LEAST.min(self.doing))
-                .map(|room| room.min(self.doing))
+        let shared = |model: usize, least: usize| {
+            let room = room(model).checked_sub(2 * AGENT_GAP + text::width(AGENT_DOING_MARK))?;
+            let most = room.saturating_sub(self.doing).max(AGENT_LABEL_LEAST);
+            let task = self.task.min(most);
+            let doing = room.checked_sub(task).filter(|&doing| doing >= least)?;
+            Some(Self {
+                task,
+                doing,
+                model,
+                ..self
+            })
         };
-        let (model, doing) = match (self.model, self.doing) {
-            (model, doing) if task(model, doing) >= AGENT_LABEL_LEAST => (model, doing),
-            (model, _) => match narrowed() {
-                Some(doing) => (0, doing),
-                None if task(model, 0) >= AGENT_LABEL_LEAST => (model, 0),
-                None => (0, 0),
-            },
-        };
-        Self {
+        let alone = |model: usize| Self {
+            task: room(model),
+            doing: 0,
             model,
-            doing,
-            task: task(model, doing),
             ..self
-        }
+        };
+        let both = match self.doing {
+            0 => None,
+            _ => shared(self.model, AGENT_DOING_FAIR).or_else(|| shared(0, AGENT_DOING_LEAST)),
+        };
+        both.unwrap_or_else(|| match room(self.model) >= AGENT_LABEL_LEAST {
+            true => alone(self.model),
+            false => alone(0),
+        })
     }
 }
 
-/// A column, the gap before it and the `mark` it opens with, or nothing for
-/// a column not drawn.
-fn gapped(column: usize, mark: usize) -> usize {
+/// A column and the gap before it, or nothing for a column not drawn.
+fn gapped(column: usize) -> usize {
     match column {
         0 => 0,
-        column => AGENT_GAP + mark + column,
+        column => AGENT_GAP + column,
     }
 }
 
 /// One agent's row, in `columns`.
-fn agent_row(line: AgentLine<'_>, columns: AgentColumns, theme: &Theme) -> Line<'static> {
-    let AgentLine {
-        face,
-        tag,
-        task,
-        doing,
-        model,
-        status,
-    } = line;
-    let room = columns.task;
-    let task = text::truncate(task, room);
-    let pad = room.saturating_sub(text::width(&task));
-    let colour = theme.agent;
+fn agent_row(line: &AgentLine<'_>, columns: AgentColumns, theme: &Theme) -> Line<'static> {
+    let cell = |said: &str, column: usize| text::pad(&text::truncate(said, column), column);
+    let agent = Style::new().fg(theme.agent);
+    let dim = Style::new().fg(theme.dim);
     let mut row = vec![
-        Span::styled(face, Style::new().fg(colour).bold()),
+        Span::styled(line.face, agent.bold()),
         Span::raw(AGENT_SPACE),
-        Span::styled(text::pad(tag, columns.tag), Style::new().fg(colour)),
+        Span::styled(cell(line.tag, columns.tag), agent),
         Span::raw(AGENT_SPACE),
-        Span::styled(task, Style::new().fg(theme.fg)),
-        Span::raw(" ".repeat(pad)),
+        Span::styled(cell(line.task, columns.task), Style::new().fg(theme.fg)),
     ];
     if columns.doing > 0 {
-        let (mark, said) = match doing {
-            Some(doing) => (AGENT_DOING_MARK, text::truncate(doing, columns.doing)),
-            None => (" ", String::new()),
+        let mark = match line.doing {
+            Some(_) => AGENT_DOING_MARK,
+            None => " ",
         };
-        row.push(Span::styled(
-            format!(" {mark}{AGENT_SPACE}"),
-            Style::new().fg(colour),
-        ));
-        row.push(Span::styled(
-            text::pad(&said, columns.doing),
-            Style::new().fg(theme.dim),
-        ));
+        row.push(Span::styled(format!(" {mark}{AGENT_SPACE}"), agent));
+        let doing = line.doing.as_deref().unwrap_or_default();
+        row.push(Span::styled(cell(doing, columns.doing), dim));
     }
     if columns.model > 0 {
-        let model = text::truncate(&model.unwrap_or_default(), columns.model);
+        let model = line.model.as_deref().unwrap_or_default();
         row.push(Span::styled(
-            format!(" {}", text::pad(&model, columns.model)),
-            Style::new().fg(theme.dim),
+            format!(" {}", cell(model, columns.model)),
+            dim,
+        ));
+    }
+    if columns.calls > 0 {
+        row.push(Span::styled(
+            format!(" {}", cell(&line.calls, columns.calls)),
+            agent,
         ));
     }
     row.push(Span::styled(
-        format!(" {status:>width$}", width = columns.status),
-        Style::new().fg(colour),
+        format!("{AGENT_RAN_GAP}{:>width$}", line.ran, width = columns.ran),
+        agent,
     ));
     Line::from(row)
 }
@@ -7615,14 +7637,13 @@ fn agent_models(agents: &[&SubAgent]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// A running sub-agent's status column: how long it has run, where the
-/// shell has both the moment it started and the moment it is drawing at — a
-/// session read back from a log that kept no times has neither, and
-/// `running` is what there is to say.
-fn agent_status(agent: &SubAgent, now: Option<Stamp>) -> String {
+/// How long a sub-agent has run, where the shell has both the moment it
+/// started and the moment it is drawing at. A session read back from a log
+/// that kept no times has neither, and an em dash is what there is to say.
+fn agent_ran(agent: &SubAgent, now: Option<Stamp>) -> String {
     match agent.at.zip(now).and_then(|(at, now)| now.since(at)) {
         Some(ran) => clock::spent(ran),
-        None => "running".to_owned(),
+        None => NO_FIGURE.to_owned(),
     }
 }
 
@@ -7633,9 +7654,16 @@ const AGENT_GLYPH: usize = 6;
 /// What stands before what an agent is doing, setting it off from its task.
 const AGENT_DOING_MARK: &str = "▸";
 
-/// The most of what an agent is doing its row gives a column to: a glance,
-/// not the call, whose own row says it whole.
-const AGENT_DOING_MOST: usize = 32;
+/// What stands between how many calls an agent has made and how long it has
+/// run: no mark, since each is right-aligned in a column of its own.
+const AGENT_RAN_GAP: &str = "  ";
+
+/// The room what an agent is doing is given before a long task narrows for
+/// it: a glance, not the call, whose own row says it whole.
+const AGENT_DOING_WANTED: usize = 24;
+
+/// The least of what an agent is doing the model is drawn beside.
+const AGENT_DOING_FAIR: usize = 20;
 
 /// The least of what an agent is doing its row narrows it to before giving
 /// it up: fewer cells than this say a verb and nothing it is done to.
@@ -12680,26 +12708,16 @@ mod tests {
     #[test]
     fn a_wide_agent_tag_leaves_the_agents_status_whole_at_the_pane_edge() {
         let theme = Theme::default();
-        let columns = AgentColumns {
-            tag: text::width("漢字漢字"),
-            doing: 0,
-            model: 0,
-            status: text::width("running"),
-            task: 0,
+        let line = AgentLine {
+            tag: "漢字漢字",
+            task: "書く",
+            doing: None,
+            model: None,
+            ..agent_line("", "", None)
         };
-        let row = line_text(&agent_row(
-            AgentLine {
-                face: AGENT_FACE,
-                tag: "漢字漢字",
-                task: "書く",
-                doing: None,
-                model: None,
-                status: "running",
-            },
-            columns.fitted(60),
-            &theme,
-        ));
-        assert!(row.ends_with(" running"), "{row:?}");
+        let columns = AgentColumns::of(std::slice::from_ref(&line));
+        let row = line_text(&agent_row(&line, columns.fitted(60), &theme));
+        assert!(row.ends_with(" 27 calls  5m 38s"), "{row:?}");
         assert_eq!(text::width(&row), 60, "{row:?}");
     }
 
@@ -12937,7 +12955,7 @@ mod tests {
                 Slot::Entry(5),
                 Slot::Summary { first: 6, last: 6 },
                 Slot::Entry(7),
-                Slot::Entry(8),
+                Slot::Summary { first: 8, last: 8 },
                 Slot::Entry(9),
                 Slot::Summary {
                     first: 10,
@@ -14008,11 +14026,9 @@ mod tests {
         assert_eq!(colour(&shell_row, "$"), Some(theme.command));
         assert_eq!(colour(&shell_row, "5s"), Some(theme.command));
 
-        let agent = agent_row(
-            agent_line("test", "Cover the cache", Some("reading cache.rs")),
-            columns_for(None, "reading cache.rs").fitted(80),
-            &theme,
-        );
+        let line = agent_line("test", "Cover the cache", Some("reading cache.rs"));
+        let columns = AgentColumns::of(std::slice::from_ref(&line));
+        let agent = agent_row(&line, columns.fitted(80), &theme);
         assert_eq!(colour(&agent, AGENT_FACE), Some(theme.agent));
         assert_ne!(theme.command, theme.agent);
     }
@@ -14046,112 +14062,166 @@ mod tests {
         assert_eq!(text::width(AGENT_FACE) + 1, AGENT_GLYPH);
     }
 
-    fn agent_line<'a>(tag: &'a str, task: &'a str, doing: Option<&'a str>) -> AgentLine<'a> {
+    fn agent_line<'a>(tag: &'a str, task: &'a str, doing: Option<&str>) -> AgentLine<'a> {
         AgentLine {
             face: AGENT_FACE,
             tag,
             task,
-            doing,
+            doing: doing.map(str::to_owned),
             model: Some("haiku".to_owned()),
-            status: "27 calls · 5m 38s",
+            calls: "27 calls".to_owned(),
+            ran: "5m 38s".to_owned(),
         }
     }
 
-    fn columns_for(tag: Option<&str>, doing: &str) -> AgentColumns {
-        AgentColumns {
-            tag: text::width(tag.unwrap_or("test")),
-            doing: text::width(doing),
-            model: text::width("haiku"),
-            status: text::width("27 calls · 5m 38s"),
-            task: 0,
-        }
+    /// `lines` drawn as one list in a pane `width` cells wide.
+    fn agent_list(lines: &[AgentLine<'_>], width: usize) -> Vec<String> {
+        let theme = crate::theme::stellar();
+        let columns = AgentColumns::of(lines).fitted(width);
+        lines
+            .iter()
+            .map(|line| line_text(&agent_row(line, columns, &theme)))
+            .collect()
+    }
+
+    /// Where `cell` starts in `row`, in cells.
+    fn starts_at(row: &str, cell: &str) -> usize {
+        let at = row.find(cell).expect("the row holds the cell");
+        text::width(&row[..at])
     }
 
     /// An agent is one row: its face, tag and task, then what it is doing,
-    /// the model and its status, filling the row exactly.
+    /// the model, its calls and its clock, filling the row exactly.
     #[test]
     fn an_agents_row_says_what_it_is_doing_beside_its_task() {
-        let theme = crate::theme::stellar();
-        let row = line_text(&agent_row(
-            agent_line("test", "Cover the cache", Some("running echo · grep")),
-            columns_for(None, "running echo · grep").fitted(100),
-            &theme,
-        ));
-        assert!(row.starts_with("[•_•] test Cover the cache "), "{row:?}");
+        let line = agent_line("test", "Cover the cache", Some("echo · grep"));
+        let row = agent_list(&[line], 100).remove(0);
         assert!(
-            row.ends_with(" ▸ running echo · grep haiku 27 calls · 5m 38s"),
+            row.starts_with("[•_•] test Cover the cache ▸ echo · grep  "),
             "{row:?}"
         );
+        assert!(row.ends_with(" haiku 27 calls  5m 38s"), "{row:?}");
         assert_eq!(text::width(&row), 100, "{row:?}");
     }
 
-    /// Narrowed, the model gives way first, then what the agent is doing,
-    /// and the task is kept: it is what tells one agent from another.
+    /// Four agents whose every cell is of another width, one with no model
+    /// and one that said nothing of what it is doing: each column starts, or
+    /// for a number ends, in one place on every row, in a pane of any width
+    /// that draws it.
+    #[test]
+    fn every_column_of_the_agents_list_is_in_line_on_every_row() {
+        let calls = calls_column(&[Some(3), Some(127), Some(1), None]);
+        let lines: Vec<AgentLine<'_>> = [
+            ("gener1", "Vera", Some("reading ui.rs"), Some("opus"), "9s"),
+            (
+                "test",
+                "Review the fetcher",
+                Some("cargo test · tail"),
+                Some("sonnet"),
+                "12m 40s",
+            ),
+            ("gener2", "漢字", None, None, "1h 31m"),
+            (
+                "plan",
+                "Plan",
+                Some("searching fn main in crates and tests"),
+                Some("fable"),
+                "—",
+            ),
+        ]
+        .into_iter()
+        .zip(calls)
+        .map(|((tag, task, doing, model, ran), calls)| AgentLine {
+            model: model.map(str::to_owned),
+            ran: ran.to_owned(),
+            calls,
+            ..agent_line(tag, task, doing)
+        })
+        .collect();
+
+        for width in [80, 100, 160] {
+            let rows = agent_list(&lines, width);
+            for row in &rows {
+                assert_eq!(text::width(row), width, "{row:?}");
+                assert_eq!(
+                    starts_at(row, "call"),
+                    starts_at(&rows[0], "call"),
+                    "{rows:#?}"
+                );
+            }
+            for at in [1, 3] {
+                assert_eq!(
+                    starts_at(&rows[at], "▸"),
+                    starts_at(&rows[0], "▸"),
+                    "{rows:#?}"
+                );
+            }
+            assert_eq!(starts_at(&rows[1], "sonnet"), starts_at(&rows[0], "opus"));
+            assert_eq!(starts_at(&rows[3], "fable"), starts_at(&rows[0], "opus"));
+            assert!(!rows[2].contains('▸'), "{rows:#?}");
+        }
+    }
+
+    #[test]
+    fn calls_nothing_counted_take_no_column() {
+        assert_eq!(calls_column(&[None, None]), ["", ""]);
+        assert_eq!(calls_column(&[None, Some(12)]), [" — calls", "12 calls"]);
+        assert_eq!(calls_column(&[Some(1)]), ["1 call"]);
+        assert_eq!(calls_column(&[Some(0), Some(1)]), ["0 calls", "1 call "]);
+    }
+
+    /// What an agent is doing changes several times a second, and no other
+    /// column moves with it.
+    #[test]
+    fn what_an_agent_is_doing_moves_no_other_column() {
+        for width in [60, 80, 120] {
+            let row = |doing| {
+                let line = agent_line("test", "Cover the cache", Some(doing));
+                let row = agent_list(&[line], width).remove(0);
+                (starts_at(&row, "▸"), starts_at(&row, "27 calls"))
+            };
+            assert_eq!(row("ls"), row("searching fn main in crates and tests"));
+        }
+    }
+
+    /// Narrowed, a long task gives way to twelve cells, then the model goes,
+    /// then what the agent is doing, and the task is kept: it is what tells
+    /// one agent from another.
     #[test]
     fn a_narrow_agents_row_gives_up_its_model_then_what_it_is_doing() {
-        let theme = crate::theme::stellar();
-        let doing = "running echo · grep";
         let row = |width| {
-            line_text(&agent_row(
-                agent_line("test", "Cover the cache", Some(doing)),
-                columns_for(None, doing).fitted(width),
-                &theme,
-            ))
+            let line = agent_line("test", "Cover the cache", Some("searching fn main in"));
+            let row = agent_list(&[line], width).remove(0);
+            assert_eq!(text::width(&row), width, "{row:?}");
+            row
         };
-        // Face, tag, what it is doing and the status take 51 cells, the
-        // model 6 more, and the task keeps 12 at least.
+        // Face, tag, mark, calls and clock take 31 cells, the model 6 more;
+        // the task keeps twelve, and what it is doing 20 beside a model.
         let whole = row(69);
         assert!(
-            whole.contains(doing) && whole.contains("haiku"),
+            whole.contains("Cover the c… ▸ searching fn main in haiku"),
             "{whole:?}"
         );
         let no_model = row(68);
         assert!(
-            no_model.contains(doing) && !no_model.contains("haiku"),
+            no_model.contains("▸ searching") && !no_model.contains("haiku"),
             "{no_model:?}"
         );
-        assert_eq!(text::width(&no_model), 68, "{no_model:?}");
         // Then what it is doing narrows, to ten cells, before it goes.
-        let narrowed = row(60);
-        assert!(narrowed.contains("▸ running echo · …"), "{narrowed:?}");
-        assert!(!narrowed.contains("haiku"), "{narrowed:?}");
-        assert_eq!(text::width(&narrowed), 60, "{narrowed:?}");
-        let narrowest = row(54);
-        assert!(narrowest.contains("▸ running e… "), "{narrowest:?}");
-        assert!(narrowest.contains("Cover the c…"), "{narrowest:?}");
+        let narrowest = row(53);
+        assert!(
+            narrowest.contains("Cover the c… ▸ searching… 27"),
+            "{narrowest:?}"
+        );
         // Past that it gives way, and the model is drawn again where it fits.
-        let modelled = row(53);
+        let modelled = row(52);
         assert!(
             !modelled.contains('▸') && modelled.contains("haiku"),
             "{modelled:?}"
         );
         assert!(modelled.contains("Cover the cache"), "{modelled:?}");
-        assert_eq!(text::width(&modelled), 53, "{modelled:?}");
         let bare = row(45);
         assert!(!bare.contains('▸') && !bare.contains("haiku"), "{bare:?}");
-        assert_eq!(text::width(&bare), 45, "{bare:?}");
-    }
-
-    /// An agent that said nothing of what it is doing keeps the column blank,
-    /// so the models and times of the agents around it stay in line.
-    #[test]
-    fn an_agent_that_said_nothing_keeps_the_doing_column_blank() {
-        let theme = crate::theme::stellar();
-        let columns = columns_for(None, "reading cache.rs").fitted(90);
-        let said = line_text(&agent_row(
-            agent_line("test", "Cover", Some("reading cache.rs")),
-            columns,
-            &theme,
-        ));
-        let silent = line_text(&agent_row(
-            agent_line("test", "Cover", None),
-            columns,
-            &theme,
-        ));
-        assert!(!silent.contains('▸'), "{silent:?}");
-        let model_at = |row: &str| row.find(" haiku").map(|at| text::width(&row[..at]));
-        assert_eq!(model_at(&said), model_at(&silent), "{said:?} {silent:?}");
-        assert_eq!(text::width(&silent), 90, "{silent:?}");
     }
 
     /// A running command's row says how long it has run at its right edge,

@@ -240,6 +240,12 @@ pub fn deed(tool: &str) -> Option<Deed> {
     }
 }
 
+/// Whether a call to `tool` sets a new sub-agent to work, under either name
+/// the tool has had.
+pub fn spawns_agent(tool: &str) -> bool {
+    matches!(tool, "Agent" | "Task")
+}
+
 /// An MCP tool's server and tool, as a person reads them.
 ///
 /// An MCP tool arrives as `mcp__<server>__<tool>`, and the server as the

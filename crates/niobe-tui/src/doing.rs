@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! What a sub-agent is doing, in the few words its row at the foot of the
-//! transcript has room for: `running cargo test · tail`, `reading ui.rs`.
+//! transcript has room for: `cargo test · tail`, `reading ui.rs`. A program
+//! is named alone, since everything listed there is running.
 //!
 //! The call's own row in the transcript says it whole; this is the glance a
 //! row shared with the agent's tag, task, model and clock can give it, so a
@@ -19,7 +20,7 @@ pub(crate) fn brief(head: &str, call: &Call) -> String {
         return "waiting on a question".to_owned();
     }
     if let Some(programs) = &call.programs {
-        return format!("running {programs}");
+        return programs.clone();
     }
     let what = call.what.as_str();
     let said = match deed(head) {
@@ -34,6 +35,24 @@ pub(crate) fn brief(head: &str, call: &Call) -> String {
     match said {
         (verb, "") => verb.to_owned(),
         (verb, object) => format!("{verb} {object}"),
+    }
+}
+
+/// What the backend said an agent was doing, `said`, worded as [`brief`]
+/// words a call: without the `Running` that everything on the list is, and
+/// with the verb it opens with — `Reading catalog/cache.py` — in lower case.
+/// Words that open with neither are the agent's own and are left as they are.
+pub(crate) fn observed(said: &str) -> String {
+    if let Some(what) = said.strip_prefix("Running ") {
+        return what.trim_start().to_owned();
+    }
+    let verb = said.split(' ').next().unwrap_or_default();
+    match verb.strip_suffix("ing") {
+        Some(stem) if stem.chars().all(char::is_alphabetic) => {
+            let (opening, rest) = said.split_at(stem.len());
+            format!("{}{rest}", opening.to_lowercase())
+        }
+        _ => said.to_owned(),
     }
 }
 
@@ -56,7 +75,20 @@ mod tests {
     fn a_shell_call_is_named_by_the_programs_it_runs_not_its_command_line() {
         let mut shell = call(r#"echo "== mcp"; grep -rli --include='*.ts' mcp src"#);
         shell.programs = Some("echo · grep".to_owned());
-        assert_eq!(brief("Bash", &shell), "running echo · grep");
+        assert_eq!(brief("Bash", &shell), "echo · grep");
+    }
+
+    #[test]
+    fn a_step_the_backend_worded_reads_as_a_calls_own_words_do() {
+        assert_eq!(observed("Running Echo the word one"), "Echo the word one");
+        assert_eq!(
+            observed("Reading tests/stream.rs"),
+            "reading tests/stream.rs"
+        );
+        assert_eq!(observed("Searching for etag"), "searching for etag");
+        assert_eq!(observed("Found two bugs"), "Found two bugs");
+        assert_eq!(observed("Nothing"), "nothing");
+        assert_eq!(observed(""), "");
     }
 
     #[test]

@@ -53,7 +53,7 @@
  ║                                                                                                                                               ║ │   …n => tests/fixtures/manifest.v2.json   +6  −3 │
  ║                                                                                                                                               ║ │                                                  │
  ║ still running                                                                                                                                 ║ │                                                  │
- ║   └ [•_•] test Cover tests/fetch.test.ts                                                              ▸ Reading tests/stream.rs sonnet 1m 42s ║ │                                                  │
+ ║   └ [•_•] test Cover tests/fetch.test.ts ▸ reading tests/stream.rs                                                             sonnet  1m 42s ║ │                                                  │
  ║ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ║ │                                                  │
  ║  ask  >  Ask for a change · @ file · Ctrl+F find                                                Shift+Tab cycles · Ctrl+J newline · Tab panes ║ │                                                  │
  ╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝ └──────────────────────────────────────────────────┘

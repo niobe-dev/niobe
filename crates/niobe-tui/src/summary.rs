@@ -10,9 +10,12 @@
 //! So, unless the operator asks for every call (Ctrl+O), a run of calls
 //! that went as they should is counted on a dim line of its own, and only
 //! what asks to be read stays a row: a call that failed or was refused, one
-//! a question about is waiting on, one the operator ran with `!`, and a
-//! hand-off to a sub-agent, whose own words and calls are left to its row
-//! and to the view narrowed to it.
+//! a question about is waiting on, and one the operator ran with `!`.
+//!
+//! A hand-off to a sub-agent is counted too, from the moment it is made:
+//! while the agent runs, its row at the foot of the transcript says which it
+//! is and what it is doing, and said here as well it would be listed twice.
+//! Its own words and calls are left to the view narrowed to it.
 //!
 //! Every count is of the calls the line stands for; a figure a call did not
 //! report is left out of the line rather than read as a zero. The lines the
@@ -42,7 +45,6 @@ pub(crate) fn summed(entry: &Entry) -> bool {
         && entry.agent.is_none()
         && entry.head != OPERATOR_SHELL
         && !entry.calls.is_empty()
-        && work::of_call(&entry.head, None, None, "").work != Work::Delegating
         && entry.calls.iter().all(went_as_it_should)
 }
 
@@ -61,6 +63,8 @@ fn went_as_it_should(call: &Call) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tally {
     Did(Deed),
+    /// A sub-agent set to work.
+    Agent,
     /// An edit of the notes the agent keeps for itself.
     Memory,
     Shell,
@@ -80,6 +84,9 @@ impl Tally {
         }
         if let Some(deed) = work::deed(tool) {
             return Self::Did(deed);
+        }
+        if work::spawns_agent(tool) {
+            return Self::Agent;
         }
         if let Some(server) = crate::app::label_server(tool) {
             return Self::Server(server.to_owned());
@@ -131,7 +138,9 @@ pub(crate) fn sentence<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Stri
     let mut running = None;
     for entry in entries {
         for call in &entry.calls {
-            if call.running() {
+            // A hand-off is made once its call starts; what is still
+            // running is the agent, which the foot of the transcript lists.
+            if call.running() && !work::spawns_agent(&entry.head) {
                 running = Some(call.programs.as_deref().unwrap_or(&call.what));
                 continue;
             }
@@ -210,6 +219,7 @@ fn phrase(tally: &Tally, counted: &Counted<'_>) -> String {
             1 => "searched the web".to_owned(),
             calls => format!("searched the web {calls} times"),
         },
+        Tally::Agent => format!("started {}", plural(calls, "agent", "agents")),
         Tally::Memory => "updated memory".to_owned(),
         Tally::Shell => format!("ran {}", plural(calls, "shell command", "shell commands")),
         Tally::Server(name) | Tally::Tool(name) => match calls {
@@ -449,6 +459,28 @@ mod tests {
         assert_eq!(sentence(&alone), "Running a.py…");
     }
 
+    /// The call of an agent in the foreground is open for as long as the
+    /// agent works, and a background one's ends at once: either is an agent
+    /// started, and neither a call running.
+    #[test]
+    fn a_hand_off_is_an_agent_started_whether_or_not_its_call_has_ended() {
+        let handed = || Call::started("Review fetch.py".to_owned(), None);
+        let entries = [
+            calls("Read", vec![ended("fetch.py")]),
+            calls("Agent", vec![handed(), ended("Cover the cache"), handed()]),
+        ];
+        assert!(entries.iter().all(summed));
+        assert_eq!(sentence(&entries), "Read 1 file, started 3 agents");
+        assert_eq!(
+            sentence(&[calls("Task", vec![handed()])]),
+            "Started 1 agent"
+        );
+        assert_eq!(
+            sentence(&[calls("SendMessage", vec![ended("a7a2")])]),
+            "Used SendMessage"
+        );
+    }
+
     #[test]
     fn other_tools_are_named_and_a_server_by_its_name() {
         let entries = [
@@ -505,7 +537,9 @@ mod tests {
             );
         }
 
-        assert!(!summed(&calls("Agent", vec![ended("review fetch.py")])));
+        let mut failed = ended("review fetch.py");
+        failed.outcome = Some(ToolOutcome::Failed);
+        assert!(!summed(&calls("Agent", vec![failed])));
         assert!(!summed(&calls(OPERATOR_SHELL, vec![ended("ls")])));
         let mut theirs = calls("Read", vec![ended("a.py")]);
         theirs.agent = Some("deep1".into());

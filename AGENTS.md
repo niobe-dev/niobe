@@ -269,8 +269,11 @@ reviewers that encode both, for an agent working in this tree.
   or `&` in the command colour, with how long it has run and, where the same command ran to
   the end earlier, a bar of this run against that one marked as an estimate, a test run saying
   so, and the sub-agents running, a row each opening with a robot's face, `[•_•]`, that blinks by
-  the clock, with its calls so far, how long it has run and, after `▸`, what it is doing in the
-  few words `doing.rs` makes of its open call — `running grep · sed`, `reading ui.rs`; while a
+  the clock, its task, what it is doing after `▸`, its model, its calls since it was last set to
+  work and how long it has run each in a column that starts in one place on every row and that
+  what it is doing never moves — an em dash where its backend said it is at a step and no call of
+  it was seen — in the few words `doing.rs` makes of its open call or of what the backend said of
+  it, `grep · sed`, `reading ui.rs`, none saying that it runs; while a
   question waits only the working line is drawn there. The Activity pane — those,
   and the tool calls counted by kind of work, or by the tools' own names where `t` is pressed in
   it — is drawn by no view of the shell, and `ui::draw_activity` draws it alone, `run.rs` is the event loop, `journal.rs` is the trait the loop hands the
@@ -482,9 +485,10 @@ reviewers that encode both, for an agent working in this tree.
   cut at twenty rows until Ctrl+T opens every cut diff in place,
   `summary.rs` sums up the session's calls between two things it said as one dim line of what
   they did — `Read 3 files, edited 1 file +6 −2, ran 2 shell commands, 41 tests passed` — and
-  leaves a row only to a call that failed or was refused, one a question waits on, one the
-  operator ran and a hand-off to a sub-agent, whose own words and calls are left to the view
-  narrowed to it; Ctrl+O draws every call, and the session's replies and its notices carry
+  leaves a row only to a call that failed or was refused, one a question waits on and one the
+  operator ran; a hand-off to a sub-agent is counted from the moment it is made (`started 4
+  agents`), the agent itself listed once, at the foot, and its own words and calls left to the
+  view narrowed to it; Ctrl+O draws every call, and the session's replies and its notices carry
   their glyph and no head line naming them; what an agent says of its work as it goes — a
   `Narration`, never its reply — is one of the things it said, drawn dim and slanted under `∴`, a sub-agent's opening with the tag its calls carry, but where its rows are grouped under its heading. `bubble.rs` draws the operator's prompt as a
   messenger draws what one sends — on the right, in a bubble of the theme's `user_bg` with

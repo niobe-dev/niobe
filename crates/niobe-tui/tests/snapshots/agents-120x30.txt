@@ -21,9 +21,9 @@
  ┃ ◆ Both reviewers are working.                                             █ │     etag.ts                  +88 −41 │
  ┃                                                                           █ │   ▾ docs/                            │
  ┃ still running                                                             ┃ │     ▾ adr/                           │
- ┃   ├ [•_•] test  Cover tests/fetc… ▸ Reading tests/stream.rs sonnet 1m 42s ┃ │       0004-etags.md          +34  −1 │
- ┃   ├ [•_•] deep1 Review fetch.py                              2 calls · 0s ┃ │     ▾ diagrams/                      │
- ┃   └ [•_•] deep2 Review cache.py                               1 call · 0s ┃ │       cache.png                —   — │
+ ┃   ├ [•_•] test  Cover tests/f… ▸ reading tests/stream.rs  — calls  1m 42s ┃ │       0004-etags.md          +34  −1 │
+ ┃   ├ [•_•] deep1 Review fetch.…                            2 calls      0s ┃ │     ▾ diagrams/                      │
+ ┃   └ [•_•] deep2 Review cache.…                            1 call       0s ┃ │       cache.png                —   — │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     caching.md               +64 −22 │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │   ▾ server/                          │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘

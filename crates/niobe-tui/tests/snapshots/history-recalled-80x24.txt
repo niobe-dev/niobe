@@ -17,7 +17,7 @@
 ┃   path asserts a body that is no longer sent.                                █
 ┃                                                                              █
 ┃ still running                                                                ┃
-┃   └ [•_•] test Cover tests/fetch.te… ▸ Reading tests/stream.rs sonnet 1m 42s ┃
+┃   └ [•_•] test Cover tests/fetch.… ▸ reading tests/stream.rs  sonnet  1m 42s ┃
 ┃ ─ history 2/4 · Esc gives your draft back ────────────────────────────────── ┃
 ┃  ask  > and a test for the 304 path        Shift+Tab cycles · Ctrl+J newline ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
