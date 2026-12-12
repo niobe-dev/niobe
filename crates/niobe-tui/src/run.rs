@@ -450,6 +450,9 @@ fn event_loop<B: Backend<Error = io::Error>>(
             if let Some(reading) = resources.read() {
                 app.set_resources(reading);
             }
+            if let Some(agents) = resources.agents() {
+                app.set_agent_processes(&agents);
+            }
             // Before the draw, so that a prompt a standing rule already answers is
             // never on screen for the frame it takes to answer it.
             app.settle_rules();

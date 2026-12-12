@@ -23,6 +23,10 @@
 //! Where the wrapper is not in front of the CLI — the config turned it off —
 //! the CPU time is only what was seen running, and says it is a floor.
 //!
+//! The command lines of the processes the CLI's commands started are read
+//! too, for the agents among them ([`crate::agent_processes`]), which the
+//! shell lists with the session's own and nothing writes down.
+//!
 //! The reading is handed to the shell when it differs from the last, and,
 //! where the agent is told it can ask, written to [`Files::published`] for
 //! `niobe resources` to print.
@@ -34,8 +38,9 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use niobe_core::resources::{Cpu, Disk, Memory, Reading};
+use niobe_core::resources::{AgentProcess, Cpu, Disk, Memory, Reading};
 
+use crate::agent_processes::AgentProcesses;
 use crate::measure::Measured;
 
 /// How often the processes are listed.
@@ -150,6 +155,7 @@ fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[derive(Debug)]
 pub struct Sampler {
     readings: Receiver<Reading>,
+    agents: Receiver<Vec<AgentProcess>>,
     stop: Option<Sender<()>>,
     files: Option<Files>,
 }
@@ -178,6 +184,7 @@ impl Sampler {
         measured: bool,
     ) -> Self {
         let (hand, readings) = channel();
+        let (hand_agents, agents) = channel();
         let (stop, stopped) = channel();
         let thread_files = files.clone();
         let started = std::thread::Builder::new()
@@ -192,11 +199,15 @@ impl Sampler {
                     records_read: RecordsRead::default(),
                     walk: Walk::default(),
                     last: None,
+                    agents: AgentProcesses::default(),
+                    hand_agents,
+                    last_agents: Vec::new(),
                 };
                 reader.keep_reading(&stopped, &hand);
             });
         Self {
             readings,
+            agents,
             // A thread that could not start reads nothing, and nothing waits
             // on it: the pane shows no rows.
             stop: started.ok().map(|_| stop),
@@ -209,6 +220,7 @@ impl Sampler {
     pub fn idle(files: Option<Files>) -> Self {
         Self {
             readings: channel().1,
+            agents: channel().1,
             stop: None,
             files,
         }
@@ -218,6 +230,10 @@ impl Sampler {
 impl niobe_tui::Resources for Sampler {
     fn read(&mut self) -> Option<Reading> {
         self.readings.try_iter().last()
+    }
+
+    fn agents(&mut self) -> Option<Vec<AgentProcess>> {
+        self.agents.try_iter().last()
     }
 }
 
@@ -249,6 +265,11 @@ struct Reader {
     records_read: RecordsRead,
     walk: Walk,
     last: Option<Reading>,
+    /// The agents at work in processes of their own, whom they are handed
+    /// to, and as they were last handed over.
+    agents: AgentProcesses,
+    hand_agents: Sender<Vec<AgentProcess>>,
+    last_agents: Vec<AgentProcess>,
 }
 
 impl Reader {
@@ -290,6 +311,9 @@ impl Reader {
             whole: printed.as_deref().is_some_and(whole),
         });
         let (cpu, memory) = self.account.read(listed, ended, now);
+        if let Some(processes) = &processes {
+            self.look_for_agents(processes);
+        }
         let led = self.account.take_led();
         if let Some(named) = &self.led {
             for group in led {
@@ -301,6 +325,30 @@ impl Reader {
             cpu,
             memory,
             disk: self.walk.due(&self.root, now),
+        }
+    }
+
+    /// Hands the shell the agents among the processes `listed` that the
+    /// CLI's commands started, where they differ from the last it was
+    /// handed. Every such process is asked for its command line each time,
+    /// since one can become another program without becoming another process.
+    fn look_for_agents(&mut self, listed: &[Process]) {
+        let started = self.account.started_by_commands(listed);
+        let printed = match started.is_empty() {
+            true => Some(String::new()),
+            false => command_lines(&started),
+        };
+        // Not answered, the agents are as they were last seen.
+        let Some(printed) = printed else { return };
+        let parents = listed
+            .iter()
+            .map(|process| (process.pid, process.parent))
+            .collect();
+        let agents = self.agents.read(&printed, &parents, SystemTime::now());
+        if agents != self.last_agents {
+            // Nobody left listening is no one to tell.
+            let _ = self.hand_agents.send(agents.clone());
+            self.last_agents = agents;
         }
     }
 }
@@ -357,9 +405,10 @@ fn process(line: &str) -> Option<Process> {
     }
 }
 
-/// A CPU time as `ps` prints one: `[[dd-]hh:]mm:ss[.cc]`, the minutes past
-/// sixty on macOS, which has no hours.
-fn cpu_time(text: &str) -> Option<Duration> {
+/// A CPU time, or the time since a process started, as `ps` prints one:
+/// `[[dd-]hh:]mm:ss[.cc]`, the minutes of a CPU time past sixty on macOS,
+/// which has no hours there.
+pub(crate) fn cpu_time(text: &str) -> Option<Duration> {
     let (days, clock) = match text.split_once('-') {
         Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
         None => (0, text),
@@ -533,6 +582,18 @@ impl Account {
         }
     }
 
+    /// The processes among `listed` the CLI's commands started: those in a
+    /// group the agent's processes have been seen in that no backend process
+    /// leads, so neither the CLI itself nor the MCP servers in its group.
+    fn started_by_commands(&self, listed: &[Process]) -> Vec<u32> {
+        listed
+            .iter()
+            .filter(|process| process.group > 1 && self.groups.contains(&process.group))
+            .filter(|process| !self.leaders.contains(&process.group))
+            .map(|process| process.pid)
+            .collect()
+    }
+
     /// The process groups one of the agent's processes was first seen
     /// leading since the last call, oldest first.
     fn take_led(&mut self) -> Vec<u32> {
@@ -599,6 +660,10 @@ impl Account {
         self.ended = self.ended.saturating_add(measured.cpu);
         self.commands = self.commands.saturating_add(1);
         self.command_peak = self.command_peak.max(measured.peak);
+        // The wrapper leads the group its command ran in. One over before a
+        // listing saw it may have left something running there, which the
+        // next listing finds; a group with nothing in it is forgotten then.
+        self.groups.extend(measured.pid);
         self.load.ended(&measured, now);
     }
 
@@ -752,10 +817,29 @@ fn ps() -> Option<String> {
     printed("ps", &["-A", "-o", "pid=,ppid=,pgid=,rss=,time="])
 }
 
+/// The most processes asked for their command lines in one look, so that
+/// naming them never outgrows what a program can be started with.
+const DESCRIBED_MOST: usize = 4096;
+
+/// What `ps` says of each of `pids`: how long it has run and its command
+/// line. `None` as for [`ps`].
+fn command_lines(pids: &[u32]) -> Option<String> {
+    let pids: Vec<String> = pids
+        .iter()
+        .take(DESCRIBED_MOST)
+        .map(u32::to_string)
+        .collect();
+    printed(
+        "ps",
+        &["-ww", "-o", "pid=,etime=,args=", "-p", &pids.join(",")],
+    )
+}
+
 /// What `program` run with `args` printed, read to [`PS_BYTES`], or `None`
 /// where it could not be run, failed, or did not answer within
 /// [`PS_DEADLINE`] — in a process group of its own, so nothing it starts
-/// is taken for the agent's.
+/// is taken for the agent's. A byte that is not text, as a command line may
+/// hold, reads as the character that says so.
 fn printed(program: &str, args: &[&str]) -> Option<String> {
     let mut command = crate::program::command(program);
     command
@@ -782,7 +866,7 @@ fn printed(program: &str, args: &[&str]) -> Option<String> {
         }
     }
     let printed = printed?.join().ok()?;
-    String::from_utf8(printed).ok()
+    Some(String::from_utf8_lossy(&printed).into_owned())
 }
 
 /// The machine's physical memory in bytes, which the memory the agent's
@@ -1235,6 +1319,90 @@ mod tests {
             .map(|process| process.pid)
             .collect();
         assert_eq!(pids, [100, 300]);
+    }
+
+    /// A command that put an agent in the background and ended between two
+    /// listings: its record names the group the agent was left in, which the
+    /// next listing finds it by, and which is forgotten once nothing is in it.
+    #[test]
+    fn what_a_command_over_before_it_was_listed_left_running_is_found() {
+        let backend = at(10, 1, 10, 0);
+        let left = at(21, 1, 20, 0);
+        let (alone, both) = ([backend], [backend, left]);
+        let record = Measured {
+            cpu: Duration::ZERO,
+            peak: 0,
+            wall: Duration::ZERO,
+            pid: Some(20),
+        };
+        let mut account = Account::new(8, true, None);
+        account.lead(10);
+        let now = Instant::now();
+        fn whole(processes: &[Process]) -> Option<Listing<'_>> {
+            Some(Listing {
+                processes,
+                whole: true,
+            })
+        }
+        account.read(whole(&alone), vec![record], now);
+        let (_, memory) = account.read(whole(&both), Vec::new(), now);
+        assert_eq!(memory.map(|memory| memory.processes), Some(2));
+        assert_eq!(account.started_by_commands(&both), [21]);
+
+        account.read(whole(&alone), Vec::new(), now);
+        account.read(whole(&both), Vec::new(), now);
+        assert!(account.started_by_commands(&both).is_empty());
+    }
+
+    /// A process that runs under the name and with the arguments of a
+    /// `claude -p`, in a group one of the CLI's commands led, read off this
+    /// machine's own `ps`; handed over once, and again when it is gone.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_a_command_started_is_handed_to_the_shell_while_it_runs() {
+        use std::os::unix::process::CommandExt;
+        let mut agent = std::process::Command::new("/bin/sh")
+            .arg0("claude")
+            .args(["-c", "sleep 60; :", "-p", "Play the whole", "game"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("a shell starts");
+        let (hand_agents, agents) = channel();
+        let mut reader = Reader {
+            root: PathBuf::new(),
+            leaders: channel().1,
+            led: None,
+            files: None,
+            account: Account::new(1, true, None),
+            records_read: RecordsRead::default(),
+            walk: Walk::default(),
+            last: None,
+            agents: AgentProcesses::default(),
+            hand_agents,
+            last_agents: Vec::new(),
+        };
+        reader.account.groups.insert(agent.id());
+        let look = |reader: &mut Reader| {
+            let processes = listing(&ps().expect("the machine's processes are listed"));
+            reader.look_for_agents(&processes);
+        };
+        look(&mut reader);
+        look(&mut reader);
+        let handed: Vec<Vec<AgentProcess>> = agents.try_iter().collect();
+
+        let group = rustix::process::Pid::from_raw(i32::try_from(agent.id()).expect("a pid"))
+            .expect("a pid is not nothing");
+        rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            .expect("the group is there to end");
+        agent.wait().expect("it ends");
+        look(&mut reader);
+
+        assert_eq!(handed.len(), 1, "{handed:?}");
+        assert_eq!(handed[0].len(), 1, "{handed:?}");
+        assert_eq!(handed[0][0].program, "claude");
+        assert_eq!(handed[0][0].task.as_deref(), Some("Play the whole game"));
+        assert_eq!(agents.try_iter().collect::<Vec<_>>(), [Vec::new()]);
     }
 
     #[test]

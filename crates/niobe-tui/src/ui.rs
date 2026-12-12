@@ -7135,9 +7135,15 @@ pub fn draw_activity(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme
 /// Whether the Activity pane has anything to show: a sub-agent or a shell
 /// command running, or a tool called.
 fn has_activity(app: &App) -> bool {
-    app.agents().iter().any(SubAgent::is_running)
+    agents_at_work(app)
         || !app.running_shells().is_empty()
         || !app.session().tools().by_name.is_empty()
+}
+
+/// Whether any agent is at work: a sub-agent of the session's, or an agent
+/// in a process of its own.
+fn agents_at_work(app: &App) -> bool {
+    app.agents().iter().any(SubAgent::is_running) || !app.separate_agents().is_empty()
 }
 
 /// Every row the Activity pane has, folded sections included as their header
@@ -7145,7 +7151,7 @@ fn has_activity(app: &App) -> bool {
 fn activity_rows(app: &App, width: usize, theme: &Theme) -> PaneRows {
     let session = app.session();
     let mut rows = PaneRows::default();
-    if app.agents().iter().any(SubAgent::is_running) {
+    if agents_at_work(app) {
         rows.section(Section::SubAgents, agent_rows(app, session, width, theme));
     }
     let shells = app.running_shells();
@@ -7364,8 +7370,13 @@ fn agent_rows(
     rows
 }
 
-/// A row for each sub-agent running now: see [`agent_rows`]. Nothing where
-/// none is running.
+/// A row for each sub-agent running now, and then for each agent at work in
+/// a process of its own: see [`agent_rows`]. Nothing where none is running.
+///
+/// One in a process of its own is an agent to whoever reads the list, named
+/// by the program it is and by its prompt. What it is doing and how many
+/// calls it has made are its own process's to know, so its row leaves the
+/// one blank and says an em dash for the other.
 ///
 /// Each row ends in how many calls the agent has made so far and how long it
 /// has run: the backend reports no share of an agent's task done, and
@@ -7379,10 +7390,17 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
         .zip(app.agent_tags())
         .filter(|(agent, _)| agent.is_running())
         .unzip();
-    let models = agent_models(&running);
+    let separate = app.separate_agents();
+    let models = agent_models(
+        running
+            .iter()
+            .map(|agent| agent.model.as_deref())
+            .chain(separate.iter().map(|agent| agent.model.as_deref())),
+    );
     let calls: Vec<Option<usize>> = running
         .iter()
         .map(|agent| app.agent_calls(&agent.id))
+        .chain(separate.iter().map(|_| None))
         .collect();
     let doing: Vec<Option<String>> = running
         .iter()
@@ -7391,22 +7409,29 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
                 .or_else(|| agent.latest.as_deref().map(crate::doing::observed))
         })
         .collect();
-    let lines: Vec<AgentLine<'_>> = running
+    let sub_agents = running
         .into_iter()
         .zip(tags)
-        .zip(models)
         .zip(doing)
+        .map(|((agent, tag), doing)| (tag.as_str(), agent.task(), doing, agent.at));
+    let processes = separate.iter().map(|agent| {
+        let since = Some(agent.since);
+        (agent.tag.as_str(), agent.task.as_str(), None, since)
+    });
+    let lines: Vec<AgentLine<'_>> = sub_agents
+        .chain(processes)
+        .zip(models)
         .zip(calls_column(&calls))
         .enumerate()
         .map(
-            |(seat, ((((agent, tag), model), doing), calls))| AgentLine {
+            |(seat, (((tag, task, doing, since), model), calls))| AgentLine {
                 face: agent_face(app.stamp(), seat),
                 tag,
-                task: agent.task(),
+                task,
                 doing,
                 model,
                 calls,
-                ran: agent_ran(agent, app.stamp()),
+                ran: agent_ran(since, app.stamp()),
             },
         )
         .collect();
@@ -7625,23 +7650,20 @@ fn agent_row(line: &AgentLine<'_>, columns: AgentColumns, theme: &Theme) -> Line
 /// What each agent's model is called on its row, in the pane's order: its
 /// family — `opus`, `sonnet` — where no other agent's model is of the same
 /// family, and the Usage pane's short name where one is.
-fn agent_models(agents: &[&SubAgent]) -> Vec<Option<String>> {
-    let named: Vec<&str> = agents
+fn agent_models<'a>(models: impl Iterator<Item = Option<&'a str>>) -> Vec<Option<String>> {
+    let models: Vec<Option<&str>> = models.collect();
+    let mut labels = usage::families(models.iter().copied().flatten()).into_iter();
+    models
         .iter()
-        .filter_map(|agent| agent.model.as_deref())
-        .collect();
-    let mut labels = usage::families(named).into_iter();
-    agents
-        .iter()
-        .map(|agent| agent.model.as_ref().and_then(|_| labels.next()))
+        .map(|model| model.and_then(|_| labels.next()))
         .collect()
 }
 
-/// How long a sub-agent has run, where the shell has both the moment it
+/// How long an agent has run, where the shell has both the moment it
 /// started and the moment it is drawing at. A session read back from a log
 /// that kept no times has neither, and an em dash is what there is to say.
-fn agent_ran(agent: &SubAgent, now: Option<Stamp>) -> String {
-    match agent.at.zip(now).and_then(|(at, now)| now.since(at)) {
+fn agent_ran(since: Option<Stamp>, now: Option<Stamp>) -> String {
+    match since.zip(now).and_then(|(at, now)| now.since(at)) {
         Some(ran) => clock::spent(ran),
         None => NO_FIGURE.to_owned(),
     }

@@ -582,6 +582,20 @@ fn memory_reading(p: &str) -> App {
     app
 }
 
+/// An agent in a process of its own, whose command line any program the
+/// agent's work starts can word as it likes.
+fn separate_agent(p: &str) -> App {
+    let mut app = running_session();
+    app.set_agent_processes(&[niobe_core::resources::AgentProcess {
+        pid: 411,
+        program: "claude".to_owned(),
+        task: Some(format!("Play {p}")),
+        model: Some(p.to_owned()),
+        since: std::time::UNIX_EPOCH,
+    }]);
+    app
+}
+
 /// What the Activity pane lists as at work: a sub-agent spawned to do the
 /// payload, and a command in the background the backend reads as it.
 fn at_work(p: &str) -> App {
@@ -918,6 +932,7 @@ const SITES: &[Site] = &[
     ("commit-detail", commit_dialog, "shipped"),
     ("change-detail", change_dialog, "+came"),
     ("activity-at-work", at_work, "& tail "),
+    ("separate-agent", separate_agent, "claude Play"),
     ("editor-file", editor_file, "Ln "),
     ("editor-tree", editor_tree, " Files "),
     ("editor-quick", editor_quick, "Open file"),

@@ -14,6 +14,7 @@
 // directly rather than through the TUI.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod agent_processes;
 mod alerts;
 mod args;
 mod backend;

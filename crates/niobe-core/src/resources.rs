@@ -14,7 +14,7 @@
 //! Each part is `None` where it could not be read, which is drawn as an em
 //! dash: a `0` would say it was measured and was nothing.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// What the agent's work has taken from the machine so far, as last read.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -25,6 +25,28 @@ pub struct Reading {
     pub memory: Option<Memory>,
     /// How much the repository grew, where it could be measured.
     pub disk: Option<Disk>,
+}
+
+/// An agent at work in a process of its own: an agent's command line started
+/// by one of the session's shell commands — `claude -p "…"` — rather than by
+/// the backend's own agent tool.
+///
+/// The backend reports nothing of one but the command that started it, so
+/// all that is known is what its command line says. It is seen as the
+/// processes are listed, and like a [`Reading`] is never folded or recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProcess {
+    /// Its process id.
+    pub pid: u32,
+    /// The command line it is: `claude`, `codex`, `niobe`.
+    pub program: String,
+    /// The opening of its prompt, as its command line holds it; `None` where
+    /// the prompt is not on it.
+    pub task: Option<String>,
+    /// The model its command line asks for, where it names one.
+    pub model: Option<String>,
+    /// When it started.
+    pub since: SystemTime,
 }
 
 /// The processor time the agent's processes used.

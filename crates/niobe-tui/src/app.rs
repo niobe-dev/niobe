@@ -2216,6 +2216,8 @@ pub struct App {
     /// What the agent's work has taken from the machine, as last read; `None`
     /// where nothing has read it, which leaves its rows out of the Usage pane.
     resources: Option<niobe_core::resources::Reading>,
+    /// The agents at work in processes of their own, as last seen.
+    separate: Vec<crate::separate::Separate>,
     /// How long the last run of each test command took, by what the call
     /// does, where it ran to the end and its counts were read.
     test_times: BTreeMap<String, Duration>,
@@ -3117,6 +3119,7 @@ impl App {
             worked_index: std::sync::Arc::new(Worked::of(&repo.working)),
             repo,
             resources: None,
+            separate: Vec::new(),
             toggled: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
             activity: Scroller::default(),
@@ -8741,6 +8744,17 @@ impl App {
     /// machine, in place of the one before.
     pub fn set_resources(&mut self, reading: niobe_core::resources::Reading) {
         self.resources = Some(reading);
+    }
+
+    /// Takes in the agents at work in processes of their own, in place of
+    /// the ones before.
+    pub fn set_agent_processes(&mut self, agents: &[niobe_core::resources::AgentProcess]) {
+        self.separate = crate::separate::listed(agents);
+    }
+
+    /// The agents at work in processes of their own, as their rows name them.
+    pub(crate) fn separate_agents(&self) -> &[crate::separate::Separate] {
+        &self.separate
     }
 
     /// Whether `section` is folded away.

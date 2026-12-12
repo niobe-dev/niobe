@@ -71,6 +71,7 @@ pub mod run;
 mod scene;
 pub mod screen;
 mod select;
+mod separate;
 pub mod shell;
 mod slash;
 pub mod snapshots;

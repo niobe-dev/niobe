@@ -136,6 +136,7 @@ reviewers that encode both, for an agent working in this tree.
   waited for it, and the share of the machine's processors they kept busy between two readings,
   the memory they hold now and the most they were seen holding, beside the machine's physical
   memory that is a share of, and how much the repository grew —
+  and the agents at work in processes of their own (`AgentProcess`),
   as the binary last read it, never folded or recorded, each part `None` where it could not be
   read, and the CPU time marked a floor where it counts only what was seen running. Depends on
   no other
@@ -273,7 +274,9 @@ reviewers that encode both, for an agent working in this tree.
   work and how long it has run each in a column that starts in one place on every row and that
   what it is doing never moves — an em dash where its backend said it is at a step and no call of
   it was seen — in the few words `doing.rs` makes of its open call or of what the backend said of
-  it, `grep · sed`, `reading ui.rs`, none saying that it runs; while a
+  it, `grep · sed`, `reading ui.rs`, none saying that it runs — and after them, in the same
+  columns, each agent at work in a process of its own, which `separate.rs` names by its program and
+  by its prompt from the word where that parts from the others'; while a
   question waits only the working line is drawn there. The Activity pane — those,
   and the tool calls counted by kind of work, or by the tools' own names where `t` is pressed in
   it — is drawn by no view of the shell, and `ui::draw_activity` draws it alone, `run.rs` is the event loop, `journal.rs` is the trait the loop hands the
@@ -891,7 +894,14 @@ reviewers that encode both, for an agent working in this tree.
   than twenty times as long as the last walk took and given up past two million entries; it hands
   the shell each reading that differs and writes it, as JSON, to the file `NIOBE_RESOURCES` names,
   in a directory of the session's own under the system's temporary directory, readable by the
-  operator alone and taken away with the session; and it names each process group first seen led
+  operator alone and taken away with the session; it hands the shell the agents at work in
+  processes of their own, which the backend says nothing of — a `claude -p`, `codex exec` or
+  `niobe -p` one of the CLI's commands started, found by `agent_processes.rs` in the command lines
+  `ps` gives of the processes in the groups those commands led, the group of a command over between
+  two readings known by its record, with the prompt's first two kilobytes, the model where an
+  option names one, and when it started, one under another left to that one's row — a guess, since
+  `ps` does not say where an argument ends, that nothing but a row is made of, neither recorded nor
+  published; and it names each process group first seen led
   by a child of a process in the CLI's group — a command the CLI runs in a session of its own,
   the CLI being the process started or, where `claude` is a launcher that does not `exec` it, a
   child in the group the launcher leads — to the reaper and the commands, through the channel

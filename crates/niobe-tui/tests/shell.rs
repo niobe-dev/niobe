@@ -38,7 +38,7 @@ use niobe_core::event::{
     AgentId, Backend, CompactTrigger, Event, Mode, PermissionDecision, Usage, UsageWindow,
     UsageWindows,
 };
-use niobe_core::resources::{Cpu, Disk, Memory, Reading};
+use niobe_core::resources::{AgentProcess, Cpu, Disk, Memory, Reading};
 use niobe_core::{Action, FailedTests, Proposal, TestCounts, TestRunRecord};
 use niobe_tui::app::{App, Pane, Repo, Section, SelectedProfile};
 use niobe_tui::theme::{Depth, Theme, builtins, classic, cyber, hal, neo, nexus, stellar};
@@ -784,6 +784,46 @@ fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
         assert!(!frame.contains(row), "{row} is on screen:\n{frame}");
     }
     assert_snapshot("agents-summed-120x30", &frame);
+}
+
+/// Agents the session's shell started as programs of their own are listed
+/// with its sub-agents, in the same columns: by the program each is, from
+/// where its prompt parts from the others', with the model its command line
+/// names and how long it has run, and an em dash for the calls nobody told
+/// this shell of.
+#[test]
+fn agents_in_processes_of_their_own_are_listed_with_the_sub_agents() {
+    let mut app = session_with_two_agents_at_work();
+    let now = app.stamp().expect("the session is drawn by a clock").at();
+    let agent = |pid: u32, brief: &str, model: Option<&str>, ran: u64| AgentProcess {
+        pid,
+        program: "claude".to_owned(),
+        task: Some(format!(
+            "You are a playtester. Read brief-{brief}.md first."
+        )),
+        model: model.map(str::to_owned),
+        since: now - std::time::Duration::from_secs(ran),
+    };
+    app.set_agent_processes(&[
+        agent(411, "1", Some("opus"), 5460),
+        agent(412, "2", None, 5401),
+    ]);
+    let frame = screen(&mut app, 120, 40);
+    let row = |needle: &str| {
+        let found = frame.lines().find(|line| line.contains(needle));
+        in_session(found.unwrap_or_else(|| panic!("no {needle} in:\n{frame}"))).to_owned()
+    };
+    let (first, second) = (row("…brief-1.md"), row("…brief-2.md"));
+    assert!(first.contains("[•_•] claude …brief-1.md"), "{first}");
+    assert!(first.ends_with(" — calls  1h 31m"), "{first}");
+    assert!(second.ends_with(" — calls  1h 30m"), "{second}");
+    assert_snapshot("agents-separate-120x40", &frame);
+
+    app.set_agent_processes(&[]);
+    assert!(
+        !screen(&mut app, 120, 40).contains("claude …"),
+        "they ended"
+    );
 }
 
 /// Grouped by agent from a side pane, each agent's rows read top to bottom
