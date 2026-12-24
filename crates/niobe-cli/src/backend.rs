@@ -60,6 +60,12 @@ pub struct Attach {
     /// starts, whose own instructions ask the agent to record them with its
     /// `decide` tool instead ([`decisions_unless_logos`]).
     pub logos: bool,
+    /// The file Niobe keeps for Logos' MCP server, where `logos` is installed
+    /// ([`crate::logos::session_file`]): who the agent deciding is and whether
+    /// the session asks for decisions, named to every CLI the session starts
+    /// in [`crate::logos::SESSION_FILE_VAR`], which the MCP servers it starts
+    /// inherit.
+    pub logos_file: Option<PathBuf>,
     /// A directory to keep a copy of the backend's stream in, where one was
     /// asked for with [`STREAM_DIR_VAR`] and found fit by [`stream_tap`].
     pub tap: Option<PathBuf>,
@@ -1051,6 +1057,13 @@ fn claude_start(
         dirs.home.as_deref(),
     )?;
     options.env = profile.profile.env().clone();
+    // Over the profile's own: the file is the session's, and a profile naming
+    // another would have Logos record its decisions as another session's.
+    if let Some(file) = with.logos_file.as_deref().and_then(Path::to_str) {
+        options
+            .env
+            .insert(crate::logos::SESSION_FILE_VAR.to_owned(), file.to_owned());
+    }
     if let Some(measure) = &with.measure {
         measured(&mut options.env, measure);
     }
@@ -2155,6 +2168,7 @@ mod tests {
                 terse: false,
                 decisions: false,
                 logos: false,
+                logos_file: None,
                 tap: None,
                 trim: None,
                 model: None,
@@ -2848,6 +2862,37 @@ mod tests {
         assert_eq!(
             carried_on.appended_unless_connected, None,
             "a conversation carried on keeps the prompt it began with"
+        );
+    }
+
+    #[test]
+    fn the_file_kept_for_logos_is_named_to_the_cli_over_the_profiles_own() {
+        let config = config(
+            "[profiles.max]\nbackend = \"claude\"\n\
+             env = { LOGOS_SESSION_FILE = \"/elsewhere.json\" }\n",
+        );
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
+                .expect("the profile names no settings file to be missing")
+        };
+        let kept = options(&Attach {
+            logos: true,
+            logos_file: Some(PathBuf::from("/tmp/niobe-settings-1-ab/logos-session.json")),
+            ..Attach::default()
+        });
+        assert_eq!(
+            kept.env.get("LOGOS_SESSION_FILE").map(String::as_str),
+            Some("/tmp/niobe-settings-1-ab/logos-session.json")
+        );
+        let none = options(&Attach::default());
+        assert_eq!(
+            none.env.get("LOGOS_SESSION_FILE").map(String::as_str),
+            Some("/elsewhere.json"),
+            "with no file kept, the profile's own environment stands"
         );
     }
 
@@ -4093,6 +4138,7 @@ mod tests {
                 terse: false,
                 decisions: false,
                 logos: false,
+                logos_file: None,
                 tap: None,
                 trim: None,
                 model: None,

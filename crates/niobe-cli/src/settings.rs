@@ -743,7 +743,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Replaces the file at `path` with `bytes`: written beside it under a name
 /// of its own, then renamed over it, so a link planted at `path` is replaced
 /// rather than written through, and a reader never sees half of it.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut staged = path.as_os_str().to_owned();
     staged.push(format!(".{}", std::process::id()));
     let staged = PathBuf::from(staged);

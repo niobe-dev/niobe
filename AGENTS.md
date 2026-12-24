@@ -862,6 +862,13 @@ reviewers that encode both, for an agent working in this tree.
   owns it, at the head of a process group of its own the reaper is told of, each request answered
   within thirty seconds or the group stopped, and started again for the next; that it is not
   installed is said once, and a refusal, a stop or a hang each time, to the shell's `Logos`.
+  Where `logos` is installed it also keeps a file for Logos' MCP server, which the CLI runs and
+  Niobe does not speak to (`SessionFile`), in the session's own directory under the system's
+  temporary directory and named to every CLI the session starts in `LOGOS_SESSION_FILE`, which
+  the servers it starts inherit: the store's id of the session (`niobe:7`, a cleared conversation
+  a session of its own), the model its turns last reported, and whether the session asks for
+  decisions, which `logos mcp` records a decision by and leaves its own request out on — written
+  before any CLI starts and again, by the thread that owns `logos serve`, whenever one moves.
   `pulls.rs` asks `gh pr list` for the checked-out branch's pull
   requests where the user's config turns them on, on a thread of its own: only for a branch
   whose upstream's remote is on `github.com`, by an owner and name GitHub allows, named with

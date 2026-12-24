@@ -322,6 +322,15 @@ fn launch() -> Result<settings::Launch, String> {
     Ok(settings::Launch { exe, copies })
 }
 
+/// [`launch`], and beside it the file kept for Logos' MCP server in the
+/// session's own directory, where `logos` is installed, saying whether the
+/// session asks for `decisions`.
+fn launched(decisions: bool) -> Result<(settings::Launch, Option<logos::SessionFile>), String> {
+    let launch = launch()?;
+    let logos_file = logos::session_file(&launch, decisions);
+    Ok((launch, logos_file))
+}
+
 /// `niobe hook trim --raw <dir>`, which the `claude` CLI runs after each shell
 /// call of a session under `trim = true`: the call on standard input, and on
 /// standard output what the agent reads in place of its output, or nothing.
@@ -621,6 +630,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     // Before the backend starts, which inherits where they are.
     let files = resources_files(&loaded);
     let measure = files.as_ref().and_then(measure_through);
+    let (launch, logos_file) = launched(loaded.config.decisions())?;
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -629,7 +639,8 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
-            launch: Some(launch()?),
+            launch: Some(launch),
+            logos_file: logos_file.as_ref().map(|file| file.path().to_owned()),
             inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
@@ -676,7 +687,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
-    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -1055,6 +1066,7 @@ fn resume(
     // Before the backend starts, which inherits where they are.
     let files = resources_files(&loaded);
     let measure = files.as_ref().and_then(measure_through);
+    let (launch, logos_file) = launched(loaded.config.decisions())?;
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -1066,7 +1078,8 @@ fn resume(
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
-            launch: Some(launch()?),
+            launch: Some(launch),
+            logos_file: logos_file.as_ref().map(|file| file.path().to_owned()),
             inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
@@ -1108,7 +1121,7 @@ fn resume(
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
-    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -1425,6 +1438,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     // Before the backend starts, which inherits where they are.
     let files = resources_files(&loaded);
     let measure = files.as_ref().and_then(measure_through);
+    let (launch, logos_file) = launched(loaded.config.decisions())?;
     let attempt = backend::attach(
         &root,
         selected.as_ref(),
@@ -1436,7 +1450,8 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             budget_usd: asked.budget,
             tap: tap.clone(),
             trim: trim_for(&root, loaded.config.trim())?,
-            launch: Some(launch()?),
+            launch: Some(launch),
+            logos_file: logos_file.as_ref().map(|file| file.path().to_owned()),
             inherited: settings::inherited(),
             model: model.clone(),
             effort: effort.clone(),
@@ -1501,7 +1516,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
-    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -1594,6 +1609,7 @@ fn print_turn(
     }
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
     let terse = asked.terse.unwrap_or(loaded.config.terse());
+    let (launch, logos_file) = launched(false)?;
     let backend = backend::attach(
         &root,
         selected.as_ref(),
@@ -1609,7 +1625,8 @@ fn print_turn(
             decisions: false,
             tap,
             trim: trim_for(&root, loaded.config.trim())?,
-            launch: Some(launch()?),
+            launch: Some(launch),
+            logos_file: logos_file.as_ref().map(|file| file.path().to_owned()),
             inherited: settings::inherited(),
             // A CLI stopped while the run waits on work it left in the
             // background takes that work with it, and no prompt follows to

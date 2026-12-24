@@ -203,8 +203,9 @@ one approach taken over another — on a line that opens `DECISION:`. The projec
 reasoning, which it may have wrong. Where [Logos](https://github.com/niobe-dev/logos) is installed
 and its MCP server connects as the session starts, Niobe leaves the request out and Logos' own
 instructions ask the agent to record each decision with its `decide` tool instead, so it is asked
-once; those decisions are Logos', and the overview does not list them. `decisions = false` at the
-top of a config stops Niobe asking; `niobe -p` never asks.
+once; those decisions are Logos', and the overview does not list them. Logos records each with
+the Niobe session and the model that made it. `decisions = false` at the top of a config stops
+Niobe asking, and Logos' instructions then ask for none either; `niobe -p` never asks.
 
 The Usage pane says what the agent's work has taken from the machine: how busy the `claude`
 process and everything it started keep the machine's processors now, the share of the machine's

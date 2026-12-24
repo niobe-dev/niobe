@@ -18,6 +18,16 @@
 //! anything told: `logos serve` writes a decision there, and one written into
 //! a repository that never asked for it would be an untracked file nobody
 //! chose. Where it does and `logos` is not installed, that is said once.
+//!
+//! A decision the agent records itself goes through Logos' MCP server, which
+//! the `claude` CLI runs and Niobe does not speak to. Where `logos` is
+//! installed, Niobe keeps a file for that server instead ([`SessionFile`]),
+//! named to it by [`SESSION_FILE_VAR`] in the CLI's environment, which the
+//! servers it starts inherit: who the agent deciding is — Niobe's session and
+//! the model its turns report — and whether the session asks for decisions at
+//! all. It is in the session's own directory under the system's temporary
+//! directory, kept again by the thread that owns `logos serve` whenever either
+//! moves, never on the loop's thread.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -69,6 +79,90 @@ const ASKED_HELD: usize = 64;
 const ABSENT: &str = "This repository keeps its decisions with Logos, but `logos` is not \
      installed on PATH, so the operator's answers to the agent's questions are not recorded as \
      decisions. Logos is installed from https://github.com/niobe-dev/logos.";
+
+/// The variable that names, to Logos' MCP server, the file Niobe keeps for it.
+pub(crate) const SESSION_FILE_VAR: &str = "LOGOS_SESSION_FILE";
+
+/// That file's name in the session's own directory.
+const SESSION_FILE: &str = "logos-session.json";
+
+/// The most of a model's name the file carries, in characters: a CLI's report
+/// is what it is, and Logos refuses a name that is no id of a model anyway.
+const MODEL_CHARS: usize = 256;
+
+/// Who the agent deciding in a session is, as Logos' MCP server reads it from
+/// the file Niobe keeps for it, and whether the session asks for decisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Who {
+    /// The store's id of the session, once it has recorded one; a cleared
+    /// conversation is a session of its own.
+    session: Option<String>,
+    /// The model the session's turns last reported running on.
+    model: Option<String>,
+    /// Whether the session asks the agent to state its decisions: where it
+    /// does not, Logos' instructions ask for none either.
+    decisions: bool,
+}
+
+impl Who {
+    /// The file's text: `{"session":"niobe:7","model":"…","decisions":true}`,
+    /// a part not known yet `null`.
+    fn json(&self) -> String {
+        serde_json::json!({
+            "session": self.session.as_ref().map(|session| format!("niobe:{session}")),
+            "model": self.model,
+            "decisions": self.decisions,
+        })
+        .to_string()
+    }
+}
+
+/// The file Niobe keeps for Logos' MCP server, and what it first said.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionFile {
+    path: PathBuf,
+    first: Who,
+}
+
+impl SessionFile {
+    /// Where it is, which the CLI is handed in [`SESSION_FILE_VAR`].
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The file kept for Logos' MCP server in the session's own directory of
+/// `launch`, written before any CLI starts, saying whether the session asks
+/// for `decisions`; `None` where `logos` is not installed, so no server can
+/// be Logos, or the file cannot be written, where Logos records the agent's
+/// decisions with who made them unknown, as it does outside Niobe.
+pub(crate) fn session_file(
+    launch: &crate::settings::Launch,
+    decisions: bool,
+) -> Option<SessionFile> {
+    crate::program::found("logos")?;
+    session_file_in(launch.copies.dir(), decisions)
+}
+
+fn session_file_in(dir: &Path, decisions: bool) -> Option<SessionFile> {
+    let first = Who {
+        session: None,
+        model: None,
+        decisions,
+    };
+    let path = dir.join(SESSION_FILE);
+    crate::settings::write_private(&path, first.json().as_bytes()).ok()?;
+    Some(SessionFile { path, first })
+}
+
+/// What the thread that owns `logos serve` is handed.
+#[derive(Debug)]
+enum Told {
+    /// A decision the operator made, to record.
+    Decision(Decision),
+    /// Who the agent deciding is now, to keep in the session file.
+    Who(Who),
+}
 
 /// A decision the operator made by answering one of the agent's questions,
 /// as `logos serve decide` takes it.
@@ -154,9 +248,12 @@ fn cut(text: &str, chars: usize) -> String {
 pub(crate) struct Teller {
     /// The questions each call waiting on the operator put, by its id.
     asked: HashMap<ToolCallId, Vec<Question>>,
+    /// Who the agent deciding is, as the session file last said; `None`
+    /// where no file is kept.
+    who: Option<Who>,
     /// The thread that owns `logos serve`; `None` where none could be started,
     /// and nothing is told.
-    to: Option<Sender<Decision>>,
+    to: Option<Sender<Told>>,
 }
 
 impl Teller {
@@ -179,13 +276,43 @@ impl Teller {
         } else if let Event::PermissionResponse { id, answers, .. } = event {
             let asked = self.asked.remove(id);
             for decision in decisions(asked.as_deref(), answers) {
-                if let Some(to) = &self.to {
-                    // A thread that has gone has said why already.
-                    let _ = to.send(decision);
-                }
+                self.told(Told::Decision(decision));
             }
         } else if let Event::PermissionWithdrawn { id } = event {
             self.asked.remove(id);
+        } else if let Event::SessionMeta(meta) = event
+            && let Some(model) = &meta.model
+            && let Some(who) = &mut self.who
+        {
+            // The model a turn reports, and not one the operator picked and
+            // no turn has run on yet: a decision is the turn's. Every turn
+            // reports it; only a change is kept.
+            let model = Some(cut(model, MODEL_CHARS));
+            if who.model != model {
+                who.model = model;
+                let now = who.clone();
+                self.told(Told::Who(now));
+            }
+        }
+    }
+
+    /// Hears the store's id of the session, once it has recorded one. Asked
+    /// at every event kept, so nothing is made unless the id moved.
+    pub(crate) fn recorded(&mut self, session: Option<String>) {
+        if let Some(who) = &mut self.who
+            && session.is_some()
+            && who.session != session
+        {
+            who.session = session;
+            let now = who.clone();
+            self.told(Told::Who(now));
+        }
+    }
+
+    fn told(&self, told: Told) {
+        if let Some(to) = &self.to {
+            // A thread that has gone has said why already.
+            let _ = to.send(told);
         }
     }
 }
@@ -207,10 +334,15 @@ impl Journal for Telling<'_> {
     fn append(&mut self, event: &Event) {
         self.teller.hear(event);
         self.journal.append(event);
+        self.teller.recorded(self.journal.recorded_as());
     }
 
+    // The store names the session once it has written its first event, which
+    // the journal hears of here, between events.
     fn settled(&mut self) -> Vec<Result<(), JournalError>> {
-        self.journal.settled()
+        let settled = self.journal.settled();
+        self.teller.recorded(self.journal.recorded_as());
+        settled
     }
 
     fn recorded_as(&self) -> Option<String> {
@@ -230,14 +362,20 @@ impl niobe_tui::Logos for Heard {
 
 /// Starts the thread that tells Logos what the session hears, for the
 /// repository at `root`, the `logos` on `PATH`'s absolute entries started
-/// there once there is something to tell it, its group told to `reaper`.
-pub(crate) fn start(root: &Path, reaper: Option<&Reaper>) -> (Teller, Heard) {
+/// there once there is something to tell it, its group told to `reaper`, and
+/// who the agent deciding is kept in `session_file`, where one is.
+pub(crate) fn start(
+    root: &Path,
+    reaper: Option<&Reaper>,
+    session_file: Option<SessionFile>,
+) -> (Teller, Heard) {
     serving(
         Serving {
             root: root.to_owned(),
             program: crate::program::found("logos"),
             reaper: reaper.cloned(),
             deadline: DEADLINE,
+            session_file,
         },
         |command| crate::program::command(command),
     )
@@ -250,6 +388,8 @@ struct Serving {
     program: Option<PathBuf>,
     reaper: Option<Reaper>,
     deadline: Duration,
+    /// The file kept for Logos' MCP server, where one is.
+    session_file: Option<SessionFile>,
 }
 
 /// [`start`], with `command` making the command that starts a program by
@@ -260,6 +400,7 @@ fn serving(
 ) -> (Teller, Heard) {
     let (to, told) = mpsc::channel();
     let (say, heard) = mpsc::channel();
+    let who = serving.session_file.as_ref().map(|file| file.first.clone());
     let to = std::thread::Builder::new()
         .name("logos".to_owned())
         .spawn(move || Server::new(serving, say).serve(&told, &command))
@@ -268,6 +409,7 @@ fn serving(
     (
         Teller {
             asked: HashMap::new(),
+            who,
             to,
         },
         Heard(heard),
@@ -312,13 +454,26 @@ impl Server {
         }
     }
 
-    /// Tells Logos each decision `told` brings, until the session lets go of
-    /// it, then ends `logos serve`.
-    fn serve(mut self, told: &Receiver<Decision>, command: &dyn Fn(&Path) -> Command) {
-        while let Ok(decision) = told.recv() {
-            self.tell(&decision, command);
+    /// Tells Logos each decision `told` brings, and keeps who decides in the
+    /// session file, until the session lets go of it, then ends `logos serve`.
+    fn serve(mut self, told: &Receiver<Told>, command: &dyn Fn(&Path) -> Command) {
+        while let Ok(told) = told.recv() {
+            match told {
+                Told::Decision(decision) => self.tell(&decision, command),
+                Told::Who(who) => self.keep(&who),
+            }
         }
         self.stop();
+    }
+
+    /// `who` kept in the session file, replaced whole so that the server never
+    /// reads half of it. One that cannot be written — the session's own
+    /// directory gone — leaves what it last said, and Logos records the next
+    /// decision with that.
+    fn keep(&self, who: &Who) {
+        if let Some(file) = &self.serving.session_file {
+            let _ = crate::settings::write_private(&file.path, who.json().as_bytes());
+        }
     }
 
     fn tell(&mut self, decision: &Decision, command: &dyn Fn(&Path) -> Command) {
@@ -645,15 +800,24 @@ mod tests {
         }
     }
 
-    fn teller() -> (Teller, Receiver<Decision>) {
+    fn teller() -> (Teller, Receiver<Told>) {
         let (to, told) = mpsc::channel();
         (
             Teller {
                 asked: HashMap::new(),
+                who: None,
                 to: Some(to),
             },
             told,
         )
+    }
+
+    /// The decision `told` brings next, where it brings one.
+    fn decided(told: &Receiver<Told>) -> Option<Decision> {
+        match told.try_recv().ok()? {
+            Told::Decision(decision) => Some(decision),
+            Told::Who(_) => None,
+        }
     }
 
     #[test]
@@ -664,7 +828,7 @@ mod tests {
             vec![question("Which key?", &["F4", "F5"], false)],
         ));
         teller.hear(&responded("c1", vec![answered("Which key?", "F5", None)]));
-        let decision = told.try_recv().expect("the answer is told");
+        let decision = decided(&told).expect("the answer is told");
         assert_eq!(decision.turned_down, ["F4"]);
         assert!(told.try_recv().is_err(), "one answer, one decision");
         assert!(
@@ -758,6 +922,7 @@ mod tests {
                 program,
                 reaper: None,
                 deadline,
+                session_file: None,
             },
             |program| Command::new(program),
         )
@@ -776,7 +941,7 @@ mod tests {
             .to
             .as_ref()
             .expect("the thread started")
-            .send(decision(what))
+            .send(Told::Decision(decision(what)))
             .expect("the thread is listening");
     }
 
@@ -942,5 +1107,146 @@ mod tests {
 
         let said = said_within(&mut heard, Duration::from_secs(30)).expect("the hang is said");
         assert!(said.contains("did not answer within"), "{said}");
+    }
+
+    /// A journal the store has named `recorded` once it has kept an event.
+    struct Named {
+        recorded: &'static str,
+        kept: usize,
+    }
+
+    impl Journal for Named {
+        fn append(&mut self, _event: &Event) {
+            self.kept = self.kept.saturating_add(1);
+        }
+
+        fn settled(&mut self) -> Vec<Result<(), JournalError>> {
+            Vec::new()
+        }
+
+        fn recorded_as(&self) -> Option<String> {
+            (self.kept > 0).then(|| self.recorded.to_owned())
+        }
+    }
+
+    /// What the session file at `path` says, once it says `expected`: the
+    /// thread keeps each step on the way there, a model before a session.
+    fn file_saying(path: &Path, expected: &serde_json::Value) -> serde_json::Value {
+        let started = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let said = serde_json::from_str(&text).unwrap_or_default();
+            if said == *expected || started.elapsed() > Duration::from_secs(30) {
+                return said;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn kept_for(dir: &Path, decisions: bool) -> SessionFile {
+        session_file_in(dir, decisions).expect("the session's directory is writable")
+    }
+
+    fn served_with(root: &Path, file: SessionFile) -> (Teller, Heard) {
+        serving(
+            Serving {
+                root: root.to_owned(),
+                program: None,
+                reaper: None,
+                deadline: DEADLINE,
+                session_file: Some(file),
+            },
+            |program| Command::new(program),
+        )
+    }
+
+    #[test]
+    fn the_session_file_says_before_any_cli_starts_whether_decisions_are_asked() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        for decisions in [true, false] {
+            let file = kept_for(dir.path(), decisions);
+            let said: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(file.path()).expect("the file is written at once"),
+            )
+            .expect("the file is JSON");
+            assert_eq!(
+                said,
+                serde_json::json!({ "session": null, "model": null, "decisions": decisions })
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_file_names_the_session_and_the_model_a_recorded_stream_reports() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let root = repository(false);
+        let file = kept_for(dir.path(), true);
+        let path = file.path().to_owned();
+        let (mut teller, _heard) = served_with(root.path(), file);
+        let mut journal = Named {
+            recorded: "7",
+            kept: 0,
+        };
+        let recording = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../niobe-bridge-claude/tests/fixtures/stdio-answers.jsonl");
+        let text = std::fs::read_to_string(recording).expect("the bridge's recording is there");
+        let mut translator = niobe_bridge_claude::Translator::new("max");
+        let mut telling = Telling::new(&mut journal, &mut teller);
+        for line in text.lines() {
+            for event in translator.line(line) {
+                telling.append(&event);
+            }
+        }
+        let expected = serde_json::json!({
+            "session": "niobe:7",
+            "model": "claude-opus-5",
+            "decisions": true,
+        });
+        assert_eq!(file_saying(&path, &expected), expected);
+    }
+
+    #[test]
+    fn who_decides_is_told_only_when_it_moves() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let (mut teller, told) = teller();
+        teller.who = Some(kept_for(dir.path(), true).first);
+        let meta = |model: Option<&str>| {
+            Event::SessionMeta(niobe_core::event::SessionMeta {
+                backend: niobe_core::event::Backend::Claude,
+                profile: "max".to_owned(),
+                model: model.map(str::to_owned),
+                backend_session: None,
+            })
+        };
+        teller.hear(&meta(Some("claude-opus-5")));
+        teller.hear(&meta(Some("claude-opus-5")));
+        teller.hear(&meta(None));
+        teller.recorded(Some("7".to_owned()));
+        teller.recorded(None);
+        teller.recorded(Some("7".to_owned()));
+        teller.recorded(Some("8".to_owned()));
+        let sessions: Vec<_> = told
+            .try_iter()
+            .map(|told| match told {
+                Told::Who(who) => (who.session, who.model),
+                Told::Decision(decision) => panic!("no answer was given: {decision:?}"),
+            })
+            .collect();
+        let opus = Some("claude-opus-5".to_owned());
+        assert_eq!(
+            sessions,
+            [
+                (None, opus.clone()),
+                (Some("7".to_owned()), opus.clone()),
+                (Some("8".to_owned()), opus),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_session_file_nothing_is_kept_of_who_decides() {
+        let (mut teller, told) = teller();
+        teller.recorded(Some("7".to_owned()));
+        assert!(told.try_recv().is_err());
     }
 }
