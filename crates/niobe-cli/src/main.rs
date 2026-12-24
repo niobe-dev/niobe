@@ -278,6 +278,7 @@ fn asked_of_a_new_conversation(
         title: loaded.config.titles() == niobe_config::Titles::Model,
         terse: asked.terse.unwrap_or(loaded.config.terse()),
         decisions: loaded.config.decisions(),
+        logos: program::found("logos").is_some(),
         suggestions: loaded.config.suggestions(),
         project_settings: !loaded.withholds_project_settings(),
         scheduled_tasks: loaded.config.scheduled_tasks(),

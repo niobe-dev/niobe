@@ -12,10 +12,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use niobe_bridge_claude::transcript::{self, TranscriptError};
-use niobe_bridge_claude::{Effort, Options, Session, SpawnError, Spent};
+use niobe_bridge_claude::{Effort, Options, Session, SpawnError, Spent, UnlessConnected};
 
 /// The variable that holds the `claude` CLI's scheduler off, which every CLI
 /// is started with but where the operator lets it schedule: named here, the
@@ -54,6 +54,12 @@ pub struct Attach {
     /// [`decisions_asked`] appended to the backend's system prompt. A
     /// conversation carried on keeps the prompt it began with.
     pub decisions: bool,
+    /// Whether `logos` is installed, on `PATH`'s absolute entries. Where it
+    /// is, a new conversation asked to state its decisions is asked only
+    /// unless an MCP server that calls itself `logos` connects as the CLI
+    /// starts, whose own instructions ask the agent to record them with its
+    /// `decide` tool instead ([`decisions_unless_logos`]).
+    pub logos: bool,
     /// A directory to keep a copy of the backend's stream in, where one was
     /// asked for with [`STREAM_DIR_VAR`] and found fit by [`stream_tap`].
     pub tap: Option<PathBuf>,
@@ -954,7 +960,7 @@ fn appended(with: &Attach) -> Option<String> {
     if with.terse {
         parts.push(TERSE.to_owned());
     }
-    if with.decisions {
+    if with.decisions && !with.logos {
         parts.push(decisions_asked());
     }
     if with.measure.is_some() {
@@ -964,6 +970,29 @@ fn appended(with: &Attach) -> Option<String> {
         true => None,
         false => Some(parts.join("\n\n")),
     }
+}
+
+/// The name Logos' MCP server calls itself as it connects, and the file name
+/// of the program it is.
+const LOGOS: &str = "logos";
+
+/// How long a CLI starting is waited on for Logos' MCP server to connect
+/// before the decisions are asked for in Niobe's words. Logos answers
+/// `initialize` at once; a server still connecting past this is taken as
+/// absent, so the agent is asked twice at worst, never not at all.
+const LOGOS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The request for the agent's decisions, where `with` asks for them in a
+/// new conversation and `logos` is installed: appended unless Logos' MCP
+/// server connects, which asks for them in its own instructions, so the
+/// agent is not asked twice. Where `logos` is not installed, no server can
+/// be Logos, and [`appended`] asks as it always has.
+fn decisions_unless_logos(with: &Attach) -> Option<UnlessConnected> {
+    (with.resume.is_none() && with.decisions && with.logos).then(|| UnlessConnected {
+        prompt: decisions_asked(),
+        server: LOGOS.to_owned(),
+        within: LOGOS_WITHIN,
+    })
 }
 
 /// Puts the wrapper in front of every shell command the CLI runs, in `env`:
@@ -1030,6 +1059,7 @@ fn claude_start(
     options.args = appended(with)
         .map(|prompt| vec!["--append-system-prompt".to_owned(), prompt])
         .unwrap_or_default();
+    options.appended_unless_connected = decisions_unless_logos(with);
     crate::config::args_checked(profile, root)?;
     options.billing = profile.profile.billing();
     let gate = hand_settings(&mut options, profile, with, dirs)?;
@@ -2124,6 +2154,7 @@ mod tests {
                 title: false,
                 terse: false,
                 decisions: false,
+                logos: false,
                 tap: None,
                 trim: None,
                 model: None,
@@ -2755,6 +2786,69 @@ mod tests {
         assert!(unmeasured.env.is_empty(), "{:?}", unmeasured.env);
         assert!(resources_asked().contains("`niobe resources`"));
         assert!(resources_asked().contains("$NIOBE_RESOURCES"));
+    }
+
+    #[test]
+    fn with_logos_installed_the_decisions_are_asked_only_unless_its_server_connects() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
+                .expect("the profile names no settings file to be missing")
+        };
+        let asked = Attach {
+            terse: true,
+            decisions: true,
+            ..Attach::default()
+        };
+
+        let without = options(&asked);
+        assert_eq!(
+            without.args,
+            [
+                "--append-system-prompt",
+                &format!("{TERSE}\n\n{}", decisions_asked())
+            ],
+            "no Logos: asked in the system prompt, as always"
+        );
+        assert_eq!(without.appended_unless_connected, None);
+
+        let with = options(&Attach {
+            logos: true,
+            ..asked.clone()
+        });
+        assert_eq!(
+            with.args,
+            ["--append-system-prompt", TERSE],
+            "the system prompt carries no `DECISION:` request of its own"
+        );
+        let unless = with
+            .appended_unless_connected
+            .expect("asked unless Logos connects");
+        assert_eq!(unless.prompt, decisions_asked());
+        assert_eq!(unless.server, "logos");
+
+        let off = options(&Attach {
+            logos: true,
+            decisions: false,
+            ..asked.clone()
+        });
+        assert_eq!(
+            off.appended_unless_connected, None,
+            "the switch turns it off"
+        );
+        let carried_on = options(&Attach {
+            logos: true,
+            resume: Some("abc".to_owned()),
+            ..asked
+        });
+        assert_eq!(
+            carried_on.appended_unless_connected, None,
+            "a conversation carried on keeps the prompt it began with"
+        );
     }
 
     #[test]
@@ -3998,6 +4092,7 @@ mod tests {
                 title: false,
                 terse: false,
                 decisions: false,
+                logos: false,
                 tap: None,
                 trim: None,
                 model: None,

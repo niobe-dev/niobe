@@ -460,17 +460,108 @@ pub struct Options {
     /// as it sends them, so a CLI started again on the conversation can still
     /// be asked to go back before one.
     pub sent: Vec<Sent>,
+    /// Words appended to the CLI's system prompt unless an MCP server that
+    /// calls itself by a name has connected as the session starts: the
+    /// request for something that server's own instructions ask for in its
+    /// stead, which the agent would otherwise be asked for twice.
+    pub appended_unless_connected: Option<UnlessConnected>,
+}
+
+/// Words appended to the CLI's system prompt unless the MCP server that
+/// calls itself `server` has connected.
+///
+/// The CLI's `--append-system-prompt` is fixed before any server connects,
+/// and its `init`, which lists them, comes with the first turn. So the
+/// session asks the CLI with `mcp_status`, which it answers before anything
+/// else, how its servers stand, while one whose command is `server` is still
+/// connecting, for no longer than `within`; and only then asks the CLI what
+/// it offers with `initialize`, which carries these words where the server
+/// did not connect — still connecting at the deadline, failed, or never
+/// configured. A turn queued meanwhile goes in after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnlessConnected {
+    /// What is appended.
+    pub prompt: String,
+    /// The name the server gives itself as it connects, its `serverInfo`'s,
+    /// and the file name of its command, which is how one still connecting
+    /// is known by: the name it is configured under is whatever the operator
+    /// chose.
+    pub server: String,
+    /// The longest the session waits on the server to connect before it
+    /// asks the CLI what it offers.
+    pub within: Duration,
 }
 
 /// The body of the `initialize` request a session opens with: what the CLI
 /// is asked to offer, which is its prompt suggestions where `options` wants
-/// them ([`Options::suggest_prompts`]) and its defaults otherwise.
-fn initialize_body(options: &Options) -> serde_json::Value {
+/// them ([`Options::suggest_prompts`]) and its defaults otherwise, and the
+/// words `appended` to its system prompt, where there are any, which the CLI
+/// lays after those of `--append-system-prompt`.
+fn initialize_body(options: &Options, appended: Option<&str>) -> serde_json::Value {
     let mut body = serde_json::json!({ "subtype": "initialize" });
     if options.suggest_prompts {
         body["promptSuggestions"] = serde_json::Value::Bool(true);
     }
+    if let Some(appended) = appended {
+        body["appendSystemPrompt"] = serde_json::Value::from(appended);
+    }
     body
+}
+
+/// Where the servers in the CLI's `answer` to `mcp_status` leave the server
+/// that calls itself `server`: `Some(true)` connected, `Some(false)` not
+/// there or not connecting any more, `None` still connecting — configured
+/// with a command of that file name and pending.
+fn connected_in(answer: &serde_json::Value, server: &str) -> Option<bool> {
+    let servers = answer["response"]["response"]["mcpServers"].as_array()?;
+    let status = |listed: &serde_json::Value| {
+        listed["status"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    if servers.iter().any(|listed| {
+        status(listed) == "connected" && listed["serverInfo"]["name"].as_str() == Some(server)
+    }) {
+        return Some(true);
+    }
+    let connecting = servers.iter().any(|listed| {
+        status(listed) == "pending"
+            && listed["config"]["command"]
+                .as_str()
+                .and_then(|command| Path::new(command).file_name())
+                .is_some_and(|name| name == server)
+    });
+    (!connecting).then_some(false)
+}
+
+/// The request whose answer the reader hands back as it reads it, and where
+/// to: the `mcp_status` a session asks as it starts.
+type Settling = Arc<Mutex<Option<(String, Sender<serde_json::Value>)>>>;
+
+/// Hands `line` back where it answers the request `settling` waits on.
+/// Read whole only where it names that request's id, so the rest of the
+/// stream costs a substring search while one is waited on, and nothing
+/// once none is.
+fn hand_back_settling(settling: &Settling, line: &str) {
+    let Ok(mut waiting) = settling.lock() else {
+        return;
+    };
+    let Some((id, _)) = waiting.as_ref() else {
+        return;
+    };
+    if !line.contains(id.as_str()) {
+        return;
+    }
+    let Ok(read) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    if read["type"] == "control_response"
+        && read["response"]["request_id"] == id.as_str()
+        && let Some((_, hand)) = waiting.take()
+    {
+        let _ = hand.send(read);
+    }
 }
 
 /// The effort a session starts the CLI at, over a profile's own `--effort`.
@@ -583,6 +674,7 @@ impl Options {
             tap: None,
             transcripts: None,
             sent: Vec::new(),
+            appended_unless_connected: None,
         }
     }
 
@@ -914,6 +1006,9 @@ pub struct Session {
     /// asked about again (see [`Translator::take_mcp_status_wanted`]), and
     /// acted on by the next drain: only this side writes to the CLI.
     mcp_status_wanted: Arc<AtomicBool>,
+    /// The `mcp_status` the session waits on the answer to as it starts,
+    /// handed back by the reader as it reads it.
+    settling: Settling,
     /// Set by the thread reading the CLI once it has answered `initialize`,
     /// where the plan's windows should be asked about (see
     /// [`Translator::take_usage_wanted`]), and acted on by the next drain.
@@ -1141,6 +1236,8 @@ impl Session {
         let called_for = Arc::clone(&follow_ups);
         let mcp_status_wanted = Arc::new(AtomicBool::new(false));
         let wants_mcp_status = Arc::clone(&mcp_status_wanted);
+        let settling: Settling = Arc::new(Mutex::new(None));
+        let settled = Arc::clone(&settling);
         let usage_wanted = Arc::new(AtomicBool::new(false));
         let wants_usage = Arc::clone(&usage_wanted);
         let short = Arc::new(Mutex::new(options.short.clone()));
@@ -1220,6 +1317,7 @@ impl Session {
                         );
                     }
                 }
+                hand_back_settling(&settled, &line);
                 let events = translator.line(&line);
                 if let Ok(mut short) = short_seen.lock()
                     && *short != *translator.short_models()
@@ -1319,6 +1417,7 @@ impl Session {
             rewind_requests,
             follow_ups,
             mcp_status_wanted,
+            settling,
             usage_wanted,
             short,
             cleared,
@@ -1352,7 +1451,8 @@ impl Session {
         // The writer has only just been started, so the queue cannot be
         // closed yet; a CLI that has already left is reported by the next
         // drain, in its own words.
-        let _ = session.initialize();
+        let appended = session.appended_as_it_starts();
+        let _ = session.initialize(appended.as_deref());
         Ok(session)
     }
 
@@ -1363,10 +1463,56 @@ impl Session {
     /// starts: `commands_changed` is sent only when the list changes after
     /// that, and a session whose list never changes is never sent one. The
     /// CLI takes the request once, before anything else, so it goes out here.
-    fn initialize(&mut self) -> std::io::Result<()> {
+    fn initialize(&mut self, appended: Option<&str>) -> std::io::Result<()> {
         let id = self.next_request_id();
-        let body = initialize_body(&self.next);
+        let body = initialize_body(&self.next, appended);
         self.ask(&control_request(&id, body))
+    }
+
+    /// The words [`Options::appended_unless_connected`] names, unless the
+    /// server it names has connected by the time the CLI says so, asked of
+    /// the CLI with `mcp_status` every tenth of a second while that server is
+    /// still connecting, for no longer than it allows.
+    fn appended_as_it_starts(&mut self) -> Option<String> {
+        let unless = self.next.appended_unless_connected.clone()?;
+        let started = Instant::now();
+        loop {
+            let left = unless.within.saturating_sub(started.elapsed());
+            match self.servers_now(left) {
+                Some(answer) => match connected_in(&answer, &unless.server) {
+                    Some(true) => return None,
+                    Some(false) => return Some(unless.prompt),
+                    None => std::thread::sleep(Duration::from_millis(100).min(left)),
+                },
+                None => return Some(unless.prompt),
+            }
+            if started.elapsed() >= unless.within {
+                return Some(unless.prompt);
+            }
+        }
+    }
+
+    /// The CLI's answer to an `mcp_status` asked now, within `within`, or
+    /// `None` where it gave none by then or could not be asked.
+    fn servers_now(&mut self, within: Duration) -> Option<serde_json::Value> {
+        let id = self.next_request_id();
+        let (hand, answer) = mpsc::channel();
+        if let Ok(mut settling) = self.settling.lock() {
+            *settling = Some((id.clone(), hand));
+        }
+        if let Ok(mut asked) = self.mcp_requests.lock() {
+            asked.push(McpRequest::Status(id.clone()));
+        }
+        self.ask(&control_request(
+            &id,
+            serde_json::json!({ "subtype": "mcp_status" }),
+        ))
+        .ok()?;
+        let answered = answer.recv_timeout(within).ok();
+        if let Ok(mut settling) = self.settling.lock() {
+            *settling = None;
+        }
+        answered
     }
 
     /// Sends one turn, with the images the operator attached to it.
@@ -3831,18 +3977,152 @@ mod tests {
         (spawn_written(&options), dir)
     }
 
+    /// A stand-in CLI that leaves every line it reads in `in.txt` beside it
+    /// and answers its `n`th `mcp_status` with the servers `answers` holds
+    /// at `n`, or the last of them, or never where `answers` is empty.
+    #[cfg(unix)]
+    fn answering_mcp_status(answers: &[&str], within: Duration) -> (Session, tempfile::TempDir) {
+        let mut cases = String::new();
+        for (n, servers) in answers.iter().enumerate() {
+            let n = n + 1;
+            let test = if n == answers.len() {
+                format!("[ $n -ge {n} ]")
+            } else {
+                format!("[ $n -eq {n} ]")
+            };
+            cases.push_str(&format!(
+                "if {test}; then printf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"'\"$id\"'\",\"response\":{{\"mcpServers\":{servers}}}}}}}'; fi\n"
+            ));
+        }
+        let body = format!(
+            "here=$(dirname \"$0\")\nn=0\nwhile IFS= read -r line; do\n\
+             printf '%s\\n' \"$line\" >> \"$here/in.txt\"\n\
+             case \"$line\" in *'\"mcp_status\"'*)\n\
+             id=$(printf '%s' \"$line\" | sed 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/')\n\
+             n=$((n+1))\n{cases};;\nesac\ndone\n"
+        );
+        started_with(&body, |options| {
+            options.appended_unless_connected = Some(UnlessConnected {
+                prompt: "STATE YOUR DECISIONS".to_owned(),
+                server: "logos".to_owned(),
+                within,
+            });
+        })
+    }
+
+    /// The `initialize` request the stand-in in `dir` read, once it has.
+    #[cfg(unix)]
+    fn initialize_read(dir: &Path) -> serde_json::Value {
+        let started = Instant::now();
+        loop {
+            let read = std::fs::read_to_string(dir.join("in.txt")).unwrap_or_default();
+            if let Some(line) = read.lines().find(|line| line.contains("\"initialize\"")) {
+                let line: serde_json::Value =
+                    serde_json::from_str(line).expect("the request is JSON");
+                return line["request"].clone();
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no initialize was read: {read}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    const LOGOS_CONNECTED: &str = r#"[{"name":"decisions","status":"connected","serverInfo":{"name":"logos","version":"1"},"config":{"type":"stdio","command":"logos","args":["mcp"]}}]"#;
+    const LOGOS_PENDING: &str = r#"[{"name":"decisions","status":"pending","config":{"type":"stdio","command":"/opt/bin/logos","args":["mcp"]}}]"#;
+    const OTHER_CONNECTED: &str = r#"[{"name":"github","status":"connected","serverInfo":{"name":"github","version":"1"},"config":{"type":"stdio","command":"gh-mcp"}},{"name":"slow","status":"pending","config":{"type":"stdio","command":"npx"}}]"#;
+    const LOGOS_FAILED: &str = r#"[{"name":"logos","status":"failed","config":{"type":"stdio","command":"logos","args":["mcp"]}}]"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn words_asked_unless_logos_connects_are_left_out_where_it_has() {
+        let (session, dir) = answering_mcp_status(&[LOGOS_CONNECTED], Duration::from_secs(20));
+        let initialize = initialize_read(dir.path());
+        assert_eq!(initialize.get("appendSystemPrompt"), None, "{initialize}");
+        drop(session);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_logos_still_connecting_is_waited_for_before_the_cli_is_initialized() {
+        let (session, dir) = answering_mcp_status(
+            &[LOGOS_PENDING, LOGOS_PENDING, LOGOS_CONNECTED],
+            Duration::from_secs(20),
+        );
+        let initialize = initialize_read(dir.path());
+        assert_eq!(initialize.get("appendSystemPrompt"), None, "{initialize}");
+        let asked = std::fs::read_to_string(dir.path().join("in.txt")).unwrap_or_default();
+        let before: Vec<&str> = asked
+            .lines()
+            .take_while(|line| !line.contains("\"initialize\""))
+            .collect();
+        assert_eq!(before.len(), 3, "asked three times first: {asked}");
+        drop(session);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_asked_unless_logos_connects_are_asked_where_it_did_not() {
+        for servers in [OTHER_CONNECTED, LOGOS_FAILED, "[]"] {
+            let (session, dir) = answering_mcp_status(&[servers], Duration::from_secs(20));
+            let initialize = initialize_read(dir.path());
+            assert_eq!(
+                initialize["appendSystemPrompt"], "STATE YOUR DECISIONS",
+                "{servers}: {initialize}"
+            );
+            drop(session);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_never_says_how_its_servers_stand_is_initialized_asking_at_the_deadline() {
+        let (session, dir) = answering_mcp_status(&[], Duration::from_millis(400));
+        let initialize = initialize_read(dir.path());
+        assert_eq!(initialize["appendSystemPrompt"], "STATE YOUR DECISIONS");
+        drop(session);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_nothing_asked_unless_a_server_connects_the_cli_is_initialized_at_once() {
+        let (session, dir) = started(
+            "here=$(dirname \"$0\")\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$here/in.txt\"; done\n",
+        );
+        let initialize = initialize_read(dir.path());
+        assert_eq!(initialize.get("appendSystemPrompt"), None);
+        let asked = std::fs::read_to_string(dir.path().join("in.txt")).unwrap_or_default();
+        assert!(
+            asked
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains("\"initialize\"")),
+            "{asked}"
+        );
+        drop(session);
+    }
+
     #[test]
     fn the_cli_is_asked_for_suggestions_only_where_the_session_wants_them() {
         let mut options = options();
         assert_eq!(
-            initialize_body(&options),
+            initialize_body(&options, None),
             serde_json::json!({ "subtype": "initialize" })
         );
 
         options.suggest_prompts = true;
         assert_eq!(
-            initialize_body(&options),
+            initialize_body(&options, None),
             serde_json::json!({ "subtype": "initialize", "promptSuggestions": true })
+        );
+        assert_eq!(
+            initialize_body(&options, Some("words")),
+            serde_json::json!({
+                "subtype": "initialize",
+                "promptSuggestions": true,
+                "appendSystemPrompt": "words"
+            })
         );
     }
 

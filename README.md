@@ -200,7 +200,11 @@ run. It is off by default. On the bench it cut output tokens by 14% with every t
 Each new conversation in the shell is asked to state the choices it makes — work left out of scope,
 one approach taken over another — on a line that opens `DECISION:`. The project overview —
 `niobe overview`, or `o` in a side pane — lists them, marked as the agent's own account of its
-reasoning, which it may have wrong. `decisions = false` at the top of a config stops asking; `niobe -p` never asks.
+reasoning, which it may have wrong. Where [Logos](https://github.com/niobe-dev/logos) is installed
+and its MCP server connects as the session starts, Niobe leaves the request out and Logos' own
+instructions ask the agent to record each decision with its `decide` tool instead, so it is asked
+once; those decisions are Logos', and the overview does not list them. `decisions = false` at the
+top of a config stops Niobe asking; `niobe -p` never asks.
 
 The Usage pane says what the agent's work has taken from the machine: how busy the `claude`
 process and everything it started keep the machine's processors now, the share of the machine's

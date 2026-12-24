@@ -65,7 +65,8 @@ pub mod memory;
 pub mod transcript;
 
 pub use driver::{
-    BINARY, CLOSING, Effort, NO_SCHEDULER, Options, Session, SpawnError, found_on_path, hand_path,
+    BINARY, CLOSING, Effort, NO_SCHEDULER, Options, Session, SpawnError, UnlessConnected,
+    found_on_path, hand_path,
 };
 pub use sources::SettingSources;
 pub use translate::{Asked, Spent, Translator, ended_on_budget};

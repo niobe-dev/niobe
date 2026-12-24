@@ -711,7 +711,11 @@ reviewers that encode both, for an agent working in this tree.
   turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
   CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
-  `initialize` what it offers — the answer is where the slash commands a
+  `initialize` what it offers — where the caller names words to append unless an MCP server
+  connects (`UnlessConnected`), only once `mcp_status`, asked every tenth of a second while a
+  server whose command has that name is still pending and for no longer than the caller allows,
+  says whether one calling itself so connected, the words carried in `initialize`'s
+  `appendSystemPrompt` where it did not — the answer is where the slash commands a
   session starts with are listed, `commands_changed` only reports a change to them — and,
   once that answer has come, asks it once with `get_usage` where the plan's five-hour and
   seven-day windows stand, which the CLI reads from the claude.ai usage endpoint with its own
@@ -1020,7 +1024,9 @@ reviewers that encode both, for an agent working in this tree.
   file such a script reads or runs in turn is not covered. `backend.rs` is the only module
   that names a bridge, so it is also where the `claude` CLI's own sessions are found and read in,
   and where the words a terse conversation, one asked for its decisions, and one told it can read
-  what its work took from the machine append to the CLI's system prompt are written, and the
+  what its work took from the machine append to the CLI's system prompt are written — the
+  decisions asked for only unless Logos' MCP server connects where `logos` is installed, since its
+  own instructions ask for them — and the
   environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,
   and signs in, with the profile's setting sources less the repository's own — the user's where
   the profile names none, none where it names only the repository's — until those are trusted,
