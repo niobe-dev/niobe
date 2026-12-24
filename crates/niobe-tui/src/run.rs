@@ -25,6 +25,7 @@ use crate::history::{History, NoHistory, Target};
 use crate::images::{Images, NoImages};
 use crate::input::{Input, Wait};
 use crate::journal::{Journal, Unrecorded};
+use crate::logos::{Logos, NoLogos};
 use crate::memory::{Memory, NoMemory};
 use crate::overview::{NoOverview, Overview};
 use crate::preferences::{Preferences, Unkept};
@@ -140,6 +141,9 @@ pub struct Around<'a> {
     /// What reads the repository's files the Editor opens, asked each time
     /// one is opened and never waited on.
     pub files: &'a mut dyn Files,
+    /// What drives Logos, asked once a tick what it has to tell the operator
+    /// and never waited on.
+    pub logos: &'a mut dyn Logos,
 }
 
 // By hand, because not every one of them can say what it holds.
@@ -208,6 +212,7 @@ pub fn ask_trust(app: App, question: trust::Question) -> io::Result<Option<trust
             memory: &mut NoMemory::default(),
             overview: &mut NoOverview::default(),
             files: &mut Unfiled::default(),
+            logos: &mut NoLogos,
         },
     )?;
     Ok(match ended {
@@ -416,6 +421,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         memory,
         overview,
         files,
+        logos,
     } = around;
     let mut ended = Ended::Quit;
     // Whether a program that ran on the terminal since the last draw left
@@ -439,6 +445,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             fold_memory(app, memory);
             fold_overview(app, overview);
             fold_files(app, files);
+            fold_logos(app, journal, logos);
             // Whatever a read of the repository has finished with since the last
             // tick. Nothing is waited on here: an unfinished or failed read says
             // nothing and the pane keeps what it had.
@@ -744,6 +751,16 @@ fn fold_commit(app: &mut App, watch: &mut dyn Watch) {
     }
     if let Some(shown) = watch.compared() {
         app.set_change(shown);
+    }
+}
+
+/// Says in the transcript, as a notice kept with the session, each thing
+/// Logos has to tell the operator.
+fn fold_logos(app: &mut App, journal: &mut dyn Journal, logos: &mut dyn Logos) {
+    while let Some(message) = logos.said() {
+        let said = SessionEvent::Notice { message };
+        journal.append(&said);
+        app.apply(&said);
     }
 }
 
@@ -1642,6 +1659,51 @@ mod tests {
         });
         fold_commands(&mut app, shell, &mut Unwatched);
         app
+    }
+
+    /// Logos saying two things in one tick, then nothing.
+    #[derive(Debug, Default)]
+    struct Saying(VecDeque<String>);
+
+    impl Logos for Saying {
+        fn said(&mut self) -> Option<String> {
+            self.0.pop_front()
+        }
+    }
+
+    #[test]
+    fn what_logos_says_is_a_notice_kept_with_the_session_and_drawn() {
+        let mut app = App::new(Repo::default());
+        let mut kept = Kept::default();
+        let mut logos = Saying(VecDeque::from([
+            "Logos stopped".to_owned(),
+            "Logos is not installed".to_owned(),
+        ]));
+
+        fold_logos(&mut app, &mut kept, &mut logos);
+        fold_logos(&mut app, &mut kept, &mut logos);
+
+        let kept: Vec<&str> = kept
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Notice { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, ["Logos stopped", "Logos is not installed"]);
+        let drawn: Vec<&str> = app
+            .entries()
+            .iter()
+            .map(|entry| entry.body.as_str())
+            .collect();
+        assert!(
+            drawn.iter().any(|body| body.contains("Logos stopped"))
+                && drawn
+                    .iter()
+                    .any(|body| body.contains("Logos is not installed")),
+            "{drawn:?}"
+        );
     }
 
     #[test]

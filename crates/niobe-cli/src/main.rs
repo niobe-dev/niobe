@@ -30,6 +30,7 @@ mod headless;
 mod history;
 mod images;
 mod journal;
+mod logos;
 mod manifest;
 mod measure;
 mod memory;
@@ -674,10 +675,11 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
-            journal: &mut journal,
+            journal: &mut logos::Telling::new(&mut journal, &mut teller),
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
@@ -694,6 +696,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
+            logos: &mut heard,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -1104,10 +1107,11 @@ fn resume(
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
-            journal: &mut journal,
+            journal: &mut logos::Telling::new(&mut journal, &mut teller),
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
@@ -1124,6 +1128,7 @@ fn resume(
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
+            logos: &mut heard,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -1495,10 +1500,11 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     );
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
+    let (mut teller, mut heard) = logos::start(&root, started.commands.reaper());
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
-            journal: &mut journal,
+            journal: &mut logos::Telling::new(&mut journal, &mut teller),
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
@@ -1515,6 +1521,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             ),
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
+            logos: &mut heard,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -2668,6 +2675,7 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
             memory: &mut niobe_tui::NoMemory::default(),
             overview: &mut niobe_tui::NoOverview::default(),
             files: &mut niobe_tui::Unfiled::default(),
+            logos: &mut niobe_tui::NoLogos,
         },
     )
     .map_err(|e| e.to_string())

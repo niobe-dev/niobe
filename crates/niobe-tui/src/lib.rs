@@ -53,6 +53,7 @@ pub mod journal;
 // run on every platform.
 #[cfg_attr(not(unix), allow(dead_code))]
 mod keys;
+pub mod logos;
 mod markdown;
 pub mod mcp;
 pub mod memory;
@@ -103,6 +104,7 @@ pub use files::{
 pub use history::{History, NoHistory, Past, PastPrompt, PastSession, Target};
 pub use images::{Fetched, Images, NoImages, Source};
 pub use journal::{Journal, JournalError, Unrecorded};
+pub use logos::{Logos, NoLogos};
 pub use memory::{Memory, MemoryFile, NoMemory};
 pub use overview::{NoOverview, Overview};
 pub use prices::Prices;

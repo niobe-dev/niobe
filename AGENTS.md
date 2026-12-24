@@ -646,7 +646,9 @@ reviewers that encode both, for an agent working in this tree.
   until the key again shows everything. `overview.rs` is the trait the loop asks for the project
   overview that `o` in a side pane or View › Project overview… opens — written by the binary each
   time it opens, never waited on — read in `detail.rs`'s dialog, its lines broken
-  between words. A dialog, and a
+  between words. `logos.rs` is the trait the loop asks, once a tick and never waiting, what the
+  binary has to tell the operator of Logos — not installed, stopped, refusing what it was told —
+  each said as a notice kept with the session. A dialog, and a
   permission question in the transcript, casts a shadow on what is under it. Snapshot pictures of the screen live in
   `tests/snapshots/`, with the SVG picture of each theme the README shows, and `snapshots.rs` is the one switch that has a test rewrite them —
   `UPDATE_SNAPSHOTS=1` exactly, and never on a CI runner.
@@ -846,7 +848,17 @@ reviewers that encode both, for an agent working in this tree.
   `journal.rs` on a thread of its own, so a store another process holds locked never holds the
   screen up, and every event it could not keep is reported — and the repository's config as the place a standing answer is kept, and where `niobe trust` shows what a repository's config would put in force, values included,
   and, once the operator agrees — on the terminal under the listing, or with `--yes` — records that it may start a
-  backend with what it names. `pulls.rs` asks `gh pr list` for the checked-out branch's pull
+  backend with what it names. `logos.rs` hears every event the shell keeps, through a journal
+  laid over the store's (`Telling`), and hands each answer the operator gave a question the agent
+  put to `logos serve` as a decision the operator made — the question and the answer as what was
+  decided, the notes as why, the answers on offer and not chosen as turned down, each held to what
+  Logos takes — only where the repository keeps Logos' records, a `.logos/records` directory
+  reached through no link, since a decision is written there; `logos serve` is found on `PATH`'s
+  absolute entries and started once there is something to tell it, on a thread of its own that
+  owns it, at the head of a process group of its own the reaper is told of, each request answered
+  within thirty seconds or the group stopped, and started again for the next; that it is not
+  installed is said once, and a refusal, a stop or a hang each time, to the shell's `Logos`.
+  `pulls.rs` asks `gh pr list` for the checked-out branch's pull
   requests where the user's config turns them on, on a thread of its own: only for a branch
   whose upstream's remote is on `github.com`, by an owner and name GitHub allows, named with
   `--repo` and run from the temporary directory so `gh` reads none of the clone's git config,
