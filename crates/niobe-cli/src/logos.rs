@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Logos, driven as `logos serve`: each answer the operator gives a question
-//! the agent put to them is handed to it as a decision the operator made.
+//! the agent put to them is handed to it as a decision the operator made, and
+//! each commit made in the session as the session's.
 //!
 //! The session's events are heard as they are kept ([`Telling`]), so the
 //! shell names no process; the question a call asked is remembered from its
@@ -28,8 +29,13 @@
 //! all. It is in the session's own directory under the system's temporary
 //! directory, kept again by the thread that owns `logos serve` whenever either
 //! moves, never on the loop's thread.
+//!
+//! Each commit that appears on the branch while the session runs is told to
+//! `logos serve` as made in the session ([`Commits`]), from the reads of the
+//! repository the Changes pane is drawn from, so that Logos can count code
+//! changes by the session that made them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -38,6 +44,8 @@ use std::time::Duration;
 
 use niobe_core::event::Event;
 use niobe_core::{Action, Answered, Question, ToolCallId};
+use niobe_tui::app::{Repo, ShownChange, ShownCommit, WorkingFile};
+use niobe_tui::watch::Watch;
 use niobe_tui::{Journal, JournalError};
 
 use crate::reaper::Reaper;
@@ -77,8 +85,9 @@ const ASKED_HELD: usize = 64;
 /// What is said where the repository keeps Logos' records and `logos` is not
 /// installed.
 const ABSENT: &str = "This repository keeps its decisions with Logos, but `logos` is not \
-     installed on PATH, so the operator's answers to the agent's questions are not recorded as \
-     decisions. Logos is installed from https://github.com/niobe-dev/logos.";
+     installed on PATH, so neither the operator's answers to the agent's questions nor the \
+     session's commits are recorded with it. Logos is installed from \
+     https://github.com/niobe-dev/logos.";
 
 /// The variable that names, to Logos' MCP server, the file Niobe keeps for it.
 pub(crate) const SESSION_FILE_VAR: &str = "LOGOS_SESSION_FILE";
@@ -109,12 +118,18 @@ impl Who {
     /// a part not known yet `null`.
     fn json(&self) -> String {
         serde_json::json!({
-            "session": self.session.as_ref().map(|session| format!("niobe:{session}")),
+            "session": self.session.as_deref().map(named),
             "model": self.model,
             "decisions": self.decisions,
         })
         .to_string()
     }
+}
+
+/// A session as Logos is told it: the store's id after `niobe:`, so that a
+/// session of another harness is never read as one of Niobe's.
+fn named(session: &str) -> String {
+    format!("niobe:{session}")
 }
 
 /// The file Niobe keeps for Logos' MCP server, and what it first said.
@@ -162,6 +177,12 @@ enum Told {
     Decision(Decision),
     /// Who the agent deciding is now, to keep in the session file.
     Who(Who),
+    /// The session as Logos is told it, now that the store has named it or
+    /// named another.
+    Session(String),
+    /// A commit that appeared in the session, by its full name: told to
+    /// Logos as made in the session last named before it.
+    Commit(String),
 }
 
 /// A decision the operator made by answering one of the agent's questions,
@@ -251,6 +272,8 @@ pub(crate) struct Teller {
     /// Who the agent deciding is, as the session file last said; `None`
     /// where no file is kept.
     who: Option<Who>,
+    /// The store's id of the session, once it has recorded one.
+    session: Option<String>,
     /// The thread that owns `logos serve`; `None` where none could be started,
     /// and nothing is told.
     to: Option<Sender<Told>>,
@@ -299,13 +322,26 @@ impl Teller {
     /// Hears the store's id of the session, once it has recorded one. Asked
     /// at every event kept, so nothing is made unless the id moved.
     pub(crate) fn recorded(&mut self, session: Option<String>) {
-        if let Some(who) = &mut self.who
-            && session.is_some()
-            && who.session != session
-        {
-            who.session = session;
+        if session.is_none() || self.session == session {
+            return;
+        }
+        self.session = session;
+        if let Some(session) = self.session.as_deref().map(named) {
+            self.told(Told::Session(session));
+        }
+        if let Some(who) = &mut self.who {
+            who.session = self.session.clone();
             let now = who.clone();
             self.told(Told::Who(now));
+        }
+    }
+
+    /// What sees the repository's reads for this teller, telling Logos of
+    /// the commits that appear in them.
+    pub(crate) fn commits(&self) -> Commits {
+        Commits {
+            to: self.to.clone(),
+            known: None,
         }
     }
 
@@ -347,6 +383,93 @@ impl Journal for Telling<'_> {
 
     fn recorded_as(&self) -> Option<String> {
         self.journal.recorded_as()
+    }
+}
+
+/// What sees the repository's reads and tells Logos of each commit that
+/// appears on the branch, on the channel the [`Teller`] tells the session on,
+/// so that a commit is told after the session it appeared in.
+#[derive(Debug)]
+pub(crate) struct Commits {
+    to: Option<Sender<Told>>,
+    /// The commits the repository has listed since the session began: those
+    /// its first read listed and each that appeared after; `None` until a
+    /// read has finished.
+    known: Option<HashSet<String>>,
+}
+
+impl Commits {
+    /// Sees a read of the repository: each commit on the branch that was not
+    /// there before is told to Logos as made in the session. The first read
+    /// is where the session stood as this sitting began — a session taken up
+    /// again lists the commits of the sittings before, told as they appeared
+    /// then — and tells nothing. A commit is the session's however it was
+    /// made, the agent's shell or the operator's, since the repository does
+    /// not say who made it; one made in another terminal while the session
+    /// runs is counted as the session's too.
+    pub(crate) fn saw(&mut self, repo: &Repo) {
+        if !repo.read {
+            return;
+        }
+        let Some(known) = &mut self.known else {
+            self.known = Some(
+                repo.commits
+                    .iter()
+                    .map(|commit| commit.id.clone())
+                    .collect(),
+            );
+            return;
+        };
+        // Oldest first, as they were made: a read lists the newest first.
+        for commit in repo.commits.iter().rev() {
+            if known.insert(commit.id.clone())
+                && let Some(to) = &self.to
+            {
+                // A thread that has gone has said why already.
+                let _ = to.send(Told::Commit(commit.id.clone()));
+            }
+        }
+    }
+}
+
+/// A watch of the repository whose every read is also seen by [`Commits`].
+pub(crate) struct Noticing<'a> {
+    watch: &'a mut dyn Watch,
+    commits: &'a mut Commits,
+}
+
+impl<'a> Noticing<'a> {
+    /// `watch`, its reads seen by `commits`.
+    pub(crate) fn new(watch: &'a mut dyn Watch, commits: &'a mut Commits) -> Self {
+        Self { watch, commits }
+    }
+}
+
+impl Watch for Noticing<'_> {
+    fn look(&mut self) -> Option<Repo> {
+        let repo = self.watch.look()?;
+        self.commits.saw(&repo);
+        Some(repo)
+    }
+
+    fn changed(&mut self) {
+        self.watch.changed();
+    }
+
+    fn show(&mut self, id: &str) {
+        self.watch.show(id);
+    }
+
+    fn shown(&mut self) -> Option<ShownCommit> {
+        self.watch.shown()
+    }
+
+    fn compare(&mut self, file: &WorkingFile) {
+        self.watch.compare(file);
+    }
+
+    fn compared(&mut self) -> Option<ShownChange> {
+        self.watch.compared()
     }
 }
 
@@ -410,6 +533,7 @@ fn serving(
         Teller {
             asked: HashMap::new(),
             who,
+            session: None,
             to,
         },
         Heard(heard),
@@ -442,6 +566,8 @@ struct Server {
     say: Sender<String>,
     running: Option<Running>,
     absent_said: bool,
+    /// The session as Logos is told it, once the store has named it.
+    session: Option<String>,
 }
 
 impl Server {
@@ -451,6 +577,7 @@ impl Server {
             say,
             running: None,
             absent_said: false,
+            session: None,
         }
     }
 
@@ -459,7 +586,15 @@ impl Server {
     fn serve(mut self, told: &Receiver<Told>, command: &dyn Fn(&Path) -> Command) {
         while let Ok(told) = told.recv() {
             match told {
-                Told::Decision(decision) => self.tell(&decision, command),
+                Told::Decision(decision) => self.tell(&Request::decision(&decision), command),
+                Told::Session(session) => self.session = Some(session),
+                Told::Commit(commit) => {
+                    // The store names the session as it keeps its first event,
+                    // long before anything is committed.
+                    if let Some(session) = self.session.clone() {
+                        self.tell(&Request::commit(&commit, &session), command);
+                    }
+                }
                 Told::Who(who) => self.keep(&who),
             }
         }
@@ -476,18 +611,19 @@ impl Server {
         }
     }
 
-    fn tell(&mut self, decision: &Decision, command: &dyn Fn(&Path) -> Command) {
+    /// Asks `logos serve` to record `request`, saying where it did not.
+    fn tell(&mut self, request: &Request, command: &dyn Fn(&Path) -> Command) {
         if !keeps_records(&self.serving.root) {
             return;
         }
+        let what = &request.what;
         if self.running.is_none() {
             match self.started(command) {
                 Ok(Some(running)) => self.running = Some(running),
                 Ok(None) => return,
                 Err(why) => {
                     self.said(format!(
-                        "Logos could not be started, so the operator's answer was not \
-                         recorded as a decision: {why}"
+                        "Logos could not be started, so it did not record {what}: {why}"
                     ));
                     return;
                 }
@@ -498,7 +634,7 @@ impl Server {
         };
         let id = running.next;
         running.next = running.next.saturating_add(1);
-        let line = request(id, decision);
+        let line = request.line(id);
         let written = writeln!(running.input, "{line}").and_then(|()| running.input.flush());
         let outcome = match written {
             Ok(()) => match running.answers.recv_timeout(self.serving.deadline) {
@@ -511,25 +647,21 @@ impl Server {
         match outcome {
             Outcome::Answered(answer) => {
                 if let Some(refused) = refusal(&answer, id) {
-                    self.said(format!(
-                        "Logos did not record the operator's answer as a decision: {refused}"
-                    ));
+                    self.said(format!("Logos did not record {what}: {refused}"));
                 }
             }
             Outcome::Stopped => {
                 self.stop();
-                self.said(
-                    "Logos stopped before it recorded the operator's answer as a decision; \
-                     it is started again for the next answer."
-                        .to_owned(),
-                );
+                self.said(format!(
+                    "Logos stopped before it recorded {what}; it is started again for the next \
+                     thing to record."
+                ));
             }
             Outcome::Hung => {
                 self.stop();
                 self.said(format!(
-                    "Logos did not answer within {} seconds and was stopped, so the \
-                     operator's answer was not recorded as a decision; it is started again \
-                     for the next answer.",
+                    "Logos did not answer within {} seconds and was stopped, so it did not \
+                     record {what}; it is started again for the next thing to record.",
                     self.serving.deadline.as_secs()
                 ));
             }
@@ -639,20 +771,56 @@ fn read_answers(output: impl Read, answers: &Sender<Option<String>>) {
     }
 }
 
-/// The `decide` request numbered `id` for `decision`, made by a person.
-fn request(id: u64, decision: &Decision) -> String {
-    let mut params = serde_json::json!({
-        "what": decision.what,
-        "by": { "kind": "person" },
-    });
-    if let Some(why) = &decision.why {
-        params["why"] = serde_json::Value::from(why.as_str());
+/// A request to `logos serve`: its method and parameters, and what it
+/// records in the words a notice says it with.
+struct Request {
+    method: &'static str,
+    params: serde_json::Value,
+    what: String,
+}
+
+impl Request {
+    /// `decide` for `decision`, made by a person.
+    fn decision(decision: &Decision) -> Self {
+        let mut params = serde_json::json!({
+            "what": decision.what,
+            "by": { "kind": "person" },
+        });
+        if let Some(why) = &decision.why {
+            params["why"] = serde_json::Value::from(why.as_str());
+        }
+        if !decision.turned_down.is_empty() {
+            params["turned_down"] = serde_json::Value::from(decision.turned_down.clone());
+        }
+        Self {
+            method: "decide",
+            params,
+            what: "the operator's answer as a decision".to_owned(),
+        }
     }
-    if !decision.turned_down.is_empty() {
-        params["turned_down"] = serde_json::Value::from(decision.turned_down.clone());
+
+    /// `committed` for `commit`, made in `session`.
+    fn commit(commit: &str, session: &str) -> Self {
+        Self {
+            method: "committed",
+            params: serde_json::json!({ "commit": commit, "session": session }),
+            what: format!(
+                "the session commit {} was made in",
+                commit.get(..12).unwrap_or(commit)
+            ),
+        }
     }
-    serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "decide", "params": params })
+
+    /// The request's line, numbered `id`.
+    fn line(&self, id: u64) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": self.method,
+            "params": self.params,
+        })
         .to_string()
+    }
 }
 
 /// Why `logos serve` refused the request numbered `id`, from its `answer`
@@ -772,7 +940,7 @@ mod tests {
             made[0].why.as_deref().map(|why| why.chars().count()),
             Some(WHY_CHARS + 1)
         );
-        assert!(request(1, &made[0]).len() < 1 << 20);
+        assert!(Request::decision(&made[0]).line(1).len() < 1 << 20);
     }
 
     fn requested(id: &str, questions: Vec<Question>) -> Event {
@@ -806,6 +974,7 @@ mod tests {
             Teller {
                 asked: HashMap::new(),
                 who: None,
+                session: None,
                 to: Some(to),
             },
             told,
@@ -816,7 +985,7 @@ mod tests {
     fn decided(told: &Receiver<Told>) -> Option<Decision> {
         match told.try_recv().ok()? {
             Told::Decision(decision) => Some(decision),
-            Told::Who(_) => None,
+            Told::Who(_) | Told::Session(_) | Told::Commit(_) => None,
         }
     }
 
@@ -1225,28 +1394,120 @@ mod tests {
         teller.recorded(None);
         teller.recorded(Some("7".to_owned()));
         teller.recorded(Some("8".to_owned()));
-        let sessions: Vec<_> = told
-            .try_iter()
-            .map(|told| match told {
-                Told::Who(who) => (who.session, who.model),
-                Told::Decision(decision) => panic!("no answer was given: {decision:?}"),
-            })
-            .collect();
-        let opus = Some("claude-opus-5".to_owned());
         assert_eq!(
-            sessions,
+            heard(&told),
             [
-                (None, opus.clone()),
-                (Some("7".to_owned()), opus.clone()),
-                (Some("8".to_owned()), opus),
+                "who None claude-opus-5",
+                "session niobe:7",
+                "who 7 claude-opus-5",
+                "session niobe:8",
+                "who 8 claude-opus-5",
             ]
         );
     }
 
+    /// What `told` brought, each in a few words.
+    fn heard(told: &Receiver<Told>) -> Vec<String> {
+        told.try_iter()
+            .map(|told| match told {
+                Told::Who(who) => format!(
+                    "who {} {}",
+                    who.session.as_deref().unwrap_or("None"),
+                    who.model.as_deref().unwrap_or("None")
+                ),
+                Told::Session(session) => format!("session {session}"),
+                Told::Commit(commit) => format!("commit {commit}"),
+                Told::Decision(decision) => format!("decision {}", decision.what),
+            })
+            .collect()
+    }
+
     #[test]
-    fn with_no_session_file_nothing_is_kept_of_who_decides() {
+    fn with_no_session_file_the_session_is_told_and_nothing_of_who_decides() {
         let (mut teller, told) = teller();
         teller.recorded(Some("7".to_owned()));
-        assert!(told.try_recv().is_err());
+        assert_eq!(heard(&told), ["session niobe:7"]);
+    }
+
+    /// A read of the repository listing `commits`, the newest first.
+    fn read_listing(commits: &[&str]) -> Repo {
+        Repo {
+            read: true,
+            commits: commits
+                .iter()
+                .map(|id| niobe_tui::app::Commit {
+                    id: (*id).to_owned(),
+                    ..niobe_tui::app::Commit::default()
+                })
+                .collect(),
+            ..Repo::default()
+        }
+    }
+
+    #[test]
+    fn a_commit_that_appears_after_the_first_read_is_told_and_once() {
+        let (teller, told) = teller();
+        let mut commits = teller.commits();
+        commits.saw(&Repo::default());
+        commits.saw(&read_listing(&["earlier"]));
+        assert_eq!(
+            heard(&told),
+            Vec::<String>::new(),
+            "an unfinished read and the first one are where the sitting began"
+        );
+        commits.saw(&read_listing(&["third", "second", "earlier"]));
+        commits.saw(&read_listing(&["third", "second", "earlier"]));
+        commits.saw(&read_listing(&["fourth", "third", "second", "earlier"]));
+        assert_eq!(
+            heard(&told),
+            ["commit second", "commit third", "commit fourth"],
+            "oldest first, each once"
+        );
+    }
+
+    #[test]
+    fn a_commit_reaches_logos_serve_as_made_in_the_session_named_before_it() {
+        let root = repository(true);
+        let script = stand_in(root.path(), ANSWERS);
+        let (mut teller, mut heard) = served(root.path(), Some(script), DEADLINE);
+        let mut commits = teller.commits();
+        commits.saw(&read_listing(&[]));
+        commits.saw(&read_listing(&["a".repeat(40).as_str()]));
+        teller.recorded(Some("7".to_owned()));
+        commits.saw(&read_listing(&[
+            "b".repeat(40).as_str(),
+            "a".repeat(40).as_str(),
+        ]));
+        let lines = told_lines(root.path(), 1);
+        assert_eq!(
+            lines.len(),
+            1,
+            "a commit before the session was named is not told: {lines:?}"
+        );
+        let request: serde_json::Value =
+            serde_json::from_str(&lines[0]).expect("the request is JSON");
+        assert_eq!(request["method"], "committed");
+        assert_eq!(
+            request["params"],
+            serde_json::json!({ "commit": "b".repeat(40), "session": "niobe:7" })
+        );
+        assert_eq!(said_within(&mut heard, Duration::from_millis(200)), None);
+    }
+
+    #[test]
+    fn a_commit_logos_refuses_is_said_with_the_commit_it_was() {
+        let root = repository(true);
+        let script = stand_in(
+            root.path(),
+            r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"no data directory"}}\n' "$id""#,
+        );
+        let (mut teller, mut heard) = served(root.path(), Some(script), DEADLINE);
+        let mut commits = teller.commits();
+        teller.recorded(Some("7".to_owned()));
+        commits.saw(&read_listing(&[]));
+        commits.saw(&read_listing(&["c".repeat(40).as_str()]));
+        let said = said_within(&mut heard, Duration::from_secs(30)).expect("the refusal is said");
+        assert!(said.contains(&"c".repeat(12)), "{said}");
+        assert!(said.contains("no data directory"), "{said}");
     }
 }

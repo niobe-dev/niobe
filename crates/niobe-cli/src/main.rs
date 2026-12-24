@@ -688,6 +688,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -695,7 +696,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
-            watch: &mut watching,
+            watch: &mut logos::Noticing::new(&mut watching, &mut commits),
             resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),
@@ -1122,6 +1123,7 @@ fn resume(
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -1129,7 +1131,7 @@ fn resume(
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
-            watch: &mut watching,
+            watch: &mut logos::Noticing::new(&mut watching, &mut commits),
             resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),
@@ -1517,6 +1519,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
         niobe_tui::Around {
@@ -1524,7 +1527,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             backend: started.backend.bridge(),
             rules: &mut rules,
             preferences: &mut choices,
-            watch: &mut watching,
+            watch: &mut logos::Noticing::new(&mut watching, &mut commits),
             resources: &mut started.resources,
             shell: &mut started.commands,
             images: &mut images_for(&root),

@@ -869,6 +869,10 @@ reviewers that encode both, for an agent working in this tree.
   a session of its own), the model its turns last reported, and whether the session asks for
   decisions, which `logos mcp` records a decision by and leaves its own request out on — written
   before any CLI starts and again, by the thread that owns `logos serve`, whenever one moves.
+  Each commit that appears on the branch while the session runs, read from the repository's
+  watch the Changes pane is drawn from (`Noticing`, `Commits`), is told to `logos serve` as
+  `committed` with the session last named, oldest first and each once, the commits the first
+  read lists being where this sitting began; on the same terms as the answers.
   `pulls.rs` asks `gh pr list` for the checked-out branch's pull
   requests where the user's config turns them on, on a thread of its own: only for a branch
   whose upstream's remote is on `github.com`, by an owner and name GitHub allows, named with
