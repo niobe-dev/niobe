@@ -424,6 +424,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         logos,
     } = around;
     let mut ended = Ended::Quit;
+    app.set_logos_absent(logos.absent());
     // Whether a program that ran on the terminal since the last draw left
     // the screen as it drew it.
     let mut owed_frame = false;
@@ -755,12 +756,20 @@ fn fold_commit(app: &mut App, watch: &mut dyn Watch) {
 }
 
 /// Says in the transcript, as a notice kept with the session, each thing
-/// Logos has to tell the operator.
+/// Logos has to tell the operator; passes on what the Logos view asked for,
+/// and hands it each answer come. Nothing waits: the view says it is reading
+/// until its answer lands.
 fn fold_logos(app: &mut App, journal: &mut dyn Journal, logos: &mut dyn Logos) {
     while let Some(message) = logos.said() {
         let said = SessionEvent::Notice { message };
         journal.append(&said);
         app.apply(&said);
+    }
+    for asked in app.take_logos_asks() {
+        logos.ask(asked);
+    }
+    while let Some(answer) = logos.answered() {
+        app.logos_answered(answer);
     }
 }
 
@@ -1669,6 +1678,76 @@ mod tests {
         fn said(&mut self) -> Option<String> {
             self.0.pop_front()
         }
+
+        fn absent(&self) -> Option<String> {
+            None
+        }
+
+        fn ask(&mut self, _asked: crate::logos::Asked) {}
+
+        fn answered(&mut self) -> Option<crate::logos::Answer> {
+            None
+        }
+    }
+
+    /// Logos answering each level asked with no parts, a tick later.
+    #[derive(Debug, Default)]
+    struct Answering {
+        asked: Vec<crate::logos::Asked>,
+        owed: VecDeque<crate::logos::Answer>,
+    }
+
+    impl Logos for Answering {
+        fn said(&mut self) -> Option<String> {
+            None
+        }
+
+        fn absent(&self) -> Option<String> {
+            None
+        }
+
+        fn ask(&mut self, asked: crate::logos::Asked) {
+            if let crate::logos::Asked::Level(at) = &asked {
+                self.owed.push_back(crate::logos::Answer::Level {
+                    at: at.clone(),
+                    read: Err("no index".to_owned()),
+                });
+            }
+            self.asked.push(asked);
+        }
+
+        fn answered(&mut self) -> Option<crate::logos::Answer> {
+            self.owed.pop_front()
+        }
+    }
+
+    #[test]
+    fn the_logos_view_asks_through_the_loop_and_draws_what_comes_back() {
+        let mut app = App::new(Repo::default());
+        let mut kept = Kept::default();
+        let mut logos = Answering::default();
+        app.perform(crate::menu::Action::Screen(crate::screen::Screen::Logos));
+
+        fold_logos(&mut app, &mut kept, &mut logos);
+        fold_logos(&mut app, &mut kept, &mut logos);
+
+        assert_eq!(logos.asked, [crate::logos::Asked::Level(None)]);
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("drawn");
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            drawn.contains("Logos could not read this level: no index"),
+            "{drawn}"
+        );
     }
 
     #[test]
@@ -4523,7 +4602,7 @@ mod tests {
             backend_session: None,
         }));
 
-        app.on_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
+        app.perform(crate::menu::Action::SwitchModel);
         app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
@@ -4566,7 +4645,7 @@ mod tests {
         let mut journal = Kept::default();
         let mut chosen = Chosen::default();
         let pick = |app: &mut App, downs: usize| {
-            app.on_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
+            app.perform(crate::menu::Action::SwitchModel);
             for _ in 0..downs {
                 app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
             }

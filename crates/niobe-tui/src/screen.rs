@@ -5,8 +5,9 @@
 //! shows.
 //!
 //! The Session view is the transcript and the composer, and the shell opens
-//! on it. The Editor view is the repository's files. Each keeps what it was
-//! showing while the other is on screen, and the session goes on running
+//! on it. The Editor view is the repository's files. The Logos view is the
+//! code graph Logos keeps, a level at a time, and what it knows of the part
+//! chosen. Each keeps what it was showing while another is on screen, and the session goes on running
 //! whichever is: a view is only what the operator is looking at.
 //!
 //! Each view has an F-key of its own, in a fixed run from F2, so that the key
@@ -21,17 +22,20 @@ pub enum Screen {
     Session,
     /// The repository's files: their tree, and the ones opened beside it.
     Editor,
+    /// The code graph as Logos keeps it, a level at a time.
+    Logos,
 }
 
 impl Screen {
     /// Every view, in the order of their F-keys.
-    pub const ALL: [Self; 2] = [Self::Session, Self::Editor];
+    pub const ALL: [Self; 3] = [Self::Session, Self::Editor, Self::Logos];
 
     /// What the bar and the menus call it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Session => "Session",
             Self::Editor => "Editor",
+            Self::Logos => "Logos",
         }
     }
 
@@ -41,7 +45,7 @@ impl Screen {
     pub const fn other(self) -> Self {
         match self {
             Self::Session => Self::Editor,
-            Self::Editor => Self::Session,
+            Self::Editor | Self::Logos => Self::Session,
         }
     }
 }

@@ -1,0 +1,142 @@
+{
+  "graph": {
+    "at": "src",
+    "parts": [
+      {
+        "part": "src/shapes.py",
+        "kind": "file",
+        "name": "shapes.py",
+        "children": 2,
+        "totals": {
+          "tokens": 669,
+          "cache_read": 2292,
+          "lines": 9,
+          "fixes": 0,
+          "decisions": 1
+        }
+      },
+      {
+        "part": "src/more.py",
+        "kind": "file",
+        "name": "more.py",
+        "children": 1,
+        "totals": {
+          "tokens": 0,
+          "cache_read": 0,
+          "lines": 8,
+          "fixes": 0,
+          "decisions": 0
+        }
+      },
+      {
+        "part": "src/report.py",
+        "kind": "file",
+        "name": "report.py",
+        "children": 1,
+        "totals": {
+          "tokens": 338,
+          "cache_read": 1148,
+          "lines": 8,
+          "fixes": 0,
+          "decisions": 0
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "src/more.py",
+        "to": "src/shapes.py",
+        "uses": 3,
+        "exact": 0
+      },
+      {
+        "from": "src/report.py",
+        "to": "src/shapes.py",
+        "uses": 3,
+        "exact": 0
+      }
+    ],
+    "tier": {
+      "best_effort_files": 3
+    },
+    "left_out": {
+      "parts": 0,
+      "links": 0
+    },
+    "budget": {
+      "tokens": 20000,
+      "used": 141,
+      "counted_as": "a token for every 4 bytes of JSON, rounded up"
+    }
+  },
+  "drawing": {
+    "boxes": {
+      "columns": 28,
+      "rows": 9,
+      "boxes": [
+        {
+          "part": "src/shapes.py",
+          "column": 0,
+          "row": 6,
+          "width": 13,
+          "height": 3
+        },
+        {
+          "part": "src/more.py",
+          "column": 1,
+          "row": 0,
+          "width": 11,
+          "height": 3
+        },
+        {
+          "part": "src/report.py",
+          "column": 15,
+          "row": 0,
+          "width": 13,
+          "height": 3
+        }
+      ],
+      "lines": [
+        {
+          "from": "src/more.py",
+          "to": "src/shapes.py",
+          "rises": false,
+          "route": [
+            [
+              7,
+              3
+            ],
+            [
+              7,
+              5
+            ]
+          ]
+        },
+        {
+          "from": "src/report.py",
+          "to": "src/shapes.py",
+          "rises": false,
+          "route": [
+            [
+              22,
+              3
+            ],
+            [
+              22,
+              4
+            ],
+            [
+              9,
+              4
+            ],
+            [
+              9,
+              5
+            ]
+          ]
+        }
+      ],
+      "implied": []
+    }
+  }
+}

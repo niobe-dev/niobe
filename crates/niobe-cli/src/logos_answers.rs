@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) Viacheslav Shynkarenko
+
+//! What `logos serve` answers the Logos view with, read into the shell's
+//! plain types: a level laid out (`drawn`) and a part's four facets (`node`).
+//!
+//! Every figure is Logos' own, carried over as it gave it: nothing is summed,
+//! shared out or worked out here, so the view says what an agent asking Logos
+//! the same question is told. A figure Logos did not read stays unknown — the
+//! facet carries Logos' reason instead of a zero. Logos is a program of the
+//! operator's, but what it answers quotes a clone's records and code, so each
+//! list is held to a bound and every text is drawn through the shell's text
+//! layer.
+
+use niobe_tui::logos::{
+    Boxes, Decided, Drawing, Edits, Facets, Level, LevelPart, Matrix, ModelTokens, Placed, Route,
+    Totals, WorkRow,
+};
+use serde_json::Value;
+
+/// The most parts, boxes, lines, rows of any facet or turns of one line read
+/// from an answer: Logos keeps an answer to its budget, far under this.
+const MOST_ITEMS: usize = 10_000;
+
+/// The level `answer`, the result of `drawn`, holds under `at`.
+pub(crate) fn level(answer: &Value) -> Result<Level, String> {
+    let graph = field(answer, "graph")?;
+    let parts = list(graph, "parts")?
+        .map(level_part)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Level {
+        at: text(graph, "at")?,
+        parts,
+        left_out: count(field(graph, "left_out")?, "parts")?,
+        drawing: drawing(field(answer, "drawing")?)?,
+    })
+}
+
+/// The facets `answer`, the result of `node`, gives its part with the parts
+/// under it.
+pub(crate) fn facets(answer: &Value) -> Result<Facets, String> {
+    let decisions = field(answer, "decisions")?;
+    let work = field(answer, "work")?;
+    let attention = field(answer, "attention")?;
+    let agents = field(field(work, "agents")?, "with_parts_under")?;
+    Ok(Facets {
+        part: text(answer, "part")?,
+        kind: text(answer, "kind")?,
+        decisions: list(decisions, "shown")?
+            .map(decided)
+            .collect::<Result<_, _>>()?,
+        decisions_total: count(decisions, "total")?,
+        work: list(work, "with_parts_under")?
+            .map(work_row)
+            .collect::<Result<_, _>>()?,
+        commits_read: number(work, "commits_read")?,
+        commits_in_all: number(work, "commits_in_all")?,
+        work_unread: unread(work)?,
+        tokens: list(attention, "with_parts_under")?
+            .map(model_tokens)
+            .collect::<Result<_, _>>()?,
+        tokens_unread: unread(attention)?,
+        agents: Edits {
+            edits: number(agents, "edits")?,
+            counted: number(agents, "counted")?,
+            added: number(agents, "added")?,
+            removed: number(agents, "removed")?,
+        },
+    })
+}
+
+fn level_part(part: &Value) -> Result<LevelPart, String> {
+    let totals = field(part, "totals")?;
+    Ok(LevelPart {
+        part: text(part, "part")?,
+        name: text(part, "name")?,
+        kind: text(part, "kind")?,
+        children: count(part, "children")?,
+        totals: Totals {
+            tokens: number(totals, "tokens")?,
+            cache_read: number(totals, "cache_read")?,
+            lines: number(totals, "lines")?,
+            fixes: number(totals, "fixes")?,
+            decisions: number(totals, "decisions")?,
+        },
+    })
+}
+
+/// A level's drawing: `{"boxes": …}` or `{"matrix": …}`, as serde writes
+/// Logos' enum.
+fn drawing(drawing: &Value) -> Result<Drawing, String> {
+    if let Some(boxes) = drawing.get("boxes") {
+        return Ok(Drawing::Boxes(Boxes {
+            columns: cell(boxes, "columns")?,
+            rows: cell(boxes, "rows")?,
+            boxes: list(boxes, "boxes")?
+                .map(placed)
+                .collect::<Result<_, _>>()?,
+            lines: list(boxes, "lines")?.map(route).collect::<Result<_, _>>()?,
+        }));
+    }
+    if let Some(matrix) = drawing.get("matrix") {
+        return Ok(Drawing::Matrix(Matrix {
+            why: text(matrix, "why")?,
+            parts: list(matrix, "parts")?
+                .map(|part| as_text(part, "matrix.parts"))
+                .collect::<Result<_, _>>()?,
+            uses: list(matrix, "uses")?
+                .map(|row| {
+                    bounded(row.as_array(), "matrix.uses")?
+                        .map(|uses| uses.as_u64().ok_or_else(|| unreadable("matrix.uses")))
+                        .collect()
+                })
+                .collect::<Result<_, _>>()?,
+        }));
+    }
+    Err(unreadable("drawing"))
+}
+
+fn placed(placed: &Value) -> Result<Placed, String> {
+    Ok(Placed {
+        part: text(placed, "part")?,
+        column: cell(placed, "column")?,
+        row: cell(placed, "row")?,
+        width: cell(placed, "width")?,
+        height: cell(placed, "height")?,
+    })
+}
+
+fn route(line: &Value) -> Result<Route, String> {
+    Ok(Route {
+        rises: line
+            .get("rises")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| unreadable("rises"))?,
+        cells: list(line, "route")?
+            .map(|at| match at.as_array().map(Vec::as_slice) {
+                Some([column, row]) => Ok((as_cell(column)?, as_cell(row)?)),
+                _ => Err(unreadable("route")),
+            })
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn decided(decision: &Value) -> Result<Decided, String> {
+    let quoted = field(decision, "quoted")?;
+    Ok(Decided {
+        what: text(quoted, "what")?,
+        why: quoted.get("why").and_then(Value::as_str).map(str::to_owned),
+        by: by(field(decision, "by")?)?,
+        at: text(decision, "at")?,
+    })
+}
+
+/// Who decided, in words: Logos tags a person and an agent, the agent with
+/// its model where it is known.
+fn by(by: &Value) -> Result<String, String> {
+    match by.get("kind").and_then(Value::as_str) {
+        Some("person") => Ok("a person".to_owned()),
+        Some("agent") => Ok(by.get("model").and_then(Value::as_str).map_or_else(
+            || "an agent".to_owned(),
+            |model| format!("an agent, {model}"),
+        )),
+        _ => Err(unreadable("by")),
+    }
+}
+
+fn work_row(row: &Value) -> Result<WorkRow, String> {
+    Ok(WorkRow {
+        work: text(row, "work")?,
+        commits: number(row, "commits")?,
+        added: number(row, "added")?,
+        removed: number(row, "removed")?,
+    })
+}
+
+fn model_tokens(row: &Value) -> Result<ModelTokens, String> {
+    Ok(ModelTokens {
+        model: text(row, "model")?,
+        input: number(row, "input")?,
+        output: number(row, "output")?,
+        cache_write: number(row, "cache_write")?,
+        cache_read: number(row, "cache_read")?,
+    })
+}
+
+/// Why a facet was not read — Logos' `said` where its `read` is false — or
+/// `None` where it was.
+fn unread(facet: &Value) -> Result<Option<String>, String> {
+    let read = facet
+        .get("read")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| unreadable("read"))?;
+    Ok((!read).then(|| {
+        facet
+            .get("unread")
+            .or_else(|| facet.get("said"))
+            .and_then(Value::as_str)
+            .unwrap_or("Logos did not read it.")
+            .to_owned()
+    }))
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
+    value.get(key).ok_or_else(|| unreadable(key))
+}
+
+fn list<'a>(
+    value: &'a Value,
+    key: &str,
+) -> Result<impl Iterator<Item = &'a Value> + use<'a>, String> {
+    bounded(field(value, key)?.as_array(), key)
+}
+
+fn bounded<'a>(
+    items: Option<&'a Vec<Value>>,
+    key: &str,
+) -> Result<impl Iterator<Item = &'a Value> + use<'a>, String> {
+    items
+        .map(|items| items.iter().take(MOST_ITEMS))
+        .ok_or_else(|| unreadable(key))
+}
+
+fn text(value: &Value, key: &str) -> Result<String, String> {
+    as_text(field(value, key)?, key)
+}
+
+fn as_text(value: &Value, key: &str) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| unreadable(key))
+}
+
+fn number(value: &Value, key: &str) -> Result<u64, String> {
+    field(value, key)?.as_u64().ok_or_else(|| unreadable(key))
+}
+
+fn count(value: &Value, key: &str) -> Result<usize, String> {
+    usize::try_from(number(value, key)?).map_err(|_| unreadable(key))
+}
+
+fn cell(value: &Value, key: &str) -> Result<u32, String> {
+    as_cell(field(value, key)?)
+}
+
+fn as_cell(value: &Value) -> Result<u32, String> {
+    value
+        .as_u64()
+        .and_then(|cell| u32::try_from(cell).ok())
+        .ok_or_else(|| unreadable("a cell"))
+}
+
+/// Why an answer could not be read: a Logos newer or older than this Niobe
+/// reads, named by the first field that is not as expected.
+fn unreadable(key: &str) -> String {
+    format!("Logos answered in a shape this Niobe does not read (at `{key}`)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DRAWN: &str = include_str!("../tests/fixtures/logos/drawn.json");
+    const NODE: &str = include_str!("../tests/fixtures/logos/node.json");
+
+    fn parsed(json: &str) -> Value {
+        serde_json::from_str(json).expect("the fixture is the JSON logos printed")
+    }
+
+    #[test]
+    fn a_drawn_level_is_read_with_each_parts_totals_and_place_as_logos_gave_them() {
+        let level = level(&parsed(DRAWN)).expect("logos' own answer reads");
+        assert_eq!(level.at, "src");
+        assert_eq!(level.left_out, 0);
+        let parts: Vec<_> = level
+            .parts
+            .iter()
+            .map(|part| {
+                let totals = part.totals;
+                (
+                    part.name.as_str(),
+                    part.kind.as_str(),
+                    part.children,
+                    totals.tokens,
+                    totals.cache_read,
+                    totals.lines,
+                    totals.decisions,
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("shapes.py", "file", 2, 669, 2292, 9, 1),
+                ("more.py", "file", 1, 0, 0, 8, 0),
+                ("report.py", "file", 1, 338, 1148, 8, 0),
+            ]
+        );
+        let Drawing::Boxes(boxes) = level.drawing else {
+            panic!("three parts and two uses are drawn as boxes");
+        };
+        assert_eq!((boxes.columns, boxes.rows), (28, 9));
+        let placed: Vec<_> = boxes
+            .boxes
+            .iter()
+            .map(|at| (at.part.as_str(), at.column, at.row, at.width, at.height))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("src/shapes.py", 0, 6, 13, 3),
+                ("src/more.py", 1, 0, 11, 3),
+                ("src/report.py", 15, 0, 13, 3),
+            ]
+        );
+        let lines: Vec<_> = boxes
+            .lines
+            .iter()
+            .map(|line| (line.rises, line.cells.len()))
+            .collect();
+        assert_eq!(lines, [(false, 2), (false, 4)]);
+    }
+
+    #[test]
+    fn a_parts_facets_are_read_as_logos_gave_them_with_nothing_summed() {
+        let facets = facets(&parsed(NODE)).expect("logos' own answer reads");
+        assert_eq!(facets.part, "src/shapes.py");
+        assert_eq!(facets.decisions_total, 1);
+        assert_eq!(facets.decisions[0].what, "Area is width times height.");
+        assert_eq!(facets.decisions[0].by, "a person");
+        assert_eq!((facets.commits_read, facets.commits_in_all), (2, 2));
+        assert_eq!((&facets.work_unread, &facets.tokens_unread), (&None, &None));
+        let work: Vec<_> = facets
+            .work
+            .iter()
+            .map(|row| (row.work.as_str(), row.commits, row.added, row.removed))
+            .collect();
+        assert_eq!(work, [("unknown", 1, 9, 0)]);
+        let tokens: Vec<_> = facets
+            .tokens
+            .iter()
+            .map(|row| {
+                (
+                    row.model.as_str(),
+                    row.input,
+                    row.output,
+                    row.cache_write,
+                    row.cache_read,
+                )
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                ("claude-haiku-5-5", 6, 6, 8, 8),
+                ("claude-opus-5-5", 61, 64, 524, 2284),
+            ]
+        );
+        assert_eq!(
+            facets.agents,
+            Edits {
+                edits: 1,
+                counted: 1,
+                added: 1,
+                removed: 1,
+            }
+        );
+    }
+
+    /// The panel drawn from Logos' answers, as the loop hands them to the
+    /// shell: each figure it shows is one `node --json` gave.
+    #[test]
+    fn the_panel_shows_the_figures_logos_node_answered() {
+        use niobe_tui::logos::{Answer, Asked};
+        let mut app = niobe_tui::App::new(niobe_tui::app::Repo::default());
+        app.perform(niobe_tui::menu::Action::Screen(
+            niobe_tui::screen::Screen::Logos,
+        ));
+        assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+        app.logos_answered(Answer::Level {
+            at: None,
+            read: level(&parsed(DRAWN)),
+        });
+        assert_eq!(
+            app.take_logos_asks(),
+            [Asked::Part("src/shapes.py".to_owned())]
+        );
+        app.logos_answered(Answer::Part {
+            part: "src/shapes.py".to_owned(),
+            read: facets(&parsed(NODE)),
+        });
+
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+            .expect("a terminal in memory");
+        terminal
+            .draw(|frame| niobe_tui::ui::draw(frame, &mut app))
+            .expect("drawn in memory");
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let shown = rows.join("\n");
+        for figure in [
+            "Decisions 1",
+            "Area is width times height.",
+            "a person",
+            "2 of 2 commits read",
+            "unknown",
+            "claude-haiku-5-5",
+            "in 6 · out 6 · cache write 8",
+            "cache read 8",
+            "claude-opus-5-5",
+            "in 61 · out 64 · cache write 524",
+            "cache read 2,284",
+            "+9 −0",
+            "1 edit",
+            "+1 −1",
+            "shared out",
+        ] {
+            assert!(shown.contains(figure), "no `{figure}` in:\n{shown}");
+        }
+    }
+
+    #[test]
+    fn a_part_logos_did_not_read_the_history_of_has_its_reason_not_a_zero() {
+        let work = serde_json::json!({"read": false, "said": "no git history here"});
+        assert_eq!(unread(&work), Ok(Some("no git history here".to_owned())));
+        let read = serde_json::json!({"read": true, "said": "read"});
+        assert_eq!(unread(&read), Ok(None));
+    }
+
+    #[test]
+    fn who_decided_is_said_in_words_with_the_agents_model() {
+        let words = |value| by(&value);
+        assert_eq!(
+            words(serde_json::json!({"kind": "person"})),
+            Ok("a person".to_owned())
+        );
+        assert_eq!(
+            words(serde_json::json!({"kind": "agent", "model": "claude-opus-5-6"})),
+            Ok("an agent, claude-opus-5-6".to_owned())
+        );
+        assert_eq!(
+            words(serde_json::json!({"kind": "agent"})),
+            Ok("an agent".to_owned())
+        );
+        assert!(words(serde_json::json!({"kind": "robot"})).is_err());
+    }
+
+    #[test]
+    fn an_answer_of_another_shape_says_where_it_stopped_reading() {
+        let read = level(&serde_json::json!({"graph": {"at": "."}}));
+        assert_eq!(
+            read,
+            Err("Logos answered in a shape this Niobe does not read (at `parts`)".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_line_turning_at_a_cell_past_any_terminal_is_refused() {
+        let line = serde_json::json!({"rises": false, "route": [[0, 0], [5_000_000_000u64, 1]]});
+        assert!(route(&line).is_err());
+    }
+}

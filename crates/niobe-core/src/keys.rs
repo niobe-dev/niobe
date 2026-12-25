@@ -26,8 +26,8 @@ pub enum Bindable {
     Session,
     /// F3: the Editor view, the repository's files.
     Editor,
-    /// F4: pick a model.
-    Model,
+    /// F4: the Logos view, the code graph a level at a time.
+    Logos,
     /// F5: open every cut diff.
     Diff,
     /// F6: go back to a checkpoint.
@@ -48,7 +48,7 @@ impl Bindable {
         Self::Help,
         Self::Session,
         Self::Editor,
-        Self::Model,
+        Self::Logos,
         Self::Diff,
         Self::Rewind,
         Self::Mcp,
@@ -63,7 +63,7 @@ impl Bindable {
             Self::Help => "help",
             Self::Session => "session",
             Self::Editor => "editor",
-            Self::Model => "model",
+            Self::Logos => "logos",
             Self::Diff => "diff",
             Self::Rewind => "rewind",
             Self::Mcp => "mcp",
@@ -84,7 +84,7 @@ impl Bindable {
             Self::Help => 1,
             Self::Session => 2,
             Self::Editor => 3,
-            Self::Model => 4,
+            Self::Logos => 4,
             Self::Diff => 5,
             Self::Rewind => 6,
             Self::Mcp => 7,

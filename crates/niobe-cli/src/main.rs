@@ -31,6 +31,7 @@ mod history;
 mod images;
 mod journal;
 mod logos;
+mod logos_answers;
 mod manifest;
 mod measure;
 mod memory;

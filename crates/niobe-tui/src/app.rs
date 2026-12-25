@@ -2251,6 +2251,10 @@ pub struct App {
     last_screen: Option<crate::screen::Screen>,
     /// The Editor view, kept as it was while another view is on screen.
     editor: crate::editor::Editor,
+    /// The Logos view, kept the same way, and why Logos cannot be asked
+    /// here, where it cannot, as the binary said when the shell started.
+    logos: crate::logos_view::LogosView,
+    logos_absent: Option<String>,
     /// How many times the repository's list of files or its working tree has
     /// changed, which tells the Editor whether its tree is behind: it is
     /// built again only once the Editor is on screen, since for a large
@@ -3112,6 +3116,8 @@ impl App {
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
+            logos: crate::logos_view::LogosView::default(),
+            logos_absent: None,
             listing: 1,
             worked: 1,
             ended_unseen: false,
@@ -6278,11 +6284,11 @@ impl App {
             return;
         }
         if options.is_empty() {
-            self.hint = Some(format!(
-                "{} Model — the backend has not listed its models yet, and this profile names \
-                 none; add `models = [\"…\"]` to it in the config",
-                self.key_for(niobe_core::Bindable::Model)
-            ));
+            self.hint = Some(
+                "/model — the backend has not listed its models yet, and this profile names \
+                 none; add `models = [\"…\"]` to it in the config"
+                    .to_owned(),
+            );
             return;
         }
 
@@ -7596,6 +7602,31 @@ impl App {
         match self.screen {
             crate::screen::Screen::Session => self.session_shortcuts(),
             crate::screen::Screen::Editor => self.editor_shortcuts(),
+            crate::screen::Screen::Logos => self.logos_shortcuts(),
+        }
+    }
+
+    /// The keys the Logos view answers to, and those every view does.
+    fn logos_shortcuts(&self) -> Sheet {
+        let mut rows: Vec<String> = crate::logos_view::SHORTCUTS
+            .iter()
+            .map(|(key, what)| format!("{key:<14}{what}"))
+            .collect();
+        let (first, last) = common_shortcut_rows();
+        rows.extend(
+            first
+                .into_iter()
+                .chain([("Ctrl+L", "back to the view before this one")])
+                .chain(last)
+                .map(|(key, what)| format!("{key:<14}{what}")),
+        );
+        rows.push(String::new());
+        rows.extend(self.fkey_rows());
+        Sheet {
+            title: "Shortcuts — Logos".to_owned(),
+            rows,
+            link: None,
+            scroll: 0,
         }
     }
 
@@ -7976,12 +8007,10 @@ impl App {
     /// it would act behind a list the operator was still reading, and a
     /// `/clear` sent from a menu would go out under a question.
     ///
-    /// The model's key over a list only closes it, as it always has: it is
-    /// the key that opened the model list. Quit over the question whether to
+    /// Quit over the question whether to
     /// quit leaves that question open, so that [`App::ask_to_quit`] finds it
     /// asked again while it asks and quits, as F10 twice does.
     fn press_over(&mut self, action: Option<crate::menu::Action>) {
-        let a_list = self.picking.is_some();
         let quit_asked_again = action == Some(crate::menu::Action::Quit) && self.asking_to_quit();
         self.menu = None;
         self.sheet = None;
@@ -7992,10 +8021,8 @@ impl App {
         if !quit_asked_again {
             self.picking = None;
         }
-        match action {
-            Some(crate::menu::Action::SwitchModel) if a_list => {}
-            Some(action) => self.perform_clicked(action),
-            None => {}
+        if let Some(action) = action {
+            self.perform_clicked(action);
         }
     }
 
@@ -8074,8 +8101,7 @@ impl App {
             mode = mode.next();
             self.hint = Some(format!(
                 "Shift+Tab — this model cannot run auto mode, so it was passed over for \
-                 {mode}; pick another with {} to run auto",
-                self.key_for(niobe_core::Bindable::Model)
+                 {mode}; pick another with /model to run auto"
             ));
         }
         self.modes_before.push_back((before, mode));
@@ -8511,10 +8537,8 @@ impl App {
     /// replayed record lists the models and the commands its backend offered,
     /// and nothing now would take a choice among them.
     fn no_model_to_change_hint(&self) -> String {
-        format!(
-            "{} Model — this session is not attached to a backend, so there is no model to change",
-            self.key_for(niobe_core::Bindable::Model)
-        )
+        "/model — this session is not attached to a backend, so there is no model to change"
+            .to_owned()
     }
 
     /// The key that does `action`, as a hint names it: the chord a config
@@ -9443,6 +9467,10 @@ impl App {
         if screen == crate::screen::Screen::Editor {
             self.editor_listed();
         }
+        // Where Logos cannot be asked, the view says why and asks nothing.
+        if screen == crate::screen::Screen::Logos && self.logos_absent.is_none() {
+            self.logos.opened();
+        }
         if screen == crate::screen::Screen::Session {
             self.ended_unseen = false;
         }
@@ -9485,7 +9513,7 @@ impl App {
     pub fn take_file_refreshes(&mut self) -> Vec<String> {
         match self.screen {
             crate::screen::Screen::Editor => self.editor_listed().take_refreshes(),
-            crate::screen::Screen::Session => Vec::new(),
+            crate::screen::Screen::Session | crate::screen::Screen::Logos => Vec::new(),
         }
     }
 
@@ -11644,6 +11672,10 @@ impl App {
             self.on_editor_key(key, escaped);
             return;
         }
+        if self.screen == crate::screen::Screen::Logos {
+            self.on_logos_key(key, escaped);
+            return;
+        }
         // A prompt takes the keyboard whole until it is put off. Typing into
         // the composer under a question would put the answer to it into the
         // next turn.
@@ -11875,6 +11907,54 @@ impl App {
         if !taken && key.code == KeyCode::Esc {
             self.on_unclaimed_esc();
         }
+    }
+
+    /// A key in the Logos view: a menu's or an F-key's as anywhere, the
+    /// view's own, and an Esc nothing there takes stopping a turn as it does
+    /// in the Session.
+    fn on_logos_key(&mut self, key: ratatui::crossterm::event::KeyEvent, escaped: bool) {
+        use ratatui::crossterm::event::KeyCode;
+
+        if self.opens_a_menu(key, escaped) {
+            return;
+        }
+        if let KeyCode::F(n) = key.code {
+            if let Some(action) = crate::menu::fkey(n) {
+                self.perform_clicked(action);
+            }
+            return;
+        }
+        if self.logos_absent.is_some() {
+            if key.code == KeyCode::Esc {
+                self.on_unclaimed_esc();
+            }
+            return;
+        }
+        if !self.logos.on_key(key) && key.code == KeyCode::Esc {
+            self.on_unclaimed_esc();
+        }
+    }
+
+    /// Says why Logos cannot be asked here, where it cannot, which the view
+    /// shows in its place.
+    pub fn set_logos_absent(&mut self, absent: Option<String>) {
+        self.logos_absent = absent;
+    }
+
+    /// What the Logos view asks Logos for since the loop last asked, which
+    /// the loop hands it.
+    pub fn take_logos_asks(&mut self) -> Vec<crate::logos::Asked> {
+        self.logos.take_asks()
+    }
+
+    /// An answer from Logos, taken into the view.
+    pub fn logos_answered(&mut self, answer: crate::logos::Answer) {
+        self.logos.answered(answer);
+    }
+
+    /// The Logos view's state and why Logos cannot be asked, for drawing it.
+    pub(crate) fn logos_view(&mut self) -> (&mut crate::logos_view::LogosView, Option<&str>) {
+        (&mut self.logos, self.logos_absent.as_deref())
     }
 
     /// What the Editor has said since it was last heard, put on the bar,
@@ -19462,6 +19542,16 @@ mod tests {
         })
     }
 
+    /// Opens the model list as the operator does, with `/model`, since no
+    /// key of its own opens it.
+    fn open_models(app: &mut App) {
+        use ratatui::crossterm::event::KeyCode;
+        for c in "/model".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+    }
+
     fn back_tab() -> ratatui::crossterm::event::KeyEvent {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
@@ -19489,7 +19579,7 @@ mod tests {
             app.hint()
         );
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         assert!(app.picking().is_none());
         assert!(
             app.hint().is_some_and(|hint| hint.contains("not attached")),
@@ -19531,11 +19621,10 @@ mod tests {
 
     #[test]
     fn a_model_that_cannot_run_auto_says_so_on_its_row_in_the_model_list() {
-        use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&[]);
         app.apply(&without_auto("opus"));
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
 
         let picker = app.picking().expect("the model list is on screen");
         let note = |value: &str| {
@@ -19615,37 +19704,27 @@ mod tests {
     }
 
     #[test]
-    fn the_key_a_refused_auto_mode_names_opens_the_model_list() {
-        use niobe_core::{Bindable, Chord, Keymap};
-        for (keymap, named, pressed) in [
-            (Keymap::default(), "F4", key(KeyCode::F(4))),
-            (
-                Keymap::new([(Bindable::Model, Chord::F(11))]).expect("F11 is free"),
-                "F11",
-                key(KeyCode::F(11)),
-            ),
-        ] {
-            let mut app = under_a_profile(&[]).attached().with_keymap(keymap);
-            app.apply(&without_auto("opus"));
-            app.apply(&Event::ModelSelected {
-                model: "opus".to_owned(),
-            });
-            app.apply(&Event::ModeSelected { mode: Mode::Ask });
+    fn the_command_a_refused_auto_mode_names_opens_the_model_list() {
+        let mut app = under_a_profile(&[]).attached();
+        app.apply(&without_auto("opus"));
+        app.apply(&Event::ModelSelected {
+            model: "opus".to_owned(),
+        });
+        app.apply(&Event::ModeSelected { mode: Mode::Ask });
 
-            app.on_key(back_tab());
+        app.on_key(back_tab());
 
-            let hint = app.hint().unwrap_or_default().to_owned();
-            assert!(
-                hint.contains(&format!("pick another with {named} ")),
-                "{named}: {hint}"
-            );
-            app.on_key(pressed);
-            assert_eq!(
-                app.picking().map(|picker| picker.purpose),
-                Some(Purpose::Model),
-                "{named} did not open the model list"
-            );
+        let hint = app.hint().unwrap_or_default().to_owned();
+        assert!(hint.contains("pick another with /model "), "{hint}");
+        for c in "/model".chars() {
+            app.on_key(key(KeyCode::Char(c)));
         }
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.picking().map(|picker| picker.purpose),
+            Some(Purpose::Model),
+            "/model did not open the model list"
+        );
     }
 
     #[test]
@@ -19718,7 +19797,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&["opus", "sonnet", "haiku"]);
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let picker = app.picking().expect("the model list is on screen");
         assert_eq!(values(picker), ["opus", "sonnet", "haiku"]);
         assert_eq!(picker.at, 0);
@@ -19804,7 +19883,7 @@ mod tests {
         app.apply(&offered());
 
         assert!(app.can(crate::menu::Action::SwitchModel));
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let picker = app.picking().expect("the model list is on screen");
         assert_eq!(
             values(picker),
@@ -19836,11 +19915,10 @@ mod tests {
 
     #[test]
     fn a_profile_that_names_models_narrows_the_backends_list_to_them_in_its_order() {
-        use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&["fable", "opus", "my-gateway-model"]);
         app.apply(&offered());
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let picker = app.picking().expect("the model list is on screen");
         assert_eq!(values(picker), ["fable", "opus", "my-gateway-model"]);
         assert_eq!(picker.options[0].name.as_deref(), Some("Fable 5.1"));
@@ -19866,7 +19944,7 @@ mod tests {
             backend_session: None,
         }));
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         assert_eq!(
             app.picked(),
             Some(1),
@@ -19878,7 +19956,7 @@ mod tests {
         app.apply(&Event::ModelSelected {
             model: "claude-fable-5".to_owned(),
         });
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         assert_eq!(app.picked(), Some(4));
     }
 
@@ -19886,7 +19964,7 @@ mod tests {
     fn a_model_list_the_operator_left_asks_for_nothing() {
         use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&["opus", "sonnet"]);
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
 
         app.on_key(key(KeyCode::Esc));
 
@@ -19896,10 +19974,9 @@ mod tests {
 
     #[test]
     fn f4_under_a_profile_that_names_no_model_says_so_rather_than_opening_an_empty_list() {
-        use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&[]).attached();
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
 
         assert!(app.picking().is_none());
         let hint = app.hint().unwrap_or_default();
@@ -19908,11 +19985,10 @@ mod tests {
 
     #[test]
     fn a_prompt_keeps_the_keyboard_from_the_model_list() {
-        use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&["opus"]);
         app.apply(&prompt(Some("rm -rf build")));
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
 
         assert!(
             app.picking().is_none(),
@@ -19966,7 +20042,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = on_opus_at_high();
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let shown = |app: &App| {
             app.picking()
                 .and_then(|picker| picker.effort)
@@ -19991,7 +20067,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = on_opus_at_high();
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Right));
@@ -20024,7 +20100,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = on_opus_at_high();
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Left));
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Enter));
@@ -20043,7 +20119,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = on_opus_at_high();
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Left));
         app.on_key(key(KeyCode::Esc));
 
@@ -20057,7 +20133,7 @@ mod tests {
         use ratatui::crossterm::event::KeyCode;
         let mut app = under_a_profile(&["opus", "sonnet"]);
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         assert_eq!(app.picking().and_then(|picker| picker.effort), None);
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Enter));
@@ -20079,7 +20155,7 @@ mod tests {
             effort: None,
         });
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let dial = app.picking().and_then(|picker| picker.effort);
         assert_eq!(dial.and_then(|dial| dial.level()), None);
         app.on_key(key(KeyCode::Enter));
@@ -20091,7 +20167,7 @@ mod tests {
             "an effort nobody chose was sent"
         );
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Right));
         let dial = app.picking().and_then(|picker| picker.effort);
         assert_eq!(dial.and_then(|dial| dial.level()), Some("low"));
@@ -20130,7 +20206,7 @@ mod tests {
     fn a_model_that_takes_no_effort_is_shown_and_sent_none() {
         use ratatui::crossterm::event::KeyCode;
         let mut app = offering_effort_levels();
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Down));
@@ -20154,14 +20230,14 @@ mod tests {
     fn a_level_a_model_does_not_list_is_not_sent_or_shown_in_force_on_it() {
         use ratatui::crossterm::event::KeyCode;
         let mut app = offering_effort_levels();
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Enter));
         app.apply(&Event::TurnEnded);
         app.take_produced();
         assert_eq!(app.effort(), Some("xhigh"));
 
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Enter));
 
@@ -20178,7 +20254,7 @@ mod tests {
     fn the_model_lists_effort_dial_steps_over_levels_the_model_under_the_cursor_does_not_take() {
         use ratatui::crossterm::event::KeyCode;
         let mut app = offering_effort_levels();
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Down));
         app.on_key(key(KeyCode::Right));
         let dial = app.picking().and_then(|picker| picker.effort);
@@ -20235,7 +20311,7 @@ mod tests {
     fn an_effort_typed_that_is_no_level_leaves_no_level_named_in_force() {
         use ratatui::crossterm::event::KeyCode;
         let mut app = on_opus_at_high();
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Right));
         app.on_key(key(KeyCode::Enter));
@@ -20253,7 +20329,7 @@ mod tests {
         );
         assert_eq!(app.effort(), None, "the row still names the level picked");
         app.apply(&Event::TurnEnded);
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         let dial = app.picking().and_then(|picker| picker.effort);
         assert_eq!(dial.and_then(|dial| dial.level()), None);
     }
@@ -25068,7 +25144,7 @@ mod tests {
     fn the_arrows_walk_an_open_menu_and_enter_runs_the_item() {
         let mut app = app();
         app.on_key(alt('v'));
-        for _ in 0..3 {
+        for _ in 0..4 {
             app.on_key(key(KeyCode::Down));
         }
         assert_eq!(under_cursor(&app), Some(crate::menu::Action::GroupByAgent));
@@ -25119,8 +25195,8 @@ mod tests {
         assert_eq!(app.menu().map(|open| open.menu().name), Some("View"));
 
         app.drew_menu_list(Some(Rect::new(view, 1, 30, 12)));
-        app.on_mouse(click_at(view + 2, 5));
-        assert!(app.grouped_by_agent(), "the fourth item, under the border");
+        app.on_mouse(click_at(view + 2, 6));
+        assert!(app.grouped_by_agent(), "the fifth item, under the border");
         assert_eq!(app.menu(), None);
 
         app.on_mouse(click_at(view + 1, 0));
@@ -25289,9 +25365,9 @@ mod tests {
         app.drew_bars(Rect::new(0, 0, 120, 1), Rect::new(0, 29, 120, 1));
         app.apply(&prompt(Some("rm -rf build")));
         let widths = crate::menu::fkey_widths(120);
-        let model = crate::menu::stop_columns() + widths[..3].iter().sum::<u16>() + 2;
+        let rewind = crate::menu::stop_columns() + widths[..5].iter().sum::<u16>() + 2;
 
-        app.on_mouse(click_at(model, 29));
+        app.on_mouse(click_at(rewind, 29));
 
         assert_eq!(app.hint(), Some(QUESTION_FIRST_HINT));
         app.on_key(key(KeyCode::Down));
@@ -25383,7 +25459,7 @@ mod tests {
     #[test]
     fn a_list_open_when_a_question_comes_takes_its_keys_and_answers_nothing() {
         let mut app = under_a_profile(&["opus", "sonnet"]);
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.apply(&prompt(Some("rm -rf build")));
 
         app.on_key(key(KeyCode::Down));
@@ -25447,7 +25523,7 @@ mod tests {
         let mut app = under_a_profile(&["opus", "sonnet"]);
         app.apply(&prompt(Some("rm -rf build")));
         app.on_key(key(KeyCode::Esc));
-        app.on_key(key(KeyCode::F(4)));
+        app.perform(crate::menu::Action::SwitchModel);
         assert!(app.picking().is_some());
 
         app.on_key(key(KeyCode::Esc));
@@ -25482,7 +25558,7 @@ mod tests {
         let shown = Instant::now();
         let mut app = under_a_profile(&["opus", "sonnet"]);
         app.tick(shown, None);
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.apply(&prompt(Some("rm -rf build")));
         let alone = |at| Arrival { at, alone: true };
 
@@ -25653,11 +25729,13 @@ mod tests {
                 ctrl('r'),
                 key(KeyCode::Enter),
             ),
-            Overlay::List => (
-                under_a_profile(&["opus", "sonnet"]),
-                key(KeyCode::F(4)),
-                key(KeyCode::Enter),
-            ),
+            Overlay::List => {
+                let mut app = under_a_profile(&["opus", "sonnet"]);
+                for c in "/model".chars() {
+                    app.on_key(key(KeyCode::Char(c)));
+                }
+                (app, key(KeyCode::Enter), key(KeyCode::Enter))
+            }
             Overlay::Search => (app().attached(), ctrl('f'), key(KeyCode::Esc)),
             Overlay::Detail => {
                 // View › Project overview…, as the operator opens it from
@@ -28075,7 +28153,7 @@ mod tests {
     #[test]
     fn a_model_picked_or_typed_is_kept() {
         let mut picked = under_a_profile(&["opus", "sonnet"]);
-        picked.on_key(key(KeyCode::F(4)));
+        open_models(&mut picked);
         picked.on_key(key(KeyCode::Down));
         picked.on_key(key(KeyCode::Enter));
         assert_eq!(
@@ -28094,7 +28172,7 @@ mod tests {
     #[test]
     fn a_model_the_backend_refused_is_replaced_by_the_one_it_went_back_to() {
         let mut app = under_a_profile(&["opus", "sonnet"]);
-        app.on_key(key(KeyCode::F(4)));
+        open_models(&mut app);
         app.on_key(key(KeyCode::Enter));
         app.take_preferences();
 

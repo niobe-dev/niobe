@@ -1198,6 +1198,17 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             crate::editor::draw(frame, area, app.editor_mut(), &around, moment, theme);
             return;
         }
+        crate::screen::Screen::Logos => {
+            let hint = app.hint().map(str::to_owned);
+            let (view, absent) = app.logos_view();
+            let absent = absent.map(str::to_owned);
+            let around = crate::logos_view::Around {
+                absent: absent.as_deref(),
+                hint: hint.as_deref(),
+            };
+            crate::logos_view::draw(frame, area, view, &around, theme);
+            return;
+        }
         crate::screen::Screen::Session => {}
     }
 

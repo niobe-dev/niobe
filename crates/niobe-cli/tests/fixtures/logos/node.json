@@ -1,0 +1,216 @@
+{
+  "part": "src/shapes.py",
+  "kind": "file",
+  "name": "shapes.py",
+  "parent": "src",
+  "code": {
+    "children": [
+      {
+        "part": "python repo . `src.shapes`/area().",
+        "kind": "function",
+        "name": "area",
+        "children": 0,
+        "totals": {
+          "tokens": 334,
+          "cache_read": 1146,
+          "lines": 2,
+          "fixes": 0,
+          "decisions": 1
+        }
+      },
+      {
+        "part": "python repo . `src.shapes`/perimeter().",
+        "kind": "function",
+        "name": "perimeter",
+        "children": 0,
+        "totals": {
+          "tokens": 0,
+          "cache_read": 0,
+          "lines": 2,
+          "fixes": 0,
+          "decisions": 0
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "src/more.py",
+        "to": "src/shapes.py",
+        "uses": 3,
+        "exact": 0
+      },
+      {
+        "from": "src/report.py",
+        "to": "src/shapes.py",
+        "uses": 3,
+        "exact": 0
+      }
+    ],
+    "tier": {
+      "best_effort_files": 3
+    },
+    "left_out": {
+      "parts": 0,
+      "links": 0
+    }
+  },
+  "decisions": {
+    "shown": [
+      {
+        "record": "bd1eb655244c2753b807f88fe3030987d9143f401ac1ce6b1ac8660163100d3a.md",
+        "quoted": {
+          "what": "Area is width times height.",
+          "why": "It was the sum."
+        },
+        "by": {
+          "kind": "person"
+        },
+        "at": "2026-12-24T23:50:05.052Z",
+        "introduced": {
+          "said": "not committed yet"
+        },
+        "parts": [
+          {
+            "part": "python repo . `src.shapes`/area().",
+            "held_by": "its signature and body",
+            "stands": "as it was",
+            "unchanged": true
+          }
+        ],
+        "place": "shared"
+      }
+    ],
+    "total": 1,
+    "on_changed_code": 0,
+    "superseded": 0,
+    "unreadable": 0,
+    "left_out": 0
+  },
+  "work": {
+    "read": true,
+    "commits_read": 2,
+    "commits_in_all": 2,
+    "oldest_read": "2026-12-24T23:50:03.000Z",
+    "said": "read from git, merges left out: each commit's type of work is its subject's conventional type or emoji, else unknown; its lines are put on the parts that held them, a part since renamed or moved followed to where it is now and one since gone counted on the narrowest part still there that held it; lines add up the tree, and a commit is counted once on each part however many of the parts under it it changed; a question reads at most 200 commits not read before, the newest, and `logos index` the newest 5,000",
+    "own": [
+      {
+        "work": "unknown",
+        "commits": 1,
+        "added": 5,
+        "removed": 0
+      }
+    ],
+    "with_parts_under": [
+      {
+        "work": "unknown",
+        "commits": 1,
+        "added": 9,
+        "removed": 0
+      }
+    ],
+    "agents": {
+      "said": "each edit an agent made to a file, as its session recorded it in Niobe's store or the Claude Code CLI's transcript, with the lines it added and removed where the record said enough to count them; an edit is its file's, so a part inside a file has none of its own, and one to a file outside the checkout or not listed by git — a worktree, a scratch copy, another repository — is on no part and counted as untied",
+      "own": {
+        "edits": 1,
+        "counted": 1,
+        "added": 1,
+        "removed": 1
+      },
+      "with_parts_under": {
+        "edits": 1,
+        "counted": 1,
+        "added": 1,
+        "removed": 1
+      },
+      "untied": {
+        "edits": 0,
+        "counted": 0,
+        "added": 0,
+        "removed": 0
+      }
+    }
+  },
+  "attention": {
+    "read": true,
+    "turns_read": 2,
+    "turns_tied": 1,
+    "rule": "turn-places",
+    "said": "an estimate: each turn's tokens shared among the places its calls worked on, a place once for each call that worked there; the measured totals are read from each request's usage record, in Niobe's store and in the Claude Code CLI's transcripts, and every part's own shares and the untied add up to them exactly",
+    "own": [
+      {
+        "model": "claude-haiku-5-5",
+        "input": 3,
+        "output": 3,
+        "cache_write": 4,
+        "cache_read": 4
+      },
+      {
+        "model": "claude-opus-5-5",
+        "input": 31,
+        "output": 32,
+        "cache_write": 262,
+        "cache_read": 1142
+      }
+    ],
+    "with_parts_under": [
+      {
+        "model": "claude-haiku-5-5",
+        "input": 6,
+        "output": 6,
+        "cache_write": 8,
+        "cache_read": 8
+      },
+      {
+        "model": "claude-opus-5-5",
+        "input": 61,
+        "output": 64,
+        "cache_write": 524,
+        "cache_read": 2284
+      }
+    ],
+    "measured": [
+      {
+        "model": "claude-haiku-5-5",
+        "input": 12,
+        "output": 14,
+        "cache_write": 16,
+        "cache_read": 18
+      },
+      {
+        "model": "claude-opus-5-5",
+        "input": 130,
+        "output": 139,
+        "cache_write": 1050,
+        "cache_read": 4870
+      }
+    ],
+    "untied": [
+      {
+        "model": "claude-haiku-5-5",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      },
+      {
+        "model": "claude-opus-5-5",
+        "input": 7,
+        "output": 9,
+        "cache_write": 0,
+        "cache_read": 300
+      }
+    ]
+  },
+  "proofs": {
+    "said": "read from the reports code-proof left in .code-proof/breeze/, each its agent's check of its own encoding of the code, tied to the code by a native comparison and never a proof of the code itself; a report is on each function its headline names that the file it checked holds, else on the file, and stands while the function reads as the run's unchanged copy of the source has it, or, where the run kept none, while the file holds the bytes the run checked; its text is quoted as written, each field to 2,000 characters",
+    "shown": [],
+    "total": 0,
+    "unreadable": 0,
+    "left_out": 0
+  },
+  "budget": {
+    "tokens": 20000,
+    "used": 216,
+    "counted_as": "a token for every 4 bytes of JSON, rounded up"
+  }
+}

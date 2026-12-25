@@ -1203,7 +1203,13 @@ args = ["--model", "gpt-4"]
         assert_eq!(
             invalid("[keys]\nmpc = \"F11\"\n"),
             "/configs/user/config.toml:2: keys.mpc: unknown action; expected help, session, \
-             editor, model, diff, rewind, mcp, memory, settings, quit"
+             editor, logos, diff, rewind, mcp, memory, settings, quit"
+        );
+        assert_eq!(
+            invalid("[keys]\nmodel = \"F11\"\n"),
+            "/configs/user/config.toml:2: keys.model: unknown action; the model list has no key \
+             of its own, `/model` opens it; expected help, session, editor, logos, diff, rewind, \
+             mcp, memory, settings, quit"
         );
         let bad = invalid("[keys]\nmcp = \"ctrl+c\"\n");
         assert!(

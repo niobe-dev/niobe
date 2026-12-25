@@ -54,6 +54,8 @@ pub mod journal;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod keys;
 pub mod logos;
+mod logos_paint;
+mod logos_view;
 mod markdown;
 pub mod mcp;
 pub mod memory;

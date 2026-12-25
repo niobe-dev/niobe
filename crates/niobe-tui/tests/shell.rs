@@ -3742,10 +3742,7 @@ fn the_model_list_shows_what_the_profile_offers_and_when_a_choice_lands() {
         models: vec!["opus-5".to_owned(), "sonnet-5".to_owned()],
         billing: None,
     });
-    app.on_key(ratatui::crossterm::event::KeyEvent::new(
-        ratatui::crossterm::event::KeyCode::F(4),
-        ratatui::crossterm::event::KeyModifiers::NONE,
-    ));
+    open_models(&mut app);
 
     let frame = screen(&mut app, 120, 30);
     assert!(
@@ -3794,7 +3791,7 @@ fn the_model_list_sets_the_effort_beside_the_model() {
     let wide = screen(&mut app, 120, 30);
     let row = wide.lines().next().unwrap_or_default();
     assert!(row.contains("opus-5  high effort"), "{wide}");
-    app.on_key(f4());
+    open_models(&mut app);
     app.on_key(ratatui::crossterm::event::KeyEvent::new(
         ratatui::crossterm::event::KeyCode::Right,
         ratatui::crossterm::event::KeyModifiers::NONE,
@@ -3907,11 +3904,9 @@ fn offered() -> Event {
     }
 }
 
-fn f4() -> ratatui::crossterm::event::KeyEvent {
-    ratatui::crossterm::event::KeyEvent::new(
-        ratatui::crossterm::event::KeyCode::F(4),
-        ratatui::crossterm::event::KeyModifiers::NONE,
-    )
+/// Opens the model list, as Model › Switch model… and `/model` do.
+fn open_models(app: &mut App) {
+    app.perform(niobe_tui::menu::Action::SwitchModel);
 }
 
 /// The list is every model the backend offers: each one's name, the id
@@ -3925,7 +3920,7 @@ fn the_model_list_shows_every_model_the_backend_offers_by_name_and_id() {
         billing: None,
     });
     app.apply(&offered());
-    app.on_key(f4());
+    open_models(&mut app);
 
     let frame = screen(&mut app, 120, 30);
     for (id, name, _, _) in OFFERED {
@@ -3965,7 +3960,7 @@ fn a_model_list_taller_than_the_screen_keeps_the_cursor_and_the_keys_in_view() {
             })
             .collect(),
     });
-    app.on_key(f4());
+    open_models(&mut app);
     let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
     let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
     let steps = std::iter::repeat_n(down, 39).chain(std::iter::repeat_n(up, 39));
@@ -4003,7 +3998,7 @@ fn a_profile_naming_models_shows_those_and_how_many_more_the_backend_offers() {
         billing: None,
     });
     app.apply(&offered());
-    app.on_key(f4());
+    open_models(&mut app);
 
     let frame = screen(&mut app, 120, 30);
     let fable = frame.find("Fable 5.1").expect("the profile's first model");
@@ -10705,4 +10700,141 @@ fn a_hint_and_a_question_waiting_are_said_on_the_foot_of_the_editors_pane() {
         narrow.contains("a question waits — F2 or Ctrl+L"),
         "{narrow}"
     );
+}
+
+/// The level `logos graph src --json` drew for the scenario
+/// `niobe-cli/tests/fixtures/logos/` records, as the binary reads it.
+fn logos_level() -> niobe_tui::logos::Level {
+    use niobe_tui::logos::{Boxes, Drawing, Level, LevelPart, Placed, Route, Totals};
+    let part = |name: &str, children, totals: [u64; 5]| LevelPart {
+        part: format!("src/{name}"),
+        name: name.to_owned(),
+        kind: "file".to_owned(),
+        children,
+        totals: Totals {
+            tokens: totals[0],
+            cache_read: totals[1],
+            lines: totals[2],
+            fixes: totals[3],
+            decisions: totals[4],
+        },
+    };
+    let placed = |name: &str, column, row, width| Placed {
+        part: format!("src/{name}"),
+        column,
+        row,
+        width,
+        height: 3,
+    };
+    Level {
+        at: "src".to_owned(),
+        parts: vec![
+            part("shapes.py", 2, [669, 2292, 9, 0, 1]),
+            part("more.py", 1, [0, 0, 8, 0, 0]),
+            part("report.py", 1, [338, 1148, 8, 0, 0]),
+        ],
+        left_out: 0,
+        drawing: Drawing::Boxes(Boxes {
+            columns: 28,
+            rows: 9,
+            boxes: vec![
+                placed("shapes.py", 0, 6, 13),
+                placed("more.py", 1, 0, 11),
+                placed("report.py", 15, 0, 13),
+            ],
+            lines: vec![
+                Route {
+                    rises: false,
+                    cells: vec![(7, 3), (7, 5)],
+                },
+                Route {
+                    rises: false,
+                    cells: vec![(22, 3), (22, 4), (9, 4), (9, 5)],
+                },
+            ],
+        }),
+    }
+}
+
+/// The facets `logos node src/shapes.py --json` answered for that scenario.
+fn logos_facets() -> niobe_tui::logos::Facets {
+    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, WorkRow};
+    let tokens = |model: &str, [input, output, cache_write, cache_read]: [u64; 4]| ModelTokens {
+        model: model.to_owned(),
+        input,
+        output,
+        cache_write,
+        cache_read,
+    };
+    Facets {
+        part: "src/shapes.py".to_owned(),
+        kind: "file".to_owned(),
+        decisions: vec![Decided {
+            what: "Area is width times height.".to_owned(),
+            why: Some("It was the sum.".to_owned()),
+            by: "a person".to_owned(),
+            at: "2026-12-24T23:50:05.052Z".to_owned(),
+        }],
+        decisions_total: 1,
+        work: vec![WorkRow {
+            work: "unknown".to_owned(),
+            commits: 1,
+            added: 9,
+            removed: 0,
+        }],
+        commits_read: 2,
+        commits_in_all: 2,
+        work_unread: None,
+        tokens: vec![
+            tokens("claude-haiku-5-5", [6, 6, 8, 8]),
+            tokens("claude-opus-5-5", [61, 64, 524, 2284]),
+        ],
+        tokens_unread: None,
+        agents: Edits {
+            edits: 1,
+            counted: 1,
+            added: 1,
+            removed: 1,
+        },
+    }
+}
+
+#[test]
+fn the_logos_view_draws_a_level_as_logos_laid_it_out_and_the_chosen_parts_facets() {
+    use niobe_tui::logos::{Answer, Asked};
+    let mut app = empty_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    app.logos_answered(Answer::Level {
+        at: None,
+        read: Ok(logos_level()),
+    });
+    assert_eq!(
+        app.take_logos_asks(),
+        [Asked::Part("src/shapes.py".to_owned())]
+    );
+    app.logos_answered(Answer::Part {
+        part: "src/shapes.py".to_owned(),
+        read: Ok(logos_facets()),
+    });
+
+    assert_snapshot("logos-view-120x30", &screen(&mut app, 120, 30));
+}
+
+#[test]
+fn the_logos_view_without_logos_says_so_and_where_it_is_installed() {
+    let mut app = empty_session();
+    app.set_logos_absent(Some(
+        "Logos is not installed: `logos` is on none of PATH's absolute entries. It is \
+         installed from https://github.com/niobe-dev/logos."
+            .to_owned(),
+    ));
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+
+    assert_eq!(app.take_logos_asks(), []);
+    assert_snapshot("logos-view-absent-120x30", &screen(&mut app, 120, 30));
 }

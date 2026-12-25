@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
+ Logos · the repository's root                                                       coloured by tokens, shared out (c)
+ ╭─────────╮   ╭───────────╮                                           src/shapes.py · file
+ │ more.py │   │ report.py │
+ ╰─────┬───╯   ╰──────┬────╯                                           Decisions 1
+       │              │                                                • Area is width times height.
+       │ ╭────────────╯                                                  a person, 2026-12-24T23:50:05.052Z
+       ▼ ▼
+╭───────────╮                                                          Type of work · 2 of 2 commits read
+│ shapes.py │                                                          unknown     ████████████████████████████ 1
+╰───────────╯
+                                                                       Tokens, shared out · an estimate
+                                                                       claude-haiku-5-5
+                                                                         in 6 · out 6 · cache write 8
+                                                                         cache read 8
+                                                                       claude-opus-5-5
+                                                                         in 61 · out 64 · cache write 524
+                                                                         cache read 2,284
+
+                                                                       Code changes
+                                                                       git     unknown         +9 −0
+                                                                       agents  1 edit          +1 −1
+
+
+
+
+
+
+ ↑↓←→ choose · Enter in · Backspace out · c colour · d decisions · r read again
+EscStop 1Help     2Session     3Editor     4Logos     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

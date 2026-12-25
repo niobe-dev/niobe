@@ -299,8 +299,8 @@ reviewers that encode both, for an agent working in this tree.
   is made — and for one open again where it may have changed, answered only where it
   did, each read whole named by a `Version` of its bytes, and a file's bytes written back
   (`Files::save`) only where the file is still the version they were edited from, the answer
-  otherwise what it holds now — `screen.rs` the shell's views, the Session and the Editor, each on an F-key
-  of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
+  otherwise what it holds now — `screen.rs` the shell's views, the Session, the Editor and the
+  Logos view, each on an F-key of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
   in the theme's warning colour while a question waits in it or a turn ended there unseen, Ctrl+L
   going back to the view before, and the transcript's search closed, its place given back, when
   another view comes up, `editor.rs` the Editor — the repository's files as git lists them in a tree of
@@ -402,7 +402,8 @@ reviewers that encode both, for an agent working in this tree.
   reaches each without the menu, what each does in the words `niobe --help` lists the F-keys
   with, and where each is drawn so a click lands on it, and the commands that, typed as a
   prompt, do what an action does — `/model`, `/memory`, `/mcp`, `/resume`, `/help` and the
-  rest — so each action has one path however it is asked for; F7 and `/mcp` open the MCP
+  rest — so each action has one path however it is asked for; F4 and `/logos` open the Logos
+  view, the model list being `/model` and Model › Switch model…; F7 and `/mcp` open the MCP
   view; F6 and `/rewind` list the prompts sent from here since the conversation started, newest
   first, to put the files back as they were before one, the conversation kept; a backend
   command is sent only where the backend listed it, and an action no backend offers says why —
@@ -648,7 +649,19 @@ reviewers that encode both, for an agent working in this tree.
   time it opens, never waited on — read in `detail.rs`'s dialog, its lines broken
   between words. `logos.rs` is the trait the loop asks, once a tick and never waiting, what the
   binary has to tell the operator of Logos — not installed, stopped, refusing what it was told —
-  each said as a notice kept with the session. A dialog, and a
+  each said as a notice kept with the session, and what the Logos view draws — a level of the code
+  graph laid out and a part's four facets, asked and answered on a later tick, in plain types
+  whose every figure is Logos' own — or why it cannot be asked. `logos_view.rs` is that view, on
+  F4 and `/logos`: the level as boxes and lines where Logos placed them, painted by
+  `logos_paint.rs` as Logos paints its own drawing, a level Logos drew as a matrix or one past
+  what a canvas holds listed instead, each box coloured in thirds of the level's largest total by
+  the figure `c` turns to, the box chosen kept on screen as the arrows move among them, Enter
+  going into a part and Backspace out, and beside it a panel of the chosen part's decisions —
+  `d` all of them with why — its commits by type of work, the tokens each model spent on it,
+  marked as shared out, and its changes from git and from the agents, a figure Logos did not read
+  an em dash beside its reason; at most one level and one part asked at once, so held arrows ask
+  for the part they land on, and the levels and facets read kept, a bounded few, until `r` asks
+  again. A dialog, and a
   permission question in the transcript, casts a shadow on what is under it. Snapshot pictures of the screen live in
   `tests/snapshots/`, with the SVG picture of each theme the README shows, and `snapshots.rs` is the one switch that has a test rewrite them —
   `UPDATE_SNAPSHOTS=1` exactly, and never on a CI runner.
@@ -862,6 +875,15 @@ reviewers that encode both, for an agent working in this tree.
   owns it, at the head of a process group of its own the reaper is told of, each request answered
   within thirty seconds or the group stopped, and started again for the next; that it is not
   installed is said once, and a refusal, a stop or a hang each time, to the shell's `Logos`.
+  The Logos view's reads go to the same `logos serve` on the same thread — `drawn` for a level
+  and `node` for a part, at the 20,000 tokens Logos allows at most — wherever `logos` is
+  installed, records kept or not, since a read writes nothing into the repository, each answered
+  within two minutes, since a part's first read reads the history, and read by
+  `logos_answers.rs` into the shell's plain types, each list held to ten thousand items and a
+  facet Logos did not read carried as its reason, never a zero; its `tests/fixtures/logos/`
+  holds what `logos` printed for a level and a part, whose README carries the `jq` the figures
+  its tests hold, and the panel drawn from them, were read off with. Where `logos` is not
+  installed, the view says so and where it is installed from.
   Where `logos` is installed it also keeps a file for Logos' MCP server, which the CLI runs and
   Niobe does not speak to (`SessionFile`), in the session's own directory under the system's
   temporary directory and named to every CLI the session starts in `LOGOS_SESSION_FILE`, which
@@ -1540,7 +1562,10 @@ Where tests live:
     that moved taken in, a page of four-kilobyte lines of nothing but punctuation highlighted, a search of them answered with a thousand lines listed and walked, a key typed into quick open over
     them, and 2,000 calls at work over them with an event folded before each frame, shared among
     twenty sub-agents and among nearly as many as the calls, and with
-    2,000 fragments of a reply folded before each, each against 16 ms. It is a test binary of its own and its
+    2,000 fragments of a reply folded before each, each against 16 ms — and the Logos view over
+    the same 50,000 files, on a level of forty parts drawn and walked with the arrows, each part's
+    facets taken in as it is chosen, and on a level of 2,000 parts Logos sent as a matrix, listed,
+    each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
     of 31 frames so that a frame the scheduler interrupted cannot fail it. The frames are timed
     only in an optimised build, `cargo test --release -p niobe-tui --test frame_budget`, because

@@ -801,7 +801,7 @@ fn model_picker(p: &str) -> App {
             effort_levels: None,
         }],
     });
-    app.on_key(key(KeyCode::F(4)));
+    app.perform(niobe_tui::menu::Action::SwitchModel);
     app
 }
 
@@ -909,6 +909,132 @@ fn command_open(p: &str) -> App {
     )
 }
 
+/// The Logos view open on a level Logos answered: part names, kinds and the
+/// level's own name are the code's and a clone's.
+fn logos_on(level: Result<niobe_tui::logos::Level, String>) -> App {
+    let mut app = running_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    let _ = app.take_logos_asks();
+    app.logos_answered(niobe_tui::logos::Answer::Level {
+        at: None,
+        read: level,
+    });
+    app
+}
+
+fn logos_part(p: &str, name: &str) -> niobe_tui::logos::LevelPart {
+    niobe_tui::logos::LevelPart {
+        part: format!("src/{name}{p}"),
+        name: format!("{name}{p}"),
+        kind: format!("folder{p}"),
+        children: 2,
+        totals: niobe_tui::logos::Totals {
+            tokens: 1_200,
+            ..niobe_tui::logos::Totals::default()
+        },
+    }
+}
+
+fn logos_level(p: &str, drawing: niobe_tui::logos::Drawing) -> niobe_tui::logos::Level {
+    niobe_tui::logos::Level {
+        at: format!("src{p}"),
+        parts: vec![logos_part(p, "alpha"), logos_part(p, "beta")],
+        left_out: 0,
+        drawing,
+    }
+}
+
+fn logos_boxes(p: &str) -> App {
+    use niobe_tui::logos::{Boxes, Drawing, Placed, Route};
+    let placed = |name: &str, column| Placed {
+        part: format!("src/{name}{p}"),
+        column,
+        row: 0,
+        width: 24,
+        height: 3,
+    };
+    logos_on(Ok(logos_level(
+        p,
+        Drawing::Boxes(Boxes {
+            columns: 60,
+            rows: 3,
+            boxes: vec![placed("alpha", 0), placed("beta", 30)],
+            lines: vec![Route {
+                rises: false,
+                cells: vec![(24, 1), (29, 1)],
+            }],
+        }),
+    )))
+}
+
+fn logos_matrix(p: &str) -> App {
+    logos_on(Ok(logos_level(
+        p,
+        niobe_tui::logos::Drawing::Matrix(niobe_tui::logos::Matrix {
+            why: format!("tangled {p}"),
+            parts: vec![format!("src/alpha{p}"), format!("src/beta{p}")],
+            uses: vec![vec![0, 3], vec![1, 0]],
+        }),
+    )))
+}
+
+/// The panel of the part chosen, every decision shown: what was decided, why,
+/// who and when are a record's text, which a clone brings.
+fn logos_panel(p: &str) -> App {
+    use niobe_tui::logos::{Answer, Decided, Edits, Facets, ModelTokens, WorkRow};
+    let mut app = logos_boxes(p);
+    let _ = app.take_logos_asks();
+    app.logos_answered(Answer::Part {
+        part: format!("src/alpha{p}"),
+        read: Ok(Facets {
+            part: format!("src/alpha{p}"),
+            kind: format!("folder{p}"),
+            decisions: vec![Decided {
+                what: format!("decided {p}"),
+                why: Some(format!("because {p}")),
+                by: format!("an agent, model{p}"),
+                at: format!("2026-12-25{p}"),
+            }],
+            decisions_total: 1,
+            work: vec![WorkRow {
+                work: format!("feature{p}"),
+                commits: 2,
+                added: 10,
+                removed: 3,
+            }],
+            commits_read: 2,
+            commits_in_all: 2,
+            work_unread: None,
+            tokens: vec![ModelTokens {
+                model: format!("claude{p}"),
+                input: 1,
+                output: 2,
+                cache_write: 3,
+                cache_read: 4,
+            }],
+            tokens_unread: Some(format!("unread {p}")),
+            agents: Edits::default(),
+        }),
+    });
+    app.on_key(key(KeyCode::Char('d')));
+    app
+}
+
+fn logos_unreadable(p: &str) -> App {
+    logos_on(Err(format!("no index {p}")))
+}
+
+fn logos_absent(p: &str) -> App {
+    let mut app = running_session();
+    app.set_logos_absent(Some(format!("absent {p}")));
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    app
+}
+
 /// The views a backend fills and the call a refusal ended, each with a word
 /// of what it draws from its content, so that a site that stopped drawing the
 /// content is not passed for one that draws it safely.
@@ -949,6 +1075,11 @@ const SITES: &[Site] = &[
     ),
     ("editor-conflict", editor_conflict, "Compare"),
     ("editor-compared", editor_compared, "on disk"),
+    ("logos-boxes", logos_boxes, "alpha"),
+    ("logos-matrix", logos_matrix, "tangled"),
+    ("logos-panel", logos_panel, "because"),
+    ("logos-unreadable", logos_unreadable, "no index"),
+    ("logos-absent", logos_absent, "absent"),
 ];
 
 /// A sub-agent of the kind `p` spawned, with a call it has open in `paths`.

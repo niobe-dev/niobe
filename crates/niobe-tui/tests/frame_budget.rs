@@ -3148,3 +3148,213 @@ fn a_four_megabyte_line_in_the_editor_moves_inside_a_frame_budget() {
         line.len()
     );
 }
+
+/// The parts of the level the Logos view is timed on: as many as a crate's
+/// modules or a package's files, which Logos still draws as boxes.
+const LOGOS_PARTS: usize = 40;
+
+/// A level of `parts` parts as Logos answers it: drawn as boxes eight to a
+/// row, each using the one under it, or, past what Logos draws, as the matrix
+/// of their uses.
+fn logos_level(parts: usize, drawn: bool) -> niobe_tui::logos::Level {
+    use niobe_tui::logos::{Boxes, Drawing, Level, LevelPart, Matrix, Placed, Route, Totals};
+    let name = |n: usize| format!("src/module_{n:04}");
+    let drawing = if drawn {
+        let at = |n: usize| {
+            (
+                u32::try_from(n % 8).expect("eight to a row") * 18,
+                u32::try_from(n / 8).expect("a few rows") * 6,
+            )
+        };
+        Drawing::Boxes(Boxes {
+            columns: 8 * 18,
+            rows: u32::try_from(parts.div_ceil(8) * 6).expect("a few rows"),
+            boxes: (0..parts)
+                .map(|n| Placed {
+                    part: name(n),
+                    column: at(n).0,
+                    row: at(n).1,
+                    width: 16,
+                    height: 3,
+                })
+                .collect(),
+            lines: (0..parts.saturating_sub(8))
+                .map(|n| {
+                    let (column, row) = at(n);
+                    Route {
+                        rises: false,
+                        cells: vec![(column + 8, row + 3), (column + 8, row + 5)],
+                    }
+                })
+                .collect(),
+        })
+    } else {
+        Drawing::Matrix(Matrix {
+            why: "too many parts to draw".to_owned(),
+            parts: (0..parts).map(name).collect(),
+            uses: (0..parts)
+                .map(|row| {
+                    (0..parts)
+                        .map(|column| u64::from(row == column + 1))
+                        .collect()
+                })
+                .collect(),
+        })
+    };
+    Level {
+        at: "src".to_owned(),
+        parts: (0..parts)
+            .map(|n| LevelPart {
+                part: name(n),
+                name: format!("module_{n:04}"),
+                kind: "file".to_owned(),
+                children: 3,
+                totals: Totals {
+                    tokens: u64::try_from(n).expect("a small count") * 1_000,
+                    cache_read: 0,
+                    lines: u64::try_from(n % 7).expect("a small count"),
+                    fixes: 0,
+                    decisions: u64::try_from(n % 3).expect("a small count"),
+                },
+            })
+            .collect(),
+        left_out: 0,
+        drawing,
+    }
+}
+
+/// A part's facets as long as Logos' answer holds them: decisions, types of
+/// work and models enough to fill the panel past the screen.
+fn logos_facets(part: &str) -> niobe_tui::logos::Facets {
+    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, WorkRow};
+    Facets {
+        part: part.to_owned(),
+        kind: "file".to_owned(),
+        decisions: (0..20)
+            .map(|n| Decided {
+                what: format!("Decision {n}: keep the parser's state apart from the drawing, so a frame lays out nothing it read before."),
+                why: Some("A frame redraws on every key.".to_owned()),
+                by: "an agent, claude-opus-5-6".to_owned(),
+                at: "2026-12-24T23:50:05.052Z".to_owned(),
+            })
+            .collect(),
+        decisions_total: 40,
+        work: ["feature", "fix", "refactor", "test", "docs", "chore", "unknown"]
+            .iter()
+            .map(|work| WorkRow {
+                work: (*work).to_owned(),
+                commits: 12,
+                added: 340,
+                removed: 120,
+            })
+            .collect(),
+        commits_read: 200,
+        commits_in_all: 5_000,
+        work_unread: None,
+        tokens: ["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"]
+            .iter()
+            .map(|model| ModelTokens {
+                model: (*model).to_owned(),
+                input: 12_000,
+                output: 34_000,
+                cache_write: 56_000,
+                cache_read: 789_000,
+            })
+            .collect(),
+        tokens_unread: None,
+        agents: Edits {
+            edits: 30,
+            counted: 28,
+            added: 400,
+            removed: 90,
+        },
+    }
+}
+
+/// The Logos view open over a repository listing [`EDITOR_FILES`] files, on
+/// `level`, with what it asks answered at once.
+fn logos_over_a_large_repository(level: niobe_tui::logos::Level) -> App {
+    let mut app = editor_over_a_large_repository();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    let _ = app.take_logos_asks();
+    app.logos_answered(niobe_tui::logos::Answer::Level {
+        at: None,
+        read: Ok(level),
+    });
+    answer_logos(&mut app);
+    app
+}
+
+/// Every part the view asked for, answered.
+fn answer_logos(app: &mut App) {
+    for asked in app.take_logos_asks() {
+        if let niobe_tui::logos::Asked::Part(part) = asked {
+            app.logos_answered(niobe_tui::logos::Answer::Part {
+                read: Ok(logos_facets(&part)),
+                part,
+            });
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_logos_level_of_forty_parts_over_fifty_thousand_files_redraws_and_moves_inside_a_frame_budget()
+{
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = logos_over_a_large_repository(logos_level(LOGOS_PARTS, true));
+    let first = screen(&mut app, 200, 60);
+    assert!(
+        first.contains("module_0001") && first.contains("Decision 0"),
+        "the level and the part's facets are what is timed:\n{first}"
+    );
+    let still = median_frame(&mut app, &[(200, 60), (180, 60)]);
+    // Each arrow lands on a part not read yet, so each frame takes in its
+    // facets too.
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            answer_logos(&mut app);
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let moving = frames[FRAMES / 2];
+
+    assert!(
+        still <= FRAME_BUDGET && moving <= FRAME_BUDGET,
+        "a Logos level of {LOGOS_PARTS} parts over {EDITOR_FILES} files took {still:?} a \
+         frame and {moving:?} a frame with an arrow, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// The parts of the largest level the view is timed on: a root Logos answers
+/// at its largest budget, too many to draw, which it sends as a matrix.
+const LOGOS_LISTED: usize = 2_000;
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_logos_level_too_large_to_draw_is_listed_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = logos_over_a_large_repository(logos_level(LOGOS_LISTED, false));
+    let first = screen(&mut app, 200, 60);
+    assert!(
+        first.contains("module_0000"),
+        "the level listed is what is timed:\n{first}"
+    );
+    let median = median_frame(&mut app, &[(200, 60), (180, 60)]);
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "a Logos level of {LOGOS_LISTED} parts listed took {median:?} a frame, over the \
+         {FRAME_BUDGET:?} budget"
+    );
+}

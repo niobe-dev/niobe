@@ -146,6 +146,9 @@ impl Action {
             Action::Screen(crate::screen::Screen::Editor) => {
                 "browse and read the repository's files"
             }
+            Action::Screen(crate::screen::Screen::Logos) => {
+                "the code graph Logos keeps, and what it knows of each part"
+            }
         }
     }
 }
@@ -252,7 +255,7 @@ pub const MENUS: [Menu; 6] = [
     Menu {
         name: "Model",
         items: &[
-            item("Switch model…", 0, "F4", Action::SwitchModel),
+            item("Switch model…", 0, "/model", Action::SwitchModel),
             item("Next mode", 0, "⇧Tab", Action::CycleMode),
             item("Effort…", 0, "/effort", Action::Effort),
             item("Cost & usage", 0, "", Action::Usage),
@@ -263,6 +266,7 @@ pub const MENUS: [Menu; 6] = [
         items: &[
             item("Session", 0, "F2  Ctrl+L", Action::Screen(Screen::Session)),
             item("Editor", 0, "F3  Ctrl+L", Action::Screen(Screen::Editor)),
+            item("Logos", 0, "F4  Ctrl+L", Action::Screen(Screen::Logos)),
             item("Diff", 0, "F5  Ctrl+T", Action::Diff),
             item("Group by agent", 0, "a", Action::GroupByAgent),
             item("Notable only", 0, "n", Action::NotableOnly),
@@ -328,7 +332,7 @@ const fn typed(name: &'static str, action: Action, backend: bool) -> Typed {
 /// One table, so a command and the menu item that does the same cannot drift
 /// apart: whichever way the operator asks, the action runs one path. A
 /// command not here goes to the backend as typed.
-pub const TYPED: [Typed; 24] = [
+pub const TYPED: [Typed; 25] = [
     typed("bug", Action::ReportBug, false),
     typed("clear", Action::NewSession, true),
     typed("compact", Action::Compact, true),
@@ -341,6 +345,7 @@ pub const TYPED: [Typed; 24] = [
     typed("help", Action::Shortcuts, false),
     typed("hooks", Action::Hooks, true),
     typed("login", Action::SignIn, false),
+    typed("logos", Action::Screen(Screen::Logos), false),
     typed("logout", Action::SignOut, false),
     typed("mcp", Action::Mcp, false),
     typed("memory", Action::Memory, false),
@@ -402,7 +407,7 @@ pub const FKEYS: [(&str, &str, Action); 10] = [
     ("1", "Help", Action::Shortcuts),
     ("2", "Session", Action::Screen(Screen::Session)),
     ("3", "Editor", Action::Screen(Screen::Editor)),
-    ("4", "Model", Action::SwitchModel),
+    ("4", "Logos", Action::Screen(Screen::Logos)),
     ("5", "Diff", Action::Diff),
     ("6", "Rewind", Action::Rewind),
     ("7", "MCP", Action::Mcp),
@@ -722,12 +727,15 @@ mod tests {
     }
 
     #[test]
-    fn the_views_have_f2_and_f3_and_a_command_each_and_compact_and_clear_keep_theirs() {
+    fn the_views_have_f2_to_f4_and_a_command_each_and_compact_clear_and_model_keep_theirs() {
         assert_eq!(fkey(2), Some(Action::Screen(Screen::Session)));
         assert_eq!(fkey(3), Some(Action::Screen(Screen::Editor)));
+        assert_eq!(fkey(4), Some(Action::Screen(Screen::Logos)));
         let typed = |name: &str| typed_command(name).map(|(typed, _)| typed.action);
         assert_eq!(typed("/session"), Some(Action::Screen(Screen::Session)));
         assert_eq!(typed("/editor"), Some(Action::Screen(Screen::Editor)));
+        assert_eq!(typed("/logos"), Some(Action::Screen(Screen::Logos)));
+        assert_eq!(typed("/model"), Some(Action::SwitchModel));
         assert_eq!(typed("/compact"), Some(Action::Compact));
         assert_eq!(typed("/clear"), Some(Action::NewSession));
         assert!(

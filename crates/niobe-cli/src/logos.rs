@@ -34,6 +34,14 @@
 //! `logos serve` as made in the session ([`Commits`]), from the reads of the
 //! repository the Changes pane is drawn from, so that Logos can count code
 //! changes by the session that made them.
+//!
+//! The Logos view asks the same `logos serve`, on the same thread, for a
+//! level laid out (`drawn`) and a part's facets (`node`), each at the most a
+//! budget lets Logos answer, and is handed each answer read into the shell's
+//! plain types by [`crate::logos_answers`]. A read writes nothing into the
+//! repository, so it is asked wherever `logos` is installed, records kept or
+//! not; it may read the whole history the first time, so it has longer to
+//! answer than a decision.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -45,6 +53,7 @@ use std::time::Duration;
 use niobe_core::event::Event;
 use niobe_core::{Action, Answered, Question, ToolCallId};
 use niobe_tui::app::{Repo, ShownChange, ShownCommit, WorkingFile};
+use niobe_tui::logos::{Answer, Asked};
 use niobe_tui::watch::Watch;
 use niobe_tui::{Journal, JournalError};
 
@@ -56,6 +65,22 @@ use crate::reaping;
 /// change in the working tree, which `git` is asked for; seconds on a large
 /// repository, never this long.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long `logos serve` has to answer what the Logos view asks: the first
+/// read of a part reads the repository's history and the agents' turns, which
+/// Logos keeps once read; seconds on Niobe's own repository, more on one with
+/// a long history.
+const READ_DEADLINE: Duration = Duration::from_secs(120);
+
+/// The budget a read asks Logos to keep to, in its tokens: the most it takes,
+/// so that a level or a part is cut only where Logos must cut it.
+const READ_BUDGET: u32 = 20_000;
+
+/// What the view says in its place where `logos` is not installed.
+const NOT_INSTALLED: &str = "Logos is not installed: `logos` is on none of PATH's absolute \
+     entries. Logos keeps a graph of the repository's code and what is known of each part — \
+     its decisions, its type of work, the tokens spent on it and its changes. It is installed \
+     from https://github.com/niobe-dev/logos.";
 
 /// The longest answer line read from `logos serve`. Its answers to `decide`
 /// are a few hundred bytes; a longer line is not one of them.
@@ -183,6 +208,8 @@ enum Told {
     /// A commit that appeared in the session, by its full name: told to
     /// Logos as made in the session last named before it.
     Commit(String),
+    /// Something the Logos view asks, to answer on the view's channel.
+    Read(Asked),
 }
 
 /// A decision the operator made by answering one of the agent's questions,
@@ -473,13 +500,56 @@ impl Watch for Noticing<'_> {
     }
 }
 
-/// What the shell hears of Logos: what the thread that owns it said.
+/// What the shell hears of Logos: what the thread that owns it said and
+/// answered, and the way to ask it.
 #[derive(Debug)]
-pub(crate) struct Heard(Receiver<String>);
+pub(crate) struct Heard {
+    said: Receiver<String>,
+    answers: Receiver<Answer>,
+    /// Where the view is answered at once, where the thread cannot be asked.
+    answer: Sender<Answer>,
+    /// The thread's input, `None` where it could not be started.
+    to: Option<Sender<Told>>,
+    /// Why nothing can be asked, where `logos` is not installed.
+    absent: Option<String>,
+}
 
 impl niobe_tui::Logos for Heard {
     fn said(&mut self) -> Option<String> {
-        self.0.try_recv().ok()
+        self.said.try_recv().ok()
+    }
+
+    fn absent(&self) -> Option<String> {
+        self.absent.clone()
+    }
+
+    fn ask(&mut self, asked: Asked) {
+        let sent = self
+            .to
+            .as_ref()
+            .is_some_and(|to| to.send(Told::Read(asked.clone())).is_ok());
+        if !sent {
+            // Nothing is left to ask, so the view is answered at once rather
+            // than left waiting on an answer that never comes.
+            self.to = None;
+            let why = "Logos could not be asked: the thread that runs it is not running";
+            let _ = self.answer.send(unanswered(asked, why.to_owned()));
+        }
+    }
+
+    fn answered(&mut self) -> Option<Answer> {
+        self.answers.try_recv().ok()
+    }
+}
+
+/// `asked` answered with `why` it could not be read.
+fn unanswered(asked: Asked, why: String) -> Answer {
+    match asked {
+        Asked::Level(at) => Answer::Level { at, read: Err(why) },
+        Asked::Part(part) => Answer::Part {
+            part,
+            read: Err(why),
+        },
     }
 }
 
@@ -498,6 +568,7 @@ pub(crate) fn start(
             program: crate::program::found("logos"),
             reaper: reaper.cloned(),
             deadline: DEADLINE,
+            read_deadline: READ_DEADLINE,
             session_file,
         },
         |command| crate::program::command(command),
@@ -511,6 +582,8 @@ struct Serving {
     program: Option<PathBuf>,
     reaper: Option<Reaper>,
     deadline: Duration,
+    /// How long a read the view asked for may take.
+    read_deadline: Duration,
     /// The file kept for Logos' MCP server, where one is.
     session_file: Option<SessionFile>,
 }
@@ -522,11 +595,16 @@ fn serving(
     command: impl Fn(&Path) -> Command + Send + 'static,
 ) -> (Teller, Heard) {
     let (to, told) = mpsc::channel();
-    let (say, heard) = mpsc::channel();
+    let (say, said) = mpsc::channel();
+    let (answer, answers) = mpsc::channel();
     let who = serving.session_file.as_ref().map(|file| file.first.clone());
+    let absent = serving.program.is_none().then(|| NOT_INSTALLED.to_owned());
     let to = std::thread::Builder::new()
         .name("logos".to_owned())
-        .spawn(move || Server::new(serving, say).serve(&told, &command))
+        .spawn({
+            let answer = answer.clone();
+            move || Server::new(serving, say, answer).serve(&told, &command)
+        })
         .ok()
         .map(|_| to);
     (
@@ -534,9 +612,15 @@ fn serving(
             asked: HashMap::new(),
             who,
             session: None,
-            to,
+            to: to.clone(),
         },
-        Heard(heard),
+        Heard {
+            said,
+            answers,
+            answer,
+            to,
+            absent,
+        },
     )
 }
 
@@ -564,6 +648,7 @@ struct Running {
 struct Server {
     serving: Serving,
     say: Sender<String>,
+    answer: Sender<Answer>,
     running: Option<Running>,
     absent_said: bool,
     /// The session as Logos is told it, once the store has named it.
@@ -571,10 +656,11 @@ struct Server {
 }
 
 impl Server {
-    fn new(serving: Serving, say: Sender<String>) -> Self {
+    fn new(serving: Serving, say: Sender<String>, answer: Sender<Answer>) -> Self {
         Self {
             serving,
             say,
+            answer,
             running: None,
             absent_said: false,
             session: None,
@@ -596,9 +682,82 @@ impl Server {
                     }
                 }
                 Told::Who(who) => self.keep(&who),
+                Told::Read(asked) => self.read(asked, command),
             }
         }
         self.stop();
+    }
+
+    /// Asks `logos serve` what the view asked, and hands the view the answer
+    /// read, or why there is none.
+    fn read(&mut self, asked: Asked, command: &dyn Fn(&Path) -> Command) {
+        let request = Request::read(&asked);
+        let read = match self.exchange(&request, self.serving.read_deadline, command) {
+            Ok((answer, id)) => answered(&answer, id),
+            Err(failure) => Err(self.failed(failure, "answered")),
+        };
+        let answer = match asked {
+            Asked::Level(at) => Answer::Level {
+                at,
+                read: read.and_then(|result| crate::logos_answers::level(&result)),
+            },
+            Asked::Part(part) => Answer::Part {
+                part,
+                read: read.and_then(|result| crate::logos_answers::facets(&result)),
+            },
+        };
+        // A session that let go of the view has nobody left to answer.
+        let _ = self.answer.send(answer);
+    }
+
+    /// `request` written to `logos serve`, started first where it is not
+    /// running, and its answer line and the id it was asked under, waited for
+    /// `deadline` at most.
+    fn exchange(
+        &mut self,
+        request: &Request,
+        deadline: Duration,
+        command: &dyn Fn(&Path) -> Command,
+    ) -> Result<(String, u64), Failure> {
+        if self.running.is_none() {
+            self.running = Some(self.started(command)?);
+        }
+        let Some(running) = self.running.as_mut() else {
+            return Err(Failure::Stopped);
+        };
+        let id = running.next;
+        running.next = running.next.saturating_add(1);
+        let line = request.line(id);
+        let written = writeln!(running.input, "{line}").and_then(|()| running.input.flush());
+        if written.is_err() {
+            return Err(Failure::Stopped);
+        }
+        match running.answers.recv_timeout(deadline) {
+            Ok(Some(answer)) => Ok((answer, id)),
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => Err(Failure::Stopped),
+            Err(RecvTimeoutError::Timeout) => Err(Failure::Hung(deadline)),
+        }
+    }
+
+    /// What went wrong with a request, in words that end `… before it
+    /// {did}`, `logos serve` stopped where it stopped or hung.
+    fn failed(&mut self, failure: Failure, did: &str) -> String {
+        match failure {
+            Failure::Absent => "Logos is not installed".to_owned(),
+            Failure::Unstarted(why) => format!("Logos could not be started: {why}"),
+            Failure::Stopped => {
+                self.stop();
+                format!("Logos stopped before it {did}; it is started again for the next request")
+            }
+            Failure::Hung(deadline) => {
+                self.stop();
+                format!(
+                    "Logos did not answer within {} seconds and was stopped; it is started \
+                     again for the next request",
+                    deadline.as_secs()
+                )
+            }
+        }
     }
 
     /// `who` kept in the session file, replaced whole so that the server never
@@ -617,65 +776,43 @@ impl Server {
             return;
         }
         let what = &request.what;
-        if self.running.is_none() {
-            match self.started(command) {
-                Ok(Some(running)) => self.running = Some(running),
-                Ok(None) => return,
-                Err(why) => {
-                    self.said(format!(
-                        "Logos could not be started, so it did not record {what}: {why}"
-                    ));
-                    return;
-                }
-            }
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let id = running.next;
-        running.next = running.next.saturating_add(1);
-        let line = request.line(id);
-        let written = writeln!(running.input, "{line}").and_then(|()| running.input.flush());
-        let outcome = match written {
-            Ok(()) => match running.answers.recv_timeout(self.serving.deadline) {
-                Ok(Some(answer)) => Outcome::Answered(answer),
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => Outcome::Stopped,
-                Err(RecvTimeoutError::Timeout) => Outcome::Hung,
-            },
-            Err(_) => Outcome::Stopped,
-        };
-        match outcome {
-            Outcome::Answered(answer) => {
+        match self.exchange(request, self.serving.deadline, command) {
+            Ok((answer, id)) => {
                 if let Some(refused) = refusal(&answer, id) {
                     self.said(format!("Logos did not record {what}: {refused}"));
                 }
             }
-            Outcome::Stopped => {
+            Err(Failure::Absent) => {
+                if !std::mem::replace(&mut self.absent_said, true) {
+                    self.said(ABSENT.to_owned());
+                }
+            }
+            Err(Failure::Unstarted(why)) => self.said(format!(
+                "Logos could not be started, so it did not record {what}: {why}"
+            )),
+            Err(Failure::Stopped) => {
                 self.stop();
                 self.said(format!(
                     "Logos stopped before it recorded {what}; it is started again for the next \
                      thing to record."
                 ));
             }
-            Outcome::Hung => {
+            Err(Failure::Hung(deadline)) => {
                 self.stop();
                 self.said(format!(
                     "Logos did not answer within {} seconds and was stopped, so it did not \
                      record {what}; it is started again for the next thing to record.",
-                    self.serving.deadline.as_secs()
+                    deadline.as_secs()
                 ));
             }
         }
     }
 
     /// `logos serve` started in the repository, at the head of a group of its
-    /// own told to the reaper; `None` where no `logos` is installed, said once.
-    fn started(&mut self, command: &dyn Fn(&Path) -> Command) -> Result<Option<Running>, String> {
+    /// own told to the reaper.
+    fn started(&mut self, command: &dyn Fn(&Path) -> Command) -> Result<Running, Failure> {
         let Some(program) = self.serving.program.clone() else {
-            if !std::mem::replace(&mut self.absent_said, true) {
-                self.said(ABSENT.to_owned());
-            }
-            return Ok(None);
+            return Err(Failure::Absent);
         };
         let mut serve = command(&program);
         serve
@@ -685,13 +822,17 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         reaping::own_group(&mut serve);
-        let mut child = serve.spawn().map_err(|error| error.to_string())?;
+        let mut child = serve
+            .spawn()
+            .map_err(|error| Failure::Unstarted(error.to_string()))?;
         if let Some(reaper) = &self.serving.reaper {
             reaper.watch(child.id());
         }
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             self.reap(&mut child);
-            return Err("its input and output could not be taken".to_owned());
+            return Err(Failure::Unstarted(
+                "its input and output could not be taken".to_owned(),
+            ));
         };
         let (answer, answers) = mpsc::channel();
         let read = std::thread::Builder::new()
@@ -699,14 +840,14 @@ impl Server {
             .spawn(move || read_answers(output, &answer));
         if let Err(error) = read {
             self.reap(&mut child);
-            return Err(error.to_string());
+            return Err(Failure::Unstarted(error.to_string()));
         }
-        Ok(Some(Running {
+        Ok(Running {
             child,
             input,
             answers,
             next: 1,
-        }))
+        })
     }
 
     /// Ends `logos serve` where it runs: its input closed, which ends it, and
@@ -741,11 +882,16 @@ impl Server {
     }
 }
 
-/// How one request to `logos serve` went.
-enum Outcome {
-    Answered(String),
+/// Why a request to `logos serve` got no answer.
+enum Failure {
+    /// No `logos` is installed.
+    Absent,
+    /// It could not be started, and why.
+    Unstarted(String),
+    /// It stopped, or closed its output, before it answered.
     Stopped,
-    Hung,
+    /// It did not answer within the deadline.
+    Hung(Duration),
 }
 
 /// Each line `output` carries, sent to `answers`, then `None` once it closes
@@ -780,6 +926,30 @@ struct Request {
 }
 
 impl Request {
+    /// `drawn` for a level or `node` for a part, as the view asked, at
+    /// [`READ_BUDGET`].
+    fn read(asked: &Asked) -> Self {
+        let (method, params, what) = match asked {
+            Asked::Level(at) => {
+                let mut params = serde_json::json!({ "budget": READ_BUDGET });
+                if let Some(at) = at {
+                    params["at"] = serde_json::Value::from(at.as_str());
+                }
+                ("drawn", params, "a level of the code graph".to_owned())
+            }
+            Asked::Part(part) => (
+                "node",
+                serde_json::json!({ "part": part, "budget": READ_BUDGET }),
+                "a part of the code".to_owned(),
+            ),
+        };
+        Self {
+            method,
+            params,
+            what,
+        }
+    }
+
     /// `decide` for `decision`, made by a person.
     fn decision(decision: &Decision) -> Self {
         let mut params = serde_json::json!({
@@ -820,6 +990,17 @@ impl Request {
             "params": self.params,
         })
         .to_string()
+    }
+}
+
+/// The result `logos serve` answered the request numbered `id` with, from
+/// its `answer` line, or why it gave none.
+fn answered(answer: &str, id: u64) -> Result<serde_json::Value, String> {
+    match refusal(answer, id) {
+        Some(refused) => Err(format!("Logos could not answer: {refused}")),
+        None => serde_json::from_str::<serde_json::Value>(answer)
+            .map(|mut answer| answer["result"].take())
+            .map_err(|error| error.to_string()),
     }
 }
 
@@ -985,7 +1166,7 @@ mod tests {
     fn decided(told: &Receiver<Told>) -> Option<Decision> {
         match told.try_recv().ok()? {
             Told::Decision(decision) => Some(decision),
-            Told::Who(_) | Told::Session(_) | Told::Commit(_) => None,
+            Told::Who(_) | Told::Session(_) | Told::Commit(_) | Told::Read(_) => None,
         }
     }
 
@@ -1091,6 +1272,7 @@ mod tests {
                 program,
                 reaper: None,
                 deadline,
+                read_deadline: deadline,
                 session_file: None,
             },
             |program| Command::new(program),
@@ -1116,7 +1298,7 @@ mod tests {
 
     /// What `heard` says within `within`, waited for.
     fn said_within(heard: &mut Heard, within: Duration) -> Option<String> {
-        heard.0.recv_timeout(within).ok()
+        heard.said.recv_timeout(within).ok()
     }
 
     /// The lines the stand-in in `dir` was told, once there are `count`.
@@ -1174,13 +1356,14 @@ mod tests {
         let root = repository(false);
         let bin = tempfile::tempdir().expect("a temporary directory can be created");
         let logos = stand_in(bin.path(), ANSWERS);
-        let (teller, heard) = served(root.path(), Some(logos), DEADLINE);
+        let (teller, mut heard) = served(root.path(), Some(logos), DEADLINE);
 
         tell(&teller, "Which key? F4");
         drop(teller);
+        heard.to = None;
 
         assert_eq!(
-            heard.0.recv_timeout(Duration::from_secs(60)),
+            heard.said.recv_timeout(Duration::from_secs(60)),
             Err(RecvTimeoutError::Disconnected),
             "the thread ends having said nothing"
         );
@@ -1323,6 +1506,7 @@ mod tests {
                 program: None,
                 reaper: None,
                 deadline: DEADLINE,
+                read_deadline: READ_DEADLINE,
                 session_file: Some(file),
             },
             |program| Command::new(program),
@@ -1417,6 +1601,7 @@ mod tests {
                 ),
                 Told::Session(session) => format!("session {session}"),
                 Told::Commit(commit) => format!("commit {commit}"),
+                Told::Read(asked) => format!("read {asked:?}"),
                 Told::Decision(decision) => format!("decision {}", decision.what),
             })
             .collect()

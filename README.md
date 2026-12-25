@@ -131,6 +131,18 @@ marked. A file open is read again when it
 changes, keeping your place, and the lines that changed flash for a moment; `f` follows the agents,
 opening whichever file the newest call works in, at the first line the session changed there.
 
+F4 (or `/logos`) opens the Logos view, where [Logos](https://github.com/niobe-dev/logos) is
+installed: the repository's code graph one level at a time, each part a box where Logos laid it out
+and each use a line, coloured by what Logos knows of it — the tokens shared out to it, the lines
+changed, the bug fixes or the decisions, `c` turning between them. The arrows choose a part, Enter
+goes into it and Backspace back out. Beside the graph are the four facets of the part chosen, as
+Logos answers them: its decisions (`d` lists them all, with why), the commits that changed it by
+type of work, the tokens each model spent on it — shared out among the places each turn worked on,
+an estimate, with the cache reads apart — and its code changes from git and from the agents' edits.
+Niobe works out no figure there; one Logos did not read is an em dash. Each answer comes from the
+`logos serve` the session already runs, never waited on, and nothing is written into the repository
+to read it. Without Logos, the view says so and where it is installed from.
+
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
 settings — the first executable one found in a directory `PATH` names by an absolute path, an empty
 or relative entry passed over, since the CLI starts in the repository, where such an entry would
@@ -303,8 +315,8 @@ A terminal that eats an F-key can give the bar's action another one: `[keys]` wi
 
 The theme you pick from View › Theme… is the one the next session in that repository opens with,
 and a repository you have picked none in opens with the one you picked last anywhere — `cyber`
-where you have never picked one and the config names none. The model list (F4) sets the effort
-too, with ← and →, and the menu row names both. The model and effort you pick for a
+where you have never picked one and the config names none. The model list (`/model`, or Model ›
+Switch model…) sets the effort too, with ← and →, and the menu row names both. The model and effort you pick for a
 profile are what its next session opens with. A new session starts in `auto` mode, where the CLI
 decides which calls to ask about; switch to `ask` with Shift+Tab and that repository's next sessions
 start in `ask`. `plan` is not kept, and a profile's own `--permission-mode` still holds where you
