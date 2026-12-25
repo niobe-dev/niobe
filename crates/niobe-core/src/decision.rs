@@ -29,6 +29,11 @@
 //! A marker the model dressed in markdown — a list bullet, or bold around the
 //! word — is read past, since the request cannot stop a model from
 //! formatting it.
+//!
+//! Where Logos' MCP server is connected, the binary asks for no marker, and
+//! the agent records each decision by calling the server's [`RECORDING_TOOL`]
+//! instead; [`recorded`] shapes what such a call decided as a stated decision
+//! is shaped. It is the agent's own account in the same way.
 
 /// The word a reply's line opens with to state a decision, colon included.
 pub const MARKER: &str = "DECISION:";
@@ -37,6 +42,24 @@ pub const MARKER: &str = "DECISION:";
 /// paragraph the model ran on into, and the rest of it is cut with `…` rather
 /// than carried whole into a pane row.
 pub const LONGEST: usize = 300;
+
+/// The name Logos' MCP server gives itself, which tells it from any other
+/// server whatever the operator named it.
+pub const RECORDER: &str = "logos";
+
+/// The tool of Logos' MCP server that records a decision.
+pub const RECORDING_TOOL: &str = "decide";
+
+/// What a call to [`RECORDING_TOOL`] decided, from the `what` of its
+/// arguments as the backend read it: on one line and cut as a stated decision
+/// is; `None` where it says nothing.
+pub fn recorded(what: &str) -> Option<String> {
+    let line = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.is_empty() {
+        true => None,
+        false => Some(bounded(&line)),
+    }
+}
 
 /// Every decision `reply` states, in the order it states them.
 pub fn decisions(reply: &str) -> Vec<String> {
@@ -596,5 +619,27 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].chars().count(), LONGEST + 1);
         assert!(found[0].ends_with('…'));
+    }
+
+    #[test]
+    fn a_recorded_decision_is_what_the_call_says_was_decided_on_one_line() {
+        assert_eq!(
+            recorded("Keep the reader\n  apart from the writer.").as_deref(),
+            Some("Keep the reader apart from the writer.")
+        );
+    }
+
+    #[test]
+    fn a_call_that_says_nothing_records_no_decision() {
+        for what in ["", "  \n\t "] {
+            assert_eq!(recorded(what), None, "{what:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_recorded_decision_is_cut_as_a_stated_one_is() {
+        let found = recorded(&"x".repeat(LONGEST * 2)).expect("the call names a decision");
+        assert_eq!(found.chars().count(), LONGEST + 1);
+        assert!(found.ends_with('…'));
     }
 }

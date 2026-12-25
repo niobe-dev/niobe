@@ -479,6 +479,7 @@ fn searched(output: &str) -> App {
         error: None,
         command: None,
         untrimmed: None,
+        decided: None,
     });
     app
 }
@@ -539,6 +540,7 @@ fn call_events(id: &str, name: &str, input: &str, output: &str) -> (Event, Event
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         },
     )
 }
@@ -734,6 +736,7 @@ fn a_selection_stays_on_what_it_covered_when_an_entry_above_it_grows() {
         error: Some("it failed\non three\nlines".to_owned()),
         command: None,
         untrimmed: None,
+        decided: None,
     });
     let _ = screen(&mut app, WIDTH, HEIGHT);
     app.on_mouse(mouse(

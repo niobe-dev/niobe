@@ -127,7 +127,9 @@ reviewers that encode both, for an agent working in this tree.
   where a row's money went by. `decision.rs` reads the
   decisions a reply states — each line that opens `DECISION:`, outside fenced or indented code — which
   the binary asks the agent for and the fold keeps as the agent's own account, never as a
-  fact it checked. `goal.rs` is the goal the operator set the agent with `/goal` — set, each check
+  fact it checked — and shapes alike the one a call to Logos' `decide` recorded (`recorded`),
+  which the backend reads off the call's arguments where it succeeded and carries on its end
+  (`decided`), and the fold keeps beside them. `goal.rs` is the goal the operator set the agent with `/goal` — set, each check
   the backend ran on it and why it found it not met, met, or cleared — as the backend reported it,
   folded into where the goal stands, which the fold keeps while it is worked toward and, once it
   ended, until the operator's next prompt; every verdict is the backend's model's, never Niobe's.
@@ -699,7 +701,9 @@ reviewers that encode both, for an agent working in this tree.
   servers every `init` lists, each with the tools of the session's that are its own, and the
   CLI's answer to `mcp_status` — why a server failed, its scope, its transport and command or
   address (never its arguments, environment or headers) — which it keeps for every later
-  `init`, and marks an edit
+  `init`, and reads a call that succeeded to the `decide` tool of the server that answer says
+  calls itself `logos`, whatever the operator named it, and of no server written alike that
+  calls itself otherwise, as the decision it recorded, its `what` on the call's end, and marks an edit
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that
   arrives while the session's reply streams its text until that text ends, so the reply is drawn
   once — `driver.rs` spawns the
@@ -1192,7 +1196,7 @@ reviewers that encode both, for an agent working in this tree.
   `niobe profiles` and `niobe sessions` print; `overview.rs` is what `niobe overview` prints —
   every session the store holds, or the newest `--last` or those `--since` a day, folded, as one Markdown page of what went well and what went
   wrong, what was left open — the files the sessions changed that git still lists uncommitted among it — the tools used most, the paths changed most and the decisions the
-  agents stated, newest first and marked as their own account, with no figure a
+  agents stated or recorded with Logos, newest first and marked as their own account, with no figure a
   model wrote, and the page the shell's overview shows, written on a thread of its own; `cost.rs` is
   what `niobe cost` prints — the same sessions, each with its tokens per kind and per model and
   the money its backend reported, as a table, as `--csv`, as `--by-day` — each UTC day's

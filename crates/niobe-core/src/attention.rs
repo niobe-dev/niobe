@@ -219,6 +219,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         };
         assert_eq!(Attention::of(&read), Attention::Routine);
         let notice = Event::Notice {

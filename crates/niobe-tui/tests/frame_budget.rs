@@ -602,6 +602,7 @@ fn a_long_day(mut app: App) -> App {
                 error: None,
                 command: Some((*command).to_owned()),
                 untrimmed: None,
+                decided: None,
             });
         }
         app.apply(&Event::AssistantMessage {
@@ -703,6 +704,7 @@ fn session_of_diffs() -> App {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::FileChange {
             path,
@@ -1229,6 +1231,7 @@ fn write_of(written: &str) -> Vec<Event> {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         },
         Event::FileChange {
             path,
@@ -1537,6 +1540,7 @@ fn a_few_running_agents_among_thousands_redraw_inside_a_frame_budget() {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             });
         }
     }
@@ -2662,6 +2666,7 @@ fn calls_at_work_redraw_the_editor_inside_a_frame_budget(agents: usize) {
                     error: None,
                     command: None,
                     untrimmed: None,
+                    decided: None,
                 },
             };
             let started = Instant::now();
@@ -2740,6 +2745,7 @@ fn a_call_naming_a_path_two_hundred_thousand_directories_deep_redraws_the_editor
                     error: None,
                     command: None,
                     untrimmed: None,
+                    decided: None,
                 },
             };
             let started = Instant::now();

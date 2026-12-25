@@ -3101,3 +3101,30 @@ fn a_sub_agent_an_earlier_process_spawned_is_running_once_it_is_sent_a_message()
     assert!(resumed.lines().count() > 10, "the recording holds a resume");
     assert_eq!(running_after_each_line(&resumed), [(0, 0), (1, 1), (0, 3)]);
 }
+
+const LOGOS_DECIDE: &str = include_str!("fixtures/logos-decide.jsonl");
+
+/// The agent records a decision by calling Logos' `decide` on a server the
+/// operator named `memory`: which server is Logos' is read from what it called
+/// itself in the answer to `mcp_status`, and the call's end carries what it
+/// decided, which the session keeps beside the decisions replies state.
+#[test]
+fn a_decision_recorded_through_logos_under_another_name_is_kept_as_the_agents_own() {
+    let events = translate(LOGOS_DECIDE);
+
+    let decided: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallEnd { decided, .. } => decided.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decided, ["Keep area a plain product of its sides."]);
+    let state = SessionState::replay(&events);
+    let kept: Vec<&str> = state
+        .decisions()
+        .iter()
+        .map(|decision| decision.summary.as_str())
+        .collect();
+    assert_eq!(kept, ["Keep area a plain product of its sides."]);
+}

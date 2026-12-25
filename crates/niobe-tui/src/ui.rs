@@ -12853,6 +12853,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         let written: String = (1..=lines).map(|n| format!("line {n}\n")).collect();
         app.apply(&Event::FileChange {
@@ -12896,6 +12897,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             });
         }
         edited(&mut app, "after", 2);
@@ -13038,6 +13040,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             });
         };
         read(&mut app, "t1");
@@ -13396,6 +13399,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::FileChange {
             path: "a2.rs".to_owned(),
@@ -13580,6 +13584,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             });
             app.apply(&Event::FileChange {
                 path: note.to_owned(),

@@ -170,6 +170,7 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             error: None,
             command: rng.chance(30).then(|| "git status".to_owned()),
             untrimmed: None,
+            decided: None,
         },
         11..=13 => Event::TurnEnded,
         14..=16 => Event::Usage(usage(rng)),

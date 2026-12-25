@@ -4183,6 +4183,7 @@ impl App {
                 error,
                 command,
                 untrimmed: _,
+                decided: _,
             } => {
                 let ending = Ending {
                     outcome: *outcome,
@@ -10325,6 +10326,7 @@ impl App {
             error: ran.error,
             command: Some(command),
             untrimmed: None,
+            decided: None,
         });
         if let Some(tested) = tested {
             self.produce(tested);
@@ -15959,6 +15961,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
 
         assert_eq!(app.entries().len(), 1, "the end opened a second entry");
@@ -15996,6 +15999,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::ToolCallEnd {
             id: "t9".into(),
@@ -16009,6 +16013,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
 
         assert_eq!(app.entries()[0].kind, EntryKind::Failure);
@@ -21363,6 +21368,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -22990,6 +22996,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::FileChange {
             path: "a.rs".to_owned(),
@@ -23067,6 +23074,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::AssistantMessage {
             text: "and then".to_owned(),
@@ -23169,6 +23177,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -23899,6 +23908,7 @@ mod tests {
             error: Some("no such file".to_owned()),
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::AssistantMessage {
             text: "then".to_owned(),
@@ -25605,6 +25615,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
     }
 
@@ -26998,6 +27009,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         assert!(
             app.take_file_refreshes().is_empty(),

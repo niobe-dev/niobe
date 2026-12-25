@@ -213,6 +213,7 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
                 error: Some(format!("err {p}")),
                 command: None,
                 untrimmed: None,
+                decided: None,
             },
         ])
     }));
@@ -626,6 +627,7 @@ fn at_work(p: &str) -> App {
         error: None,
         command: None,
         untrimmed: None,
+        decided: None,
     });
     app.apply(&Event::BackgroundCommandStarted {
         id: "payload-shell".into(),

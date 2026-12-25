@@ -104,6 +104,7 @@ fn one_of_each() -> Vec<Event> {
             error: Some(text("exit code 101")),
             command: Some(text("cargo test")),
             untrimmed: Some(text("the whole output")),
+            decided: Some(text("Keep the reader apart.")),
         },
         Event::TurnEnded,
         Event::TurnFollows,

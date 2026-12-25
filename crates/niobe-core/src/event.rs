@@ -998,6 +998,16 @@ pub enum Event {
         /// back as it was written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         untrimmed: Option<String>,
+        /// The decision the call recorded, where it was a call to the tool
+        /// with which Logos' MCP server records one
+        /// ([`crate::decision::RECORDING_TOOL`]) and it succeeded: its `what`,
+        /// shaped by [`crate::decision::recorded`]. The backend says which
+        /// server is Logos' from what the server called itself, never from
+        /// the name the operator gave it. `None` for every other call, for
+        /// one that did not succeed, and in a record kept before calls
+        /// carried it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decided: Option<String>,
     },
 
     /// The backend finished answering the operator's last prompt: every call
@@ -2403,6 +2413,7 @@ mod tests {
             error: Some("no such file".to_owned()),
             command: None,
             untrimmed: None,
+            decided: None,
         };
         let line = serde_json::to_string(&ended).expect("an event serializes");
         let read: Event = serde_json::from_str(&line).expect("what was written reads back");

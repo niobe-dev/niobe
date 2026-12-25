@@ -286,8 +286,8 @@ fn each_decision_a_reply_stated_is_listed_at_the_time_its_reply_was_stored() {
     assert!(
         page.contains(
             "## Decisions, as the agents said\n\n\
-             As each session's agent stated them in its replies: its own account of what it \
-             chose, which nothing here checked. Newest first.\n\n\
+             As each session's agent stated them in its replies or recorded them with Logos: its \
+             own account of what it chose, which nothing here checked. Newest first.\n\n\
              - 2026-09-18 12:07 UTC, session 1: left the CSV exporter alone\n\
              - 2026-09-18 12:03 UTC, session 1: reused the LRU rather than a second map\n"
         ),

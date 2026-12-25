@@ -1901,3 +1901,38 @@ jq -nc --argjson calls \
 from 5 to 7, and none otherwise; and, read from the `SendMessage` call on, as
 a CLI started again on the conversation would send it, the same agent running
 from call 1 to 3, counted from there.
+
+## `logos-decide.jsonl`
+
+A `niobe -p "Record the decision"` session on Claude Code 2.1.357, recorded on
+25 December 2026 through `NIOBE_STREAM_DIR`, in a git repository where
+`logos init` had run, with Logos' MCP server (`logos mcp`) handed to the CLI by
+`--mcp-config` under the name `memory`, and `--allow mcp__memory__decide`. The
+CLI was the real one; the model was a stand-in Messages API on the loopback
+interface, answering the prompt with one call to the server's `decide` and then
+the text `Recorded.`, so the session cost nothing and no account was signed
+in. Kept are the CLI's output lines from the turn's first `command_lifecycle`
+on; the answers to `initialize`, `get_usage` and `get_settings` are left out,
+since they hold the machine's commands and settings files. The repository's
+path is rewritten to `/repo`, the binary's to `/usr/local/bin/logos` and the
+CLI's memory directory to `/home/.claude/projects/-repo/memory/`.
+
+It exists for which server is Logos': the operator's name for it is `memory`,
+and only the answer to `mcp_status` says what it calls itself:
+
+```sh
+jq -rc 'select(.type == "control_response") | .response.response.mcpServers[]? |
+        [.name, .serverInfo.name]' logos-decide.jsonl
+jq -rc 'select(.type == "assistant") | .message.content[] |
+        select(.type == "tool_use") | [.name, .input.what]' logos-decide.jsonl
+jq -rc 'select(.type == "user") | .message.content[] |
+        select(.type == "tool_result") | [.tool_use_id, (.is_error // false)]' logos-decide.jsonl
+```
+
+| Server named | Calls itself | Call | Decided | Failed |
+| ------------ | ------------ | ---- | ------- | ------ |
+| `memory` | `logos` | `mcp__memory__decide` | Keep area a plain product of its sides. | no |
+
+`tests/stream.rs` folds it and asserts the call's end carries that decision and
+the session keeps it as the agent's own; `niobe-cli`'s `tests/read_back.rs`
+holds that a store read back keeps it too.

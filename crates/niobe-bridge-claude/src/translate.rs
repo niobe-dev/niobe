@@ -119,6 +119,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use niobe_core::decision;
 use niobe_core::diff::{self, Hunk, Line};
 use niobe_core::event::{
     AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Context, Event,
@@ -694,6 +695,10 @@ pub struct Translator {
     /// What the CLI's last answer to `mcp_status` said of each server, by
     /// name, which every later `init` lists again without.
     mcp_said: BTreeMap<String, McpServer>,
+    /// What each server the last answer to `mcp_status` named calls itself,
+    /// by the name the operator gave it: what tells Logos' server for what it
+    /// is, whatever it was named.
+    mcp_names: BTreeMap<String, String>,
     /// The servers the last `init` listed, as they were said: what an answer
     /// that omits one is read against, and what it is listed as meanwhile.
     mcp_listed: Vec<McpServer>,
@@ -954,6 +959,7 @@ impl Translator {
             rewinds: BTreeMap::new(),
             requests: Vec::new(),
             mcp_said: BTreeMap::new(),
+            mcp_names: BTreeMap::new(),
             mcp_listed: Vec::new(),
             mcp_omitted: BTreeMap::new(),
             mcp_status_wanted: false,
@@ -1974,6 +1980,13 @@ impl Translator {
     /// `init` had it and where it had it: the CLI has not stopped running it,
     /// it only said nothing of it.
     fn mcp_status(&mut self, servers: Vec<wire::McpServerStatus>) -> Event {
+        self.mcp_names = servers
+            .iter()
+            .filter_map(|server| {
+                let name = server.server_info.as_ref()?.name.as_deref()?.trim();
+                (!name.is_empty()).then(|| (server.name.clone(), name.to_owned()))
+            })
+            .collect();
         let answered: Vec<McpServer> = servers.into_iter().map(mcp_server_status).collect();
         let named = |name: &str| answered.iter().any(|server| server.name == name);
         let omitted: Vec<McpServer> = self
@@ -3043,6 +3056,10 @@ impl Translator {
                 true => string_at(&arguments, "command").map(str::to_owned),
                 false => None,
             };
+            let decided = match outcome {
+                ToolOutcome::Ok => self.decided(&name, &arguments),
+                ToolOutcome::Failed | ToolOutcome::Denied | ToolOutcome::Interrupted => None,
+            };
             let mut backgrounded = false;
             if outcome == ToolOutcome::Ok
                 && let Some(command) = &command
@@ -3078,11 +3095,32 @@ impl Translator {
                 error,
                 command,
                 untrimmed,
+                decided,
             });
             out.extend(change);
             out.extend(tested);
             out.extend(backgrounded);
         }
+    }
+
+    /// The decision a call to `tool` with `arguments` recorded, where `tool`
+    /// is Logos' [`decision::RECORDING_TOOL`]: a tool of that name under the
+    /// prefix of a server that calls itself [`decision::RECORDER`], and of no
+    /// server that calls itself anything else, since two servers whose names
+    /// the CLI writes alike share their tools' names.
+    fn decided(&self, tool: &str, arguments: &serde_json::Value) -> Option<String> {
+        let mut writing = self
+            .mcp_names
+            .iter()
+            .filter(|(server, _)| {
+                tool.strip_prefix(&tool_prefix(server)) == Some(decision::RECORDING_TOOL)
+            })
+            .peekable();
+        writing.peek()?;
+        if !writing.all(|(_, calls_itself)| calls_itself == decision::RECORDER) {
+            return None;
+        }
+        decision::recorded(string_at(arguments, "what")?)
     }
 
     /// What a finished call did to a file, where it was a call that edits one.
@@ -6020,10 +6058,7 @@ fn mcp_servers(servers: Vec<wire::McpServer>, tools: &[String]) -> Vec<McpServer
 fn alike_in_tool_names(servers: &[wire::McpServer]) -> BTreeSet<String> {
     let prefixes: Vec<(&str, String)> = servers
         .iter()
-        .map(|server| {
-            let prefix = format!("mcp__{}__", tool_prefix_name(&server.name));
-            (server.name.as_str(), prefix)
-        })
+        .map(|server| (server.name.as_str(), tool_prefix(&server.name)))
         .collect();
     let mut alike = BTreeSet::new();
     for (at, (name, prefix)) in prefixes.iter().enumerate() {
@@ -6191,13 +6226,19 @@ fn without_odd_port(host: &str) -> &str {
 /// `mcp__<server>__<tool>`, under the server's name as the CLI writes it
 /// there (see [`tool_prefix_name`]).
 fn server_tools(server: &str, tools: &[String]) -> Vec<String> {
-    let prefix = format!("mcp__{}__", tool_prefix_name(server));
+    let prefix = tool_prefix(server);
     tools
         .iter()
         .filter_map(|tool| tool.strip_prefix(&prefix))
         .filter(|tool| !tool.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// What the CLI writes before each of `server`'s tools' names:
+/// `mcp__<server>__`, the name as [`tool_prefix_name`] writes it.
+fn tool_prefix(server: &str) -> String {
+    format!("mcp__{}__", tool_prefix_name(server))
 }
 
 /// `server` as the CLI writes it in its tools' names: every character but an
@@ -14826,6 +14867,122 @@ error: could not compile `demo` (lib test) due to 1 previous error";
             "a connected server kept its failure"
         );
         assert_eq!(servers[0].scope.as_deref(), Some("project"));
+    }
+
+    /// A translator told by `mcp_status` of the servers `answered` names:
+    /// each by the name the operator gave it and what it calls itself.
+    fn servers_answered(answered: &[(&str, &str)]) -> Translator {
+        let mut translator = translator();
+        let servers: Vec<String> = answered
+            .iter()
+            .map(|(name, calls_itself)| {
+                format!(
+                    r#"{{"name":"{name}","status":"connected","serverInfo":{{"name":"{calls_itself}","version":"0.4.0"}}}}"#
+                )
+            })
+            .collect();
+        translator.asked_for_mcp_status("niobe-2");
+        translator.line(&format!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"niobe-2","response":{{"mcpServers":[{}]}}}}}}"#,
+            servers.join(",")
+        ));
+        translator
+    }
+
+    /// What the call `tool` ended having decided, where `refused` says
+    /// whether it was refused here and `is_error` whether the tool failed.
+    fn decided_by(
+        translator: &mut Translator,
+        tool: &str,
+        refused: bool,
+        is_error: bool,
+    ) -> Option<String> {
+        translator.line(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_d","name":"{tool}","input":{{"what":"Keep the reader\napart.","why":"They lock apart."}}}}]}}}}"#
+        ));
+        if refused {
+            translator.refused(&ToolCallId::new("toolu_d"));
+        }
+        let ended = translator.line(&format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_d","is_error":{is_error},"content":"recorded"}}]}}}}"#
+        ));
+        let Some(Event::ToolCallEnd { decided, .. }) = ended
+            .iter()
+            .find(|event| matches!(event, Event::ToolCallEnd { .. }))
+        else {
+            panic!("the call ended: {ended:?}");
+        };
+        decided.clone()
+    }
+
+    #[test]
+    fn a_decision_is_read_from_the_server_that_calls_itself_logos_whatever_it_was_named() {
+        let mut translator = servers_answered(&[("memory", "logos"), ("docs", "docs")]);
+
+        assert_eq!(
+            decided_by(&mut translator, "mcp__memory__decide", false, false).as_deref(),
+            Some("Keep the reader apart.")
+        );
+        assert_eq!(
+            decided_by(&mut translator, "mcp__docs__decide", false, false),
+            None,
+            "a tool of the same name on a server that is not Logos"
+        );
+        assert_eq!(
+            decided_by(&mut translator, "mcp__memory__node", false, false),
+            None,
+            "another of Logos' tools"
+        );
+    }
+
+    #[test]
+    fn a_server_named_logos_that_calls_itself_otherwise_records_no_decision() {
+        let mut translator = servers_answered(&[("logos", "notes")]);
+
+        assert_eq!(
+            decided_by(&mut translator, "mcp__logos__decide", false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_decide_call_before_any_server_said_what_it_is_records_no_decision() {
+        assert_eq!(
+            decided_by(&mut translator(), "mcp__logos__decide", false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_decide_call_that_failed_or_was_refused_records_no_decision() {
+        let mut translator = servers_answered(&[("logos", "logos")]);
+
+        assert_eq!(
+            decided_by(&mut translator, "mcp__logos__decide", false, true),
+            None,
+            "failed"
+        );
+        assert_eq!(
+            decided_by(&mut translator, "mcp__logos__decide", true, true),
+            None,
+            "refused"
+        );
+    }
+
+    #[test]
+    fn two_servers_written_alike_record_a_decision_only_where_both_are_logos() {
+        let mut translator = servers_answered(&[("my.memory", "logos"), ("my memory", "notes")]);
+        assert_eq!(
+            decided_by(&mut translator, "mcp__my_memory__decide", false, false),
+            None,
+            "the call may have been the other server's"
+        );
+
+        let mut translator = servers_answered(&[("my.memory", "logos"), ("my memory", "logos")]);
+        assert_eq!(
+            decided_by(&mut translator, "mcp__my_memory__decide", false, false).as_deref(),
+            Some("Keep the reader apart.")
+        );
     }
 
     #[test]

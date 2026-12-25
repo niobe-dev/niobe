@@ -1236,6 +1236,7 @@ fn four_calls_between_two_replies() -> App {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
     }
     let reply: String = (1..=60).map(|n| format!("- reply line {n:02}\n")).collect();
@@ -2973,6 +2974,7 @@ fn session_that_updated_its_memory() -> App {
             untrimmed: None,
             exit_code: None,
             error: None,
+            decided: None,
         });
         app.apply(&Event::FileChange {
             path,
@@ -6050,6 +6052,7 @@ fn a_refused_call_is_marked_on_its_tools_row_as_on_its_kind_of_work() {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
     }
     let kinds = activity_pane(&mut app, 52, 40);
@@ -6104,6 +6107,7 @@ fn a_stopped_call_is_marked_in_the_tools_header_and_on_its_rows() {
             error: Some("stopped by the operator".to_owned()),
             command: None,
             untrimmed: None,
+            decided: None,
         });
     }
     let kinds = activity_pane(&mut app, 52, 40);
@@ -9825,6 +9829,7 @@ fn a_call_left_running_above_many_replies() -> (App, Event) {
         error: Some("it failed\non three\nlines".to_owned()),
         command: None,
         untrimmed: None,
+        decided: None,
     };
     (app, end)
 }
@@ -9976,6 +9981,7 @@ fn a_running_shell_command_is_timed_and_measured_against_its_last_run() {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         },
         at(150),
     );
@@ -10031,6 +10037,7 @@ fn a_background_command_is_listed_as_still_running_after_its_turn() {
         error: None,
         command: None,
         untrimmed: None,
+        decided: None,
     });
     app.apply(&Event::BackgroundCommandStarted { id: "b1".into() });
     app.apply(&Event::TurnEnded);
@@ -10137,6 +10144,7 @@ fn what_the_agent_says_of_its_work_stands_between_the_calls_it_splits() {
             untrimmed: None,
             exit_code: None,
             error: None,
+            decided: None,
         });
     };
     read(&mut app, "r1", "src/scene.rs");
@@ -10299,6 +10307,7 @@ fn an_entry_changed_where_it_stands_is_drawn_as_it_is_now() {
         error: None,
         command: None,
         untrimmed: None,
+        decided: None,
     });
     let ended = screen(&mut app, 120, 30);
 

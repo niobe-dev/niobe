@@ -37,7 +37,7 @@ pub struct Folded {
     pub started_at: SystemTime,
     /// Its events, folded.
     pub state: SessionState,
-    /// When each of [`SessionState::decisions`] was stated, in the same
+    /// When each of [`SessionState::decisions`] was stated or recorded, in the same
     /// order: the fold carries no times, and the store does.
     pub decided_at: Vec<SystemTime>,
     /// Whether its last turn went on in a session a clear opened: the prompt
@@ -982,8 +982,8 @@ fn decisions(sessions: &[Folded]) -> Vec<String> {
     // would turn them round too.
     stated.sort_by(|(at, id, _), (other_at, other_id, _)| (other_at, other_id).cmp(&(at, id)));
     let mut lines = vec![
-        "As each session's agent stated them in its replies: its own account of what it \
-         chose, which nothing here checked. Newest first."
+        "As each session's agent stated them in its replies or recorded them with Logos: its \
+         own account of what it chose, which nothing here checked. Newest first."
             .to_owned(),
         String::new(),
     ];
@@ -1087,6 +1087,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             },
         ]
     }
@@ -1174,8 +1175,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "As each session's agent stated them in its replies: its own account of what it \
-                 chose, which nothing here checked. Newest first.",
+                "As each session's agent stated them in its replies or recorded them with Logos: its \
+                 own account of what it chose, which nothing here checked. Newest first.",
                 "",
                 "- 2026-09-19 12:00 UTC, session 2: left the exporter alone",
                 "- 2026-09-18 12:01 UTC, session 1: no | pipes",

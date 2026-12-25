@@ -713,16 +713,19 @@ pub struct OpenTouch<'a> {
     pub agent: Option<&'a AgentId>,
 }
 
-/// A decision a reply stated, as the agent tells it.
+/// A decision a reply stated, or a call recorded with Logos' MCP server, as
+/// the agent tells it.
 ///
 /// The agent's own account of its reasoning, read out of its words by
-/// [`crate::decision`], and so never more than what it says it did: whatever
-/// shows one says whose account it is.
+/// [`crate::decision`] or out of the call's arguments by the backend
+/// ([`Event::ToolCallEnd`]'s `decided`), and so never more than what it says
+/// it did: whatever shows one says whose account it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionRecord {
-    /// One line, as the reply stated it.
+    /// One line, as the reply stated it or the call recorded it.
     pub summary: String,
-    /// The sub-agent whose reply stated it, or `None` for the session's own.
+    /// The sub-agent whose reply stated it or whose call recorded it, or
+    /// `None` for the session's own.
     pub agent: Option<AgentId>,
 }
 
@@ -1558,6 +1561,7 @@ impl SessionState {
                 outcome,
                 summary,
                 command,
+                decided,
                 ..
             } => {
                 self.ended_tools.insert(id.clone());
@@ -1603,7 +1607,14 @@ impl SessionState {
                         false => bump(&mut self.tools.unmatched_ends),
                     }
                 }
-                self.ended_by = open.and_then(|call| call.agent);
+                let agent = open.and_then(|call| call.agent);
+                if let Some(summary) = decided {
+                    self.decisions.push(DecisionRecord {
+                        summary: summary.clone(),
+                        agent: agent.clone(),
+                    });
+                }
+                self.ended_by = agent;
             }
 
             Event::Usage(usage) => {
@@ -2696,8 +2707,9 @@ impl SessionState {
             .or_else(|| self.first_prompt.as_deref().and_then(words))
     }
 
-    /// Every decision the session's replies stated, oldest first: the
-    /// agent's account of what it chose, never a fact the fold checked.
+    /// Every decision the session's replies stated or its calls recorded with
+    /// Logos, oldest first: the agent's account of what it chose, never a fact
+    /// the fold checked.
     pub fn decisions(&self) -> &[DecisionRecord] {
         &self.decisions
     }
@@ -3848,6 +3860,48 @@ mod tests {
     }
 
     #[test]
+    fn a_decision_a_call_recorded_is_kept_beside_the_stated_ones_with_its_agent() {
+        let mut state = SessionState::new();
+        state.apply(&Event::AssistantMessage {
+            text: "DECISION: read only the parser".to_owned(),
+            agent: None,
+        });
+        state.apply(&start("t1", "mcp__memory__decide", Some("a1")));
+        let ok = |id: &str, name: &str, decided: Option<&str>| Event::ToolCallEnd {
+            id: id.into(),
+            name: name.to_owned(),
+            input: String::new(),
+            output: String::new(),
+            bytes: 2,
+            outcome: ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+            decided: decided.map(str::to_owned),
+        };
+        let recorded = ok("t1", "mcp__memory__decide", Some("Keep the reader apart."));
+        state.apply(&recorded);
+        state.apply(&recorded);
+        state.apply(&start("t2", "Read", None));
+        state.apply(&ok("t2", "Read", None));
+
+        let kept: Vec<_> = state
+            .decisions()
+            .iter()
+            .map(|d| (d.summary.as_str(), d.agent.as_ref().map(AgentId::as_str)))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("read only the parser", None),
+                ("Keep the reader apart.", Some("a1")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_clear_starts_the_decisions_over_and_a_compaction_does_not() {
         let mut state = SessionState::new();
         let said = |text: &str| Event::AssistantMessage {
@@ -3950,6 +4004,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         state.apply(&Event::ToolCallEnd {
             id: "t9".into(),
@@ -3963,6 +4018,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
 
         let tools = state.tools();
@@ -4150,6 +4206,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -4404,6 +4461,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -4611,6 +4669,7 @@ mod tests {
             error,
             command,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -5013,6 +5072,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         assert!(state.in_flight_tools().is_empty());
         assert_eq!(state.tools().unmatched_ends, 0);
@@ -6080,6 +6140,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             },
             changed(path, Some(1), Some(1)),
         ]
@@ -7952,6 +8013,7 @@ mod tests {
                 error: None,
                 command: command.map(str::to_owned),
                 untrimmed: None,
+                decided: None,
             },
         ]
     }

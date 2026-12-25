@@ -450,6 +450,7 @@ fn record_a_call_across_a_clear(dir: &Path) -> SessionId {
         error: None,
         command: None,
         untrimmed: None,
+        decided: None,
     };
     let events = [
         Event::UserMessage {

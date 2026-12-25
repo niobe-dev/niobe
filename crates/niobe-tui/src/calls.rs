@@ -1252,6 +1252,7 @@ mod tests {
             error: error.map(str::to_owned),
             command: None,
             untrimmed: None,
+            decided: None,
         }
     }
 
@@ -1558,6 +1559,7 @@ mod tests {
                     error,
                     command,
                     untrimmed: None,
+                    decided: None,
                 },
                 other => other,
             };
@@ -1851,6 +1853,7 @@ mod tests {
             error: None,
             command: Some(command.to_owned()),
             untrimmed: None,
+            decided: None,
         });
     }
 
@@ -2160,6 +2163,7 @@ mod tests {
             error: (status != 0).then(|| format!("Exit code {status}")),
             command: None,
             untrimmed: None,
+            decided: None,
         });
         app.apply(&Event::TestRun {
             id: "t1".into(),
@@ -2438,6 +2442,7 @@ mod tests {
             error: None,
             command: None,
             untrimmed: None,
+            decided: None,
         });
         drawn(&app)
     }
@@ -2515,6 +2520,7 @@ mod tests {
                 error: None,
                 command: None,
                 untrimmed: None,
+                decided: None,
             },
             second(to),
         );
