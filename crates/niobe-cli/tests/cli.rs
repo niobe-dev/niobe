@@ -1393,6 +1393,56 @@ fn doctor_without_claude_on_path_fails_with_the_fix_and_the_json_says_the_same()
     assert_eq!(claude["status"], serde_json::json!("fail"));
 }
 
+/// `niobe doctor` says which `logos` a session would start and its version,
+/// found as the session finds it: by an absolute `PATH` entry, never by a
+/// relative one, which in a repository finds what the clone commits.
+#[cfg(unix)]
+#[test]
+fn doctor_names_the_logos_an_absolute_path_entry_finds_and_no_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Configured::new("", "");
+    let bin = setup.repo.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("the repository is writable");
+    let logos = bin.join("logos");
+    std::fs::write(&logos, "#!/bin/sh\necho 'logos 9.9.9'\n").expect("the repository is writable");
+    std::fs::set_permissions(&logos, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in was just written");
+    let row = |path: &std::ffi::OsStr| {
+        let output = niobe_command(
+            setup.repo.path(),
+            setup.user.path(),
+            &setup.repo.path().join("c"),
+            &["doctor", "--json"],
+        )
+        .env("PATH", path)
+        .output()
+        .expect("the niobe binary runs");
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+        report["rows"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["name"] == "logos").cloned())
+            .expect("the logos row is there")
+    };
+
+    let found = row(bin.as_os_str());
+    assert_eq!(found["status"], serde_json::json!("ok"), "{found}");
+    let detail = found["detail"].as_str().expect("the row has a detail");
+    assert!(
+        detail.contains(&logos.display().to_string()) && detail.ends_with(" 9.9.9"),
+        "{found}"
+    );
+
+    let relative = row(std::ffi::OsStr::new("bin"));
+    assert_eq!(relative["status"], serde_json::json!("ok"), "{relative}");
+    assert!(
+        relative["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.starts_with("not on PATH")),
+        "{relative}"
+    );
+}
+
 /// A process group killed whole when dropped, so that a test that fails with
 /// a stand-in still running leaves nothing behind.
 #[cfg(unix)]

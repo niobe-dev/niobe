@@ -1240,7 +1240,8 @@ reviewers that encode both, for an agent working in this tree.
   `doctor.rs` is what `niobe doctor` prints — one row each for
   the CLIs found on `PATH`, its empty and relative entries passed over as the session's are, whether each is signed in (asked of the CLI's own status command, run
   from the filesystem's root so that a clone's settings cannot answer for the operator's
-  sign-in, never read from its files), the config files and whether the repository's is trusted, and the terminal,
+  sign-in, never read from its files), `logos` with the release its `--version` names — never a
+  failure, since only the Logos view and its records need it — the config files and whether the repository's is trusted, and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home
   directory beyond `~`; `summary.rs` is what `niobe replay` and
   `--resume` print where standard output is not a terminal, a cost left a floor by a session
@@ -1281,9 +1282,13 @@ reviewers that encode both, for an agent working in this tree.
   banner, a reference to planning outside the repository or a `FIXME`, `HACK` or `XXX` (§4), each
   failing the gate.
 - **`install.sh`** — what users install niobe with: POSIX `sh`, picks the archive for the machine,
-  checks it against its published SHA-256 and puts `niobe` in `~/.local/bin`. It is published
-  with every release, so `releases/latest/download/install.sh` always matches the archives beside
-  it. `crates/niobe-cli/tests/install.rs` runs it against a release laid out on disk.
+  checks it against its published SHA-256 and puts `niobe` in `~/.local/bin`, then `logos` beside
+  it from Logos' own latest release (`LOGOS_VERSION` another, `NIOBE_LOGOS=0` none) the same way,
+  in a subshell of its own so that a logos that cannot be fetched, checked or put in place is said
+  and leaves niobe installed, and a logos already on `PATH` elsewhere is left as it is. It is
+  published with every release, so `releases/latest/download/install.sh` always matches the
+  archives beside it. `crates/niobe-cli/tests/install.rs` runs it against a release laid out on
+  disk, Logos' beside it.
 - **`.github/workflows/release.yml`** — a tag `v<version>` builds macOS (arm64, x86_64) and static
   musl Linux (x86_64, arm64) binaries and publishes them, with their checksums and `install.sh`,
   as a GitHub Release, then commits the Homebrew formula for it to the tap and fails red where it cannot.

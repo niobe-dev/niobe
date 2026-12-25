@@ -65,8 +65,11 @@ curl -fsSL https://github.com/niobe-dev/niobe/releases/latest/download/install.s
 ```
 
 The script checks the archive against the SHA-256 published beside it and puts `niobe` in
-`~/.local/bin`; `NIOBE_INSTALL_DIR` puts it elsewhere and `NIOBE_VERSION` picks a release. It
-edits no shell profile and asks for no `sudo`.
+`~/.local/bin`, and the `logos` binary of [Logos](https://github.com/niobe-dev/logos) beside it, checked the same
+way; `NIOBE_INSTALL_DIR` puts them elsewhere, `NIOBE_VERSION` and `LOGOS_VERSION` pick releases,
+and `NIOBE_LOGOS=0` installs niobe alone. Niobe works without Logos: where `logos` cannot be
+fetched the script says so and niobe stays installed, and a `logos` already on your `PATH` is left
+as it is. It edits no shell profile and asks for no `sudo`.
 
 On Windows, run the same line inside WSL: Niobe has no native Windows build yet, and under WSL it
 is the Linux binary.
@@ -170,8 +173,8 @@ default_profile = "personal"
 backend = "claude"
 ```
 
-`niobe doctor` checks that the `claude` CLI is installed and signed in, the config and the
-terminal, and says how to fix what is not; `niobe doctor --json` prints the same for an issue.
+`niobe doctor` checks that the `claude` CLI is installed and signed in, which `logos` is
+installed, the config and the terminal, and says how to fix what is not; `niobe doctor --json` prints the same for an issue.
 `niobe profiles` lists the profiles in force and, where none is written, the three lines that
 make the implied one explicit.
 

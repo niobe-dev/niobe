@@ -32,6 +32,9 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 /// Where to read how to install the `claude` CLI.
 const CLAUDE_INSTALL: &str = "https://docs.claude.com/en/docs/claude-code/setup";
 
+/// Where Logos is installed from.
+const LOGOS_INSTALL: &str = "https://github.com/niobe-dev/logos";
+
 /// How a row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -116,6 +119,15 @@ pub struct Tool {
     pub login: Login,
 }
 
+/// A program found on `PATH` that a session starts beside the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// The file `PATH` found.
+    pub path: PathBuf,
+    /// What `--version` printed first, where it ran.
+    pub version: Result<String, String>,
+}
+
 /// A config file looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigFile {
@@ -134,6 +146,8 @@ pub struct Facts {
     pub claude: Option<Tool>,
     /// The `codex` CLI, where `PATH` has one.
     pub codex: Option<Tool>,
+    /// Logos' `logos`, where `PATH` has one.
+    pub logos: Option<Program>,
     /// The config files looked in, the user's first.
     pub config: Vec<ConfigFile>,
     /// Whether the config files load together. Where they do not, the rest
@@ -258,6 +272,7 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
     let mut rows = vec![Row::ok("niobe", facts.niobe)];
     rows.extend(claude_rows(facts));
     rows.extend(codex_rows(facts));
+    rows.push(logos_row(facts));
     rows.extend(config_rows(facts));
     rows.push(terminal_row(facts));
     rows
@@ -325,6 +340,35 @@ fn codex_rows(facts: &Facts) -> Vec<Row> {
             other => login_row("codex login", other, "codex login"),
         },
     ]
+}
+
+/// Whether the `logos` a session would start is there and which release it
+/// is. Never a failure: a session runs without Logos, and only the Logos view
+/// and the decisions told to it need it.
+fn logos_row(facts: &Facts) -> Row {
+    let Some(logos) = &facts.logos else {
+        return Row::ok(
+            "logos",
+            format!("not on PATH; only the Logos view and its records need it ({LOGOS_INSTALL})"),
+        );
+    };
+    let shown = shown_path(&logos.path, &facts.homes);
+    match &logos.version {
+        // The version line reads `logos 0.1.0`.
+        Ok(version) => Row::ok(
+            "logos",
+            format!(
+                "{shown} {}",
+                version.strip_prefix("logos ").unwrap_or(version)
+            ),
+        ),
+        Err(why) => Row::problem(
+            "logos",
+            Status::Warn,
+            format!("{shown} did not report a version: {why}"),
+            "run `logos --version` in this terminal and fix what it says",
+        ),
+    }
 }
 
 fn login_row(name: &'static str, login: &Login, command: &str) -> Row {
@@ -769,10 +813,15 @@ pub fn gather(
         login: codex_login(&path, stopped),
         path,
     });
+    let logos = find_on_path("logos", path_var.as_deref()).map(|path| Program {
+        version: version_of(&path, stopped),
+        path,
+    });
     Facts {
         niobe: niobe_core::VERSION,
         claude,
         codex,
+        logos,
         config: searched
             .iter()
             .map(|path| ConfigFile {
@@ -873,6 +922,7 @@ mod tests {
                 Login::SignedIn("third_party, bedrock".to_owned()),
             )),
             codex: None,
+            logos: None,
             config: vec![
                 ConfigFile {
                     path: PathBuf::from("/home/me/.config/niobe/config.toml"),
@@ -990,6 +1040,57 @@ mod tests {
         });
         assert_eq!(named(&signed_out, "codex login").status, Status::Warn);
         assert!(!failed(&signed_out));
+    }
+
+    #[test]
+    fn an_absent_logos_is_fine_and_says_what_needs_it_and_where_it_comes_from() {
+        let rows = rows(&facts());
+
+        let logos = named(&rows, "logos");
+        assert_eq!(logos.status, Status::Ok);
+        assert!(logos.detail.starts_with("not on PATH"), "{logos:?}");
+        assert!(logos.detail.contains(LOGOS_INSTALL), "{logos:?}");
+    }
+
+    #[test]
+    fn an_installed_logos_is_named_by_its_path_under_home_and_its_release() {
+        let rows = rows(&Facts {
+            logos: Some(Program {
+                path: PathBuf::from("/home/me/.local/bin/logos"),
+                version: Ok("logos 0.1.0".to_owned()),
+            }),
+            ..facts()
+        });
+
+        let logos = named(&rows, "logos");
+        assert_eq!(logos.status, Status::Ok);
+        assert_eq!(logos.detail, "~/.local/bin/logos 0.1.0");
+    }
+
+    #[test]
+    fn a_logos_that_reports_no_version_is_a_warning_and_not_a_failure() {
+        let rows = rows(&Facts {
+            logos: Some(Program {
+                path: PathBuf::from("/usr/local/bin/logos"),
+                version: Err("it exited with an error".to_owned()),
+            }),
+            ..facts()
+        });
+
+        let logos = named(&rows, "logos");
+        assert_eq!(logos.status, Status::Warn);
+        assert!(
+            logos.detail.contains("it exited with an error"),
+            "{logos:?}"
+        );
+        assert!(
+            logos
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("logos --version")),
+            "{logos:?}"
+        );
+        assert!(!failed(&rows));
     }
 
     #[test]

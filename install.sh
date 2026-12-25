@@ -2,15 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) Viacheslav Shynkarenko
 
-# Installs the niobe binary from a GitHub Release.
+# Installs the niobe binary from a GitHub Release, and logos, Logos' binary,
+# beside it from Logos' own.
 #
 #   curl -fsSL https://github.com/niobe-dev/niobe/releases/latest/download/install.sh | sh
 #
 # Settings, all optional, read from the environment:
 #   NIOBE_VERSION       the release to install, e.g. v0.1.0 (default: the latest)
-#   NIOBE_INSTALL_DIR   where the binary goes (default: ~/.local/bin)
+#   NIOBE_INSTALL_DIR   where the binaries go (default: ~/.local/bin)
 #   NIOBE_DOWNLOAD_URL  where the release files are fetched from, instead of
 #                       GitHub; any URL curl can read, file:// included
+#   NIOBE_LOGOS         0, false, no or off installs niobe alone (default: 1)
+#   LOGOS_VERSION       the Logos release to install (default: the latest)
+#   LOGOS_DOWNLOAD_URL  where Logos' release files are fetched from
+#
+# The two LOGOS_ names are the ones Logos' own installer reads, on purpose: a
+# machine set up for one installs the same release with the other.
+#
+# Niobe works without Logos: a logos that cannot be fetched, checked or put in
+# place is said and leaves niobe installed, and a logos already on PATH
+# somewhere else is left as it is rather than shadowed by a second copy.
 #
 # The archive is checked against the SHA-256 published beside it before
 # anything is installed. The checksum comes from the same place as the archive,
@@ -24,6 +35,7 @@
 set -eu
 
 REPO="niobe-dev/niobe"
+LOGOS_REPO="niobe-dev/logos"
 
 say() {
     printf 'niobe-install: %s\n' "$*" >&2
@@ -102,6 +114,129 @@ sha256() {
     fi
 }
 
+# The directory the file $1 is in, links and `..` resolved, so that two
+# spellings of one directory compare equal; the path as written where it
+# cannot be entered.
+dir_of() {
+    (CDPATH='' cd -P "$(dirname "$1")" 2>/dev/null && pwd) || dirname "$1"
+}
+
+# The release URL of the repository $1 at the version $2.
+release_url() {
+    case "$2" in
+        latest) printf 'https://github.com/%s/releases/latest/download\n' "$1" ;;
+        v*) printf 'https://github.com/%s/releases/download/%s\n' "$1" "$2" ;;
+        *) printf 'https://github.com/%s/releases/download/v%s\n' "$1" "$2" ;;
+    esac
+}
+
+# Installs the binary $1 from the release files at $2 into $install_dir, and
+# sets $installed to what its --version printed. Every failure ends the shell
+# it runs in, having installed nothing.
+install_binary() {
+    name=$1
+    archive="$name-$triple.tar.gz"
+    unpacked="$scratch/$name.d"
+    mkdir "$unpacked"
+
+    say "downloading $archive (${3})"
+    download "$2/$archive" "$scratch/$archive"
+    download "$2/$archive.sha256" "$scratch/$archive.sha256"
+
+    expected=$(cut -d ' ' -f 1 <"$scratch/$archive.sha256")
+    actual=$(sha256 "$scratch/$archive")
+    if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+        fail "$archive does not match its published SHA-256 (expected $expected, got $actual); nothing was installed"
+    fi
+
+    tar -xzf "$scratch/$archive" -C "$unpacked"
+    # A link is followed by the test below and by the copy after it, which
+    # would install whatever it leads to on this machine: no checksum covers
+    # that.
+    if [ -L "$unpacked/$name" ]; then
+        fail "the $name in $archive is a link; nothing was installed"
+    fi
+    [ -f "$unpacked/$name" ] || fail "$archive holds no $name binary"
+
+    mkdir -p "$install_dir"
+    target="$install_dir/$name"
+    # A directory there would take the binary inside it, and a link would be
+    # replaced by it: neither leaves a binary where the message says it is.
+    if [ -d "$target" ] && [ ! -L "$target" ]; then
+        fail "$target is a directory; nothing was installed"
+    fi
+    if [ -L "$target" ]; then
+        fail "$target is a link; remove it or set NIOBE_INSTALL_DIR, nothing was installed"
+    fi
+
+    # Copied beside the target and renamed over it, so a binary that is
+    # running keeps its file and a failed copy leaves the old one in place.
+    # Run before the rename, so a binary that does not run on this machine
+    # replaces nothing.
+    staging="$install_dir/.$name.new"
+    # A directory there would take the copy inside it, and a link would send
+    # it wherever it points; only a file of an earlier, cut-off install is
+    # overwritten.
+    if [ -d "$staging" ] || [ -L "$staging" ]; then
+        fail "$staging is in the way; remove it, nothing was installed"
+    fi
+    # Named from here on, so that the cleanup on exit removes the copy
+    # whichever way the install ends before the rename.
+    staged=$staging
+    cp "$unpacked/$name" "$staged"
+    chmod 755 "$staged"
+    if ! installed=$("$staged" --version 2>&1); then
+        fail "the $name in $archive does not run on this machine ($installed); nothing was installed"
+    fi
+    mv -f "$staged" "$target" ||
+        fail "could not put $name at $target; nothing was installed"
+    staged=""
+}
+
+# Installs logos beside niobe, in a subshell of its own so that a failure ends
+# that subshell and not the install: niobe is in place by now and works
+# without it. The subshell runs in the background and is waited for, since a
+# shell waiting for a command in the foreground runs its traps only once that
+# command ends, and an async list ignores SIGINT: told to stop meanwhile, the
+# install sends the subshell SIGTERM and ends at once with the status it ends
+# with anywhere else. The subshell takes the signal once the command it is
+# running ends, before it puts logos in place, so a download under way runs to
+# its end after the installer has gone, and nothing is installed from it.
+install_logos() {
+    case "${NIOBE_LOGOS:-1}" in
+        0 | false | no | off) return ;;
+    esac
+    existing=$(command -v logos 2>/dev/null || true)
+    if [ -n "$existing" ] && [ "$(dir_of "$existing")" != "$(dir_of "$install_dir/logos")" ]; then
+        say "logos is already installed at $existing; left as it is"
+        return
+    fi
+    logos_version=${LOGOS_VERSION:-latest}
+    logos_base=${LOGOS_DOWNLOAD_URL:-$(release_url "$LOGOS_REPO" "$logos_version")}
+
+    # Set before the subshell starts, so that no signal finds the install's
+    # own traps in force while it runs; one that comes before its pid is
+    # known has nothing to stop yet.
+    logos_pid=""
+    trap '[ -z "$logos_pid" ] || kill -TERM "$logos_pid" 2>/dev/null || :; exit 130' INT
+    trap '[ -z "$logos_pid" ] || kill -TERM "$logos_pid" 2>/dev/null || :; exit 143' TERM
+    (
+        staged=""
+        trap '[ -z "$staged" ] || rm -f "$staged"' EXIT
+        trap 'exit 143' TERM
+        install_binary logos "$logos_base" "$logos_version"
+        say "installed $installed to $install_dir/logos"
+    ) &
+    logos_pid=$!
+    status=0
+    wait "$logos_pid" || status=$?
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [ "$status" -ne 0 ]; then
+        say "logos was not installed; niobe works without it, and it can be installed later from https://github.com/$LOGOS_REPO"
+    fi
+}
+
 main() {
     need uname
     need tar
@@ -114,15 +249,9 @@ main() {
             fail "HOME is not set; set NIOBE_INSTALL_DIR to say where niobe goes"
         install_dir="$HOME/.local/bin"
     fi
-    case "$version" in
-        latest) base="https://github.com/$REPO/releases/latest/download" ;;
-        v*) base="https://github.com/$REPO/releases/download/$version" ;;
-        *) base="https://github.com/$REPO/releases/download/v$version" ;;
-    esac
-    base=${NIOBE_DOWNLOAD_URL:-$base}
+    base=${NIOBE_DOWNLOAD_URL:-$(release_url "$REPO" "$version")}
 
     triple=$(target)
-    archive="niobe-$triple.tar.gz"
 
     scratch=$(mktemp -d)
     staged=""
@@ -133,60 +262,11 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    say "downloading $archive ($version)"
-    download "$base/$archive" "$scratch/$archive"
-    download "$base/$archive.sha256" "$scratch/$archive.sha256"
+    install_binary niobe "$base" "$version"
+    say "installed $installed to $install_dir/niobe"
 
-    expected=$(cut -d ' ' -f 1 <"$scratch/$archive.sha256")
-    actual=$(sha256 "$scratch/$archive")
-    if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
-        fail "$archive does not match its published SHA-256 (expected $expected, got $actual); nothing was installed"
-    fi
+    install_logos
 
-    tar -xzf "$scratch/$archive" -C "$scratch"
-    # A link is followed by the test below and by the copy after it, which
-    # would install whatever it leads to on this machine: no checksum covers
-    # that.
-    if [ -L "$scratch/niobe" ]; then
-        fail "the niobe in $archive is a link; nothing was installed"
-    fi
-    [ -f "$scratch/niobe" ] || fail "$archive holds no niobe binary"
-
-    mkdir -p "$install_dir"
-    target="$install_dir/niobe"
-    # A directory there would take the binary inside it, and a link would be
-    # replaced by it: neither leaves a niobe where the message says it is.
-    if [ -d "$target" ] && [ ! -L "$target" ]; then
-        fail "$target is a directory; nothing was installed"
-    fi
-    if [ -L "$target" ]; then
-        fail "$target is a link; remove it or set NIOBE_INSTALL_DIR, nothing was installed"
-    fi
-
-    # Copied beside the target and renamed over it, so a niobe that is running
-    # keeps its file and a failed copy leaves the old one in place. Run before
-    # the rename, so a binary that does not run on this machine replaces
-    # nothing.
-    staging="$install_dir/.niobe.new"
-    # A directory there would take the copy inside it, and a link would send
-    # it wherever it points; only a file of an earlier, cut-off install is
-    # overwritten.
-    if [ -d "$staging" ] || [ -L "$staging" ]; then
-        fail "$staging is in the way; remove it, nothing was installed"
-    fi
-    # Named from here on, so that the cleanup on exit removes the copy
-    # whichever way the install ends before the rename.
-    staged=$staging
-    cp "$scratch/niobe" "$staged"
-    chmod 755 "$staged"
-    if ! installed=$("$staged" --version 2>&1); then
-        fail "the niobe in $archive does not run on this machine ($installed); nothing was installed"
-    fi
-    mv -f "$staged" "$target" ||
-        fail "could not put niobe at $target; nothing was installed"
-    staged=""
-
-    say "installed $installed to $target"
     case ":$PATH:" in
         *":$install_dir:"*) ;;
         *)
