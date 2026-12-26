@@ -11940,18 +11940,24 @@ impl App {
     /// Says why Logos cannot be asked here, where it cannot, which the view
     /// shows in its place.
     pub fn set_logos_absent(&mut self, absent: Option<String>) {
+        self.editor.set_logos_absent(absent.clone());
         self.logos_absent = absent;
     }
 
-    /// What the Logos view asks Logos for since the loop last asked, which
-    /// the loop hands it.
+    /// What the Logos view and the Editor ask Logos for since the loop last
+    /// asked, which the loop hands it.
     pub fn take_logos_asks(&mut self) -> Vec<crate::logos::Asked> {
-        self.logos.take_asks()
+        let mut asks = self.logos.take_asks();
+        asks.extend(self.editor.take_logos_asks());
+        asks
     }
 
-    /// An answer from Logos, taken into the view.
+    /// An answer from Logos, taken into the Editor where it asked for it,
+    /// and into the view otherwise.
     pub fn logos_answered(&mut self, answer: crate::logos::Answer) {
-        self.logos.answered(answer);
+        if let Some(answer) = self.editor.logos_answered(answer) {
+            self.logos.answered(answer);
+        }
     }
 
     /// The Logos view's state and why Logos cannot be asked, for drawing it.

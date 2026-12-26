@@ -376,7 +376,15 @@ reviewers that encode both, for an agent working in this tree.
   through edits as the session's are, and an answer for a file with unsaved edits passed over —
   and lines only taken out marked nowhere, there being no line of theirs to mark; the head says
   `changes not located` where a change did not say which and `some changes not located` where a
-  line the session added no longer holds what it wrote; `editor/agents.rs` is the Agents pane under the tree, a row for each agent at
+  line the session added no longer holds what it wrote; `editor/decided.rs` is what Logos holds about the files open: the lines where a part with a
+  standing decision starts, asked of the Logos seam (`Asked::Marks`) as a file is read and again
+  once a save is written, an answer for a file with unsaved edits passed over, marked `◆` in the
+  accent beside the line's number — `◇` dim where every decision there may be someone else's — in
+  a gutter cell only a file with a mark has, and carried through edits as the session's marks are,
+  and the card `l` opens in a file being read for the narrowest part holding the cursor's line,
+  drawn beside the file as the Logos view draws its panel, Esc or `l` closing it, `d` listing every
+  decision; where Logos cannot be asked, nothing is asked or drawn and the Editor says so once;
+  `editor/agents.rs` is the Agents pane under the tree, a row for each agent at
   work — the session's own while a turn runs, a sub-agent while it runs — built from the fold
   with each agent's newest call in flight, opening with `✎`, `»`, `$` or a
   dim `·` between calls, then its tag, the file or command, kept to 4 KiB and cut first, and how
@@ -653,7 +661,9 @@ reviewers that encode both, for an agent working in this tree.
   binary has to tell the operator of Logos — not installed, stopped, refusing what it was told —
   each said as a notice kept with the session, and what the Logos view draws — a level of the code
   graph laid out and a part's four facets, asked and answered on a later tick, in plain types
-  whose every figure is Logos' own — or why it cannot be asked. `logos_view.rs` is that view, on
+  whose every figure is Logos' own — and what the Editor draws — the card of the part under the
+  cursor, asked by `<path>:<line>`, and the lines of a file decisions stand on (`FileMarks`) —
+  or why it cannot be asked. `logos_view.rs` is that view, on
   F4 and `/logos`: the level as boxes and lines where Logos placed them, painted by
   `logos_paint.rs` as Logos paints its own drawing, a level Logos drew as a matrix or one past
   what a canvas holds listed instead, each box coloured in thirds of the level's largest total by
@@ -880,7 +890,7 @@ reviewers that encode both, for an agent working in this tree.
   within thirty seconds or the group stopped, and started again for the next; that it is not
   installed is said once, and a refusal, a stop or a hang each time, to the shell's `Logos`.
   The Logos view's reads go to the same `logos serve` on the same thread — `drawn` for a level
-  and `node` for a part, at the 20,000 tokens Logos allows at most — wherever `logos` is
+  and `node` for a part, and the Editor's `node` for its card and `marks` for a file's gutter, at the 20,000 tokens Logos allows at most — wherever `logos` is
   installed, records kept or not, since a read writes nothing into the repository, each answered
   within two minutes, since a part's first read reads the history, and read by
   `logos_answers.rs` into the shell's plain types, each list held to ten thousand items and a
@@ -1564,7 +1574,8 @@ Where tests live:
     2,000 markdown replies exported to the clipboard, and a selection dragged across all of it
     copied, each against 16 ms — and a key typed into the transcript search over a 20 MB reply
     against 50 ms — and the Changes pane redrawn over a working tree of 50,000 new files against
-    16 ms — and the Editor scrolling a 100,000-line file, a key typed into its search matching
+    16 ms — and the Editor scrolling a 100,000-line file, the same with 10,000 of its parts marked
+    by Logos scrolled and edited, a key typed into its search matching
     nowhere in it, and into its search of 100,000 lines of one character repeated, plain or
     ending in an accent, that hold all but the end of a long query, a key typed into such a file the session wrote whole, its tree of 50,000 files redrawn and paged,
     a list of them that gained or lost a file taken in, a working tree of as many changed files

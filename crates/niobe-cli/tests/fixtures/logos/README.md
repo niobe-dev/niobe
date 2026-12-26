@@ -18,7 +18,14 @@ Niobe's store.
   tokens add up to that part's totals in `drawn.json`: 61 + 64 + 524 + 6 + 6 +
   8 = 669, and its cache reads 2,284 + 8 = 2,292.
 
-`src/logos_answers.rs` reads both and draws the Logos view's panel from them.
+- `marks.json` — what `logos serve` answered a `marks` request for `src/header.rs` with, in a
+  Rust repository of one crate whose `src/header.rs` holds `struct Header` (lines 1–3) and
+  `impl Header` with `read()` (lines 6–8), after three decisions: "Add one to the size." about
+  line 7, with a rule; "Keep the size." about line 2, which lands on the struct, since a field is
+  no part; and "Mine." about the file. The first part is the struct with one decision, the second
+  `read()` with one setting a rule, and the file itself holds one.
+
+`src/logos_answers.rs` reads all three and draws the Logos view's panel from them.
 The figures its tests hold were read off the files with `jq`, never off the
 code under test:
 
@@ -56,4 +63,14 @@ jq -c '{at: .graph.at,
  "lines":[[false,2],[false,4]]}
 ```
 
-Re-run both after replacing either file, and change the tests to match.
+```sh
+jq -c '{file: .file, marks: [.marks[] | [.part, .first, .last, .decisions, .rules, .theirs]],
+  left_out: .left_out}' marks.json
+```
+
+```json
+{"file":{"decisions":1,"rules":0,"theirs":0},"marks":[["cargo repo . header/Header#",1,3,1,0,0],
+ ["cargo repo . header/impl#[Header]read().",6,8,1,1,0]],"left_out":0}
+```
+
+Re-run each after replacing its file, and change the tests to match.

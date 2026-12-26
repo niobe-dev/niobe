@@ -1,0 +1,27 @@
+{
+  "path": "src/header.rs",
+  "file": {
+    "decisions": 1,
+    "rules": 0,
+    "theirs": 0
+  },
+  "marks": [
+    {
+      "part": "cargo repo . header/Header#",
+      "first": 1,
+      "last": 3,
+      "decisions": 1,
+      "rules": 0,
+      "theirs": 0
+    },
+    {
+      "part": "cargo repo . header/impl#[Header]read().",
+      "first": 6,
+      "last": 8,
+      "decisions": 1,
+      "rules": 1,
+      "theirs": 0
+    }
+  ],
+  "left_out": 0
+}

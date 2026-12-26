@@ -146,6 +146,14 @@ Niobe works out no figure there; one Logos did not read is an em dash. Each answ
 `logos serve` the session already runs, never waited on, and nothing is written into the repository
 to read it. Without Logos, the view says so and where it is installed from.
 
+The Editor asks Logos too. A line where a part with a decision recorded on it starts carries `◆`
+beside its number, in the accent; `◇`, dim, where every decision there may be someone else's,
+committed under an email that is not yours. The marks are read as a file opens and again once a
+save is written, and move with the lines as you edit. `l` in a file being read opens the card of
+the part under the cursor beside the file: the same four facets, for the narrowest part Logos finds
+holding that line. Without Logos, the Editor says once that no decisions are marked, and draws
+nothing.
+
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
 settings — the first executable one found in a directory `PATH` names by an absolute path, an empty
 or relative entry passed over, since the CLI starts in the repository, where such an entry would

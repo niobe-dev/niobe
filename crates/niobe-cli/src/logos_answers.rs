@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! What `logos serve` answers the Logos view with, read into the shell's
-//! plain types: a level laid out (`drawn`) and a part's four facets (`node`).
+//! What `logos serve` answers the Logos view and the Editor with, read into
+//! the shell's plain types: a level laid out (`drawn`), a part's four facets
+//! (`node`), and the lines of a file decisions stand on (`marks`).
 //!
 //! Every figure is Logos' own, carried over as it gave it: nothing is summed,
 //! shared out or worked out here, so the view says what an agent asking Logos
@@ -13,8 +14,8 @@
 //! layer.
 
 use niobe_tui::logos::{
-    Boxes, Decided, Drawing, Edits, Facets, Level, LevelPart, Matrix, ModelTokens, Placed, Route,
-    Totals, WorkRow,
+    Boxes, Decided, Drawing, Edits, Facets, FileMarks, Level, LevelPart, Matrix, ModelTokens,
+    PartMark, Placed, Route, Standing, Totals, WorkRow,
 };
 use serde_json::Value;
 
@@ -66,6 +67,35 @@ pub(crate) fn facets(answer: &Value) -> Result<Facets, String> {
             added: number(agents, "added")?,
             removed: number(agents, "removed")?,
         },
+    })
+}
+
+/// The marks `answer`, the result of `marks`, gives a file: each part of
+/// it a decision stands on, by its lines.
+pub(crate) fn marks(answer: &Value) -> Result<FileMarks, String> {
+    Ok(FileMarks {
+        file: standing(field(answer, "file")?)?,
+        parts: list(answer, "marks")?
+            .map(part_mark)
+            .collect::<Result<_, _>>()?,
+        left_out: count(answer, "left_out")?,
+    })
+}
+
+fn part_mark(mark: &Value) -> Result<PartMark, String> {
+    Ok(PartMark {
+        part: text(mark, "part")?,
+        first: count(mark, "first")?,
+        last: count(mark, "last")?,
+        standing: standing(mark)?,
+    })
+}
+
+fn standing(value: &Value) -> Result<Standing, String> {
+    Ok(Standing {
+        decisions: number(value, "decisions")?,
+        rules: number(value, "rules")?,
+        theirs: number(value, "theirs")?,
     })
 }
 
@@ -263,9 +293,56 @@ mod tests {
 
     const DRAWN: &str = include_str!("../tests/fixtures/logos/drawn.json");
     const NODE: &str = include_str!("../tests/fixtures/logos/node.json");
+    const MARKS: &str = include_str!("../tests/fixtures/logos/marks.json");
 
     fn parsed(json: &str) -> Value {
         serde_json::from_str(json).expect("the fixture is the JSON logos printed")
+    }
+
+    #[test]
+    fn a_files_marks_are_read_with_each_parts_lines_and_counts_as_logos_gave_them() {
+        let read = marks(&parsed(MARKS)).expect("logos' own answer reads");
+
+        assert_eq!(
+            read.file,
+            Standing {
+                decisions: 1,
+                rules: 0,
+                theirs: 0
+            }
+        );
+        let parts: Vec<_> = read
+            .parts
+            .iter()
+            .map(|part| {
+                (
+                    part.part.as_str(),
+                    part.first,
+                    part.last,
+                    part.standing.decisions,
+                    part.standing.rules,
+                    part.standing.theirs,
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("cargo repo . header/Header#", 1, 3, 1, 0, 0),
+                ("cargo repo . header/impl#[Header]read().", 6, 8, 1, 1, 0),
+            ]
+        );
+        assert_eq!(read.left_out, 0);
+    }
+
+    #[test]
+    fn marks_in_a_shape_this_niobe_does_not_read_say_where() {
+        let mut answer = parsed(MARKS);
+        answer["marks"][1]["first"] = Value::from("six");
+
+        let why = marks(&answer).expect_err("a line is a number");
+
+        assert!(why.contains("`first`"), "{why}");
     }
 
     #[test]

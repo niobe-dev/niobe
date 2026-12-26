@@ -550,6 +550,10 @@ fn unanswered(asked: Asked, why: String) -> Answer {
             part,
             read: Err(why),
         },
+        Asked::Marks(path) => Answer::Marks {
+            path,
+            read: Err(why),
+        },
     }
 }
 
@@ -704,6 +708,10 @@ impl Server {
             Asked::Part(part) => Answer::Part {
                 part,
                 read: read.and_then(|result| crate::logos_answers::facets(&result)),
+            },
+            Asked::Marks(path) => Answer::Marks {
+                path,
+                read: read.and_then(|result| crate::logos_answers::marks(&result)),
             },
         };
         // A session that let go of the view has nobody left to answer.
@@ -926,8 +934,9 @@ struct Request {
 }
 
 impl Request {
-    /// `drawn` for a level or `node` for a part, as the view asked, at
-    /// [`READ_BUDGET`].
+    /// `drawn` for a level or `node` for a part, as the view or the
+    /// Editor's card asked, at [`READ_BUDGET`], or `marks` for a file, as the
+    /// Editor's gutter asked.
     fn read(asked: &Asked) -> Self {
         let (method, params, what) = match asked {
             Asked::Level(at) => {
@@ -941,6 +950,11 @@ impl Request {
                 "node",
                 serde_json::json!({ "part": part, "budget": READ_BUDGET }),
                 "a part of the code".to_owned(),
+            ),
+            Asked::Marks(path) => (
+                "marks",
+                serde_json::json!({ "path": path }),
+                "the decisions on a file's lines".to_owned(),
             ),
         };
         Self {

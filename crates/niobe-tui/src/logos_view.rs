@@ -209,6 +209,8 @@ impl LogosView {
                 };
                 self.facets.insert(part, reading);
             }
+            // The Editor's, which the view never asks for.
+            Answer::Marks { .. } => return,
         }
         self.want_what_is_shown();
     }
@@ -748,7 +750,13 @@ fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
                 ),
             ]
         }
-        Some(Reading::Read(facets)) => facet_lines(&part, facets, view.all_decisions, width, theme),
+        Some(Reading::Read(facets)) => facet_lines(
+            head(&part, width, theme),
+            facets,
+            view.all_decisions,
+            width,
+            theme,
+        ),
     };
     let rows = usize::from(area.height);
     view.panel_scroll = view.panel_scroll.min(lines.len().saturating_sub(rows));
@@ -766,15 +774,61 @@ fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
 }
 
 fn head(part: &LevelPart, width: usize, theme: &Theme) -> Line<'static> {
+    named(&part.part, &part.kind, width, theme)
+}
+
+/// A part's name and kind, as the panel opens with them.
+fn named(part: &str, kind: &str, width: usize, theme: &Theme) -> Line<'static> {
     Line::styled(
-        text::truncate(
-            &format!("{} · {}", text::controls_shown(&part.part), part.kind),
-            width,
-        ),
+        text::truncate(&format!("{} · {}", text::controls_shown(part), kind), width),
         Style::default()
             .fg(theme.title)
             .add_modifier(Modifier::BOLD),
     )
+}
+
+/// The Editor's card as the lines it draws, `width` cells wide: the four
+/// facets of the part `asked` names, as the view's panel draws a part's,
+/// under the part Logos found holding the line, or that it is being read,
+/// or why it could not be.
+pub(crate) fn card_lines(
+    asked: &str,
+    read: Option<&Result<Facets, String>>,
+    all_decisions: bool,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let asked_line = |kind: &str| named(asked, kind, width, theme);
+    match read {
+        None => vec![
+            asked_line("card"),
+            dim("Reading the part from Logos…", width, theme),
+        ],
+        Some(Err(why)) => vec![
+            asked_line("card"),
+            dim(
+                &format!("Logos could not read the part: {why}"),
+                width,
+                theme,
+            ),
+        ],
+        Some(Ok(facets)) => {
+            let mut lines = facet_lines(
+                named(&facets.part, &facets.kind, width, theme),
+                facets,
+                all_decisions,
+                width,
+                theme,
+            );
+            lines.push(Line::default());
+            lines.push(dim(
+                "d every decision · PgUp PgDn scroll · l or Esc closes",
+                width,
+                theme,
+            ));
+            lines
+        }
+    }
 }
 
 fn dim(words: &str, width: usize, theme: &Theme) -> Line<'static> {
@@ -805,15 +859,15 @@ fn figure(n: u64) -> String {
     out
 }
 
-/// The four facets of `part` as the panel's lines.
+/// The four facets of a part as the panel's lines, under `head`.
 fn facet_lines(
-    part: &LevelPart,
+    head: Line<'static>,
     facets: &Facets,
     all_decisions: bool,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![head(part, width, theme), Line::default()];
+    let mut lines = vec![head, Line::default()];
     decision_lines(&mut lines, facets, all_decisions, width, theme);
     lines.push(Line::default());
     work_lines(&mut lines, facets, width, theme);

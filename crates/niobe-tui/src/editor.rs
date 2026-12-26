@@ -53,6 +53,7 @@
 pub(crate) mod agents;
 mod buffer;
 pub(crate) mod counted;
+mod decided;
 mod draw;
 mod edit;
 pub(crate) mod grep;
@@ -209,6 +210,17 @@ pub(crate) struct Tab {
     pub(crate) close: u16,
 }
 
+/// The file shown, as a frame lays it out: its buffer, where the session's
+/// changes and the last commit's differences are in it, the lines decisions
+/// stand on and the search, where it is up.
+pub(crate) struct Shown<'a> {
+    pub(crate) buffer: &'a mut Buffer,
+    pub(crate) located: Located<'a>,
+    pub(crate) head: &'a [niobe_core::diff::Mark],
+    pub(crate) decided: &'a [decided::LineMark],
+    pub(crate) find: Option<&'a Find>,
+}
+
 /// The Editor's state: the tree, the files open and where each is read.
 #[derive(Debug, Default)]
 pub(crate) struct Editor {
@@ -279,6 +291,9 @@ pub(crate) struct Editor {
     /// The files to ask the reader for their lines against the last commit,
     /// for the loop to hand it.
     heads: Vec<String>,
+    /// What Logos holds about the files open: the lines decisions stand on,
+    /// and the card of the part under the cursor.
+    decided: decided::Decided,
     /// The unsaved edits the session before kept, by path, each held until
     /// its file is read and then put over it: see [`Editor::recover`].
     recovering: HashMap<String, crate::files::Unsaved>,
@@ -748,6 +763,8 @@ impl Editor {
             self.marks.locate(&buffer.path, buffer.text_lines(), None);
             self.head.locate(&buffer.path, buffer.text_lines());
             self.heads.push(buffer.path.clone());
+            let path = buffer.path.clone();
+            self.decided.want_marks(&path);
         }
         if change {
             self.settle_change(at, true);
@@ -784,6 +801,12 @@ impl Editor {
         // way it came up.
         self.side = Side::Buffer;
         self.reveal(path);
+        // Said as the file opens rather than as it lands, a tick later: a
+        // hint lasts until the next key, and one raised after that key would
+        // cover the foot it changed.
+        if let Some(said) = self.decided.absent_said() {
+            self.said = Some(said);
+        }
     }
 
     /// Closes the file opened first that is not the one shown and holds no
@@ -800,6 +823,7 @@ impl Editor {
         };
         let closed = self.buffers.remove(at);
         self.head.forget(&closed.path);
+        self.decided.forget(&closed.path);
         if at < self.current {
             self.current -= 1;
         }
@@ -839,6 +863,9 @@ impl Editor {
         if self.find.is_some() && self.on_find_key(key) {
             return true;
         }
+        if self.decided.card().is_some() && self.side != Side::Editing && self.on_card_key(key) {
+            return true;
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Char('p'), KeyModifiers::CONTROL) => self.open_quick(),
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => self.open_grep(),
@@ -859,6 +886,9 @@ impl Editor {
             (KeyCode::Tab, KeyModifiers::NONE) if !self.edits_shown() => self.switch_side(),
             (KeyCode::Char('e'), KeyModifiers::NONE) if self.side == Side::Buffer => {
                 self.start_editing();
+            }
+            (KeyCode::Char('l'), KeyModifiers::NONE) if self.side == Side::Buffer => {
+                self.open_card();
             }
             _ => {
                 return match self.side {
@@ -1037,14 +1067,7 @@ impl Editor {
     ///
     /// Where an edit moved its lines since, the session's changes are held
     /// against them again first: once a frame, not once a key.
-    pub(crate) fn shown_with_marks(
-        &mut self,
-    ) -> Option<(
-        &mut Buffer,
-        Located<'_>,
-        &[niobe_core::diff::Mark],
-        Option<&Find>,
-    )> {
+    pub(crate) fn shown_with_marks(&mut self) -> Option<Shown<'_>> {
         let buffer = self.buffers.get_mut(self.current)?;
         match std::mem::take(&mut buffer.relocate) {
             Relocate::Kept => {}
@@ -1053,6 +1076,7 @@ impl Editor {
                     self.marks.moved(&buffer.path, &moved, text);
                     self.head.moved(&buffer.path, &moved, text);
                 }
+                self.decided.moved(&buffer.path, &moved);
             }
             Relocate::Whole => {
                 self.marks.locate(&buffer.path, buffer.text_lines(), None);
@@ -1061,7 +1085,14 @@ impl Editor {
         }
         let located = self.marks.located(&buffer.path);
         let head = self.head.marks(&buffer.path);
-        Some((buffer, located, head, self.find.as_ref()))
+        let decided = self.decided.marks(&buffer.path);
+        Some(Shown {
+            buffer,
+            located,
+            head,
+            decided,
+            find: self.find.as_ref(),
+        })
     }
 
     /// The files to ask the reader for their lines against the last commit,
@@ -1539,8 +1570,10 @@ impl Editor {
                 buffer.version = Some(version);
                 buffer.disk = None;
                 buffer.history.save_written();
-                // What the last commit does not hold moved with the write.
+                // What the last commit does not hold moved with the write,
+                // and the parts Logos reads in it may have.
                 self.heads.push(saved.path.clone());
+                self.decided.want_marks(&saved.path);
                 SaveNews::Written(saved.path)
             }
             Outcome::Changed { now, version } => {
@@ -1587,6 +1620,70 @@ impl Editor {
             n => format!("{n} lines were left out of the paste"),
         };
         self.said = Some(format!("{said}: a query is one line"));
+    }
+
+    /// Says why Logos cannot be asked here, or that it can.
+    pub(crate) fn set_logos_absent(&mut self, absent: Option<String>) {
+        self.decided.set_absent(absent);
+    }
+
+    /// What the Editor asks Logos since the loop last asked.
+    pub(crate) fn take_logos_asks(&mut self) -> Vec<crate::logos::Asked> {
+        self.decided.take_asks()
+    }
+
+    /// Takes in Logos' `answer` where it is the Editor's, and hands it back
+    /// otherwise.
+    pub(crate) fn logos_answered(
+        &mut self,
+        answer: crate::logos::Answer,
+    ) -> Option<crate::logos::Answer> {
+        let buffers = &self.buffers;
+        self.decided.answered(answer, |path| {
+            buffers
+                .iter()
+                .any(|buffer| buffer.path == path && !buffer.is_dirty())
+        })
+    }
+
+    /// The card open beside the file shown, where one is.
+    pub(crate) fn card(&self) -> Option<&decided::Card> {
+        self.decided.card()
+    }
+
+    /// Opens the card of the part under the cursor of the file shown.
+    fn open_card(&mut self) {
+        let Some(buffer) = self.shown() else {
+            return;
+        };
+        let (path, line) = (buffer.path.clone(), buffer.line);
+        if let Err(why) = self.decided.open_card(&path, line) {
+            self.said = Some(why);
+        }
+    }
+
+    /// A key while the card is open and the file is read: Esc or `l` closes
+    /// it, `d` lists every decision or the newest few, and the page keys
+    /// scroll it. Any other key is the file's, and a file being edited
+    /// takes every key, as typing.
+    fn on_card_key(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers != KeyModifiers::NONE {
+            return false;
+        }
+        let Some(card) = self.decided.card_mut() else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('l') => self.decided.close_card(),
+            KeyCode::Char('d') => {
+                card.all = !card.all;
+                card.scroll = 0;
+            }
+            KeyCode::PageDown => card.scroll = card.scroll.saturating_add(5),
+            KeyCode::PageUp => card.scroll = card.scroll.saturating_sub(5),
+            _ => return false,
+        }
+        true
     }
 
     /// What the Editor has to say since this was last asked.
@@ -1793,6 +1890,7 @@ impl Editor {
         self.closing = None;
         let closed = self.buffers.remove(at);
         self.head.forget(&closed.path);
+        self.decided.forget(&closed.path);
         if at == self.current {
             self.find = None;
             if self.side == Side::Editing {
@@ -2370,9 +2468,7 @@ mod tests {
             }]),
         });
         editor.on_key(key(KeyCode::Enter));
-        let head = editor
-            .shown_with_marks()
-            .map(|(_, _, head, _)| head.to_vec());
+        let head = editor.shown_with_marks().map(|shown| shown.head.to_vec());
         assert_eq!(
             head,
             Some(vec![Mark::Added {
@@ -2386,9 +2482,7 @@ mod tests {
             path: "a.rs".to_owned(),
             marks: Ok(Vec::new()),
         });
-        let head = editor
-            .shown_with_marks()
-            .map(|(_, _, head, _)| head.to_vec());
+        let head = editor.shown_with_marks().map(|shown| shown.head.to_vec());
         assert_eq!(
             head.map(|marks| marks.len()),
             Some(1),
@@ -2406,6 +2500,59 @@ mod tests {
         assert_eq!(
             editor.take_head_requests(),
             ["a.rs"],
+            "asked again once written"
+        );
+    }
+
+    #[test]
+    fn where_logos_cannot_be_asked_the_first_file_opened_says_so_and_its_landing_says_nothing() {
+        let mut editor = listed(&["a.rs", "b.rs"]);
+        editor.set_logos_absent(Some("Logos is not installed.".to_owned()));
+
+        editor.open("a.rs");
+        assert_eq!(
+            editor.take_said().as_deref(),
+            Some("No decisions are marked: Logos is not installed."),
+            "said with the key that opened it"
+        );
+        editor.opened(
+            Opened {
+                path: "a.rs".to_owned(),
+                content: Content::of("a.rs", b"one\n".to_vec()),
+                version: Some(Version::new("v1".to_owned())),
+            },
+            None,
+        );
+        assert_eq!(
+            editor.take_said(),
+            None,
+            "a file landing on a later tick leaves the foot to the keys since"
+        );
+        editor.open("b.rs");
+        assert_eq!(editor.take_said(), None, "said once");
+        assert_eq!(editor.take_logos_asks(), []);
+    }
+
+    #[test]
+    fn logos_is_asked_for_a_files_marks_once_read_and_again_once_a_save_is_written() {
+        use crate::logos::Asked;
+
+        let mut editor = editing("one\n");
+        assert_eq!(editor.take_logos_asks(), [Asked::Marks("a.rs".to_owned())]);
+        editor.on_key(key(KeyCode::Char('x')));
+        assert_eq!(editor.take_logos_asks(), [], "an edit asks nothing");
+
+        editor.on_key(ctrl('s'));
+        assert_eq!(editor.take_saves().len(), 1);
+        assert_eq!(editor.take_logos_asks(), [], "nor a save not yet written");
+        editor.saved(Saved {
+            changed: None,
+            path: "a.rs".to_owned(),
+            outcome: Outcome::Written(Version::new("v2".to_owned())),
+        });
+        assert_eq!(
+            editor.take_logos_asks(),
+            [Asked::Marks("a.rs".to_owned())],
             "asked again once written"
         );
     }
@@ -3335,7 +3482,9 @@ mod tests {
         editor.on_key(key(KeyCode::Up));
         editor.on_key(key(KeyCode::Char('x')));
 
-        let (buffer, located, _, _) = editor.shown_with_marks().expect("a file is shown");
+        let Shown {
+            buffer, located, ..
+        } = editor.shown_with_marks().expect("a file is shown");
         assert_eq!(buffer.lines(), ["x", "one", "two", "three"]);
         let hash = niobe_core::diff::line_hash;
         assert_eq!(
@@ -3447,7 +3596,7 @@ mod tests {
         let build =
             |open: &[&str]| Marks::build([], session.files(), open, |_| "claude".to_owned());
         editor.mark(build(&["a.rs"]), Vec::new(), 1);
-        let located = editor.shown_with_marks().map(|(_, located, _, _)| located);
+        let located = editor.shown_with_marks().map(|shown| shown.located);
         assert_eq!(
             located,
             Some(Located::At {
@@ -3457,7 +3606,7 @@ mod tests {
         );
 
         landed(&mut editor, "a.rs", "a\nx\nb\nc\nd\ny\ne\n", None);
-        let located = editor.shown_with_marks().map(|(_, located, _, _)| located);
+        let located = editor.shown_with_marks().map(|shown| shown.located);
         assert!(
             matches!(located, Some(Located::At { marks, whole: true }) if marks.len() == 2),
             "the file as the session left it holds every mark: {located:?}"
@@ -3505,7 +3654,7 @@ mod tests {
 
         let marks = editor
             .shown_with_marks()
-            .and_then(|(_, located, _, _)| match located {
+            .and_then(|shown| match shown.located {
                 Located::At { marks, .. } => Some(marks.to_vec()),
                 Located::Untouched | Located::Unlocated | Located::Unread => None,
             })

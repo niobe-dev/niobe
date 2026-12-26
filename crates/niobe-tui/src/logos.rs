@@ -8,8 +8,10 @@
 //! shell never names. What it is told comes from the events the session
 //! keeps, which the binary sees as they are kept. What the shell asks of it
 //! is what the Logos view draws: a level of the code graph, laid out by
-//! Logos, and the facets of the part chosen in it, each answered later on a
-//! tick, never waited on. The shell also hears what the operator should know
+//! Logos, and the facets of the part chosen in it — and what the Editor
+//! draws: the card of the part under the cursor, and the marks of the lines
+//! of a file decisions stand on — each answered later on a tick, never
+//! waited on. The shell also hears what the operator should know
 //! — that Logos is not installed, that it stopped, that it refused what it
 //! was told — and says it in the transcript as a notice, kept with the
 //! session.
@@ -66,8 +68,12 @@ pub enum Asked {
     /// The level under a part, laid out: the repository's root's where
     /// `None`.
     Level(Option<String>),
-    /// A part's facets, by the name Logos gave it.
+    /// A part's facets, by the name Logos gave it, or by `<path>:<line>`
+    /// for the narrowest part holding that line, as the Editor's card asks.
     Part(String),
+    /// The decisions standing on a file and on each part of it, by the
+    /// file's path from the repository's root, as the Editor's gutter asks.
+    Marks(String),
 }
 
 /// What Logos answered to something asked.
@@ -84,6 +90,55 @@ pub enum Answer {
         part: String,
         read: Result<Facets, String>,
     },
+    /// The marks of the file at `path`, or why they could not be read.
+    Marks {
+        path: String,
+        read: Result<FileMarks, String>,
+    },
+}
+
+/// The decisions standing on one file and on each part of it, as Logos
+/// counted them: a decision on a part the code no longer holds is on none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileMarks {
+    /// The decisions on the file itself.
+    pub file: Standing,
+    /// Each part of the file a decision stands on, in the order of its
+    /// first line.
+    pub parts: Vec<PartMark>,
+    /// How many parts with decisions Logos left out of its answer.
+    pub left_out: usize,
+}
+
+/// One part of a file and the decisions standing on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartMark {
+    /// The part, as Logos names it.
+    pub part: String,
+    /// The first line it spans, counted from 1: where its mark is drawn.
+    pub first: usize,
+    /// The last line it spans.
+    pub last: usize,
+    /// The decisions on it.
+    pub standing: Standing,
+}
+
+/// How many decisions stand on a part, how many set a rule, and how many
+/// may be someone else's: committed under an email that is not the
+/// operator's, which speak for nobody here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Standing {
+    pub decisions: u64,
+    pub rules: u64,
+    pub theirs: u64,
+}
+
+impl Standing {
+    /// Whether every decision counted may be someone else's.
+    #[must_use]
+    pub const fn all_theirs(&self) -> bool {
+        self.decisions > 0 && self.theirs >= self.decisions
+    }
 }
 
 /// One level of the code graph: the parts directly under a part, each with

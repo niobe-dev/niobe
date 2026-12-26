@@ -1082,6 +1082,8 @@ const SITES: &[Site] = &[
     ("logos-panel", logos_panel, "because"),
     ("logos-unreadable", logos_unreadable, "no index"),
     ("logos-absent", logos_absent, "absent"),
+    ("editor-card", editor_card, "because"),
+    ("editor-card-unreadable", editor_card_unreadable, "no part"),
 ];
 
 /// A sub-agent of the kind `p` spawned, with a call it has open in `paths`.
@@ -1184,6 +1186,56 @@ fn editor_on(files: Vec<String>) -> App {
         niobe_tui::screen::Screen::Editor,
     ));
     app
+}
+
+/// The file of [`editor_file`] with the card of the part under its cursor
+/// open beside it, Logos having answered `read` for it.
+fn editor_card_answered(p: &str, read: Result<niobe_tui::logos::Facets, String>) -> App {
+    let mut app = editor_file(p);
+    let _ = app.take_logos_asks();
+    app.on_key(key(KeyCode::Char('l')));
+    for asked in app.take_logos_asks() {
+        if let niobe_tui::logos::Asked::Part(part) = asked {
+            app.logos_answered(niobe_tui::logos::Answer::Part {
+                part,
+                read: read.clone(),
+            });
+        }
+    }
+    app
+}
+
+/// The card of a part whose name, kind and decision are a record's text,
+/// every decision shown.
+fn editor_card(p: &str) -> App {
+    use niobe_tui::logos::{Decided, Edits, Facets};
+    let mut app = editor_card_answered(
+        p,
+        Ok(Facets {
+            part: format!("src/lib.rs#main{p}"),
+            kind: format!("function{p}"),
+            decisions: vec![Decided {
+                what: format!("decided {p}"),
+                why: Some(format!("because {p}")),
+                by: format!("an agent, model{p}"),
+                at: format!("2026-12-25{p}"),
+            }],
+            decisions_total: 1,
+            work: Vec::new(),
+            commits_read: 0,
+            commits_in_all: 0,
+            work_unread: Some(format!("unread {p}")),
+            tokens: Vec::new(),
+            tokens_unread: None,
+            agents: Edits::default(),
+        }),
+    );
+    app.on_key(key(KeyCode::Char('d')));
+    app
+}
+
+fn editor_card_unreadable(p: &str) -> App {
+    editor_card_answered(p, Err(format!("no part {p}")))
 }
 
 /// The Editor with `src/lib.rs` open, holding `p` in its text.

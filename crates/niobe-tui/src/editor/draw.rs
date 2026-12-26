@@ -30,8 +30,9 @@ use ratatui::widgets::Paragraph;
 use niobe_core::diff::Mark;
 
 use super::buffer::cursor_glyph_width;
+use super::decided::LineMark;
 use super::marks::{Activity, Doing, Located};
-use super::{Buffer, Drawn, Editor, Find, Matcher, Side, Tab, TreeView, agents, quick};
+use super::{Buffer, Drawn, Editor, Find, Matcher, Shown, Side, Tab, TreeView, agents, quick};
 use crate::clock::Stamp;
 use crate::counts::count_in;
 use crate::files::{Content, MOST_LINES, SHOWN_LINE_BYTES, shown};
@@ -569,7 +570,15 @@ fn draw_file(
     let changed = editor
         .shown()
         .is_some_and(|buffer| editor.working_file(buffer.path()).is_some());
-    let Some((buffer, located, head_marks, find)) = editor.shown_with_marks() else {
+    let body = draw_card(frame, body, editor, theme);
+    let Some(Shown {
+        buffer,
+        located,
+        head: head_marks,
+        decided,
+        find,
+    }) = editor.shown_with_marks()
+    else {
         let hint = [
             Line::styled("No file is open", Style::new().fg(theme.dim)),
             Line::styled(
@@ -596,6 +605,7 @@ fn draw_file(
         focused,
         located,
         head: head_marks,
+        decided,
         now: moment.now,
     };
     let gutter = draw_text(frame, body, buffer, seen, theme);
@@ -798,6 +808,8 @@ struct Seen<'a> {
     located: Located<'a>,
     /// Where the lines its last commit does not hold are.
     head: &'a [Mark],
+    /// Where the lines decisions stand on are, as Logos read them.
+    decided: &'a [LineMark],
     /// The tick the frame is drawn at.
     now: Option<Instant>,
 }
@@ -817,10 +829,13 @@ fn draw_text(
         focused,
         located,
         head,
+        decided,
         now,
     } = seen;
     let digits = buffer.lines().len().max(1).to_string().len();
-    let gutter = MARK_COLUMN + digits + 1;
+    // A file with no decision marked keeps the gutter it always had.
+    let decided_column = usize::from(!decided.is_empty());
+    let gutter = MARK_COLUMN + decided_column + digits + 1;
     let rows = usize::from(area.height);
     let room = usize::from(area.width).saturating_sub(gutter).max(1);
     if buffer.follow_cursor {
@@ -866,11 +881,14 @@ fn draw_text(
                 }
                 false => (mark_style, number_style),
             };
-            let mut spans = vec![
-                Span::styled(mark, mark_style),
+            let mut spans = vec![Span::styled(mark, mark_style)];
+            if decided_column > 0 {
+                spans.push(decided_mark(decided, at, theme));
+            }
+            spans.extend([
                 Span::styled(format!("{:>digits$}", at + 1), number_style),
                 Span::raw(" "),
-            ];
+            ]);
             let (from, to, pad) = cells(&shown, left, room);
             spans.push(Span::raw(" ".repeat(pad)));
             let piece = shown.get(from..to).unwrap_or_default();
@@ -1034,6 +1052,64 @@ fn gutter_mark(changed: Option<Changed>, theme: &Theme) -> (&'static str, Style)
     }
 }
 
+/// The cell beside line `at`'s number that says a decision stands on the
+/// part starting there: `◆` in the accent where any is the operator's, `◇`
+/// dim where every one may be someone else's, so the two read apart without
+/// colour as well as with it.
+fn decided_mark(decided: &[LineMark], at: usize, theme: &Theme) -> Span<'static> {
+    let found = decided
+        .binary_search_by_key(&at, |mark| mark.line)
+        .ok()
+        .and_then(|found| decided.get(found));
+    match found {
+        Some(mark) if mark.theirs => Span::styled("◇", Style::new().fg(theme.dim)),
+        Some(_) => Span::styled("◆", Style::new().fg(theme.hot)),
+        None => Span::raw(" "),
+    }
+}
+
+/// The card open, drawn on the right of `body` as the Logos view draws its
+/// panel — beside the text where [`TEXT_LEAST`] columns of it are left, over
+/// all of it otherwise; returns what is left for the text.
+fn draw_card(frame: &mut Frame, body: Rect, editor: &Editor, theme: &Theme) -> Rect {
+    let Some(card) = editor.card() else {
+        return body;
+    };
+    let (text, panel) = match body.width >= CARD_COLUMNS.saturating_add(TEXT_LEAST) {
+        true => {
+            let [text, panel] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(CARD_COLUMNS)])
+                    .areas(body);
+            (text, panel)
+        }
+        false => (Rect { width: 0, ..body }, body),
+    };
+    let width = usize::from(panel.width).saturating_sub(2);
+    let lines =
+        crate::logos_view::card_lines(&card.asked, card.read.as_ref(), card.all, width, theme);
+    let rows = usize::from(panel.height);
+    let scroll = card.scroll.min(lines.len().saturating_sub(rows));
+    let shown: Vec<Line> = lines.into_iter().skip(scroll).take(rows).collect();
+    let inner = Rect {
+        x: panel.x.saturating_add(2),
+        width: panel.width.saturating_sub(2),
+        ..panel
+    };
+    let rule: Vec<Line> = (0..panel.height)
+        .map(|_| Line::styled("│", Style::new().fg(theme.frame)))
+        .collect();
+    frame.render_widget(Paragraph::new(rule), Rect { width: 1, ..panel });
+    frame.render_widget(Paragraph::new(shown), inner);
+    text
+}
+
+/// How wide the card is beside the file, as the Logos view's panel is.
+const CARD_COLUMNS: u16 = 50;
+
+/// The fewest columns of the file kept beside the card, under which the
+/// card is drawn over the file instead.
+const TEXT_LEAST: u16 = 30;
+
 /// What a line's number is drawn in: the added colour where the line is new
 /// or changed, so the change reads along the gutter and not by its one cell
 /// alone, and bold on the cursor's line.
@@ -1189,7 +1265,7 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
     });
     let keys = match editing {
         true => " · ^S save · ^B tree · ^W close · ^F find ",
-        false => " · Tab tree · ^W close · ^P open · ^F find ",
+        false => " · Tab tree · ^W close · ^P open · ^F find · l card ",
     };
     spans.push(Span::styled(keys, dim));
     Line::from(spans)
@@ -2073,6 +2149,139 @@ mod tests {
         assert!(frame.contains("┃ ▎2 beta "), "{frame}");
         assert!(frame.contains("┃  3 gamma "), "{frame}");
         assert!(frame.contains("┃  1 alpha "), "{frame}");
+    }
+
+    fn marks_answered(editor: &mut Editor, path: &str, parts: &[(usize, u64, u64)]) {
+        use crate::logos::{Answer, FileMarks, PartMark, Standing};
+        let parts = parts
+            .iter()
+            .map(|&(first, decisions, theirs)| PartMark {
+                part: format!("part at {first}"),
+                first,
+                last: first,
+                standing: Standing {
+                    decisions,
+                    rules: 0,
+                    theirs,
+                },
+            })
+            .collect();
+        let answer = Answer::Marks {
+            path: path.to_owned(),
+            read: Ok(FileMarks {
+                parts,
+                ..FileMarks::default()
+            }),
+        };
+        assert_eq!(editor.logos_answered(answer), None, "the Editor's own");
+    }
+
+    #[test]
+    fn a_line_a_decision_stands_on_is_marked_beside_its_number_and_anothers_apart() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\ntwo\nthree\n");
+        assert_eq!(
+            editor.take_logos_asks(),
+            [crate::logos::Asked::Marks("a.rs".to_owned())],
+            "asked once it was read"
+        );
+
+        marks_answered(&mut editor, "a.rs", &[(1, 1, 0), (3, 2, 2)]);
+
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("┃  ◆1 one "), "{frame}");
+        assert!(frame.contains("┃   2 two "), "{frame}");
+        assert!(frame.contains("┃  ◇3 three "), "{frame}");
+    }
+
+    #[test]
+    fn a_file_no_decision_stands_on_keeps_the_gutter_it_had() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\ntwo\n");
+
+        marks_answered(&mut editor, "a.rs", &[]);
+
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("┃  1 one "), "{frame}");
+    }
+
+    #[test]
+    fn a_decisions_mark_moves_down_with_a_line_put_above_it() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\ntwo\nthree\n");
+        marks_answered(&mut editor, "a.rs", &[(2, 1, 0)]);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        editor.on_key(key(KeyCode::Char('e')));
+        editor.on_key(key(KeyCode::Enter));
+
+        let frame = drawn_now(&mut editor);
+
+        assert!(frame.contains("┃  ◆3 two "), "{frame}");
+        assert!(frame.contains("┃   2 one "), "{frame}");
+    }
+
+    #[test]
+    fn l_opens_the_card_of_the_part_under_the_cursor_beside_the_file_and_esc_closes_it() {
+        use crate::logos::{Answer, Asked, Decided, Edits, Facets};
+        let mut editor = editor_over(&["src/a.rs"], &["src/a.rs"], "one\ntwo\n");
+        let _ = editor.take_logos_asks();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        editor.on_key(key(KeyCode::Down));
+
+        assert!(editor.on_key(key(KeyCode::Char('l'))));
+
+        assert_eq!(
+            editor.take_logos_asks(),
+            [Asked::Part("src/a.rs:2".to_owned())]
+        );
+        assert!(
+            drawn_now(&mut editor).contains("Reading the part from Logos…"),
+            "{}",
+            drawn_now(&mut editor)
+        );
+        let facets = Facets {
+            part: "cargo a . a/two().".to_owned(),
+            kind: "function".to_owned(),
+            decisions: vec![Decided {
+                what: "Two is never one.".to_owned(),
+                why: None,
+                by: "you".to_owned(),
+                at: "2026-12-26T00:00:00Z".to_owned(),
+            }],
+            decisions_total: 1,
+            work: Vec::new(),
+            commits_read: 0,
+            commits_in_all: 0,
+            work_unread: None,
+            tokens: Vec::new(),
+            tokens_unread: None,
+            agents: Edits::default(),
+        };
+        let answer = Answer::Part {
+            part: "src/a.rs:2".to_owned(),
+            read: Ok(facets),
+        };
+        assert_eq!(editor.logos_answered(answer), None);
+        let frame = drawn_now(&mut editor);
+        assert!(frame.contains("cargo a . a/two(). · function"), "{frame}");
+        assert!(frame.contains("Two is never one."), "{frame}");
+        assert!(
+            frame.contains("┃  2 two "),
+            "the file is still read beside it: {frame}"
+        );
+
+        editor.on_key(key(KeyCode::Esc));
+
+        assert!(!drawn_now(&mut editor).contains("Two is never one."));
+    }
+
+    #[test]
+    fn marks_answered_for_a_file_with_unsaved_edits_are_passed_over() {
+        let mut editor = editor_over(&["a.rs"], &["a.rs"], "one\n");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        editor.on_key(key(KeyCode::Char('e')));
+        editor.on_key(key(KeyCode::Char('x')));
+
+        marks_answered(&mut editor, "a.rs", &[(1, 1, 0)]);
+
+        assert!(!drawn_now(&mut editor).contains('◆'));
     }
 
     #[test]
