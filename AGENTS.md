@@ -1306,7 +1306,8 @@ reviewers that encode both, for an agent working in this tree.
   disk, Logos' beside it.
 - **`.github/workflows/release.yml`** — a tag `v<version>` builds macOS (arm64, x86_64) and static
   musl Linux (x86_64, arm64) binaries and publishes them, with their checksums and `install.sh`,
-  as a GitHub Release, then commits the Homebrew formula for it to the tap and fails red where it cannot.
+  as a GitHub Release, then, where the repository variable `HOMEBREW_TAP` is `on`, commits the
+  Homebrew formula for it to the tap and fails red where it cannot.
   The tag must equal the workspace version, and an annotated tag's own message
   is what the release page says, so the notes are written and reviewed in git rather than in a web
   form after the binaries are out. Run by hand it builds and publishes nothing.
