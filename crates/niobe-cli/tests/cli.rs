@@ -2772,8 +2772,14 @@ fn the_trim_hook_answers_nothing_for_a_call_it_leaves_alone() {
 /// Runs `niobe hook config-change` with `input` on standard input, as the
 /// `claude` CLI runs the gate on a change to its settings.
 fn config_change_gate(input: &[u8]) -> Output {
+    hook("config-change", input)
+}
+
+/// Runs `niobe hook <name>` with `input` on standard input, as the `claude`
+/// CLI runs one of the hooks niobe adds to the settings it hands it.
+fn hook(name: &str, input: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_niobe"))
-        .args(["hook", "config-change"])
+        .args(["hook", name])
         .env_remove("HOME")
         .env("XDG_CONFIG_HOME", "/nonexistent-niobe-config")
         .stdin(Stdio::piped())
@@ -2786,8 +2792,32 @@ fn config_change_gate(input: &[u8]) -> Output {
         .take()
         .expect("standard input is piped")
         .write_all(input)
-        .expect("the change is written");
-    child.wait_with_output().expect("the gate ends")
+        .expect("the input is written");
+    child.wait_with_output().expect("the hook ends")
+}
+
+/// Claude Code refuses a tool call a `PreToolUse` hook exits 2 on, and
+/// hands the model what the hook said on standard error: a sub-agent set
+/// apart in a worktree is refused so, and one that works here goes ahead.
+#[test]
+fn the_agent_gate_refuses_a_sub_agent_in_a_worktree_and_lets_one_here_through() {
+    let worktree = hook(
+        "agent",
+        br#"{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"fix it","isolation":"worktree"}}"#,
+    );
+    assert_eq!(worktree.status.code(), Some(2), "exit 2 refuses the call");
+    let said = String::from_utf8_lossy(&worktree.stderr);
+    assert!(said.contains("without `isolation`"), "{said}");
+
+    let here = hook(
+        "agent",
+        br#"{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"prompt":"fix it"}}"#,
+    );
+    assert!(here.status.success());
+    assert!(here.stdout.is_empty());
+    assert!(here.stderr.is_empty());
+
+    assert_eq!(hook("agent", b"\xff not json").status.code(), Some(2));
 }
 
 /// Claude Code 2.1.333 leaves out a change to its settings where a

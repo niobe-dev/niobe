@@ -1117,12 +1117,19 @@ reviewers that encode both, for an agent working in this tree.
   repository's settings whoever trusted them, and the session told why (`gate_stopped`), asked
   again of the files as they are before each CLI started again and each sign-in, inside the same
   check as the repository's snapshot (`gated`);
+  and, always, `niobe hook agent`, a `PreToolUse` hook on `Agent` (and `Task`, its older name)
+  that refuses a sub-agent set apart with `isolation` — `"worktree"`, which checks a worktree
+  out from the remote's default branch and runs the agent on that checkout's skills, agents and
+  settings, as `EnterWorktree` would the session, `"remote"`, a session of its own no gate of
+  niobe's watches, and any value it does not know — by exiting with 2 and saying on standard
+  error to start the agent without it, which the CLI hands the model, an input it cannot read or
+  past 16 MiB refused too, ending `|| exit 2` as the gate on changes does;
   written not in the repository but in a
   directory of the session's own under the system's temporary directory, made new under a name
   nobody can guess, readable by the operator alone and taken away with the session (`Copies`),
   since the CLI, a CLI started again and the sign-in load it unasked, and a path in the clone
   is one a pull, a checkout or the agent can write over; no CLI is started on the repository's
-  settings, nor trims, without it. `main` answers the gate before reading anything else.
+  settings, nor trims, without it. `main` answers both gates before reading anything else.
   `args.rs` parses the command line by hand; `config.rs` finds the user's and the repository's
   config files, layers them under the trust record — the CLI's own settings in the repository
   (`PROJECT_FILES`) gated with the repository's config — and in a linked worktree the main

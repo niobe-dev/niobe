@@ -103,6 +103,9 @@ fn main() -> ExitCode {
     if args::hook_config_change(std::env::args_os().skip(1)) {
         return hook_config_change();
     }
+    if args::hook_agent(std::env::args_os().skip(1)) {
+        return hook_agent();
+    }
     // Before the arguments: `--theme` may name one of the user's own.
     themes::register(config::user_file(
         std::env::var_os("XDG_CONFIG_HOME"),
@@ -365,6 +368,22 @@ fn hook_config_change() -> ExitCode {
             // A CLI that stopped reading still reads the status.
             let _unread = writeln!(io::stdout().lock(), "{}", settings::blocked_json());
             let _unsaid = writeln!(io::stderr().lock(), "{}", settings::BLOCKED);
+            ExitCode::from(BLOCKS)
+        }
+    }
+}
+
+/// `niobe hook agent`, the gate the `claude` CLI runs before it starts a
+/// sub-agent: the call on standard input, and, for one it refuses
+/// ([`settings::agent_verdict`]), why on standard error and the status 2,
+/// which the CLI reads as the call refused and hands the model as its error.
+///
+/// Answered before anything else is read, and from nothing but its input.
+fn hook_agent() -> ExitCode {
+    match settings::agent_verdict(io::stdin().lock()) {
+        settings::Verdict::Apply => ExitCode::SUCCESS,
+        settings::Verdict::Block => {
+            let _unsaid = writeln!(io::stderr().lock(), "{}", settings::ISOLATION_REFUSED);
             ExitCode::from(BLOCKS)
         }
     }

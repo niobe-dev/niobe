@@ -163,6 +163,15 @@ pub fn hook_config_change(args: impl IntoIterator<Item = OsString>) -> bool {
         .eq([Some("hook".to_owned()), Some("config-change".to_owned())])
 }
 
+/// Whether `args` are exactly `hook agent`: the gate on where a sub-agent
+/// works, which the `claude` CLI runs before it starts one, which nobody
+/// types and which is answered before the rest of the command line is read.
+pub fn hook_agent(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter()
+        .map(|word| word.into_string().ok())
+        .eq([Some("hook".to_owned()), Some("agent".to_owned())])
+}
+
 /// The arguments after the program name, as text, or a sentence for the
 /// operator naming the first that is not UTF-8.
 ///
@@ -949,6 +958,10 @@ mod tests {
         assert!(!hook_config_change(os(&["hook", "config-change", "x"])));
         assert!(!hook_config_change(os(&["hook", "trim"])));
         assert!(!hook_config_change(os(&["-p", "hook", "config-change"])));
+        assert!(hook_agent(os(&["hook", "agent"])));
+        assert!(!hook_agent(os(&["hook", "agent", "x"])));
+        assert!(!hook_agent(os(&["hook", "config-change"])));
+        assert!(!hook_config_change(os(&["hook", "agent"])));
     }
 
     #[test]

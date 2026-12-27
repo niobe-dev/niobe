@@ -57,6 +57,18 @@
 //! on, lets the change through too: the gate's command ends `|| exit 2`, so
 //! a binary that is gone, or dies, blocks.
 //!
+//! The other hook every copy carries is the gate on where a sub-agent
+//! works, `niobe hook agent`, a `PreToolUse` hook on the tool that starts
+//! one ([`agent_verdict`]). A call with `isolation: "worktree"` has the CLI
+//! check a worktree out from the remote's default branch and run the agent
+//! there, on the skills, agents and settings that checkout holds — what
+//! `EnterWorktree`, which no CLI is started with, does for the whole
+//! session — and `"remote"` runs it in a session of its own, which none of
+//! niobe's gates watch; the gate refuses both, and tells the model to start
+//! the agent without `isolation`. It blocks as the gate on changes does
+//! where it cannot be run, and where no hook runs at all the CLI is
+//! without the repository's settings, so no checkout's are loaded either.
+//!
 //! The copy is kept in a directory of the session's own under the system's
 //! temporary directory, readable by the operator alone and taken away with
 //! the session ([`Copies`]): the CLI loads it unasked, and a path in the
@@ -75,6 +87,26 @@ const SETTINGS: &str = "claude-settings-";
 
 /// The hook event the CLI runs before it applies a change to its settings.
 const CONFIG_CHANGE: &str = "ConfigChange";
+
+/// The hook event the CLI runs before a tool call, which a hook can refuse.
+const PRE_TOOL_USE: &str = "PreToolUse";
+
+/// The tool the CLI starts a sub-agent with, by its name and by the name
+/// releases before it gave it, as a `PreToolUse` matcher reads them.
+const AGENT_TOOLS: &str = "Agent|Task";
+
+/// The most of its input the gate on sub-agents reads: a sub-agent's prompt
+/// is the agent's to write and runs to megabytes, and one past this is
+/// refused rather than held, since what it sets apart cannot be read.
+const AGENT_INPUT_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// What the gate on sub-agents tells the model of a call it refuses, which
+/// the CLI hands back to it as the call's error.
+pub const ISOLATION_REFUSED: &str = "niobe runs no sub-agent set apart from this \
+session: a worktree of its own is checked out from the remote's default branch, whose \
+skills, agents and settings the operator never agreed to, and a remote session runs where \
+niobe keeps no watch. Start the agent again without `isolation`; it works here, in this \
+session's directory.";
 
 /// The setting that turns every hook but an administrator's off.
 const ALL_HOOKS_OFF: &str = "disableAllHooks";
@@ -295,6 +327,7 @@ pub fn written(launch: &Launch, copy: &Copy<'_>) -> Result<String, String> {
         add_hook(&mut document, "PostToolUse", entry.clone()).map_err(|p| refused(&p))?;
     }
     add_hook(&mut document, CONFIG_CHANGE, gate(&launch.exe)).map_err(|p| refused(&p))?;
+    add_hook(&mut document, PRE_TOOL_USE, agent_gate(&launch.exe)).map_err(|p| refused(&p))?;
     let path = launch.copies.dir().join(settings_name(copy.profile));
     let text = serde_json::to_string_pretty(&document)
         .map_err(|e| format!("cannot write the settings with niobe's hooks added: {e}"))?;
@@ -312,11 +345,24 @@ pub fn written(launch: &Launch, copy: &Copy<'_>) -> Result<String, String> {
 /// as where it runs every hook through niobe as its shell prefix and that
 /// is what is gone.
 fn gate(exe: &Path) -> Value {
+    json!({ "hooks": [hook_command(exe, "config-change")] })
+}
+
+/// The gate's entry under `PreToolUse`: this binary, `exe`, asked of every
+/// call that starts a sub-agent ([`agent_verdict`]), blocking as [`gate`]
+/// does where it cannot be run.
+fn agent_gate(exe: &Path) -> Value {
+    json!({ "matcher": AGENT_TOOLS, "hooks": [hook_command(exe, "agent")] })
+}
+
+/// The command that runs `niobe hook <name>` as `exe`, quoted for the `sh`
+/// the CLI runs it with, and blocks with 2 where `sh` cannot run it.
+fn hook_command(exe: &Path, name: &str) -> Value {
     let command = format!(
-        "{} hook config-change || exit 2",
+        "{} hook {name} || exit 2",
         crate::config::quoted(&exe.display().to_string())
     );
-    json!({ "hooks": [{ "type": "command", "command": command }] })
+    json!({ "type": "command", "command": command })
 }
 
 /// Adds `entry` to the `event` hooks of the settings `document`, after any it
@@ -718,6 +764,35 @@ pub fn verdict(input: impl Read) -> Verdict {
     }
 }
 
+/// The gate on sub-agents: what to answer the call to start one the CLI wrote
+/// to `input`.
+///
+/// A sub-agent the call sets apart is refused — `isolation: "worktree"`,
+/// which checks a worktree out from the remote's default branch and loads
+/// the skills, agents and settings there, none of which the operator was
+/// asked about, as `EnterWorktree`, which every CLI is started without, does
+/// for the session; `"remote"`, which starts it in a session of its own
+/// that none of niobe's gates watch; and any value a later release adds.
+/// An input past [`AGENT_INPUT_LIMIT`], or one that is not a call, is
+/// refused too, since what it sets apart is not known.
+pub fn agent_verdict(input: impl Read) -> Verdict {
+    let mut bytes = Vec::new();
+    let read = input
+        .take(AGENT_INPUT_LIMIT.saturating_add(1))
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > AGENT_INPUT_LIMIT {
+        return Verdict::Block;
+    }
+    let call = serde_json::from_slice::<Value>(&bytes).ok();
+    match call.as_ref().and_then(|call| call.get("tool_input")) {
+        Some(Value::Object(input)) => match input.get("isolation") {
+            None | Some(Value::Null) => Verdict::Apply,
+            Some(_) => Verdict::Block,
+        },
+        _ => Verdict::Block,
+    }
+}
+
 /// What the gate prints on standard output where it blocks a change: the
 /// decision as JSON, which the CLI reads beside the exit status.
 pub fn blocked_json() -> String {
@@ -837,6 +912,80 @@ mod tests {
         for input in ["", "not json", "{}", r#"{"source":7}"#, &unknown, &over] {
             assert_eq!(verdict(input.as_bytes()), Verdict::Block, "{:.40}", input);
         }
+    }
+
+    fn agent_call(input: Value) -> String {
+        json!({
+            "session_id": "s",
+            "transcript_path": "/t.jsonl",
+            "cwd": "/repo",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "tool_input": input,
+        })
+        .to_string()
+    }
+
+    /// A sub-agent in a worktree of its own works in a checkout of the
+    /// remote's default branch, whose skills, agents and settings the
+    /// operator never agreed to; one in a remote session works where no
+    /// gate of niobe's runs.
+    #[test]
+    fn a_sub_agent_set_apart_in_a_worktree_or_elsewhere_is_refused() {
+        for isolation in ["worktree", "remote", "anything else"] {
+            let call = agent_call(json!({
+                "description": "fix it",
+                "prompt": "fix the bug",
+                "isolation": isolation,
+            }));
+            assert_eq!(
+                agent_verdict(call.as_bytes()),
+                Verdict::Block,
+                "{isolation}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sub_agent_that_works_where_the_session_does_is_let_through() {
+        let long = "x".repeat(2 * 1024 * 1024);
+        for input in [
+            json!({"description": "look", "prompt": "find it"}),
+            json!({"description": "look", "prompt": "find it", "isolation": null}),
+            json!({"description": "look", "prompt": long}),
+        ] {
+            assert_eq!(agent_verdict(agent_call(input).as_bytes()), Verdict::Apply);
+        }
+    }
+
+    /// An input the gate cannot read may hold an isolation it did not see.
+    #[test]
+    fn an_agent_call_the_gate_cannot_read_is_refused() {
+        let over = agent_call(json!({"prompt": "x".repeat(17 * 1024 * 1024)}));
+        for input in ["", "not json", "[]", r#"{"tool_input":"x"}"#, &over] {
+            assert_eq!(
+                agent_verdict(input.as_bytes()),
+                Verdict::Block,
+                "{:.40}",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn every_copy_holds_the_gate_on_where_a_sub_agent_works() {
+        let launch = launch();
+
+        let copy = read(&copied(&launch, Own::Nothing, None).expect("written"));
+
+        let gate = copy["hooks"]["PreToolUse"].as_array().expect("a list");
+        assert_eq!(gate.len(), 1);
+        assert_eq!(gate[0]["matcher"], "Agent|Task");
+        assert_eq!(
+            gate[0]["hooks"][0]["command"],
+            r"'/opt/it'\''s/niobe' hook agent || exit 2"
+        );
+        assert_eq!(gate[0]["hooks"][0]["type"], "command");
     }
 
     #[test]

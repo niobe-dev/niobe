@@ -535,6 +535,17 @@ pub(crate) const WORKSPACE_FILES: [&str; 2] = [".claude/settings.json", LOCAL_SE
 /// with no reload the gate is asked about: each is gathered beside these
 /// ([`Gather::nested_skills`]). It finds no agents, commands or workflows
 /// that way.
+///
+/// Three ways a skill reaches the CLI are outside the question. At the
+/// root, a file under them that git ignores and does not track is left
+/// out, since no pull delivers it ([`ItemsIn::Root`]): one the agent or a
+/// program writes there loads in the next session unasked. A `.claude/skills` below the root that
+/// a pull brings while a session runs, the CLI running loads as the agent
+/// touches a file under it, asking no hook; the next session asks about it.
+/// And a sub-agent the agent starts in a worktree of its own would work on
+/// the skills, agents and settings of the remote's default branch, which
+/// nothing here gathers: that call is refused instead
+/// ([`crate::settings::agent_verdict`]).
 pub const ITEM_DIRS: [&str; 4] = [
     ".claude/agents",
     ".claude/skills",

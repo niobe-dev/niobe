@@ -641,7 +641,9 @@ pub const NO_SCHEDULER: &str = "CLAUDE_CODE_DISABLE_CRON";
 /// one list, so a profile's own denials stand beside these, and a tool
 /// denied there is not offered to the model whatever the permission mode or
 /// any rule allows. The `=` form takes this one value and no argument after
-/// it.
+/// it. A sub-agent's own worktree, `isolation: "worktree"` on the call that
+/// starts it, is an argument of a tool the session needs, which no denial
+/// here can reach: the binary refuses that call with a hook of its own.
 const NO_WORKTREES: &str = "--disallowedTools=EnterWorktree,ExitWorktree";
 
 impl Options {
