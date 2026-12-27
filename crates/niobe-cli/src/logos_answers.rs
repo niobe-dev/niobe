@@ -15,7 +15,7 @@
 
 use niobe_tui::logos::{
     Boxes, Decided, Drawing, Edits, Facets, FileMarks, Level, LevelPart, Matrix, ModelTokens,
-    PartMark, Placed, Route, Standing, Totals, WorkRow,
+    PartMark, Placed, Route, Standing, Totals, Whose, WorkRow,
 };
 use serde_json::Value;
 
@@ -179,7 +179,30 @@ fn decided(decision: &Value) -> Result<Decided, String> {
         why: quoted.get("why").and_then(Value::as_str).map(str::to_owned),
         by: by(field(decision, "by")?)?,
         at: text(decision, "at")?,
+        whose: whose(decision),
+        superseded_by_others: decision
+            .get("superseded_by_someone_else")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
     })
+}
+
+/// Whose a decision is, by the commit that brought its record in: an answer
+/// that does not say, from a Logos older than the word or with a word newer
+/// than this Niobe, is read as not known, so a record is never drawn as the
+/// operator's on a guess.
+fn whose(decision: &Value) -> Whose {
+    match decision
+        .get("introduced")
+        .and_then(|introduced| introduced.get("whose"))
+        .and_then(Value::as_str)
+    {
+        Some("yours") => Whose::Yours,
+        Some("someone_else") => Whose::SomeoneElse,
+        Some("not_committed") => Whose::NotCommitted,
+        Some("this_machine") => Whose::ThisMachine,
+        Some(_) | None => Whose::NotKnown,
+    }
 }
 
 /// Who decided, in words: Logos tags a person and an agent, the agent with
@@ -294,6 +317,7 @@ mod tests {
     const DRAWN: &str = include_str!("../tests/fixtures/logos/drawn.json");
     const NODE: &str = include_str!("../tests/fixtures/logos/node.json");
     const MARKS: &str = include_str!("../tests/fixtures/logos/marks.json");
+    const WHOSE: &str = include_str!("../tests/fixtures/logos/whose.json");
 
     fn parsed(json: &str) -> Value {
         serde_json::from_str(json).expect("the fixture is the JSON logos printed")
@@ -397,6 +421,43 @@ mod tests {
             .map(|line| (line.rises, line.cells.len()))
             .collect();
         assert_eq!(lines, [(false, 2), (false, 4)]);
+    }
+
+    #[test]
+    fn whose_each_decision_is_and_how_many_others_supersede_it_are_read_as_logos_gave_them() {
+        let facets = facets(&parsed(WHOSE)).expect("logos' own answer reads");
+
+        let read: Vec<_> = facets
+            .decisions
+            .iter()
+            .map(|decided| {
+                (
+                    decided.what.as_str(),
+                    decided.whose,
+                    decided.superseded_by_others,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Try a cache later.", Whose::ThisMachine, 0),
+                ("Keep area in one function.", Whose::NotCommitted, 0),
+                ("Area is width times height.", Whose::Yours, 1),
+                ("Round the area down.", Whose::SomeoneElse, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_decision_logos_did_not_say_the_owner_of_is_read_as_not_known_never_as_yours() {
+        let older = facets(&parsed(NODE)).expect("an older logos' answer reads");
+        assert_eq!(older.decisions[0].whose, Whose::NotKnown);
+
+        let mut answer = parsed(WHOSE);
+        answer["decisions"]["shown"][2]["introduced"]["whose"] = Value::from("a_new_word");
+        let newer = facets(&answer).expect("a word this niobe does not know reads");
+        assert_eq!(newer.decisions[2].whose, Whose::NotKnown);
     }
 
     #[test]

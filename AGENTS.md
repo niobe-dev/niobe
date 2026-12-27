@@ -669,7 +669,10 @@ reviewers that encode both, for an agent working in this tree.
   what a canvas holds listed instead, each box coloured in thirds of the level's largest total by
   the figure `c` turns to, the box chosen kept on screen as the arrows move among them, Enter
   going into a part and Backspace out, and beside it a panel of the chosen part's decisions —
-  `d` all of them with why — its commits by type of work, the tokens each model spent on it,
+  `d` all of them with why, each that is not the operator's by the commit that brought it in
+  opening its byline with whose it is (someone else's, whose not known — which an answer that
+  does not say reads as — not committed, this machine only), and how many records not theirs
+  claim to supersede it — its commits by type of work, the tokens each model spent on it,
   marked as shared out, and its changes from git and from the agents, a figure Logos did not read
   an em dash beside its reason; at most one level and one part asked at once, so held arrows ask
   for the part they land on, and the levels and facets read kept, a bounded few, until `r` asks

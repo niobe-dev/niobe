@@ -2219,7 +2219,7 @@ mod tests {
 
     #[test]
     fn l_opens_the_card_of_the_part_under_the_cursor_beside_the_file_and_esc_closes_it() {
-        use crate::logos::{Answer, Asked, Decided, Edits, Facets};
+        use crate::logos::{Answer, Asked, Decided, Edits, Facets, Whose};
         let mut editor = editor_over(&["src/a.rs"], &["src/a.rs"], "one\ntwo\n");
         let _ = editor.take_logos_asks();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -2244,6 +2244,8 @@ mod tests {
                 why: None,
                 by: "you".to_owned(),
                 at: "2026-12-26T00:00:00Z".to_owned(),
+                whose: Whose::Yours,
+                superseded_by_others: 0,
             }],
             decisions_total: 1,
             work: Vec::new(),

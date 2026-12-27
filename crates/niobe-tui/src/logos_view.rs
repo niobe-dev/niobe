@@ -27,7 +27,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::logos::{Answer, Asked, Drawing, Facets, Level, LevelPart, Totals};
+use crate::logos::{Answer, Asked, Drawing, Facets, Level, LevelPart, Totals, Whose};
 use crate::logos_paint::Canvas;
 use crate::text;
 use crate::theme::Theme;
@@ -919,15 +919,23 @@ fn decision_lines(
                 lines.push(dim(&format!("    {row}"), width, theme));
             }
         }
+        let whose = whose_said(decided.whose).map_or_else(String::new, |said| format!("{said} · "));
         lines.push(dim(
             &format!(
-                "  {}, {}",
+                "  {whose}{}, {}",
                 text::controls_shown(&decided.by),
                 text::controls_shown(&decided.at)
             ),
             width,
             theme,
         ));
+        if decided.superseded_by_others > 0 {
+            let records = match decided.superseded_by_others {
+                1 => "1 record not yours claims".to_owned(),
+                n => format!("{} records not yours claim", figure(n as u64)),
+            };
+            lines.push(dim(&format!("  {records} to supersede it"), width, theme));
+        }
     }
     let listed = facets.decisions.len();
     if all && listed < facets.decisions_total {
@@ -939,6 +947,19 @@ fn decision_lines(
             width,
             theme,
         ));
+    }
+}
+
+/// Whose a decision is, in the words its byline opens with — first, so a
+/// narrow panel cuts the time rather than them — or nothing where it is the
+/// operator's: a decision is drawn as theirs only where Logos said it is.
+fn whose_said(whose: Whose) -> Option<&'static str> {
+    match whose {
+        Whose::Yours => None,
+        Whose::SomeoneElse => Some("someone else's"),
+        Whose::NotKnown => Some("whose not known"),
+        Whose::NotCommitted => Some("not committed"),
+        Whose::ThisMachine => Some("this machine only"),
     }
 }
 
@@ -1138,6 +1159,87 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn decided(whose: Whose, superseded_by_others: usize) -> crate::logos::Decided {
+        crate::logos::Decided {
+            what: "Keep it.".to_owned(),
+            why: None,
+            by: "a person".to_owned(),
+            at: "2026-12-27T07:24:38.196Z".to_owned(),
+            whose,
+            superseded_by_others,
+        }
+    }
+
+    fn decisions_drawn(decisions: Vec<crate::logos::Decided>, width: usize) -> Vec<String> {
+        let facets = Facets {
+            part: "src/a.rs".to_owned(),
+            kind: "file".to_owned(),
+            decisions_total: decisions.len(),
+            decisions,
+            work: Vec::new(),
+            commits_read: 0,
+            commits_in_all: 0,
+            work_unread: None,
+            tokens: Vec::new(),
+            tokens_unread: None,
+            agents: crate::logos::Edits::default(),
+        };
+        let mut lines = Vec::new();
+        decision_lines(&mut lines, &facets, true, width, &Theme::default());
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_decision_not_the_operators_opens_its_byline_with_whose_however_narrow_the_panel() {
+        let drawn = decisions_drawn(
+            vec![
+                decided(Whose::SomeoneElse, 0),
+                decided(Whose::NotKnown, 0),
+                decided(Whose::Yours, 0),
+            ],
+            24,
+        );
+        let bylines: Vec<_> = drawn
+            .iter()
+            .filter(|line| line.starts_with("  ") && !line.starts_with("  Keep"))
+            .map(|line| line.trim_end())
+            .collect();
+        assert_eq!(
+            bylines,
+            [
+                "  someone else's · a pe…",
+                "  whose not known · a p…",
+                "  a person, 2026-12-27T…",
+            ],
+            "{drawn:#?}"
+        );
+    }
+
+    #[test]
+    fn records_not_the_operators_that_claim_to_supersede_a_decision_are_counted() {
+        let drawn = decisions_drawn(vec![decided(Whose::Yours, 1), decided(Whose::Yours, 2)], 60);
+        let claims: Vec<_> = drawn
+            .iter()
+            .filter(|line| line.contains("supersede"))
+            .map(|line| line.trim_end())
+            .collect();
+        assert_eq!(
+            claims,
+            [
+                "  1 record not yours claims to supersede it",
+                "  2 records not yours claim to supersede it",
+            ]
+        );
     }
 
     #[test]

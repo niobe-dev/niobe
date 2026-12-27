@@ -3332,7 +3332,7 @@ fn logos_level(parts: usize, drawn: bool) -> niobe_tui::logos::Level {
 /// A part's facets as long as Logos' answer holds them: decisions, types of
 /// work and models enough to fill the panel past the screen.
 fn logos_facets(part: &str) -> niobe_tui::logos::Facets {
-    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, WorkRow};
+    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, Whose, WorkRow};
     Facets {
         part: part.to_owned(),
         kind: "file".to_owned(),
@@ -3342,6 +3342,8 @@ fn logos_facets(part: &str) -> niobe_tui::logos::Facets {
                 why: Some("A frame redraws on every key.".to_owned()),
                 by: "an agent, claude-opus-5-6".to_owned(),
                 at: "2026-12-24T23:50:05.052Z".to_owned(),
+                whose: Whose::Yours,
+                superseded_by_others: 0,
             })
             .collect(),
         decisions_total: 40,

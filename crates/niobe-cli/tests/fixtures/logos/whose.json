@@ -1,0 +1,198 @@
+{
+  "part": "src/shapes.py",
+  "kind": "file",
+  "name": "shapes.py",
+  "parent": "src",
+  "code": {
+    "children": [
+      {
+        "part": "python repo . `src.shapes`/area().",
+        "kind": "function",
+        "name": "area",
+        "children": 2,
+        "totals": {
+          "tokens": 0,
+          "cache_read": 0,
+          "lines": 2,
+          "fixes": 0,
+          "decisions": 0
+        }
+      }
+    ],
+    "links": [],
+    "tier": {
+      "best_effort_files": 1
+    },
+    "left_out": {
+      "parts": 0,
+      "links": 0
+    }
+  },
+  "decisions": {
+    "shown": [
+      {
+        "record": "259ac9fd48aea188b6e97514f69e3bdbd32843af1146c11334b1abbc0fa5d4ed.md",
+        "quoted": {
+          "what": "Try a cache later."
+        },
+        "by": {
+          "kind": "person"
+        },
+        "at": "2026-12-27T07:24:45.863Z",
+        "introduced": {
+          "said": "kept on this machine alone, never committed",
+          "whose": "this_machine"
+        },
+        "parts": [
+          {
+            "part": "src/shapes.py",
+            "held_by": "its surface",
+            "stands": "as it was",
+            "unchanged": true
+          }
+        ],
+        "place": "private"
+      },
+      {
+        "record": "c0c796ea41d52643ce9804e6383fa89a91fcd17681a7920049ac3b4c19462240.md",
+        "quoted": {
+          "what": "Keep area in one function."
+        },
+        "by": {
+          "kind": "person"
+        },
+        "at": "2026-12-27T07:24:38.415Z",
+        "introduced": {
+          "said": "not committed yet",
+          "whose": "not_committed"
+        },
+        "parts": [
+          {
+            "part": "src/shapes.py",
+            "held_by": "its surface",
+            "stands": "as it was",
+            "unchanged": true
+          }
+        ],
+        "place": "shared"
+      },
+      {
+        "record": "5dc164b9f488939d8c011365ea524d9716cdbe4b03ae8891ea62d7fb94530b7e.md",
+        "quoted": {
+          "what": "Area is width times height.",
+          "why": "It was the sum."
+        },
+        "by": {
+          "kind": "person"
+        },
+        "at": "2026-12-27T07:24:38.196Z",
+        "introduced": {
+          "commit": "b6e5eee0acbc6e2f7753a8600676e3f4d3178947",
+          "said": "added in that commit, by you",
+          "whose": "yours"
+        },
+        "superseded_by_someone_else": [
+          "28b62715c71343edc466485e1066fd8ca16df62382ab337aabe32bd38070f9e3.md"
+        ],
+        "parts": [
+          {
+            "part": "src/shapes.py",
+            "held_by": "its surface",
+            "stands": "as it was",
+            "unchanged": true
+          }
+        ],
+        "place": "shared"
+      },
+      {
+        "record": "28b62715c71343edc466485e1066fd8ca16df62382ab337aabe32bd38070f9e3.md",
+        "quoted": {
+          "what": "Round the area down."
+        },
+        "by": {
+          "kind": "person"
+        },
+        "at": "2026-12-27T07:24:38.312Z",
+        "introduced": {
+          "commit": "d4d50e98d522d92ad28ad97c956f8db4eee4f3d6",
+          "said": "added in that commit by someone else, so it came with the repository and is not yours",
+          "whose": "someone_else"
+        },
+        "parts": [
+          {
+            "part": "src/shapes.py",
+            "held_by": "its surface",
+            "stands": "as it was",
+            "unchanged": true
+          }
+        ],
+        "place": "shared"
+      }
+    ],
+    "total": 4,
+    "on_changed_code": 0,
+    "superseded": 0,
+    "unreadable": 0,
+    "left_out": 0
+  },
+  "work": {
+    "read": true,
+    "commits_read": 3,
+    "commits_in_all": 3,
+    "oldest_read": "2026-12-20T10:00:00.000Z",
+    "said": "read from git, merges left out: each commit's type of work is its subject's conventional type or emoji, else unknown; its lines are put on the parts that held them, a part since renamed or moved followed to where it is now and one since gone counted on the narrowest part still there that held it; lines add up the tree, and a commit is counted once on each part however many of the parts under it it changed; a question reads at most 200 commits not read before, the newest, and `logos index` the newest 5,000",
+    "own": [],
+    "with_parts_under": [
+      {
+        "work": "feature",
+        "commits": 1,
+        "added": 2,
+        "removed": 0
+      }
+    ],
+    "agents": {
+      "said": "each edit an agent made to a file, as its session recorded it in Niobe's store or the Claude Code CLI's transcript, with the lines it added and removed where the record said enough to count them; an edit is its file's, so a part inside a file has none of its own, and one to a file outside the checkout or not listed by git — a worktree, a scratch copy, another repository — is on no part and counted as untied",
+      "own": {
+        "edits": 0,
+        "counted": 0,
+        "added": 0,
+        "removed": 0
+      },
+      "with_parts_under": {
+        "edits": 0,
+        "counted": 0,
+        "added": 0,
+        "removed": 0
+      },
+      "untied": {
+        "edits": 0,
+        "counted": 0,
+        "added": 0,
+        "removed": 0
+      }
+    }
+  },
+  "attention": {
+    "read": true,
+    "turns_read": 0,
+    "turns_tied": 0,
+    "rule": "turn-places",
+    "said": "an estimate: each turn's tokens shared among the places its calls worked on, a place once for each call that worked there; the measured totals are read from each request's usage record, in Niobe's store and in the Claude Code CLI's transcripts, and every part's own shares and the untied add up to them exactly",
+    "own": [],
+    "with_parts_under": [],
+    "measured": [],
+    "untied": []
+  },
+  "proofs": {
+    "said": "read from the reports code-proof left in .code-proof/breeze/, each its agent's check of its own encoding of the code, tied to the code by a native comparison and never a proof of the code itself; a report is on each function its headline names that the file it checked holds, else on the file, and stands while the function reads as the run's unchanged copy of the source has it, or, where the run kept none, while the file holds the bytes the run checked; its text is quoted as written, each field to 2,000 characters",
+    "shown": [],
+    "total": 0,
+    "unreadable": 0,
+    "left_out": 0
+  },
+  "budget": {
+    "tokens": 20000,
+    "used": 482,
+    "counted_as": "a token for every 4 bytes of JSON, rounded up"
+  }
+}

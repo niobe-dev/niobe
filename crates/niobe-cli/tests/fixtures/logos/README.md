@@ -25,7 +25,15 @@ Niobe's store.
   no part; and "Mine." about the file. The first part is the struct with one decision, the second
   `read()` with one setting a rule, and the file itself holds one.
 
-`src/logos_answers.rs` reads all three and draws the Logos view's panel from them.
+- `whose.json` — `logos node src/shapes.py --json`, printed by Logos 0.1.0 as built on
+  27 Dec 2026, in a scratch repository of one file, `src/shapes.py`, committed by the operator
+  (`operator@example.com`), with four decisions about it, newest first: "Try a cache later.",
+  kept with `--private`; "Keep area in one function.", not committed; "Area is width times
+  height.", committed by the operator; and "Round the area down.", which `--supersedes` the
+  operator's and was committed by `other@example.com`. `node.json` was printed by a Logos older
+  than `introduced.whose`, which the view reads as not known.
+
+`src/logos_answers.rs` reads all four and draws the Logos view's panel from them.
 The figures its tests hold were read off the files with `jq`, never off the
 code under test:
 
@@ -71,6 +79,17 @@ jq -c '{file: .file, marks: [.marks[] | [.part, .first, .last, .decisions, .rule
 ```json
 {"file":{"decisions":1,"rules":0,"theirs":0},"marks":[["cargo repo . header/Header#",1,3,1,0,0],
  ["cargo repo . header/impl#[Header]read().",6,8,1,1,0]],"left_out":0}
+```
+
+```sh
+jq -c '[.decisions.shown[] | [.quoted.what, .introduced.whose,
+  (.superseded_by_someone_else // [] | length)]], .decisions.total' whose.json
+```
+
+```json
+[["Try a cache later.","this_machine",0],["Keep area in one function.","not_committed",0],
+ ["Area is width times height.","yours",1],["Round the area down.","someone_else",0]]
+4
 ```
 
 Re-run each after replacing its file, and change the tests to match.

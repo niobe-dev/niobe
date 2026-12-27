@@ -10767,7 +10767,7 @@ fn logos_level() -> niobe_tui::logos::Level {
 
 /// The facets `logos node src/shapes.py --json` answered for that scenario.
 fn logos_facets() -> niobe_tui::logos::Facets {
-    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, WorkRow};
+    use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, Whose, WorkRow};
     let tokens = |model: &str, [input, output, cache_write, cache_read]: [u64; 4]| ModelTokens {
         model: model.to_owned(),
         input,
@@ -10783,6 +10783,9 @@ fn logos_facets() -> niobe_tui::logos::Facets {
             why: Some("It was the sum.".to_owned()),
             by: "a person".to_owned(),
             at: "2026-12-24T23:50:05.052Z".to_owned(),
+            // That Logos predates the word, which Niobe reads as not known.
+            whose: Whose::NotKnown,
+            superseded_by_others: 0,
         }],
         decisions_total: 1,
         work: vec![WorkRow {
@@ -10830,6 +10833,77 @@ fn the_logos_view_draws_a_level_as_logos_laid_it_out_and_the_chosen_parts_facets
     });
 
     assert_snapshot("logos-view-120x30", &screen(&mut app, 120, 30));
+}
+
+/// The decisions `logos node src/shapes.py --json` answered for a part with
+/// one of each owner Logos tells apart, newest first: the scenario is in
+/// niobe-cli's `tests/fixtures/logos/README.md`, beside its `whose.json`.
+fn logos_decisions_of_each_owner() -> niobe_tui::logos::Facets {
+    use niobe_tui::logos::{Decided, Whose};
+    let decided = |what: &str, why: Option<&str>, at: &str, whose, superseded_by_others| Decided {
+        what: what.to_owned(),
+        why: why.map(str::to_owned),
+        by: "a person".to_owned(),
+        at: at.to_owned(),
+        whose,
+        superseded_by_others,
+    };
+    let mut facets = logos_facets();
+    facets.decisions = vec![
+        decided(
+            "Try a cache later.",
+            None,
+            "2026-12-27T07:25:29.981Z",
+            Whose::ThisMachine,
+            0,
+        ),
+        decided(
+            "Keep area in one function.",
+            None,
+            "2026-12-27T07:24:38.415Z",
+            Whose::NotCommitted,
+            0,
+        ),
+        decided(
+            "Area is width times height.",
+            Some("It was the sum."),
+            "2026-12-27T07:24:38.196Z",
+            Whose::Yours,
+            1,
+        ),
+        decided(
+            "Round the area down.",
+            None,
+            "2026-12-27T07:24:38.312Z",
+            Whose::SomeoneElse,
+            0,
+        ),
+    ];
+    facets.decisions_total = 4;
+    facets
+}
+
+#[test]
+fn the_logos_view_says_whose_each_decision_is_and_draws_none_but_the_operators_as_theirs() {
+    use niobe_tui::logos::{Answer, Asked};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = empty_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    app.logos_answered(Answer::Level {
+        at: None,
+        read: Ok(logos_level()),
+    });
+    app.take_logos_asks();
+    app.logos_answered(Answer::Part {
+        part: "src/shapes.py".to_owned(),
+        read: Ok(logos_decisions_of_each_owner()),
+    });
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+
+    assert_snapshot("logos-view-whose-120x30", &screen(&mut app, 120, 30));
 }
 
 #[test]

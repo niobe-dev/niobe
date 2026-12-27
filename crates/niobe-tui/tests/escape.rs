@@ -985,7 +985,7 @@ fn logos_matrix(p: &str) -> App {
 /// The panel of the part chosen, every decision shown: what was decided, why,
 /// who and when are a record's text, which a clone brings.
 fn logos_panel(p: &str) -> App {
-    use niobe_tui::logos::{Answer, Decided, Edits, Facets, ModelTokens, WorkRow};
+    use niobe_tui::logos::{Answer, Decided, Edits, Facets, ModelTokens, Whose, WorkRow};
     let mut app = logos_boxes(p);
     let _ = app.take_logos_asks();
     app.logos_answered(Answer::Part {
@@ -998,6 +998,8 @@ fn logos_panel(p: &str) -> App {
                 why: Some(format!("because {p}")),
                 by: format!("an agent, model{p}"),
                 at: format!("2026-12-25{p}"),
+                whose: Whose::SomeoneElse,
+                superseded_by_others: 0,
             }],
             decisions_total: 1,
             work: vec![WorkRow {
@@ -1208,7 +1210,7 @@ fn editor_card_answered(p: &str, read: Result<niobe_tui::logos::Facets, String>)
 /// The card of a part whose name, kind and decision are a record's text,
 /// every decision shown.
 fn editor_card(p: &str) -> App {
-    use niobe_tui::logos::{Decided, Edits, Facets};
+    use niobe_tui::logos::{Decided, Edits, Facets, Whose};
     let mut app = editor_card_answered(
         p,
         Ok(Facets {
@@ -1219,6 +1221,8 @@ fn editor_card(p: &str) -> App {
                 why: Some(format!("because {p}")),
                 by: format!("an agent, model{p}"),
                 at: format!("2026-12-25{p}"),
+                whose: Whose::SomeoneElse,
+                superseded_by_others: 0,
             }],
             decisions_total: 1,
             work: Vec::new(),

@@ -276,6 +276,32 @@ pub struct Decided {
     pub by: String,
     /// When, in UTC as Logos wrote it.
     pub at: String,
+    /// Whose it is, by the commit that brought its record in.
+    pub whose: Whose,
+    /// How many records committed by someone else, or by an author not
+    /// known to be the operator, say they supersede it: they hide none of
+    /// the operator's records, so it still stands.
+    pub superseded_by_others: usize,
+}
+
+/// Whose a decision is, as Logos tells it by the commit that brought its
+/// record in. A record someone else committed came with the repository and
+/// speaks for nobody here, whatever author it names inside; anyone can write
+/// any email into a commit, so this tells what arrived with a clone from what
+/// the operator committed, not who wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// Added by a commit authored under the operator's email.
+    Yours,
+    /// Added by a commit authored under another email.
+    SomeoneElse,
+    /// Added by a commit whose author nothing could compare with the
+    /// operator, or Logos did not say.
+    NotKnown,
+    /// In the repository's records, and not committed yet.
+    NotCommitted,
+    /// Kept on this machine alone, never committed.
+    ThisMachine,
 }
 
 /// The commits of one type of work that changed a part.
