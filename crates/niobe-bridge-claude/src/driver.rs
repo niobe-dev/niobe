@@ -3963,19 +3963,43 @@ mod tests {
         body: &str,
         configure: impl FnOnce(&mut Options),
     ) -> (Session, tempfile::TempDir) {
+        let (dir, script) = written_stand_in(body);
+        started_from(dir, script, configure)
+    }
+
+    /// A directory holding a `claude` that is the shell script `body`, and
+    /// the script's path.
+    #[cfg(unix)]
+    fn written_stand_in(body: &str) -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a scratch directory");
         let script = dir.path().join("claude");
         std::fs::write(&script, format!("#!/bin/sh\n{body}")).expect("the stand-in is written");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in is made executable");
+        (dir, script)
+    }
 
+    /// A session started on the stand-in `script` in `dir`, with the options
+    /// `configure` leaves.
+    #[cfg(unix)]
+    fn started_from(
+        dir: tempfile::TempDir,
+        script: PathBuf,
+        configure: impl FnOnce(&mut Options),
+    ) -> (Session, tempfile::TempDir) {
         let mut options = options();
         options.binary = script;
         options.cwd = dir.path().to_path_buf();
         configure(&mut options);
         (spawn_written(&options), dir)
     }
+
+    /// The most a test waits on a stand-in that is answering: only a hang
+    /// takes this long, while a loaded machine can take seconds to start a
+    /// script and the programs it runs.
+    #[cfg(unix)]
+    const NO_HANG: Duration = Duration::from_secs(60);
 
     /// A stand-in CLI that leaves every line it reads in `in.txt` beside it
     /// and answers its `n`th `mcp_status` with the servers `answers` holds
@@ -3995,13 +4019,24 @@ mod tests {
             ));
         }
         let body = format!(
-            "here=$(dirname \"$0\")\nn=0\nwhile IFS= read -r line; do\n\
+            "here=${{0%/*}}\nn=0\nwhile IFS= read -r line; do\n\
              printf '%s\\n' \"$line\" >> \"$here/in.txt\"\n\
              case \"$line\" in *'\"mcp_status\"'*)\n\
-             id=$(printf '%s' \"$line\" | sed 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/')\n\
+             id=${{line#*'\"request_id\":\"'}}\n\
+             id=${{id%%'\"'*}}\n\
              n=$((n+1))\n{cases};;\nesac\ndone\n"
         );
-        started_with(&body, |options| {
+        let (dir, script) = written_stand_in(&body);
+        // A script's first exec can be held for seconds while the machine's
+        // endpoint security looks at it, and the driver's wait for the
+        // server starts with the session; started once here, with nothing to
+        // read, the session's start is not the first.
+        let warmed = std::process::Command::new(&script)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .expect("the stand-in runs");
+        assert!(warmed.success(), "{warmed:?}");
+        started_from(dir, script, |options| {
             options.appended_unless_connected = Some(UnlessConnected {
                 prompt: "STATE YOUR DECISIONS".to_owned(),
                 server: "logos".to_owned(),
@@ -4022,7 +4057,7 @@ mod tests {
                 return line["request"].clone();
             }
             assert!(
-                started.elapsed() < Duration::from_secs(30),
+                started.elapsed() < NO_HANG + Duration::from_secs(30),
                 "no initialize was read: {read}"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -4037,7 +4072,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn words_asked_unless_logos_connects_are_left_out_where_it_has() {
-        let (session, dir) = answering_mcp_status(&[LOGOS_CONNECTED], Duration::from_secs(20));
+        let (session, dir) = answering_mcp_status(&[LOGOS_CONNECTED], NO_HANG);
         let initialize = initialize_read(dir.path());
         assert_eq!(initialize.get("appendSystemPrompt"), None, "{initialize}");
         drop(session);
@@ -4046,10 +4081,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_logos_still_connecting_is_waited_for_before_the_cli_is_initialized() {
-        let (session, dir) = answering_mcp_status(
-            &[LOGOS_PENDING, LOGOS_PENDING, LOGOS_CONNECTED],
-            Duration::from_secs(20),
-        );
+        let (session, dir) =
+            answering_mcp_status(&[LOGOS_PENDING, LOGOS_PENDING, LOGOS_CONNECTED], NO_HANG);
         let initialize = initialize_read(dir.path());
         assert_eq!(initialize.get("appendSystemPrompt"), None, "{initialize}");
         let asked = std::fs::read_to_string(dir.path().join("in.txt")).unwrap_or_default();
@@ -4065,7 +4098,7 @@ mod tests {
     #[test]
     fn words_asked_unless_logos_connects_are_asked_where_it_did_not() {
         for servers in [OTHER_CONNECTED, LOGOS_FAILED, "[]"] {
-            let (session, dir) = answering_mcp_status(&[servers], Duration::from_secs(20));
+            let (session, dir) = answering_mcp_status(&[servers], NO_HANG);
             let initialize = initialize_read(dir.path());
             assert_eq!(
                 initialize["appendSystemPrompt"], "STATE YOUR DECISIONS",
