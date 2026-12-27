@@ -42,12 +42,32 @@
 #
 # https://platform.claude.com/docs/en/about-claude/pricing for the rates, and
 # its fast-mode section for `fast`: twice the standard rates on every token,
-# for Claude Opus 5.5, 5 and 4.8 (read 28 September 2026);
+# for Claude Opus 5.5, 5 and 4.8 (read 28 September 2026), and $16 / $80 for
+# Claude Fable 5.2, twice its standard rates (read 27 December 2026);
 # https://platform.claude.com/docs/en/release-notes/overview for the dates they
 # changed on, and each model's page for its release date. The `[1m]` ids are
 # the spelling Claude Code uses for a model with its 1M-token window selected;
 # they are listed only for models whose window is billed at standard rates, or
 # where the long-context rates say what it costs.
+
+# Claude Fable 5.2, released on 9 November 2026. Its cache reads are 2.5% of
+# input (0.20 on 8.00), as Fable 5.1's are, and its fast mode is $16 / $80,
+# twice its standard rates (pricing page and release notes, read 27 December
+# 2026).
+[[model]]
+ids = [
+    "claude-fable-5-2",
+    "claude-fable-5-2[1m]",
+]
+
+[[model.price]]
+from = 2026-11-09
+input = 8.00
+output = 40.00
+cache_read = 0.20
+cache_write = 10.00
+cache_write_1h = 16.00
+fast = 2
 
 # Claude Fable 5.1. Its cache reads are 2.5% of input (0.25 on 10.00), as the
 # pricing page lists them; Fable 5's are the usual 10%.
@@ -358,7 +378,9 @@ cache_write_1h = 2.00
 # endpoint is in us-east-1, and no profile id for it is documented. Claude Opus
 # 5.5 is not listed either: neither its Bedrock rates nor its profile ids were
 # read from AWS's price list or a model card for this table, so a Bedrock
-# session on it is unpriced rather than guessed.
+# session on it is unpriced rather than guessed. Claude Fable 5.2 is not
+# listed for the same reason: the models overview names its Bedrock id,
+# `global.anthropic.claude-fable-5-2`, but AWS's rates for it were not read.
 #
 # Claude Sonnet 5.5's rates were read from the copy of 30 September 2026, two
 # days after its release, and its profile ids from its model card,
@@ -709,7 +731,8 @@ cache_write = 1.75
 # window", and "for every model with a 1M-token context window, 1M is the
 # default". The models overview
 # (https://platform.claude.com/docs/en/models/overview) lists Claude Haiku 4.5
-# at 200K. The dates are the release dates the prices above start from. A
+# at 200K, and Claude Fable 5.2 at "1M tokens" (read 27 December 2026). The
+# dates are the release dates the prices above start from. A
 # window belongs to the model, so a Bedrock profile id has the window of the
 # model it routes to.
 #
@@ -718,6 +741,17 @@ cache_write = 1.75
 # a maximum input and a maximum output. The window is what is listed here: it
 # is the input and the output together, as this table means a window, and on
 # every page it is the two caps added up.
+
+# Claude Fable 5.2
+[[context]]
+ids = [
+    "claude-fable-5-2",
+    "claude-fable-5-2[1m]",
+]
+
+[[context.window]]
+from = 2026-11-09
+tokens = 1_000_000
 
 # Claude Fable 5.1
 [[context]]

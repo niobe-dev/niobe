@@ -46,6 +46,24 @@ fn the_claude_5_models_have_a_million_token_window() {
     }
 }
 
+/// The models overview lists Claude Fable 5.2, released on 9 November 2026,
+/// at "1M tokens"; before its release it has no window here.
+#[test]
+fn fable_5_2_has_a_million_token_window_from_its_release() {
+    for model in ["claude-fable-5-2", "claude-fable-5-2[1m]"] {
+        assert_eq!(
+            bundled().context_window(model, date(2026, 11, 9)),
+            Some(1_000_000),
+            "{model}"
+        );
+        assert_eq!(
+            bundled().context_window(model, date(2026, 11, 8)),
+            None,
+            "{model} before its release"
+        );
+    }
+}
+
 /// The models overview lists Claude Haiku 5.5, released on 7 October 2026, at
 /// "1M tokens" and gives it no dated id.
 #[test]
