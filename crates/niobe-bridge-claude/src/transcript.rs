@@ -2183,6 +2183,9 @@ impl Fold {
                 terminal_reason: None,
                 // A transcript read back runs nothing, so no turn follows.
                 queued_turn_count: None,
+                // Nor does it count the turn's requests, so a turn read from
+                // it is never said to have ended without a reply.
+                num_turns: None,
             }));
         if spans_turns {
             billed.retain(|event| !matches!(event, Event::TurnEnded));

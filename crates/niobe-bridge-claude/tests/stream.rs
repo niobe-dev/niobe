@@ -2212,6 +2212,51 @@ fn a_prompt_the_cli_held_is_taken_in_where_it_says_it_started_it() {
     assert_eq!(follows, [ends[1] - 1], "{events:#?}");
 }
 
+/// A question sent while the session's agent worked through four shell
+/// commands, which the CLI took in beside the first command's result and the
+/// model answered in a thinking block before its next call, with no text. See
+/// `tests/fixtures/README.md`.
+const QUESTION_ANSWERED_WHILE_WORKING: &str =
+    include_str!("fixtures/question-answered-while-working.jsonl");
+
+/// The words that answer a prompt taken in mid-turn are the agent's reply to
+/// it, whichever block they came in: the operator asked, and this is what the
+/// agent said back. Read as what it is doing, they would be drawn as an aside
+/// and the question would look unanswered.
+#[test]
+fn a_question_taken_in_mid_turn_and_answered_in_thinking_reads_as_the_reply() {
+    let events = translate(QUESTION_ANSWERED_WHILE_WORKING);
+
+    assert!(warnings(&events).is_empty(), "{events:#?}");
+    let taken = events
+        .iter()
+        .position(|event| matches!(event, Event::PromptTaken))
+        .expect("the question is taken in");
+    let answer = "Both reads ran fully in parallel and finished in about 5.7s and 4.3s; \
+                  I'm continuing with the remaining three.";
+    let said = events[taken..]
+        .iter()
+        .find_map(|event| match event {
+            Event::AssistantMessage { text, agent: None } => Some(("reply", text.as_str())),
+            Event::Narration { text, agent: None } => Some(("narration", text.as_str())),
+            _ => None,
+        })
+        .expect("the agent says something after it");
+    assert_eq!(said, ("reply", answer), "{events:#?}");
+    assert!(
+        !events[taken..]
+            .iter()
+            .any(|event| matches!(event, Event::Narration { agent: None, .. })),
+        "the answer is said once: {events:#?}"
+    );
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|notice| notice.contains("without a reply")),
+        "the turn replied: {events:#?}"
+    );
+}
+
 fn interrupted() -> Vec<Event> {
     translate(include_str!("fixtures/interrupted.jsonl"))
 }

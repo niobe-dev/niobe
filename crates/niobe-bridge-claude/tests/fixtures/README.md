@@ -1602,6 +1602,60 @@ The test expects `Event::PromptTaken` twice — between the call's end and
 the "kiwi" reply, and between the compaction's turn end and the "plum"
 reply — three turn ends, and no notice or warning.
 
+## `question-answered-while-working.jsonl`
+
+A question sent while the session's agent worked, recorded from Claude Code
+2.1.358 on 27 December 2026 on `opus`, which the CLI ran as
+`claude-opus-5-6`, headless with the driver's `--input-format stream-json`,
+`--output-format stream-json`, `--verbose` and `--include-partial-messages`,
+each prompt sent with a `uuid`:
+
+1. "Start two sub-agents in parallel, each in the background: one counts the
+   lines of every .py file here, the other lists every TODO comment. Then,
+   while they run, run these four shell commands yourself, one after another
+   and not in the background, each as its own call: python3 -c "import time;
+   time.sleep(12)" four times. Only after all four, give me one short summary
+   of everything.", sent while the CLI was idle;
+2. "are the subagents running truly in parallel, or they're conflicting for
+   resources?", sent eight seconds after the two agents were launched, while
+   the first `sleep` ran.
+
+The lines are the CLI's own, in the order it printed them. The only edits: the
+answer to `initialize` cut to an empty `commands` list and the keys that say
+what state the session is in; the auto-memory path, the messaging socket and
+the sign-in's organisation left out; `system`/`init` cut to the CLI's own
+tools, agents and commands, with no MCP server, plugin or skill;
+`commands_changed` cut to its non-MCP commands; the home directory rewritten
+to `/Users/operator`, the scratch directory's two names to `work` and `probe`
+and the user id in the CLI's task directory to 501.
+
+What it settles, read off it with `jq`:
+
+- **The question is held, then taken in beside a call's result** (lines 99
+  and 102): `queued` while the first `sleep` ran, `started` on the line after
+  that call's `tool_result`, as `queued-prompts.jsonl` recorded on Sonnet.
+- **The model answers it in a thinking block and writes no text** (line 126):
+  the session's next message holds one `thinking` block with words in it —
+  "Both reads ran fully in parallel and finished in about 5.7s and 4.3s; I'm
+  continuing with the remaining three." — and the message after it the
+  second `sleep`'s `tool_use`. Its only `text` is the summary at line 216,
+  which does not come back to the question.
+- **One turn, ended in one `result`** (line 221): `success`, `num_turns` 7,
+  `queued_turn_count` 0.
+
+```sh
+jq -r 'select(.type=="command_lifecycle") | "\(input_line_number) \(.state)"' question-answered-while-working.jsonl
+jq -r 'select(.type=="assistant" and .parent_tool_use_id==null) | "\(input_line_number) " + ([.message.content[].type] | join(","))' question-answered-while-working.jsonl
+jq -c 'select(.type=="result") | {subtype, num_turns, queued_turn_count}' question-answered-while-working.jsonl
+```
+
+`tests/stream.rs` expects the words of that thinking block as the session's
+reply, after `Event::PromptTaken`, with no narration of the session's after
+it and no notice that the turn ended without a reply; the binary's
+`tests/answered.rs` types both prompts where they were sent and expects the
+transcript to draw them as the agent's reply under the question, live and
+folded again.
+
 ## `cut-off.jsonl`
 
 **Assembled, not recorded as a whole**, from a session on Claude Code 2.1.288

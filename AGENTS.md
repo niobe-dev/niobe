@@ -690,7 +690,10 @@ reviewers that encode both, for an agent working in this tree.
   and a turn that ends with one still held, or with the CLI counting one still queued, as a turn that says
   another follows — and reads the words of a thinking block, where the CLI carries
   any, as the model's `Narration` of what it is doing, which the CLI shows and which is not its
-  reply, said before the call it led to — and reads a request the CLI marks
+  reply, said before the call it led to — but the first words the session's agent says after
+  the CLI took in a prompt it held, which a model that writes its notes between calls as thinking
+  answers it in, as its reply — and says, as a notice before the turn ends, that a turn which
+  asked the model (`num_turns`) ended with nothing said to the operator — and reads a request the CLI marks
   `authentication_failed` — a login expired, refused or missing — as `SignInNeeded` rather than
   an error, which the shell offers `/login` for — and reads off the answer to `initialize`
   (`apiProvider`), before any turn, or else off a turn's result, a provider other

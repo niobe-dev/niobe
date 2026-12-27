@@ -1296,6 +1296,11 @@ pub(crate) struct Outcome {
     /// not say, and read as nothing where it is not a whole number.
     #[serde(default, deserialize_with = "lenient_count")]
     pub(crate) queued_turn_count: Option<u64>,
+    /// How many requests the turn made of the model: none for a command the
+    /// CLI answers itself, such as `/clear`. Absent where the CLI does not
+    /// say, and read as nothing where it is not a whole number.
+    #[serde(default, deserialize_with = "lenient_count")]
+    pub(crate) num_turns: Option<u64>,
 }
 
 impl Outcome {

@@ -175,10 +175,10 @@ fn of_tool(tool: &str) -> Option<Reading> {
             Work::Delegating
         }
         "ToolSearch" | "TodoWrite" | "TodoRead" | "TaskCreate" | "TaskGet" | "TaskList"
-        | "TaskUpdate" | "ScheduleWakeup" | "CronCreate" | "CronDelete" | "CronList"
-        | "BashOutput" | "KillShell" | "KillBash" | "TaskOutput" | "TaskStop" | "Monitor"
-        | "PushNotification" | "ExitPlanMode" | "EnterPlanMode" | "Skill" | "SlashCommand"
-        | "AskUserQuestion" => Work::Housekeeping,
+        | "TaskUpdate" | "McpTaskCheck" | "ScheduleWakeup" | "CronCreate" | "CronDelete"
+        | "CronList" | "BashOutput" | "KillShell" | "KillBash" | "TaskOutput" | "TaskStop"
+        | "Monitor" | "PushNotification" | "ExitPlanMode" | "EnterPlanMode" | "Skill"
+        | "SlashCommand" | "AskUserQuestion" => Work::Housekeeping,
         _ => return None,
     };
     Some(Reading {
@@ -1222,6 +1222,7 @@ mod tests {
             ("CronDelete", Work::Housekeeping),
             ("CronList", Work::Housekeeping),
             ("Monitor", Work::Housekeeping),
+            ("McpTaskCheck", Work::Housekeeping),
             ("PushNotification", Work::Housekeeping),
             ("LSP", Work::Exploring),
             ("SendMessage", Work::Delegating),

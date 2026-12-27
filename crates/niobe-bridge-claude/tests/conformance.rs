@@ -732,6 +732,7 @@ const OTHER_ON_PURPOSE: &[&str] = &[
     // either to read it from: each is shown by its own name.
     "DesignSync",
     "ReportFindings",
+    "SavePlugin",
 ];
 
 /// Every tool the CLI says it offers is put under the kind of work its name

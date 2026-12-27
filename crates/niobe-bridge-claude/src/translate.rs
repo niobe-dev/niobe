@@ -187,6 +187,9 @@ const STOPPED: &str = "stopped by the operator";
 
 /// What the transcript says of a turn an interrupt ended.
 const STOPPED_TURN: &str = "The turn was stopped by the operator.";
+/// What a turn that asked the model and ended with nothing said to the
+/// operator says in place of the reply it never drew.
+const NO_REPLY: &str = "The agent ended the turn without a reply.";
 
 /// One model a bill names, as a reconciliation reads it.
 #[derive(Debug)]
@@ -809,6 +812,14 @@ pub struct Translator {
     /// `init` the CLI starts each turn with, or the agent's first message
     /// where no `init` came, to the turn's `result`.
     turn_under_way: bool,
+    /// Whether the session's agent owes an answer to a prompt the CLI took
+    /// in while it was busy, and has said nothing since: its next words are
+    /// that answer, in whichever block they come.
+    answer_owed: bool,
+    /// Whether the session's own agent has said anything to the operator in
+    /// the turn under way, which a turn that asked the model and ended
+    /// without it says in its place.
+    replied: bool,
     /// The calls of the session's own agent that put a sub-agent or a shell
     /// command in the background, until the CLI says it ended. The CLI tells
     /// the agent of their ends; a sub-agent's own background work it tells
@@ -986,6 +997,8 @@ impl Translator {
             commands_started: BTreeSet::new(),
             commands_held: BTreeSet::new(),
             turn_under_way: false,
+            answer_owed: false,
+            replied: false,
             main_background: BTreeSet::new(),
             untaken_end: false,
             unattributed: Vec::new(),
@@ -1469,6 +1482,7 @@ impl Translator {
             "started" => {
                 if self.commands_held.remove(&id) {
                     out.push(Event::PromptTaken);
+                    self.answer_owed = true;
                 }
                 self.commands_started.insert(id);
             }
@@ -2735,6 +2749,9 @@ impl Translator {
                 if written_by_cli && agent.is_none() {
                     self.goal_replied(&text, out);
                 }
+                if agent.is_none() {
+                    self.said_to_the_operator();
+                }
                 let text = lines_kept_where(written_by_cli, text);
                 out.push(Event::AssistantMessage { text, agent });
                 return;
@@ -2801,11 +2818,32 @@ impl Translator {
             }
         }
 
+        // The first words the session's agent says after the CLI took in a
+        // prompt it held are its answer to it, though a model that writes
+        // its notes between calls as thinking wrote them in a thinking block
+        // with no text beside it (`question-answered-while-working.jsonl`).
+        // The CLI prints each block of a message on a line of its own, so a
+        // note followed by text in one message is said as two replies: the
+        // note is not told apart from an answer before the text comes, which
+        // by then is streaming.
+        if agent.is_none() && text.is_empty() && self.answer_owed && !narration.is_empty() {
+            text = narration
+                .drain(..)
+                .filter_map(|event| match event {
+                    Event::Narration { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
         // What the model said of its work comes before it, as the CLI shows
         // it; then the text, which is what it said before it acted, and the
         // transcript reads in that order.
         out.append(&mut narration);
         if !text.is_empty() {
+            if agent.is_none() {
+                self.said_to_the_operator();
+            }
             if written_by_cli && agent.is_none() {
                 self.goal_replied(&text, out);
             }
@@ -2813,6 +2851,13 @@ impl Translator {
             out.push(Event::AssistantMessage { text, agent });
         }
         out.append(&mut calls);
+    }
+
+    /// Marks the session's agent as having said something to the operator in
+    /// the turn under way, which also answers a prompt it owed an answer.
+    fn said_to_the_operator(&mut self) {
+        self.replied = true;
+        self.answer_owed = false;
     }
 
     /// What the CLI's own reply `said` reports of the goal, where it answers
@@ -3797,6 +3842,8 @@ impl Translator {
         self.goal_checked_at_end(out);
         let queued = outcome.queued_turn_count.unwrap_or(0) > 0;
         self.turn_under_way = false;
+        self.answer_owed = false;
+        let replied = std::mem::take(&mut self.replied);
         // The CLI starts a turn of its own straight after this one on work
         // that ended under it, and on a message of the operator's it still
         // holds: one it counts as queued, or one it said it queued behind
@@ -3918,6 +3965,13 @@ impl Translator {
             });
         } else {
             out.extend(failure.map(Failure::said));
+            // A command the CLI answers itself asks the model nothing, and
+            // says it made no request; where it does not say, nothing is.
+            if !replied && outcome.num_turns.is_some_and(|requests| requests > 0) {
+                out.push(Event::Notice {
+                    message: NO_REPLY.to_owned(),
+                });
+            }
         }
 
         if owes_a_turn {
@@ -12115,6 +12169,202 @@ mod tests {
         };
         assert_eq!(text, "Reading the scene code next.");
         assert_eq!(name, "Read");
+    }
+
+    fn said_of(id: &str, state: &str) -> String {
+        format!(r#"{{"type":"command_lifecycle","command_uuid":"{id}","state":"{state}"}}"#)
+    }
+
+    fn thought(id: &str, words: &str, agent: Option<&str>) -> String {
+        let parent = agent.map_or("null".to_owned(), |agent| format!(r#""{agent}""#));
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"model":"opus-5","id":"{id}","content":[{{"type":"thinking","thinking":"{words}","signature":"c2ln"}}]}}}}"#
+        )
+    }
+
+    fn wrote(id: &str, words: &str, agent: Option<&str>) -> String {
+        let parent = agent.map_or("null".to_owned(), |agent| format!(r#""{agent}""#));
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"model":"opus-5","id":"{id}","content":[{{"type":"text","text":"{words}"}}]}}}}"#
+        )
+    }
+
+    /// A turn the CLI ran to its end after `requests` requests of the model.
+    fn ended_after(requests: u64) -> String {
+        format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"num_turns":{requests},"result":"","terminal_reason":"completed"}}"#
+        )
+    }
+
+    /// A prompt the CLI held while the turn its `init` began ran, then took in.
+    fn taken_mid_turn(translator: &mut Translator) -> Vec<Event> {
+        let mut events = translator.line(&said_of("asked", "queued"));
+        events.extend(translator.line(&said_of("asked", "started")));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::PromptTaken))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        events
+    }
+
+    /// Claude Opus 5.6 answers a prompt taken in mid-turn in the progress
+    /// note it writes before its next call, as recorded from 2.1.358
+    /// (`question-answered-while-working.jsonl`): those words are its reply.
+    #[test]
+    fn the_words_that_answer_a_prompt_taken_mid_turn_are_the_reply() {
+        let mut translator = translator();
+        taken_mid_turn(&mut translator);
+
+        let answer = translator.line(&thought("m1", "They ran in parallel.", None));
+        let later = translator.line(&thought("m2", "Running the next one.", None));
+
+        assert_eq!(
+            answer,
+            [Event::AssistantMessage {
+                text: "They ran in parallel.".to_owned(),
+                agent: None
+            }]
+        );
+        assert_eq!(
+            later,
+            [Event::Narration {
+                text: "Running the next one.".to_owned(),
+                agent: None
+            }],
+            "only the first words after the prompt answer it"
+        );
+    }
+
+    #[test]
+    fn a_prompt_taken_mid_turn_and_answered_in_text_keeps_its_narration_apart() {
+        let mut translator = translator();
+        taken_mid_turn(&mut translator);
+
+        let events = translator.line(
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"model":"opus-5","id":"m1","content":[{"type":"thinking","thinking":"Looking.","signature":"c2ln"},{"type":"text","text":"Yes, in parallel."}]}}"#,
+        );
+
+        assert_eq!(
+            events,
+            [
+                Event::Narration {
+                    text: "Looking.".to_owned(),
+                    agent: None
+                },
+                Event::AssistantMessage {
+                    text: "Yes, in parallel.".to_owned(),
+                    agent: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sub_agents_words_never_answer_the_sessions_prompt() {
+        let mut translator = translator();
+        taken_mid_turn(&mut translator);
+
+        let agents = translator.line(&thought("s1", "Counting lines.", Some("toolu_task")));
+        let own = translator.line(&thought("m1", "They ran in parallel.", None));
+
+        assert!(
+            matches!(agents.as_slice(), [Event::Narration { agent: Some(_), .. }]),
+            "{agents:?}"
+        );
+        assert!(
+            matches!(
+                own.as_slice(),
+                [Event::AssistantMessage { agent: None, .. }]
+            ),
+            "{own:?}"
+        );
+    }
+
+    #[test]
+    fn no_words_answer_a_prompt_after_the_turn_it_was_taken_into_ends() {
+        let mut translator = translator();
+        taken_mid_turn(&mut translator);
+        translator.line(&ended_after(2));
+
+        let next = translator.line(&thought("m1", "Starting over.", None));
+
+        assert!(
+            matches!(next.as_slice(), [Event::Narration { .. }]),
+            "{next:?}"
+        );
+    }
+
+    /// A turn that asked the model and ended with nothing said to the
+    /// operator — thinking alone, or only calls — says so, rather than leave
+    /// the operator wondering whether a reply was lost.
+    #[test]
+    fn a_turn_that_ends_without_a_reply_says_so_before_it_ends() {
+        let mut translator = translator();
+
+        let mut events = translator.line(&thought("m1", "Thinking it over.", None));
+        events.extend(translator.line(&wrote("s1", "Done counting.", Some("toolu_task"))));
+        events.extend(translator.line(&ended_after(1)));
+
+        assert_eq!(notices(&events), [NO_REPLY], "{events:?}");
+        let said = events
+            .iter()
+            .position(|event| matches!(event, Event::Notice { .. }));
+        let ended = events
+            .iter()
+            .position(|event| matches!(event, Event::TurnEnded));
+        assert!(said < ended, "{events:?}");
+    }
+
+    #[test]
+    fn a_turn_that_replied_says_nothing_of_a_reply() {
+        let mut translator = translator();
+
+        let mut events = translator.line(&wrote("m1", "Here it is.", None));
+        events.extend(translator.line(&ended_after(1)));
+        events.extend(translator.line(&thought("m2", "Thinking it over.", None)));
+        events.extend(translator.line(&ended_after(1)));
+
+        assert_eq!(
+            notices(&events),
+            [NO_REPLY],
+            "a reply speaks for its own turn alone: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .position(|event| matches!(event, Event::Notice { .. }))
+                > events
+                    .iter()
+                    .position(|event| matches!(event, Event::TurnEnded)),
+            "{events:?}"
+        );
+    }
+
+    /// A command the CLI answers itself — `/clear`, `/compact` — asks the
+    /// model nothing, so no reply was owed; and a turn the operator stopped
+    /// or that failed already says why it ended.
+    #[test]
+    fn a_turn_no_reply_was_owed_by_says_nothing_of_one() {
+        for end in [
+            ended_after(0),
+            r#"{"type":"result","subtype":"success","is_error":false,"result":""}"#.to_owned(),
+            STOPPED_TOOLS.to_owned(),
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":3}"#
+                .to_owned(),
+        ] {
+            let mut translator = translator();
+
+            let events = translator.line(&end);
+
+            assert!(
+                !notices(&events).iter().any(|notice| notice == NO_REPLY),
+                "{end}: {events:?}"
+            );
+        }
     }
 
     #[test]
