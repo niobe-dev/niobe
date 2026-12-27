@@ -1030,7 +1030,9 @@ reviewers that encode both, for an agent working in this tree.
   agents under its `.claude/` by everything under them, as the repository's own are — as the trust record
   agrees to it: each file under it by its SHA-256 and each link by where it
   really leads — what it reaches hashed where that is in the repository, never read where it is
-  not, and one through the reading process's own places leaving no manifest — leaving out what git ignores and does not track, which no pull delivers, as `git ls-files`
+  not, and one through the reading process's own places leaving no manifest — leaving out what git ignores and does not track, which no pull delivers — but for a directory
+  reached that git ignores whole, the manifests and lockfiles beside it that decide what an install
+  puts there (`DECIDES`) — as `git ls-files`
   lists it once with nothing the repository configures run and five seconds to answer, past which
   nothing is left out, within one budget for everything a
   config names, past which it is not agreed to; with the

@@ -133,6 +133,13 @@ impl Ignored {
         !self.0.is_empty() && path.ancestors().any(|at| self.0.contains(at))
     }
 
+    /// The outermost directory git ignores that `path`, a real path, is or
+    /// is under: the one an install fills, whose parent holds what decides
+    /// what it holds.
+    pub fn outermost<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.ancestors().filter(|at| self.0.contains(*at)).last()
+    }
+
     /// Each path it names under `dir`, a real path, `dir` itself left out.
     pub fn under<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = &'a Path> {
         self.0
@@ -141,6 +148,40 @@ impl Ignored {
             .filter(move |at| *at != dir && at.starts_with(dir))
     }
 }
+
+/// The files that decide what an install puts in a directory git ignores
+/// beside them — `node_modules`, `.venv`, `vendor`, `target` — by their
+/// names: each package manager's manifest and lockfile, and the requirements
+/// files pip installs from by their usual names. A requirements file named
+/// otherwise, or one another includes, is not among them.
+const DECIDES: [&str; 26] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "pyproject.toml",
+    "requirements.txt",
+    "requirements-dev.txt",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "Pipfile",
+    "Pipfile.lock",
+    "setup.py",
+    "setup.cfg",
+    "Gemfile",
+    "Gemfile.lock",
+    "composer.json",
+    "composer.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "go.mod",
+    "go.sum",
+];
 
 /// How deep a directory may nest.
 const DEPTH: usize = 32;
@@ -378,7 +419,9 @@ fn follow(from: &Path, path: &Path, steps: &mut Steps) -> Result<PathBuf, Stop> 
 ///
 /// A directory in `avoid` — a CLI's own, which keeps its sign-in — is not
 /// walked into however the walk reaches it, and leaves no manifest. What
-/// `ignored` holds is left out.
+/// `ignored` holds is left out, but a directory reached that git ignores
+/// whole is recorded by what decides what an install puts there
+/// ([`DECIDES`]).
 pub fn of(
     dir: &Path,
     root: &Path,
@@ -425,8 +468,8 @@ impl Walk<'_> {
                 "{under} is the operator's own, a CLI's directory or the home directory, and is not read"
             ));
         }
-        if self.ignored.holds(&real) {
-            return Ok(());
+        if let Some(outermost) = self.ignored.outermost(&real) {
+            return self.decided(outermost);
         }
         if depth > DEPTH {
             return Err(format!("nests deeper than {DEPTH} directories"));
@@ -498,6 +541,38 @@ impl Walk<'_> {
                 ));
             }
             self.file(&real, path, shown)?;
+        }
+        Ok(())
+    }
+
+    /// What decides what `ignored`, a directory git ignores whole, holds:
+    /// each of [`DECIDES`] beside it that the clone holds, by its digest, and
+    /// each beside it that is a link, by where it says it leads. What an
+    /// install left in the directory is the operator's, but a pull changing
+    /// its lockfile, then the install run again, changes the code there.
+    fn decided(&mut self, ignored: &Path) -> Result<(), String> {
+        let Some(beside) = ignored.parent().filter(|at| at.starts_with(&self.root)) else {
+            return Ok(());
+        };
+        for name in DECIDES {
+            let path = beside.join(name);
+            let shown = path
+                .strip_prefix(&self.root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_symlink() {
+                let target = std::fs::read_link(&path).map_err(|error| error.to_string())?;
+                self.line(&["decided by link", &shown, &target.to_string_lossy()]);
+            } else if metadata.is_file() && !self.ignored.holds(&path) {
+                let digest = niobe_config::read::digest(&path, self.budget.bytes)
+                    .map_err(|error| format!("{shown}: {error}"))?;
+                self.budget.spend(metadata.len())?;
+                self.line(&["decided by", &shown, &digest]);
+            }
         }
         Ok(())
     }
