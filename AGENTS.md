@@ -1298,7 +1298,9 @@ reviewers that encode both, for an agent working in this tree.
   checks it against its published SHA-256 and puts `niobe` in `~/.local/bin`, then `logos` beside
   it from Logos' own latest release (`LOGOS_VERSION` another, `NIOBE_LOGOS=0` none) the same way,
   in a subshell of its own so that a logos that cannot be fetched, checked or put in place is said
-  and leaves niobe installed, and a logos already on `PATH` elsewhere is left as it is. It is
+  and leaves niobe installed, and a logos already on `PATH` elsewhere is left as it is. Each
+  download runs in the background and is waited for, so a Ctrl+C or a SIGTERM ends the one
+  under way with the installer rather than leaving it to run on after it. It is
   published with every release, so `releases/latest/download/install.sh` always matches the
   archives beside it. `crates/niobe-cli/tests/install.rs` runs it against a release laid out on
   disk, Logos' beside it.

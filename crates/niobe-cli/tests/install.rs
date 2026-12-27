@@ -24,6 +24,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -1252,6 +1253,149 @@ fn told_to_stop_while_it_checks_logos(signal: &str, code: i32) {
             said(&output)
         );
         assert_no_logos(root.path());
+    }
+}
+
+#[test]
+fn an_installer_told_to_stop_while_it_downloads_niobe_ends_the_download_and_installs_nothing() {
+    told_to_stop_while_it_downloads("niobe", "TERM", 143);
+}
+
+#[test]
+fn an_installer_interrupted_while_it_downloads_niobe_ends_the_download_and_installs_nothing() {
+    told_to_stop_while_it_downloads("niobe", "INT", 130);
+}
+
+#[test]
+fn an_installer_told_to_stop_while_it_downloads_logos_ends_the_download_with_it() {
+    told_to_stop_while_it_downloads("logos", "TERM", 143);
+}
+
+#[test]
+fn an_installer_interrupted_while_it_downloads_logos_ends_the_download_with_it() {
+    told_to_stop_while_it_downloads("logos", "INT", 130);
+}
+
+/// How long the stand-in download of logos blocks for, in seconds, unless it
+/// is ended: far past [`DOWNLOAD_ENDED_WITHIN`], so a download left running
+/// cannot pass for one that was ended.
+const DOWNLOAD_BLOCKS: u64 = 60;
+
+/// How soon after it was told to stop the installer and the download it had
+/// under way are both gone, however loaded the machine is.
+const DOWNLOAD_ENDED_WITHIN: Duration = Duration::from_secs(30);
+
+/// The installer sent `signal` while a `curl` that never finishes downloads
+/// the archive of `binary`, under every shell [`shells`] names: it ends with
+/// `code`, the download ends with it rather than running on after the
+/// installer has gone, nothing says the download failed, and that binary is
+/// not installed — niobe staying installed where it was logos.
+fn told_to_stop_while_it_downloads(binary: &str, signal: &str, code: i32) {
+    for shell in shells() {
+        let root = tempfile::tempdir().expect("a temporary directory can be made");
+        let release = release(root.path());
+        logos_release(root.path(), "#!/bin/sh\necho 'logos 9.9.9'\n");
+        let pid = root.path().join("installer.pid");
+        let downloading = root.path().join("download.pid");
+        let tools = root.path().join("tools");
+        tools_without(&tools, &["curl", "wget"]);
+        // Every file is fetched by copying it but the binary's archive, whose
+        // download signals the installer and then blocks, under the process
+        // id it noted, holding the installer's output open while it runs.
+        script(
+            &tools.join("curl"),
+            &format!(
+                "url= file=\n\
+                 while [ $# -gt 0 ]; do\n\
+                 case \"$1\" in -o) file=$2; shift ;; --proto) shift ;; -*) ;; *) url=$1 ;; esac\n\
+                 shift\n\
+                 done\n\
+                 case \"$url\" in\n\
+                 */{binary}-*.tar.gz)\n\
+                 echo $$ > '{downloading}'\n\
+                 tries=0\n\
+                 while [ ! -s '{pid}' ] && [ \"$tries\" -lt 500 ]; do sleep 0.01; tries=$((tries + 1)); done\n\
+                 kill -{signal} \"$(cat '{pid}')\"\n\
+                 exec sleep {DOWNLOAD_BLOCKS} ;;\n\
+                 file://*) cp \"${{url#file://}}\" \"$file\" ;;\n\
+                 *) exit 1 ;;\n\
+                 esac\n",
+                downloading = downloading.display(),
+                pid = pid.display(),
+            ),
+        );
+
+        let started = Instant::now();
+        let child = Command::new(shell)
+            .arg(installer())
+            .env_clear()
+            .env("PATH", &tools)
+            .env("HOME", root.path())
+            .env("NIOBE_INSTALL_DIR", root.path().join("bin"))
+            .env(
+                "NIOBE_DOWNLOAD_URL",
+                format!("file://{}", release.display()),
+            )
+            .env(
+                "LOGOS_DOWNLOAD_URL",
+                format!("file://{}", logos_release_dir(root.path()).display()),
+            )
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the shell is on this machine");
+        fs::write(&pid, child.id().to_string()).expect("the temporary directory is writable");
+        let output = child
+            .wait_with_output()
+            .expect("the installer was started and is waited on");
+        let took = started.elapsed();
+
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{shell} {signal}: {}",
+            said(&output)
+        );
+        assert!(
+            took < DOWNLOAD_ENDED_WITHIN,
+            "{shell} {signal}: the download held the installer's output open for {took:?}"
+        );
+        let download = fs::read_to_string(&downloading).expect("the download was started");
+        assert!(
+            gone_within(download.trim(), DOWNLOAD_ENDED_WITHIN),
+            "{shell} {signal}: the download of {binary} outlived the installer"
+        );
+        assert!(
+            !said(&output).contains("could not download"),
+            "{shell} {signal}: {}",
+            said(&output)
+        );
+        if binary == "logos" {
+            assert_installed(root.path());
+        } else {
+            assert!(!root.path().join("bin/niobe").exists(), "{shell} {signal}");
+            assert_nothing_staged(root.path());
+        }
+        assert_no_logos(root.path());
+    }
+}
+
+/// Whether the process `pid` is gone within `limit`, as `kill -0` finds it.
+fn gone_within(pid: &str, limit: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        let there = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !there {
+            return true;
+        }
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

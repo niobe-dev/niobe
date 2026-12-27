@@ -75,11 +75,40 @@ target() {
     printf '%s-%s\n' "$arch" "$os"
 }
 
+# The download under way in this shell, if any: the process a stop ends
+# before the shell does.
+fetching=""
+
+# Runs the download "$@" in the background and waits for it. A shell waiting
+# for a command in the foreground takes a trapped signal only once that
+# command ends, so a download that hangs would hold a stop up, or outlive the
+# shell it was stopped in; waited for with `wait`, the shell takes the signal
+# at once and its trap ends the download with it (stop_fetching).
+fetch() {
+    "$@" &
+    fetching=$!
+    fetched=0
+    wait "$fetching" || fetched=$?
+    fetching=""
+    return "$fetched"
+}
+
+# Ends the download under way in this shell, if any, and waits for it to go,
+# so that nothing it would say comes after the shell has gone. A background
+# command ignores SIGINT, so the terminal's Ctrl+C does not reach it; SIGTERM
+# does.
+stop_fetching() {
+    if [ -n "$fetching" ]; then
+        kill -TERM "$fetching" 2>/dev/null || :
+        wait "$fetching" 2>/dev/null || :
+    fi
+}
+
 # Fetches the URL $1 into the file $2, or ends the install saying which tool
 # could not: the URL is rarely what is wrong.
 download() {
     if command -v curl >/dev/null 2>&1; then
-        curl --proto '=https,file' --tlsv1.2 -fsSL "$1" -o "$2" ||
+        fetch curl --proto '=https,file' --tlsv1.2 -fsSL "$1" -o "$2" ||
             fail "curl could not download $1"
     elif command -v wget >/dev/null 2>&1; then
         wget_secure "$1" "$2" || fail "wget could not download $1"
@@ -95,11 +124,11 @@ download() {
 # option would have added.
 wget_secure() {
     if wget --help 2>&1 | grep -q -- '--https-only'; then
-        wget -q --https-only "$1" -O "$2"
+        fetch wget -q --https-only "$1" -O "$2"
         return
     fi
     case "$1" in
-        https://* | file://*) wget -q "$1" -O "$2" ;;
+        https://* | file://*) fetch wget -q "$1" -O "$2" ;;
         *) fail "this wget cannot be held to HTTPS, and $1 is not an https:// URL; install curl" ;;
     esac
 }
@@ -199,9 +228,11 @@ install_binary() {
 # shell waiting for a command in the foreground runs its traps only once that
 # command ends, and an async list ignores SIGINT: told to stop meanwhile, the
 # install sends the subshell SIGTERM and ends at once with the status it ends
-# with anywhere else. The subshell takes the signal once the command it is
-# running ends, before it puts logos in place, so a download under way runs to
-# its end after the installer has gone, and nothing is installed from it.
+# with anywhere else. A download is waited for in the background too (fetch),
+# so the subshell takes the signal at once and ends the download under way
+# with it; while it runs anything else — checking the logos it fetched — it
+# takes the signal once that ends, before it puts logos in place, so nothing
+# is installed from it.
 install_logos() {
     case "${NIOBE_LOGOS:-1}" in
         0 | false | no | off) return ;;
@@ -223,15 +254,15 @@ install_logos() {
     (
         staged=""
         trap '[ -z "$staged" ] || rm -f "$staged"' EXIT
-        trap 'exit 143' TERM
+        trap 'stop_fetching; exit 143' TERM
         install_binary logos "$logos_base" "$logos_version"
         say "installed $installed to $install_dir/logos"
     ) &
     logos_pid=$!
     status=0
     wait "$logos_pid" || status=$?
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'stop_fetching; exit 130' INT
+    trap 'stop_fetching; exit 143' TERM
     if [ "$status" -ne 0 ]; then
         say "logos was not installed; niobe works without it, and it can be installed later from https://github.com/$LOGOS_REPO"
     fi
@@ -258,9 +289,10 @@ main() {
     trap 'rm -rf "$scratch"; [ -z "$staged" ] || rm -f "$staged"' EXIT
     # A trapped signal is only noted while a command runs, and the script then
     # goes on: told to stop, the install has to end here, or it carries on
-    # and puts niobe in place. The exit runs the cleanup above.
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # and puts niobe in place. The exit runs the cleanup above, once the
+    # download under way, if any, has been ended with it.
+    trap 'stop_fetching; exit 130' INT
+    trap 'stop_fetching; exit 143' TERM
 
     install_binary niobe "$base" "$version"
     say "installed $installed to $install_dir/niobe"
