@@ -1152,7 +1152,9 @@ reviewers that encode both, for an agent working in this tree.
   short of the home directory, never agreed to, each agreed to by its directory's manifest, one
   holding nothing asking nothing and one holding a link out of the repository refused, and
   snapshotted as the CLI's own settings are — any of them that sets anything, and every
-  script its commands run, asked about whether or not there is a config, one holding an empty
+  script its commands run — and what a shell script among them the clone holds sources or runs
+  in turn, its own directory read however it spells it, four scripts down (`follow_scripts`) —
+  asked about whether or not there is a config, one holding an empty
   object, or none there, asking nothing; one of those files, or what it names, that cannot be
   agreed to as it stands — the repository's root on a server's path — keeps the CLI off them
   however the operator answers, each with why (`Loaded::unagreeable`), and the config is trusted
