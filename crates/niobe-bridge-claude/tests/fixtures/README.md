@@ -1656,6 +1656,43 @@ it and no notice that the turn ended without a reply; the binary's
 transcript to draw them as the agent's reply under the question, live and
 folded again.
 
+## `background-agent-outlives-turn.jsonl`
+
+A sub-agent started in the background that is still at work once the turn
+that started it has ended, recorded from Claude Code 2.1.358 on 27 December
+2026 on `claude-sonnet-5-6`, headless with the driver's `--input-format
+stream-json`, `--output-format stream-json`, `--verbose` and
+`--include-partial-messages`, one prompt sent while the CLI was idle: "Start
+one sub-agent in the background, with run_in_background set, whose whole task
+is: run the shell command `sleep 25` with Bash, then reply with the single
+word: done. Do not wait for it. As soon as it has started, reply with the
+single word: started, and end your turn."
+
+The lines are the CLI's own, in the order it printed them, edited as
+`question-answered-while-working.jsonl` is.
+
+What it settles, read off it with `jq`:
+
+- **The first turn ends with the agent still at work** (lines 21, 24 and 37):
+  the session's `Agent` call, `task_started` for the agent, and the turn's
+  `result` — `success`, `num_turns` 2, "started".
+- **The agent works after that end** (lines 39 to 47): its `Bash` call, its
+  words "done", and `task_notification` `completed` for it.
+- **The CLI starts a turn of its own on the news** (lines 49 and 62): a bare
+  `init` that no prompt started, and its `result` — `success`, `num_turns` 1.
+
+```sh
+jq -r 'select(.type=="assistant") | "\(input_line_number) \(.parent_tool_use_id // "session") " + ([.message.content[] | .type + (if .type=="tool_use" then ":"+.name else "" end)] | join(","))' background-agent-outlives-turn.jsonl
+jq -r 'select(.type=="system") | "\(input_line_number) \(.subtype) \(.task_id // "") \(.status // "")"' background-agent-outlives-turn.jsonl
+jq -c 'select(.type=="result") | {line: input_line_number, subtype, num_turns, result}' background-agent-outlives-turn.jsonl
+```
+
+`tests/stream.rs` expects the agent spawned before the first `TurnEnded`, its
+`Bash` call after it and its `AgentExit` before the second; the binary's
+`tests/at_work.rs` types the prompt, folds the first 39 lines and expects the
+menu row to read `● 1 agent at work` and the foot to list the agent, then
+folds the rest and expects the session idle.
+
 ## `cut-off.jsonl`
 
 **Assembled, not recorded as a whole**, from a session on Claude Code 2.1.288

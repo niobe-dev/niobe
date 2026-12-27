@@ -9,10 +9,10 @@
   i  LightCyan on Black, bold
   j  LightRed on Black, bold
   k  LightRed on Black
-  l  LightCyan on Black
-  m  Cyan on Black
-  n  Black on Yellow, bold
-  o  Yellow on Black, bold
+  l  Yellow on Black, bold
+  m  LightCyan on Black
+  n  Cyan on Black
+  o  Black on Yellow, bold
   p  Black on Yellow
   q  Black on Cyan, dim
   r  Black on Cyan
@@ -35,9 +35,9 @@ daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
 daiiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
 daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
 daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
-dahhhhhhhhhhhhhaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
-daaahhiiiiiallllaaaaaaaaaaaaaaaaaaaalllhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhllllllllad
-dammmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmad
-dannnnnooophhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhaaaaaaaaaaaaaahhhhhhhhhhhhhhad
+dallaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad
+daaahhiiiiiammmmaaaaaaaaaaaaaaaaaaaammmhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhmmmmmmmmad
+dannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnad
+daooooolllphhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhaaaaaaaaaaaaaahhhhhhhhhhhhhhad
 dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
-oooqqqqaorrrraonnnnnnnaorrrrrraorrrrraorrrraoqqqqqqaorrraorrrrrraorrrrrrrraorrrr
+lllqqqqalrrrraloooooooalrrrrrralrrrrralrrrralqqqqqqalrrralrrrrrralrrrrrrrralrrrr

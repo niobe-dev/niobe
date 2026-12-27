@@ -1,4 +1,4 @@
- Niobe  Session  Context  Model  View  Help           opus-5  ○ idle 0s  13:41
+ Niobe  Session  Context  Model  View  Help   opus-5  ● 1 agent at work  13:41
 ┏━━━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━━┓
 ┃   └ 404 object_not_found — the page is not shared with the integration       ┃
 ┃                                                                              ┃
@@ -16,7 +16,7 @@
 ┃ ◆ ┃    Opus 4.7               claude-opus-4-7    Best for everyday, co…  ┃4  █
 ┃   ┃    Opus 4.6               claude-opus-4-6    Best for everyday, co…  ┃   █
 ┃   ┃    Sonnet 4.6             claude-sonnet-4-6  Efficient for routine…  ┃   █
-┃ st┃                                                                      ┃   ┃
+┃ ⠋ ┃                                                                      ┃   ┃
 ┃   ┃  ↑↓ choose · Enter switch · Esc keep this one                        ┃2s ┃
 ┃ ──┗━━━━━━━━━━━━━━━━━━━━━ applied from the next turn ━━━━━━━━━━━━━━━━━━━━━┛── ┃
 ┃  ask  >  Ask for a change · @ file · Ctrl+F find              Ctrl+J newline ┃

@@ -1,4 +1,4 @@
- Niobe  Session  Context  Model  View  Help           example-app                opus-5  high effort  ○ idle 0s  13:41
+ Niobe  Session  Context  Model  View  Help           example-app        opus-5  high effort  ● 1 agent at work  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
  ┃   test file.                                                              ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
@@ -22,7 +22,7 @@
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │
  ┃                                                                           █ │       0004-etags.md          +34  −1 │
- ┃ still running                                                             ┃ │     ▾ diagrams/                      │
+ ┃ ⠋ 1 agent at work                                                         ┃ │     ▾ diagrams/                      │
  ┃   └ [•_•] test Cover tests/fet… ▸ reading tests/stream.rs  sonnet  1m 42s ┃ │       cache.png                —   — │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     caching.md               +64 −22 │
  ┃  ask  >  Ask for a change · / command or skill · @ file    Ctrl+J newline ┃ │   ▾ server/                          │

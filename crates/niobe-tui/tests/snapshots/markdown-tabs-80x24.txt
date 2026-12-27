@@ -16,7 +16,7 @@
 ┃   │     Body    []byte                                                       █
 ┃   │ }                                                                        █
 ┃                                                                              █
-┃ still running                                                                ┃
+┃ ⠋ 1 agent at work                                                            ┃
 ┃   └ [•_•] test Cover tests/fetch.… ▸ reading tests/stream.rs  sonnet  1m 42s ┃
 ┃ ──────────────────────────────────────────────────────────────────────────── ┃
 ┃  ask  >  Ask for a change · @ file · Ctrl+F find              Ctrl+J newline ┃

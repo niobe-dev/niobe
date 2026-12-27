@@ -22,7 +22,7 @@
  ┃ ◆ ┃                                                                                                            ┃   │
  ┃   ┃                                                                                                            ┃   │
  ┃   ┃                                                                                                            ┃−1 │
- ┃ st┃                                                                                                            ┃   │
+ ┃ ⠋ ┃                                                                                                            ┃   │
  ┃   ┃                                                                                                            ┃ — │
  ┃ ──┃                                                                                                            ┃22 │
  ┃  a┗━━━━━━━━━━━━━━━━━━━━━━ ↑↓ choose · Enter put in the prompt · Tab sessions · Esc close ━━━━━━━━━━━━━━━━━━━━━━┛   │

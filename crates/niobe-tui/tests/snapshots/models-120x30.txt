@@ -22,7 +22,7 @@
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │     fetch.ts                +149 −12 │
  ┃   304 path asserts a body that is no longer sent.                         █ │     etag.ts                  +88 −41 │
  ┃                                                                           █ │   ▾ docs/                            │
- ┃ still running                                                             ┃ │     ▾ adr/                           │
+ ┃ ⠋ 1 agent at work                                                         ┃ │     ▾ adr/                           │
  ┃   └ [•_•] test Cover tests/fet… ▸ reading tests/stream.rs  sonnet  1m 42s ┃ │       0004-etags.md          +34  −1 │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ diagrams/                      │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       cache.png                —   — │

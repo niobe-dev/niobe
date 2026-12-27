@@ -16,7 +16,7 @@
 ┃ ◆ ┃  add etag support to the static handler                              ┃4  █
 ┃   ┃  keep the weak form for gzip                                         ┃   █
 ┃   ┃                                                                      ┃   █
-┃ st┃                                                                      ┃   ┃
+┃ ⠋ ┃                                                                      ┃   ┃
 ┃   ┃                                                                      ┃2s ┃
 ┃ ──┃                                                                      ┃── ┃
 ┃  a┗━━━ ↑↓ choose · Enter put in the prompt · Tab sessions · Esc close ━━━┛ne ┃

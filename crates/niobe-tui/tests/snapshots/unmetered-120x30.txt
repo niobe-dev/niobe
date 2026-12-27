@@ -22,7 +22,7 @@
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │     caching.md               +64 −22 │
  ┃   304 path asserts a body that is no longer sent.                         █ │   ▾ server/                          │
  ┃                                                                           █ │     ▾ handlers/                      │
- ┃ still running                                                             ┃ │       manifest.ts            +97  −4 │
+ ┃ ⠋ 1 agent at work                                                         ┃ │       manifest.ts            +97  −4 │
  ┃   └ [•_•] test Cover tests/fet… ▸ reading tests/stream.rs  sonnet  1m 42s ┃ │       health.ts               +3 −19 │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     ▾ middleware/                    │
  ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │       etag.ts                +41 −37 │

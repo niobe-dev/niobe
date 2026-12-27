@@ -16,7 +16,7 @@
 ┃ ◆ ┃    1  add etag support to the static handler ⏎…                      ┃4  █
 ┃   ┃    2  and a test for the 304 path                                    ┃   █
 ┃   ┃                                                                      ┃   █
-┃ st┃                                                                      ┃   ┃
+┃ ⠋ ┃                                                                      ┃   ┃
 ┃   ┃                                                                      ┃2s ┃
 ┃ ──┃                                                                      ┃── ┃
 ┃  a┗━━━━━━━━━━ ↑↓ choose · Enter open · Tab prompts · Esc close ━━━━━━━━━━┛ne ┃

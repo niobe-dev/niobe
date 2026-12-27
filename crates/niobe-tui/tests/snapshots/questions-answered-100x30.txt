@@ -1,4 +1,4 @@
- Niobe  Session  Context  Model  View  Help    example-app                       opus-5  ○ idle 0s
+ Niobe  Session  Context  Model  View  Help    example-app               opus-5  ● 1 agent at work
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
  ┃                                                             ┃ │ 5h          —                  │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ 7d          —                  │
@@ -22,7 +22,7 @@
  ┃                                        macOS, Linux         █ │       0004-etags.md    +34  −1 │
  ┃                                       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  █ │     ▾ diagrams/                │
  ┃                                                             █ │       cache.png          —   — │
- ┃ still running                                               ┃ │     caching.md         +64 −22 │
+ ┃ ⠋ 1 agent at work                                           ┃ │     caching.md         +64 −22 │
  ┃   └ [•_•] test Cover tests/f… ▸ reading tests/stream.rs   — ┃ │   ▾ server/                    │
  ┃ ─────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                │
  ┃  ask  >  Ask for a change · @ file           Ctrl+J newline ┃ │       manifest.ts      +97  −4 │

@@ -16,7 +16,7 @@
 ┃ ◆ ┃    1  why does the resume test hang?                                 ┃4  █
 ┃   ┃                                                                      ┃   █
 ┃   ┃                                                                      ┃   █
-┃ st┃                                                                      ┃   ┃
+┃ ⠋ ┃                                                                      ┃   ┃
 ┃   ┃                                                                      ┃2s ┃
 ┃ ──┃                                                                      ┃── ┃
 ┃  a┗━━━━ #11 is open in another niobe: quit it there to open it here ━━━━━┛   ┃

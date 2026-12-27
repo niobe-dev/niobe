@@ -826,6 +826,79 @@ fn agents_in_processes_of_their_own_are_listed_with_the_sub_agents() {
     );
 }
 
+/// Agents still at work once the turn that started them has ended — the
+/// session's test writer and its two reviewers, run in the background, and
+/// one in a process of its own — keep
+/// the session from reading as idle: the menu row and the head of the foot
+/// say how many are at work, and only once the last has ended is the session
+/// idle again.
+#[test]
+fn agents_at_work_after_their_turn_ended_keep_the_session_from_reading_as_idle() {
+    use niobe_core::event::AgentOutcome;
+    let mut app = session_with_two_agents_at_work().attached();
+    app.apply(&Event::TurnEnded);
+    let menu = |app: &mut App| {
+        screen(app, 120, 40)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let foot = |app: &mut App| {
+        let frame = screen(app, 120, 40);
+        frame
+            .lines()
+            .map(in_session)
+            .map(str::trim)
+            .find(|row| {
+                row.contains("agents at work")
+                    || row.contains("agent at work")
+                    || *row == "still running"
+            })
+            .map(str::to_owned)
+    };
+
+    assert!(
+        menu(&mut app).contains("● 3 agents at work"),
+        "{}",
+        menu(&mut app)
+    );
+    assert!(
+        foot(&mut app).is_some_and(|head| head.ends_with("3 agents at work")),
+        "{:?}",
+        foot(&mut app)
+    );
+
+    let now = app.stamp().expect("the session is drawn by a clock").at();
+    app.set_agent_processes(&[AgentProcess {
+        pid: 411,
+        program: "claude".to_owned(),
+        task: Some("You are a playtester.".to_owned()),
+        model: None,
+        since: now - Duration::from_secs(60),
+    }]);
+    assert!(
+        menu(&mut app).contains("● 4 agents at work"),
+        "{}",
+        menu(&mut app)
+    );
+
+    for id in ["a1", "toolu_fetch", "toolu_cache"] {
+        app.apply(&Event::AgentExit {
+            id: AgentId::new(id),
+            outcome: AgentOutcome::Completed,
+        });
+    }
+    assert!(
+        menu(&mut app).contains("● 1 agent at work"),
+        "{}",
+        menu(&mut app)
+    );
+    app.set_agent_processes(&[]);
+    assert!(menu(&mut app).contains("○ idle"), "{}", menu(&mut app));
+    assert_eq!(foot(&mut app), None, "nothing is at work");
+}
+
 /// Grouped by agent from a side pane, each agent's rows read top to bottom
 /// under a heading with its tag and task, and the bar says the key that
 /// ungroups them.

@@ -8782,6 +8782,18 @@ impl App {
         &self.separate
     }
 
+    /// How many agents are at work: the sub-agents running, in the
+    /// background or not, and the agents in processes of their own. Neither
+    /// waits on a turn, so a session with any at work is not idle whether or
+    /// not one runs.
+    pub fn agents_at_work(&self) -> usize {
+        self.agents
+            .iter()
+            .filter(|agent| agent.is_running())
+            .count()
+            .saturating_add(self.separate.len())
+    }
+
     /// Whether `section` is folded away.
     pub fn folded(&self, section: Section) -> bool {
         self.toggled.contains(&section) != section.folded_at_first()

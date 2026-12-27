@@ -28,7 +28,7 @@
  ┃                                                                           █ │   ▾ server/                          █
  ┃ ◆ Both reviewers are working.                                             █ │     ▾ handlers/                      █
  ┃                                                                           █ │       manifest.ts            +97  −4 │
- ┃ still running                                                             ┃ │       health.ts               +3 −19 │
+ ┃ ⠋ 5 agents at work                                                        ┃ │       health.ts               +3 −19 │
  ┃   ├ [•_•] test   Cover tests/… ▸ reading tests/stream.rs  — calls  1m 42s ┃ │     ▾ middleware/                    │
  ┃   ├ [•_•] deep1  Review fetch…                            2 calls      0s ┃ │       etag.ts                +41 −37 │
  ┃   ├ [•_•] deep2  Review cache…                            1 call       0s ┃ │     index.ts                  +8  −6 │

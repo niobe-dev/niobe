@@ -253,7 +253,9 @@ reviewers that encode both, for an agent working in this tree.
   be taken back is — `ui.rs`
   draws it, the menu row naming the project the session runs in, by its directory, centred
   between the menus and the model and drawn as a block in the menus' hot colour, cut or left
-  off where the row has no room once the model and the session's state are drawn, and
+  off where the row has no room once the model and the session's state are drawn — the
+  state, once no turn runs, counting the sub-agents and agent processes still at work, an
+  idle session being one with none — and
   leaving the routine entries out where `n` is pressed in a side pane, each run of them
   a row that counts them, beside the session a stack a third of the body wide, between 34 and
   52 columns, of the Usage pane and the Changes pane — the branch, the working tree, and the
@@ -266,7 +268,8 @@ reviewers that encode both, for an agent working in this tree.
   number, its state in a word and its title, the header counting the open and the merged,
   saying why where `gh` could not read them — and at the foot of the
   transcript, under
-  the working line or `still running` once no turn is, a branch for each thing at work: the shell
+  the working line or, once no turn is, how many agents are still at work beside a spinner, or
+  `still running` where only commands are, a branch for each thing at work: the shell
   commands running — the agent's calls the session waits on, the operator's `!` commands and the
   backend's background ones, but not a call a running sub-agent has open — each opening with `$`
   or `&` in the command colour, with how long it has run and, where the same command ran to
@@ -1295,7 +1298,9 @@ reviewers that encode both, for an agent working in this tree.
   `tests/billing.rs` folds the bridge's recordings into the shell and compares the Usage pane
   with the pictures in its `tests/snapshots/`, one per way a session is billed. `tests/agents.rs` folds the
   recording with sub-agents and narrows the transcript to each, against what the bridge said each
-  agent sent. `tests/read_back.rs` runs every one of the bridge's stream recordings as a live
+  agent sent. `tests/at_work.rs` folds the recording of a sub-agent left at work in the
+  background past its turn and holds the menu row and the foot to saying it is at work until it
+  ends. `tests/read_back.rs` runs every one of the bridge's stream recordings as a live
   shell would, the operator answering each question for good, into a real store, and holds the
   fold, every transcript entry with the attention it asks, the 120×30 frame and what `--resume`
   and `replay` print against the session read back — under the rules the answers saved, and

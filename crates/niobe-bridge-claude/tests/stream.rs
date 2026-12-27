@@ -2257,6 +2257,51 @@ fn a_question_taken_in_mid_turn_and_answered_in_thinking_reads_as_the_reply() {
     );
 }
 
+const BACKGROUND_AGENT: &str = include_str!("fixtures/background-agent-outlives-turn.jsonl");
+
+/// A sub-agent started in the background is still at work once the turn that
+/// started it has ended, as the README beside the recording lays out: it is
+/// spawned in the first turn, makes its call after that turn's end, and has
+/// ended before the turn the CLI starts on its news ends. The shell draws it
+/// at work in between from exactly this order.
+#[test]
+fn a_background_agent_outlives_the_turn_that_started_it_and_ends_before_the_next() {
+    let events = translate(BACKGROUND_AGENT);
+
+    assert!(warnings(&events).is_empty(), "{events:#?}");
+    let ends: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| matches!(event, Event::TurnEnded).then_some(at))
+        .collect();
+    assert_eq!(ends.len(), 2, "{events:#?}");
+    let spawned = events
+        .iter()
+        .position(|event| matches!(event, Event::AgentSpawn { parent: None, .. }))
+        .expect("the agent is spawned");
+    let Event::AgentSpawn { id: agent, .. } = &events[spawned] else {
+        unreachable!("the position found a spawn");
+    };
+    let exited = events
+        .iter()
+        .position(|event| matches!(event, Event::AgentExit { id, .. } if id == agent))
+        .expect("the agent ends");
+    let slept = events
+        .iter()
+        .position(|event| {
+            matches!(event, Event::ToolCallStart { name, agent: Some(by), .. }
+                if name == "Bash" && by == agent)
+        })
+        .expect("the agent runs its command");
+
+    assert!(spawned < ends[0], "spawned in the first turn: {events:#?}");
+    assert!(
+        ends[0] < slept,
+        "at work after that turn ended: {events:#?}"
+    );
+    assert!(slept < exited && exited < ends[1], "{events:#?}");
+}
+
 fn interrupted() -> Vec<Event> {
     translate(include_str!("fixtures/interrupted.jsonl"))
 }

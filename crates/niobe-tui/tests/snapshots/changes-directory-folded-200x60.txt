@@ -52,7 +52,7 @@
  │                                                                                                                                               │ ┃                                                  ┃
  │                                                                                                                                               │ ┃                                                  ┃
  │                                                                                                                                               │ ┃                                                  ┃
- │ still running                                                                                                                                 │ ┃                                                  ┃
+ │ ⠋ 1 agent at work                                                                                                                             │ ┃                                                  ┃
  │   └ [•_•] test Cover tests/fetch.test.ts ▸ reading tests/stream.rs                                                             sonnet  1m 42s │ ┃                                                  ┃
  │ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │ ┃                                                  ┃
  │  ask  >  Ask for a change · @ file · Ctrl+F find            Shift+Tab cycles · ↑↓ Enter folds · a groups by agent · n notable only · Esc back │ ┃                                                  ┃

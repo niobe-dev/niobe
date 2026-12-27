@@ -1,4 +1,4 @@
- Niobe  Session  Context  Model  View  Help    example-app                       opus-5  ○ idle 0s
+ Niobe  Session  Context  Model  View  Help    example-app               opus-5  ● 1 agent at work
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
  ┃                                                             ┃ │ 5h          —                  │
  ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ 7d          —                  │

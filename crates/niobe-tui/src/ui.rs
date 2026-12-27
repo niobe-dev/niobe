@@ -1102,7 +1102,21 @@ fn state_label(app: &App) -> String {
     if app.session().meta().is_none() && !app.heard() {
         return "\u{25cb} starting".to_owned();
     }
-    pulse_label(pulse)
+    // Agents at work after the turn that started them ended are work the
+    // session is doing; how long they have been at it is each one's own,
+    // which its row at the foot says.
+    match app.agents_at_work() {
+        0 => pulse_label(pulse),
+        agents => format!("\u{25cf} {}", at_work(agents)),
+    }
+}
+
+/// `1 agent at work`, `3 agents at work`.
+fn at_work(agents: usize) -> String {
+    match agents {
+        1 => "1 agent at work".to_owned(),
+        _ => format!("{agents} agents at work"),
+    }
 }
 
 /// `● working 38s` while a turn is running, `○ idle 1m 12s` otherwise: a glyph
@@ -3919,6 +3933,27 @@ fn working_line(activity: &Activity, width: usize, theme: &Theme) -> Line<'stati
     ])
 }
 
+/// The head of the foot while agents are at work and no turn runs: the
+/// working line's spinner, turned by the time since the session last changed
+/// state, and how many are at work.
+fn agents_line(
+    agents: usize,
+    since: Option<std::time::Duration>,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let tenths = since.map_or(0, |since| since.as_millis() / 100);
+    let spinner = SPINNER[usize::try_from(tenths % 10).unwrap_or(0)];
+    let room = width.saturating_sub(text::width(spinner) + 1);
+    Line::from(vec![
+        Span::styled(format!("{spinner} "), Style::new().fg(theme.hot).bold()),
+        Span::styled(
+            text::truncate(&at_work(agents), room),
+            Style::new().fg(theme.fg),
+        ),
+    ])
+}
+
 /// What is at work, for the foot of the transcript, `width` columns wide:
 /// a head — the working line while a turn runs, `still running` otherwise —
 /// and under it each shell command running — the agent's, the backend's
@@ -3959,10 +3994,11 @@ fn live_rows(app: &App, width: usize, theme: &Theme) -> Option<Live> {
         })
         .collect();
     items.extend(running_agent_rows(app, room, theme));
-    let head = match app.activity() {
-        Some(activity) => working_line(&activity, width, theme),
-        None if items.is_empty() => return None,
-        None => Line::from(Span::styled(STILL_RUNNING, Style::new().fg(theme.dim))),
+    let head = match (app.activity(), app.agents_at_work()) {
+        (Some(activity), _) => working_line(&activity, width, theme),
+        (None, _) if items.is_empty() => return None,
+        (None, 0) => Line::from(Span::styled(STILL_RUNNING, Style::new().fg(theme.dim))),
+        (None, agents) => agents_line(agents, app.pulse().since, width, theme),
     };
     Some(Live { head, items })
 }

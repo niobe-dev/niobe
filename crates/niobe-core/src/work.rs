@@ -167,7 +167,17 @@ fn of_tool(tool: &str) -> Option<Reading> {
     // the `Cron…` ones. The names here are those its `init` lists, which the
     // bridge's conformance test holds every recorded list to.
     let work = match tool {
-        "Read" | "Grep" | "Glob" | "LS" | "NotebookRead" | "LSP" => Work::Exploring,
+        // The resource tools name the server in their arguments, not in
+        // their name, and only list and read what it offers.
+        "Read"
+        | "Grep"
+        | "Glob"
+        | "LS"
+        | "NotebookRead"
+        | "LSP"
+        | "ListMcpResourcesTool"
+        | "ReadMcpResourceTool"
+        | "ReadMcpResourceDirTool" => Work::Exploring,
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => Work::Editing,
         "EnterWorktree" | "ExitWorktree" => Work::VersionControl,
         "WebFetch" | "WebSearch" => Work::Web,
@@ -1225,6 +1235,9 @@ mod tests {
             ("McpTaskCheck", Work::Housekeeping),
             ("PushNotification", Work::Housekeeping),
             ("LSP", Work::Exploring),
+            ("ListMcpResourcesTool", Work::Exploring),
+            ("ReadMcpResourceTool", Work::Exploring),
+            ("ReadMcpResourceDirTool", Work::Exploring),
             ("SendMessage", Work::Delegating),
             ("ListAgents", Work::Delegating),
             ("Workflow", Work::Delegating),

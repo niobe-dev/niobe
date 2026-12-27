@@ -1,4 +1,4 @@
- Niobe  Session  Context  Model  View  Help     opus-5  high effort  ○ idle 0s
+ Niobe  Session  Context  Model  View  Help    example-…   opus-5  high effort
 ┏━━━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━━┓
 ┃   └ 404 object_not_found — the page is not shared with the integration       ┃
 ┃                                                                              ┃
@@ -16,7 +16,7 @@
 ┃ ◆ Etags cached i┃  Esc keep this one                       ┃l red — the 304  █
 ┃   path asserts a┗━━━━━━━ applied from the next turn ━━━━━━━┛                 █
 ┃                                                                              █
-┃ still running                                                                ┃
+┃ ⠋ 1 agent at work                                                            ┃
 ┃   └ [•_•] test Cover tests/fetch.… ▸ reading tests/stream.rs  sonnet  1m 42s ┃
 ┃ ──────────────────────────────────────────────────────────────────────────── ┃
 ┃  ask  >  Ask for a change · / command or skill · @ file       Ctrl+J newline ┃

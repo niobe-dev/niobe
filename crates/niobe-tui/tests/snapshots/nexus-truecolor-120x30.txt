@@ -20,9 +20,9 @@
   t  Rgb(95, 214, 143) on Rgb(10, 13, 17), bold
   u  Rgb(95, 214, 143) on Rgb(10, 13, 17)
   v  Rgb(129, 151, 165) on Rgb(10, 13, 17)
-  w  Rgb(168, 220, 232) on Rgb(10, 13, 17)
-  x  Rgb(10, 13, 17) on Rgb(255, 154, 60), bold
-  y  Rgb(255, 154, 60) on Rgb(10, 13, 17), bold
+  w  Rgb(255, 154, 60) on Rgb(10, 13, 17), bold
+  x  Rgb(168, 220, 232) on Rgb(10, 13, 17)
+  y  Rgb(10, 13, 17) on Rgb(255, 154, 60), bold
   z  Rgb(10, 13, 17) on Rgb(255, 154, 60)
   A  Rgb(255, 154, 60) on Rgb(6, 8, 11), bold
   B  Rgb(221, 214, 200) on Rgb(23, 38, 45), dim
@@ -52,9 +52,9 @@ ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgk
 ghgmmgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggnnnnnnnggggggggggggggggggggggggggggkg
 ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnngggggggggggggggggggggggggggkg
 ghggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggggggggggggggggggggggggggguuuggssgkg
-ghgnnnnnnnnnnnnnggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnnnnggggggggggggggggggggggkg
-ghgggnnmmmmmgwwwwgggggggggggggggggwwwnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnwwwwwwwwghgkggggggggggggggggggggggggggggggggugggsgkg
+ghgwwgggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggghgkgggggnnnnnnnnnnnggggggggggggggggggggggkg
+ghgggnnmmmmmgxxxxgggggggggggggggggxxxnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnxxxxxxxxghgkggggggggggggggggggggggggggggggggugggsgkg
 ghgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkghgkgggggggggggggggggggggggggggggguuugsssgkg
-ghgxxxxxyyyznnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnngggggggggggnnnnnnnnnnnnnnghgkgggnnnnnnnnnggggggggggggggggggggggggggkg
+ghgyyyyywwwznnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnngggggggggggnnnnnnnnnnnnnnghgkgggnnnnnnnnnggggggggggggggggggggggggggkg
 ghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhgkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkg
 AAABBBBaACCCCCCCCaAcccccccccccaACCCCCCCCCCaACCCCCCCCCaACCCCCCCCaABBBBBBBBBBaACCCCCCCaACCCCCCCCCCaACCCCCCCCCCCCaACCCCCCCC

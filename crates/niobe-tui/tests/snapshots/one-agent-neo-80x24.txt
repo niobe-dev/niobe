@@ -14,7 +14,7 @@
 ║                                                                              ║
 ║                                                                              ║
 ║                                                                              ║
-║ still running                                                                ║
+║ ⠋ 3 agents at work                                                           ║
 ║   ├ [•_•] test  Cover tests… ▸ reading tests/stream.… sonnet — calls  1m 42s ║
 ║   ├ [•_•] deep1 Review fetc…                                 2 calls      0s ║
 ║   └ [•_•] deep2 Review cach…                                 1 call       0s ║
