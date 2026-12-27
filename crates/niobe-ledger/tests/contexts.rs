@@ -64,6 +64,30 @@ fn fable_5_2_has_a_million_token_window_from_its_release() {
     }
 }
 
+/// The models overview lists Claude Opus 5.6 and Claude Sonnet 5.6, released
+/// on 21 December 2026, at "1M tokens"; before their release they have no
+/// window here.
+#[test]
+fn opus_and_sonnet_5_6_have_a_million_token_window_from_their_release() {
+    for model in [
+        "claude-opus-5-6",
+        "claude-opus-5-6[1m]",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-6[1m]",
+    ] {
+        assert_eq!(
+            bundled().context_window(model, date(2026, 12, 21)),
+            Some(1_000_000),
+            "{model}"
+        );
+        assert_eq!(
+            bundled().context_window(model, date(2026, 12, 20)),
+            None,
+            "{model} before its release"
+        );
+    }
+}
+
 /// The models overview lists Claude Haiku 5.5, released on 7 October 2026, at
 /// "1M tokens" and gives it no dated id.
 #[test]

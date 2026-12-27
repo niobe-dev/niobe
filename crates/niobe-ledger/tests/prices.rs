@@ -504,7 +504,31 @@ fn request(case: &Case) -> Usage {
 
 /// Every entry of the bundled table, at the published rates its comments in
 /// `prices.toml` cite, written out here rather than read from the table.
-const CASES: [Case; 50] = [
+const CASES: [Case; 53] = [
+    // claude-opus-5-6, from 2026-12-21, standard: (4 + 20 + 0.2 + 5 + 8) / 100 = 0.372
+    Case {
+        id: "claude-opus-5-6",
+        from: (2026, 12, 21),
+        tier: Tier::Standard,
+        one_hour: true,
+        usd: 0.372,
+    },
+    // claude-opus-5-6, from 2026-12-21, fast: (4 + 20 + 0.2 + 5 + 8) / 100 × 2 = 0.744
+    Case {
+        id: "claude-opus-5-6",
+        from: (2026, 12, 21),
+        tier: Tier::Fast,
+        one_hour: true,
+        usd: 0.744,
+    },
+    // claude-sonnet-5-6, from 2026-12-21, standard: (2 + 10 + 0.1 + 2.5 + 4) / 100 = 0.186
+    Case {
+        id: "claude-sonnet-5-6",
+        from: (2026, 12, 21),
+        tier: Tier::Standard,
+        one_hour: true,
+        usd: 0.186,
+    },
     // claude-fable-5-2, from 2026-11-09, standard: (8 + 40 + 0.2 + 10 + 16) / 100 = 0.742
     Case {
         id: "claude-fable-5-2",
