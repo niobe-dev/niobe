@@ -31,6 +31,12 @@
 //! to the shell, which runs a lone command as that command, and goes on
 //! waiting for it; otherwise the server would never hear of its end, and the
 //! SIGKILL would leave it running without its wrapper.
+//!
+//! A build or a test run whose output the CLI writes to a regular file is
+//! named first, before the line starts, in a [`Started`] record: the file,
+//! which the sampler follows to count what the run has printed as done while
+//! it runs, and the command it is matched to the call by. Nothing the line
+//! reads or writes changes for it.
 
 #[cfg(unix)]
 use signal_hook::consts::SIGCHLD;
@@ -43,7 +49,7 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 #[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::Duration;
@@ -131,6 +137,157 @@ impl Measured {
     }
 }
 
+pub use niobe_core::progress::COMMAND_BYTES;
+
+/// A build or a test run the wrapper started whose output the CLI is
+/// writing to a regular file, which the sampler follows to count what the
+/// run has done so far. Written before the line starts, so the record of its
+/// end, which names the same `pid`, always comes after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    /// The wrapper's process id, which its [`Measured`] record names too.
+    pub pid: u32,
+    /// The file the command's output goes to.
+    pub output: PathBuf,
+    /// The command the CLI was asked to run, at most [`COMMAND_BYTES`].
+    pub command: String,
+}
+
+impl Started {
+    /// The record as one line: `o` and the record as JSON, which escapes any
+    /// line break in the path or the command. `None` where the path is not
+    /// UTF-8, which JSON cannot carry.
+    pub fn line(&self) -> Option<String> {
+        let json = serde_json::json!({
+            "pid": self.pid,
+            "output": self.output.to_str()?,
+            "command": self.command,
+        });
+        Some(format!("o {json}\n"))
+    }
+
+    /// A record [`Started::line`] wrote, without its line break; `None` for
+    /// anything else.
+    pub fn parse(line: &str) -> Option<Self> {
+        let json: serde_json::Value = serde_json::from_str(line.strip_prefix("o ")?).ok()?;
+        let command = json.get("command")?.as_str()?;
+        if command.len() > COMMAND_BYTES {
+            return None;
+        }
+        Some(Self {
+            pid: u32::try_from(json.get("pid")?.as_u64()?).ok()?,
+            output: PathBuf::from(json.get("output")?.as_str()?),
+            command: command.to_owned(),
+        })
+    }
+}
+
+/// One line of the records file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Record {
+    /// A build or a test run began, its output followed.
+    Started(Started),
+    /// A command ended, with what it took.
+    Ended(Measured),
+}
+
+impl Record {
+    /// The record `line` holds, of either kind; `None` for anything else,
+    /// which a reader passes over.
+    pub fn parse(line: &str) -> Option<Self> {
+        match line.starts_with("o ") {
+            true => Started::parse(line).map(Self::Started),
+            false => Measured::parse(line).map(Self::Ended),
+        }
+    }
+}
+
+/// The command the CLI was asked to run, read out of the line it hands the
+/// shell: a Bash tool command is the text inside `eval '…'`, each `'\''` in
+/// it a quote, after the CLI's own preamble; any other line is the command
+/// itself. Cut to [`COMMAND_BYTES`], and read no further than that.
+pub fn evaluated(script: &str) -> String {
+    const EVAL: &str = "eval '";
+    const QUOTE: &str = "'\\''";
+    let Some(at) = script.find(EVAL) else {
+        return cut(script).to_owned();
+    };
+    let mut command = String::new();
+    let mut rest = &script[at + EVAL.len()..];
+    while command.len() <= COMMAND_BYTES {
+        let Some(quote) = rest.find('\'') else {
+            command.push_str(rest);
+            break;
+        };
+        command.push_str(&rest[..quote]);
+        match rest[quote..].strip_prefix(QUOTE) {
+            Some(after) => {
+                command.push('\'');
+                rest = after;
+            }
+            None => break,
+        }
+    }
+    cut(&command).to_owned()
+}
+
+/// `text` cut to [`COMMAND_BYTES`] at a character's edge.
+fn cut(text: &str) -> &str {
+    let mut end = text.len().min(COMMAND_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The file the wrapper's standard output is, where it is a regular file:
+/// the CLI writes a Bash tool command's output to one as it runs. `None` for
+/// a pipe or a terminal — a hook's, an MCP server's — or where the system
+/// does not say which file it is.
+#[cfg(unix)]
+fn stdout_file() -> Option<PathBuf> {
+    use std::os::fd::AsFd;
+    let stdout = std::io::stdout();
+    let stat = rustix::fs::fstat(stdout.as_fd()).ok()?;
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
+        return None;
+    }
+    path_of_stdout(stdout.as_fd())
+}
+
+#[cfg(target_os = "macos")]
+fn path_of_stdout(fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let path = rustix::fs::getpath(fd).ok()?;
+    Some(PathBuf::from(OsString::from_vec(path.into_bytes())))
+}
+
+#[cfg(target_os = "linux")]
+fn path_of_stdout(_fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
+    std::fs::read_link("/proc/self/fd/1").ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn path_of_stdout(_fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
+    None
+}
+
+/// The [`Started`] record for `script`, where it is a build or a test run
+/// and its output goes to a regular file; `None` for any other command,
+/// whose output nothing follows.
+#[cfg(unix)]
+fn started(script: &str, output: impl FnOnce() -> Option<PathBuf>) -> Option<Started> {
+    let command = evaluated(script);
+    if niobe_core::work::of_command(&command).work != niobe_core::work::Work::Building {
+        return None;
+    }
+    Some(Started {
+        pid: std::process::id(),
+        output: output()?,
+        command,
+    })
+}
+
 /// The line `script` run as the CLI would have run it, waited for, and its
 /// record appended to `records`; exits as the line did.
 #[cfg(unix)]
@@ -139,6 +296,9 @@ pub fn run(records: &OsStr, script: OsString) -> ExitCode {
     // end cannot pass unseen; a handler rather than an ignored signal, since
     // an ignored one would be ignored by the shell too.
     let signals = Signals::new(OUTLIVED.into_iter().chain([SIGCHLD])).ok();
+    if let Some(line) = started(&script.to_string_lossy(), stdout_file).and_then(|s| s.line()) {
+        append(Path::new(records), &line);
+    }
     let started = Instant::now();
     let before = std::env::var_os(BEFORE_VAR);
     let mut command = command_for(
@@ -167,7 +327,7 @@ pub fn run(records: &OsStr, script: OsString) -> ExitCode {
         }
     };
     if let Some(measured) = children_took(started.elapsed()) {
-        append(Path::new(records), &measured);
+        append(Path::new(records), &measured.line());
     }
     leave_as(status)
 }
@@ -296,11 +456,11 @@ const RSS_UNIT: u64 = 1;
 #[cfg(all(unix, not(target_os = "macos")))]
 const RSS_UNIT: u64 = 1024;
 
-/// Appends `measured` to `records`, only where it is a regular file already:
+/// Appends the record `line` to `records`, only where it is a regular file already:
 /// the session made it, and a link, a FIFO — which would hold every command
 /// up waiting for a reader — or a file gone since is not written.
 #[cfg(unix)]
-fn append(records: &Path, measured: &Measured) {
+fn append(records: &Path, line: &str) {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::NONBLOCK | OFlags::NOFOLLOW;
     let Ok(fd) = rustix::fs::open(records, flags | OFlags::CLOEXEC, Mode::empty()) else {
@@ -312,7 +472,7 @@ fn append(records: &Path, measured: &Measured) {
         return;
     }
     // One write, so two commands ending at once do not interleave a line.
-    let _ = std::fs::File::from(fd).write_all(measured.line().as_bytes());
+    let _ = std::fs::File::from(fd).write_all(line.as_bytes());
 }
 
 /// Leaves as the line did: with its exit status, or ended by the signal that
@@ -418,5 +578,100 @@ mod tests {
         let ours = command_for(&line, os(""), None, os("/bin/zsh"));
         assert_eq!(ours.get_program(), "/bin/zsh");
         assert_eq!(ours.get_args().collect::<Vec<_>>(), ["-c", "echo hi"]);
+    }
+
+    #[test]
+    fn a_bash_tool_command_is_read_out_of_the_eval_the_cli_wraps_it_in() {
+        let line = "source /home/u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true \
+                    && { \\builtin unalias -- 'which'; } >/dev/null 2>&1 || true \
+                    && eval 'cargo test -p a 2>&1 | grep '\\''test result'\\''' < /dev/null \
+                    && pwd -P >| /tmp/claude-1-cwd";
+        assert_eq!(evaluated(line), "cargo test -p a 2>&1 | grep 'test result'");
+        assert_eq!(
+            evaluated("/home/u/hooks/check.sh"),
+            "/home/u/hooks/check.sh"
+        );
+        assert_eq!(evaluated("eval 'never closed"), "never closed");
+    }
+
+    #[test]
+    fn a_command_longer_than_a_record_carries_is_cut_at_a_characters_edge() {
+        let long = format!(
+            "eval 'cargo test {}é{}'",
+            "a".repeat(COMMAND_BYTES - 12),
+            "b".repeat(9000)
+        );
+        let command = evaluated(&long);
+        assert!(command.len() <= COMMAND_BYTES, "{}", command.len());
+        assert!(command.starts_with("cargo test aaa"));
+        assert!(
+            !command.contains('é'),
+            "the accent straddles the edge and is left out"
+        );
+        let quotes = format!("eval '{}'", "'\\''".repeat(10_000));
+        assert_eq!(evaluated(&quotes).len(), COMMAND_BYTES);
+    }
+
+    #[test]
+    fn a_start_record_reads_back_as_it_was_written_and_beside_the_end_records() {
+        let started = Started {
+            pid: 4242,
+            output: PathBuf::from("/tmp/claude-1/p/s/tasks/b1 x.output"),
+            command: "cargo test\n# and \"more\"".to_owned(),
+        };
+        let line = started.line().expect("a UTF-8 path is carried");
+        assert!(line.starts_with("o {") && line.ends_with("}\n"), "{line:?}");
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "the command's own break is escaped"
+        );
+        let record = Record::parse(line.trim_end_matches('\n'));
+        assert_eq!(record, Some(Record::Started(started)));
+        assert!(matches!(
+            Record::parse("2 1 2 3 4"),
+            Some(Record::Ended(Measured { pid: Some(4), .. }))
+        ));
+        for other in ["o ", "o {}", "o {\"pid\":1}", "x {}", "o [1,2]"] {
+            assert_eq!(Record::parse(other), None, "{other:?}");
+        }
+        let overlong = format!(
+            "o {{\"pid\":1,\"output\":\"/o\",\"command\":\"{}\"}}",
+            "a".repeat(COMMAND_BYTES + 1)
+        );
+        assert_eq!(Record::parse(&overlong), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_build_or_a_test_run_written_to_a_file_is_followed() {
+        let line =
+            |command: &str| format!("source /s/snapshot-zsh-1.sh && eval '{command}' < /dev/null");
+        let to_file = || Some(PathBuf::from("/tmp/o.output"));
+        let followed = started(&line("cargo test 2>&1 | tail -5"), to_file).expect("a test run");
+        assert_eq!(followed.command, "cargo test 2>&1 | tail -5");
+        assert_eq!(followed.output, PathBuf::from("/tmp/o.output"));
+        assert_eq!(followed.pid, std::process::id());
+        assert_eq!(
+            started(&line("pytest -q"), to_file).map(|s| s.command),
+            Some("pytest -q".to_owned())
+        );
+        assert_eq!(started(&line("ls -la"), to_file), None);
+        assert_eq!(
+            started(&line("cargo test"), || None),
+            None,
+            "a pipe is not followed"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_file_standard_output_goes_to_is_named_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("niobe-stdout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
+        let file = std::fs::File::create(dir.join("out")).expect("a file can be made there");
+        let named = path_of_stdout(std::os::fd::AsFd::as_fd(&file)).expect("macOS names it");
+        assert!(named.ends_with("out"), "{named:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

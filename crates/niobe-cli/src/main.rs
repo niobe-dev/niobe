@@ -26,6 +26,7 @@ mod cost;
 mod desktop;
 mod doctor;
 mod files;
+mod follow;
 mod headless;
 mod history;
 mod images;

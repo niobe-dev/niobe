@@ -25,6 +25,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use niobe_core::progress::{LONGEST_LINE, Progress};
 use niobe_core::test_run::{failures, is_test_run};
 
 /// Held by each test while it times, so that the two never share the cores.
@@ -147,5 +148,57 @@ fn doc_test_sets_no_binary_is_named_for_are_read_in_time_linear_in_the_output() 
         &doc_test_sets(1_000),
         &doc_test_sets(4_000),
         |output| assert_eq!(failures(output), []),
+    );
+}
+
+/// `n` lines of every kind the progress reader counts, in turn.
+fn every_status_line(n: usize) -> String {
+    let kinds = [
+        "test a::b ... ok\n",
+        "   Compiling serde v1.0.228\n",
+        "tests/test_cart.py ..F.s                                        [ 40%]\n",
+        "tests/test_cart.py::test_adds PASSED                            [ 50%]\n",
+        "PASS src/cart.test.js\n",
+        "    \u{2713} adds an item (3 ms)\n",
+        "test result: ok. 1 passed; 0 failed; 0 ignored\n",
+    ];
+    kinds.iter().cycle().take(n).copied().collect()
+}
+
+/// One line of `n` bytes that ends nowhere: what a test printing without a
+/// line break leaves the reader holding.
+fn one_endless_line(n: usize) -> String {
+    "x".repeat(n)
+}
+
+/// Feeds `output` to a reader in pieces of 4 KiB, as a file followed while
+/// it grows is read.
+fn read_in_pieces(output: &str) -> Progress {
+    let mut progress = Progress::new();
+    for piece in output.as_bytes().chunks(4096) {
+        progress.feed(piece);
+    }
+    progress
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a reader is timed in an optimised build")]
+fn a_run_followed_as_it_prints_is_read_in_time_linear_in_its_output() {
+    assert_linear(
+        "status lines",
+        &every_status_line(25_000),
+        &every_status_line(100_000),
+        |output| assert!(read_in_pieces(output).tally().tests() > 0),
+    );
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a reader is timed in an optimised build")]
+fn a_line_that_never_ends_is_read_in_time_linear_in_its_length() {
+    assert_linear(
+        "an endless line",
+        &one_endless_line(LONGEST_LINE * 250),
+        &one_endless_line(LONGEST_LINE * 1_000),
+        |output| assert!(read_in_pieces(output).tally().is_empty()),
     );
 }

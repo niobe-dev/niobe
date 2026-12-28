@@ -4209,20 +4209,22 @@ fn live_shell_row(
                 clock::took(last)
             ),
         });
-    let word = match testing {
-        true => "testing ",
-        false => "",
+    let word = match shell.tally.filter(|tally| !tally.is_empty()) {
+        Some(tally) => counted(&tally, theme),
+        None if testing => vec![Span::styled("testing ", Style::new().fg(theme.tool))],
+        None => Vec::new(),
     };
+    let word_width: usize = word.iter().map(|span| text::width(&span.content)).sum();
     let fixed = text::width(mark) + 1 + text::width(&time);
     let fits = |extra: usize| width.saturating_sub(fixed + extra) >= LIVE_COMMAND_LEAST;
     let bar = share.map_or(0, |_| SHELL_BAR + 1);
     let said_width = said.as_deref().map_or(0, text::width);
-    let (bar, said, word) = match (fits(text::width(word) + bar + said_width), fits(bar)) {
-        (true, _) => (bar, said, word),
-        (false, true) => (bar, None, ""),
-        (false, false) => (0, None, ""),
+    let (bar, said, word, word_width) = match (fits(word_width + bar + said_width), fits(bar)) {
+        (true, _) => (bar, said, word, word_width),
+        (false, true) => (bar, None, Vec::new(), 0),
+        (false, false) => (0, None, Vec::new(), 0),
     };
-    let right = text::width(word) + bar + said.as_deref().map_or(0, text::width);
+    let right = word_width + bar + said.as_deref().map_or(0, text::width);
     let room = width.saturating_sub(fixed + right);
     let command = text::truncate(&shell.command, room);
     let pad = room.saturating_sub(text::width(&command));
@@ -4231,8 +4233,8 @@ fn live_shell_row(
         Span::styled(mark, accent.bold()),
         Span::styled(command, Style::new().fg(theme.fg)),
         Span::raw(" ".repeat(pad + 1)),
-        Span::styled(word, Style::new().fg(theme.tool)),
     ];
+    spans.extend(word);
     if let (Some(share), true) = (share, bar > 0) {
         let (filled, track) = crate::meter::meter(share.min(1.0), SHELL_BAR);
         spans.push(Span::styled(filled, accent));
@@ -4245,6 +4247,54 @@ fn live_shell_row(
     }
     spans.push(Span::styled(time, accent));
     Line::from(spans)
+}
+
+/// What a followed run has printed as done, as its row says it before the
+/// bar: tests done of the total where the runner said one, then passed,
+/// failed in the removed colour and skipped, and the suites finished; or,
+/// before any test, the crates compiled. Each is a count of lines the runner
+/// printed, never an estimate.
+fn counted(tally: &niobe_core::progress::Tally, theme: &Theme) -> Vec<Span<'static>> {
+    let plain = Style::new().fg(theme.tool);
+    let plural = |count: u64, one: &str, many: &str| match count {
+        1 => format!("{count} {one}"),
+        _ => format!("{count} {many}"),
+    };
+    let mut spans = Vec::new();
+    if tally.tests() > 0 {
+        if let Some(total) = tally.total {
+            spans.push(Span::styled(
+                format!("{} of {total} · ", tally.tests()),
+                plain,
+            ));
+        }
+        spans.push(Span::styled(format!("{} passed", tally.passed), plain));
+        if tally.failed > 0 {
+            spans.push(Span::styled(", ", plain));
+            spans.push(Span::styled(
+                format!("{} failed", tally.failed),
+                Style::new().fg(theme.del),
+            ));
+        }
+        if tally.skipped > 0 {
+            spans.push(Span::styled(format!(", {} skipped", tally.skipped), plain));
+        }
+        if tally.suites > 0 && tally.total.is_none() {
+            spans.push(Span::styled(
+                format!(" · {}", plural(tally.suites, "suite", "suites")),
+                plain,
+            ));
+        }
+    } else if tally.compiled > 0 {
+        spans.push(Span::styled(
+            format!("compiled {}", plural(tally.compiled, "crate", "crates")),
+            plain,
+        ));
+    } else {
+        spans.push(Span::styled(plural(tally.suites, "suite", "suites"), plain));
+    }
+    spans.push(Span::styled(" · ", plain));
+    spans
 }
 
 /// The least of a running command's text its row keeps before its bar gives
@@ -14219,7 +14269,66 @@ mod tests {
             last_run: last_run.map(std::time::Duration::from_secs),
             background: false,
             agent: None,
+            tally: None,
         }
+    }
+
+    /// A build or test run the binary follows says what its output has
+    /// printed as done in place of the word that it is testing — counted,
+    /// so not marked as an estimate as the bar beside it is — a failure in
+    /// the removed colour, and gives the counts up before the bar.
+    #[test]
+    fn a_followed_runs_row_says_what_it_has_printed_as_done() {
+        use niobe_core::progress::Tally;
+        let theme = crate::theme::stellar();
+        let ran = Some(std::time::Duration::from_secs(60));
+        let counted = |tally: Tally| crate::app::RunningShell {
+            tally: Some(tally),
+            ..shell("cargo test --workspace", Some(150))
+        };
+        let tests = counted(Tally {
+            passed: 312,
+            failed: 2,
+            suites: 4,
+            ..Tally::default()
+        });
+        let line = live_shell_row(&tests, ran, 100, &theme);
+        let wide = line_text(&line);
+        assert!(
+            wide.contains(" 312 passed, 2 failed · 4 suites · ▓"),
+            "{wide:?}"
+        );
+        assert!(!wide.contains("testing"), "{wide:?}");
+        assert!(wide.ends_with("~40% of last 2m 30s · 1m 00s"), "{wide:?}");
+        assert_eq!(text::width(&wide), 100);
+        let failed = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains("2 failed"));
+        assert_eq!(failed.and_then(|span| span.style.fg), Some(theme.del));
+        let narrow = line_text(&live_shell_row(&tests, ran, 40, &theme));
+        assert!(
+            !narrow.contains("passed") && narrow.contains('▓'),
+            "{narrow:?}"
+        );
+
+        let pytest = counted(Tally {
+            passed: 55,
+            skipped: 1,
+            total: Some(120),
+            ..Tally::default()
+        });
+        let row = line_text(&live_shell_row(&pytest, None, 80, &theme));
+        assert!(
+            row.contains(" 56 of 120 · 55 passed, 1 skipped · running"),
+            "{row:?}"
+        );
+        let building = counted(Tally {
+            compiled: 1,
+            ..Tally::default()
+        });
+        let row = line_text(&live_shell_row(&building, None, 80, &theme));
+        assert!(row.contains(" compiled 1 crate · running"), "{row:?}");
     }
 
     /// A shell row's mark and clock are drawn in the command colour and an

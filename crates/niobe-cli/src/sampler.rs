@@ -41,7 +41,9 @@ use std::time::{Duration, Instant, SystemTime};
 use niobe_core::resources::{AgentProcess, Cpu, Disk, Memory, Reading};
 
 use crate::agent_processes::AgentProcesses;
-use crate::measure::Measured;
+use crate::follow::Follows;
+use crate::measure::{Measured, Record};
+use niobe_core::progress::Followed;
 
 /// How often the processes are listed.
 const EVERY: Duration = Duration::from_secs(2);
@@ -156,6 +158,7 @@ fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub struct Sampler {
     readings: Receiver<Reading>,
     agents: Receiver<Vec<AgentProcess>>,
+    followed: Receiver<Vec<Followed>>,
     stop: Option<Sender<()>>,
     files: Option<Files>,
 }
@@ -185,6 +188,7 @@ impl Sampler {
     ) -> Self {
         let (hand, readings) = channel();
         let (hand_agents, agents) = channel();
+        let (hand_followed, followed) = channel();
         let (stop, stopped) = channel();
         let thread_files = files.clone();
         let started = std::thread::Builder::new()
@@ -202,12 +206,16 @@ impl Sampler {
                     agents: AgentProcesses::default(),
                     hand_agents,
                     last_agents: Vec::new(),
+                    follows: Follows::default(),
+                    hand_followed,
+                    last_followed: Vec::new(),
                 };
                 reader.keep_reading(&stopped, &hand);
             });
         Self {
             readings,
             agents,
+            followed,
             // A thread that could not start reads nothing, and nothing waits
             // on it: the pane shows no rows.
             stop: started.ok().map(|_| stop),
@@ -221,6 +229,7 @@ impl Sampler {
         Self {
             readings: channel().1,
             agents: channel().1,
+            followed: channel().1,
             stop: None,
             files,
         }
@@ -234,6 +243,10 @@ impl niobe_tui::Resources for Sampler {
 
     fn agents(&mut self) -> Option<Vec<AgentProcess>> {
         self.agents.try_iter().last()
+    }
+
+    fn followed(&mut self) -> Option<Vec<Followed>> {
+        self.followed.try_iter().last()
     }
 }
 
@@ -270,6 +283,11 @@ struct Reader {
     agents: AgentProcesses,
     hand_agents: Sender<Vec<AgentProcess>>,
     last_agents: Vec<AgentProcess>,
+    /// The builds and test runs whose output is followed, whom what they
+    /// counted is handed to, and as it was last handed over.
+    follows: Follows,
+    hand_followed: Sender<Vec<Followed>>,
+    last_followed: Vec<Followed>,
 }
 
 impl Reader {
@@ -301,10 +319,11 @@ impl Reader {
         }
         let printed = ps();
         let processes = printed.as_deref().map(listing);
-        let ended = match &self.files {
+        let records = match &self.files {
             Some(files) => new_records(&files.records(), &mut self.records_read),
             None => Vec::new(),
         };
+        let ended = self.follow(records);
         let now = Instant::now();
         let listed = processes.as_deref().map(|processes| Listing {
             processes,
@@ -314,6 +333,12 @@ impl Reader {
         if let Some(processes) = &processes {
             self.look_for_agents(processes);
         }
+        if let Some(listed) = listed.filter(|listed| listed.whole) {
+            let running: HashSet<u32> =
+                listed.processes.iter().map(|process| process.pid).collect();
+            self.follows.keep_running(|pid| running.contains(&pid));
+        }
+        self.hand_followed();
         let led = self.account.take_led();
         if let Some(named) = &self.led {
             for group in led {
@@ -325,6 +350,36 @@ impl Reader {
             cpu,
             memory,
             disk: self.walk.due(&self.root, now),
+        }
+    }
+
+    /// Follows the runs `records` say started and stops following those
+    /// they say ended, in the order written, and gives back what each command
+    /// that ended took.
+    fn follow(&mut self, records: Vec<Record>) -> Vec<Measured> {
+        let mut ended = Vec::new();
+        for record in records {
+            match record {
+                Record::Started(started) => self.follows.started(started),
+                Record::Ended(measured) => {
+                    if let Some(pid) = measured.pid {
+                        self.follows.ended(pid);
+                    }
+                    ended.push(measured);
+                }
+            }
+        }
+        ended
+    }
+
+    /// Hands the shell what each run followed has counted, where it differs
+    /// from what it was last handed.
+    fn hand_followed(&mut self) {
+        let followed = self.follows.read();
+        if followed != self.last_followed {
+            // Nobody left listening is no one to tell.
+            let _ = self.hand_followed.send(followed.clone());
+            self.last_followed = followed;
         }
     }
 
@@ -943,7 +998,7 @@ impl RecordsRead {
 /// there in its place — is not read, and a line that is not a record is
 /// passed over: one longer than a look reads whole, its rest with it, so
 /// the records after it are still read.
-fn new_records(path: &Path, read: &mut RecordsRead) -> Vec<Measured> {
+fn new_records(path: &Path, read: &mut RecordsRead) -> Vec<Record> {
     let Some(mut file) = open_regular(path) else {
         return Vec::new();
     };
@@ -975,7 +1030,7 @@ fn new_records(path: &Path, read: &mut RecordsRead) -> Vec<Measured> {
     read.advance(start.saturating_add(whole.len()));
     String::from_utf8_lossy(whole)
         .lines()
-        .filter_map(Measured::parse)
+        .filter_map(Record::parse)
         .collect()
 }
 
@@ -1000,7 +1055,7 @@ fn past_overlong(bytes: &[u8], read: &mut RecordsRead) -> Option<usize> {
 }
 
 #[cfg(unix)]
-fn open_regular(path: &Path) -> Option<std::fs::File> {
+pub(crate) fn open_regular(path: &Path) -> Option<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let fd = rustix::fs::open(path, flags, Mode::empty()).ok()?;
@@ -1011,7 +1066,7 @@ fn open_regular(path: &Path) -> Option<std::fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_regular(path: &Path) -> Option<std::fs::File> {
+pub(crate) fn open_regular(path: &Path) -> Option<std::fs::File> {
     let file = std::fs::File::open(path).ok()?;
     file.metadata().ok()?.is_file().then_some(file)
 }
@@ -1381,6 +1436,9 @@ mod tests {
             agents: AgentProcesses::default(),
             hand_agents,
             last_agents: Vec::new(),
+            follows: Follows::default(),
+            hand_followed: channel().0,
+            last_followed: Vec::new(),
         };
         reader.account.groups.insert(agent.id());
         let look = |reader: &mut Reader| {
@@ -1740,6 +1798,78 @@ mod tests {
         assert!(machine_memory().is_some_and(|bytes| bytes > 0));
     }
 
+    /// The peak a record of a command's end says, and none for a start.
+    fn peak(record: &Record) -> Option<u64> {
+        match record {
+            Record::Ended(measured) => Some(measured.peak),
+            Record::Started(_) => None,
+        }
+    }
+
+    /// A run that started is followed until the record of its end, which is
+    /// still counted as a command that ended; one that started and ended
+    /// between two readings is never followed.
+    #[test]
+    fn a_run_is_followed_from_its_start_record_to_its_end_record() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let output = dir.path().join("run.output");
+        std::fs::write(&output, "test a ... ok\n").expect("written");
+        let (hand_followed, followed) = channel();
+        let mut reader = Reader {
+            root: PathBuf::new(),
+            leaders: channel().1,
+            led: None,
+            files: None,
+            account: Account::new(1, true, None),
+            records_read: RecordsRead::default(),
+            walk: Walk::default(),
+            last: None,
+            agents: AgentProcesses::default(),
+            hand_agents: channel().0,
+            last_agents: Vec::new(),
+            follows: Follows::default(),
+            hand_followed,
+            last_followed: Vec::new(),
+        };
+        let started = |pid| {
+            Record::Started(crate::measure::Started {
+                pid,
+                output: output.clone(),
+                command: "cargo test".to_owned(),
+            })
+        };
+        let ended = |pid| {
+            Record::Ended(Measured {
+                cpu: Duration::from_secs(1),
+                peak: 5,
+                wall: Duration::from_secs(1),
+                pid: Some(pid),
+            })
+        };
+        assert_eq!(
+            reader.follow(vec![started(1), started(2), ended(2)]),
+            [Measured {
+                cpu: Duration::from_secs(1),
+                peak: 5,
+                wall: Duration::from_secs(1),
+                pid: Some(2),
+            }]
+        );
+        reader.hand_followed();
+        let handed = followed.try_iter().last().expect("the run is handed over");
+        assert_eq!(handed.len(), 1, "only the run still going: {handed:?}");
+        assert_eq!(handed[0].tally.passed, 1);
+        reader.hand_followed();
+        assert_eq!(
+            followed.try_iter().count(),
+            0,
+            "nothing new, nothing handed"
+        );
+        assert_eq!(reader.follow(vec![ended(1)]).len(), 1);
+        reader.hand_followed();
+        assert_eq!(followed.try_iter().last(), Some(Vec::new()));
+    }
+
     #[test]
     fn records_are_read_once_whole_lines_only_and_never_from_a_fifo() {
         let dir = tempfile::tempdir().expect("a scratch directory");
@@ -1748,7 +1878,7 @@ mod tests {
             .expect("written");
         let mut read = RecordsRead::default();
         let first = new_records(&path, &mut read);
-        assert_eq!(first.iter().map(|m| m.peak).collect::<Vec<_>>(), [5, 7]);
+        assert_eq!(first.iter().filter_map(peak).collect::<Vec<_>>(), [5, 7]);
         assert!(new_records(&path, &mut read).is_empty(), "nothing new");
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -1758,7 +1888,7 @@ mod tests {
         assert_eq!(
             new_records(&path, &mut read)
                 .iter()
-                .map(|m| m.peak)
+                .filter_map(peak)
                 .collect::<Vec<_>>(),
             [9]
         );
@@ -1791,7 +1921,7 @@ mod tests {
         let mut read = RecordsRead::default();
         let peaks: Vec<u64> = (0..4)
             .flat_map(|_| new_records(&path, &mut read))
-            .map(|m| m.peak)
+            .filter_map(|record| peak(&record))
             .collect();
         assert_eq!(peaks, [5, 7]);
     }

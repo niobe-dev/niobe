@@ -103,7 +103,13 @@ reviewers that encode both, for an agent working in this tree.
   its output, only where the output
   holds the whole run, and where it does not, whether what is left shows the run failing after its
   tests started, and which tests each failing binary listed wherever its list survived, so
-  every backend reads a test run the same way; `trim.rs` is a cargo command's output with cargo's progress
+  every backend reads a test run the same way; `progress.rs` reads the same runs while they go
+  on, from what they have printed so far, fed in pieces of any size and holding a line at most —
+  `cargo test`'s libtest lines and the crates cargo compiled, pytest's progress and `collected`
+  lines, jest's `PASS`, `FAIL`, `✓`, `✕` and `Tests:` lines — into a `Tally` of what each printed
+  as done, never a total a runner did not print, and is the `Followed` the binary hands the shell
+  for each run it follows, the call it is named by matched by its first line word by word;
+  `trim.rs` is a cargo command's output with cargo's progress
   lines and libtest's passing-test lines left out, every other line kept in order, so that it
   reads the same to `test_run.rs` as the whole; `tests/trim.rs` trims the cargo runs recorded in
   `tests/fixtures/trim/`, whose README carries the byte counts it asserts, worked out with `grep`;
@@ -113,7 +119,8 @@ reviewers that encode both, for an agent working in this tree.
   that a conversation read back from its clear has the turns it had live;
   `tests/linear.rs` times a shell command read for a test run, and an output read for its failing
   tests, against one four times as long, the fastest of eleven readings of each, and holds the
-  ratio well under the sixteen a reader that goes back over what it read would take, timed in
+  ratio well under the sixteen a reader that goes back over what it read would take, and the
+  same of `progress.rs` fed a run in pieces and a line that never ends, timed in
   an optimised build only (§6);
   `work.rs` puts each tool call under the kind of
   work it did — exploring code, editing files, building and testing, version control, the web,
@@ -287,7 +294,9 @@ reviewers that encode both, for an agent working in this tree.
   backend's background ones, but not a call a running sub-agent has open — each opening with `$`
   or `&` in the command colour, with how long it has run and, where the same command ran to
   the end earlier, a bar of this run against that one marked as an estimate, a test run saying
-  so, and the sub-agents running, a row each opening with a robot's face, `[•_•]`, that blinks by
+  so — or, where the binary follows the run's output, what it has printed as done in place of
+  that word, `312 passed, 2 failed · 4 suites`, `56 of 120 · 55 passed`, `compiled 37 crates`,
+  counted and so not marked, a failure in the removed colour, given up before the bar — and the sub-agents running, a row each opening with a robot's face, `[•_•]`, that blinks by
   the clock, its task, what it is on after `▸`, its model, its calls since it was last set to
   work and how long it has run each in a column that starts in one place on every row and that
   what it is on never moves — an em dash where its backend said it is at a step and no call of
@@ -308,7 +317,9 @@ reviewers that encode both, for an agent working in this tree.
   events from, `resources.rs` the one it asks what the agent's work has taken from the machine,
   which the Usage pane draws under the context behind a rule of its own — the share of the
   machine's processors kept busy on a meter, and the share of its memory held now on one beside
-  how much that is, and how much the repository grew, a part nobody could read a dash — and
+  how much that is, and how much the repository grew, a part nobody could read a dash — and of
+  the builds and test runs it follows what each has printed as done, which the foot's command rows
+  say — and
   leaves out where nothing reads it, as it leaves out a block with no rows and the pane itself
   where none has any, a session nothing was billed for yet saying nothing of tokens, `watch.rs` the one it asks what the
   repository looks like now, and for a commit read whole and a working-tree file's change,
@@ -1002,7 +1013,11 @@ reviewers that encode both, for an agent working in this tree.
   on to the line, so the server it ends is ended and not left running — and what
   `getrusage(2)` of the children says it took — CPU time, the largest process's peak memory —
   appended as one line to that file with the wrapper's process id, only where it is a regular file already, before it leaves
-  with the line's status or by the signal that ended it; `nix` is a dependency for that call
+  with the line's status or by the signal that ended it; and, before the line starts, where it is a
+  build or a test run by `work.rs` and the wrapper's standard output is a regular file — the one the
+  CLI writes a Bash tool command's output to as it runs — a record of its own naming the wrapper,
+  that file, by `getpath` on macOS and `/proc/self/fd/1` on Linux, and the command read out of the
+  CLI's `eval '…'`, cut to four kibibytes, as JSON after `o `; `nix` is a dependency for that call
   alone. `sampler.rs` reads what the agent's work takes on a thread of its own, every two seconds:
   `ps` for the CLI's process, everything descending from it and everything left in a group one of
   them led, for the memory they hold now and the CPU time of those still running, the wrapper's
@@ -1023,7 +1038,11 @@ reviewers that encode both, for an agent working in this tree.
   two readings known by its record, with the prompt's first two kilobytes, the model where an
   option names one, and when it started, one under another left to that one's row — a guess, since
   `ps` does not say where an argument ends, that nothing but a row is made of, neither recorded nor
-  published; and it names each process group first seen led
+  published; it follows, by `follow.rs`, each build or test run a start record names, reading what
+  its output file gained since the last look — four mebibytes a look at most, only from a regular
+  file opened without following a link, at most 64 runs at once — through `niobe-core`'s
+  `progress.rs`, until the record of its end or a whole listing without its wrapper, and hands the
+  shell what each has counted where that differs, the file the CLI reads left as it was; and it names each process group first seen led
   by a child of a process in the CLI's group — a command the CLI runs in a session of its own,
   the CLI being the process started or, where `claude` is a launcher that does not `exec` it, a
   child in the group the launcher leads — to the reaper and the commands, through the channel

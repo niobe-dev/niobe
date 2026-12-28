@@ -9,6 +9,7 @@
 //! what it needs and the binary hands it something that reads elsewhere, as
 //! [`crate::watch`] is handed something that reads the repository.
 
+use niobe_core::progress::Followed;
 use niobe_core::resources::{AgentProcess, Reading};
 
 /// Where the shell gets what the agent's work has taken from the machine.
@@ -22,6 +23,12 @@ pub trait Resources {
     /// first, where they differ from what the last call that answered said;
     /// `None` where they do not. Never blocks, as [`Resources::read`].
     fn agents(&mut self) -> Option<Vec<AgentProcess>>;
+
+    /// The builds and test runs running whose output is followed, each with
+    /// what it has printed as done so far, the one started first first,
+    /// where they differ from what the last call that answered said; `None`
+    /// where they do not. Never blocks, as [`Resources::read`].
+    fn followed(&mut self) -> Option<Vec<Followed>>;
 }
 
 /// Resources nobody reads: a recorded log being looked at, a session with no
@@ -37,6 +44,10 @@ impl Resources for Unmeasured {
     fn agents(&mut self) -> Option<Vec<AgentProcess>> {
         None
     }
+
+    fn followed(&mut self) -> Option<Vec<Followed>> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -47,5 +58,6 @@ mod tests {
     fn resources_nobody_reads_never_hand_over_a_reading() {
         assert_eq!(Unmeasured.read(), None);
         assert_eq!(Unmeasured.agents(), None);
+        assert_eq!(Unmeasured.followed(), None);
     }
 }

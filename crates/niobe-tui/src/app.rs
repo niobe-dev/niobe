@@ -1460,6 +1460,10 @@ pub struct RunningShell {
     /// the agent is doing, so the command need not be listed twice. `None`
     /// for the session's own calls and the operator's commands.
     pub agent: Option<AgentId>,
+    /// What its output has printed as done so far — tests passed and failed,
+    /// crates compiled — where the binary follows it; `None` where nothing
+    /// follows it or it has printed nothing that counts.
+    pub tally: Option<niobe_core::progress::Tally>,
 }
 
 /// One tool call as the transcript shows it: what it does, how it ended and
@@ -2245,6 +2249,9 @@ pub struct App {
     resources: Option<niobe_core::resources::Reading>,
     /// The agents at work in processes of their own, as last seen.
     separate: Vec<crate::separate::Separate>,
+    /// The builds and test runs whose output the binary follows, with what
+    /// each has printed as done so far, which their rows at the foot say.
+    followed: Vec<niobe_core::progress::Followed>,
     /// How long the last run of each test command took, by what the call
     /// does, where it ran to the end and its counts were read.
     test_times: BTreeMap<String, Duration>,
@@ -3183,6 +3190,7 @@ impl App {
             repo,
             resources: None,
             separate: Vec::new(),
+            followed: Vec::new(),
             toggled: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
             activity: Scroller::default(),
@@ -8978,6 +8986,12 @@ impl App {
         self.uncounted.saw(agents);
     }
 
+    /// Takes in the builds and test runs followed, in place of the ones
+    /// before.
+    pub fn set_followed(&mut self, followed: Vec<niobe_core::progress::Followed>) {
+        self.followed = followed;
+    }
+
     /// The agents the conversation's work started in processes of their
     /// own, which the Usage pane names as not counted.
     pub(crate) fn uncounted(&self) -> &crate::uncounted::Uncounted {
@@ -9907,7 +9921,28 @@ impl App {
             });
         let mut shells: Vec<(usize, RunningShell)> = in_flight.chain(background).collect();
         shells.sort_by_key(|(order, shell)| (shell.since.map(|since| since.at()), *order));
-        shells.into_iter().map(|(_, shell)| shell).collect()
+        let mut shells: Vec<RunningShell> = shells.into_iter().map(|(_, shell)| shell).collect();
+        self.count_followed(&mut shells);
+        shells
+    }
+
+    /// Gives each of `shells`, the longest running first, what the run
+    /// followed under its command has counted: the first run started that
+    /// names it and no shell before took, so two of one command running at
+    /// once each get one.
+    fn count_followed(&self, shells: &mut [RunningShell]) {
+        let mut taken = vec![false; self.followed.len()];
+        for shell in shells {
+            let found = self
+                .followed
+                .iter()
+                .zip(taken.iter_mut())
+                .find(|(followed, taken)| !**taken && followed.is(&shell.command));
+            if let Some((followed, taken)) = found {
+                *taken = true;
+                shell.tally = Some(followed.tally);
+            }
+        }
     }
 
     /// A shell command running since `since`, with how long it took the last
@@ -9923,6 +9958,7 @@ impl App {
                 .or_else(|| self.test_times.get(what).copied()),
             background,
             agent: None,
+            tally: None,
         }
     }
 
@@ -31042,6 +31078,38 @@ mod tests {
 
         assert_eq!(app.scene_clock(), Duration::from_millis(2_000));
         assert_eq!(app.scene_frame(), Some(Duration::from_millis(33)));
+    }
+
+    /// Each running shell is given what the run followed under its command
+    /// has counted, two of one command one run each, the oldest the run
+    /// started first, and a shell nothing follows none.
+    #[test]
+    fn each_running_shell_takes_the_count_of_the_run_followed_under_its_command() {
+        use niobe_core::progress::{Followed, Tally};
+        let mut app = app().attached();
+        app.apply(&start("b1", "Bash", "{}", Some("cargo test")));
+        app.apply(&start("b2", "Bash", "{}", Some("cargo test")));
+        app.apply(&start("b3", "Bash", "{}", Some("make")));
+        let passed = |passed| Followed {
+            command: "cargo test".to_owned(),
+            tally: Tally {
+                passed,
+                ..Tally::default()
+            },
+        };
+        app.set_followed(vec![passed(3), passed(9)]);
+        let tallies: Vec<Option<u64>> = app
+            .running_shells()
+            .iter()
+            .map(|shell| shell.tally.map(|tally| tally.passed))
+            .collect();
+        assert_eq!(tallies, [Some(3), Some(9), None]);
+        app.set_followed(Vec::new());
+        assert!(
+            app.running_shells()
+                .iter()
+                .all(|shell| shell.tally.is_none())
+        );
     }
 
     /// The shells at work are the agent's shell calls the session waits on,

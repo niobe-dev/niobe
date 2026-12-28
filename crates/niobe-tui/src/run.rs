@@ -465,6 +465,9 @@ fn event_loop<B: Backend<Error = io::Error>>(
             if let Some(agents) = resources.agents() {
                 app.set_agent_processes(&agents);
             }
+            if let Some(followed) = resources.followed() {
+                app.set_followed(followed);
+            }
             // Before the draw, so that a prompt a standing rule already answers is
             // never on screen for the frame it takes to answer it.
             app.settle_rules();

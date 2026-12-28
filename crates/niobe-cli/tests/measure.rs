@@ -343,3 +343,61 @@ fn niobe_with_the_variable_and_other_arguments_is_niobe() {
         .expect("the binary runs");
     assert!(lines(&records).is_empty(), "{output:?}");
 }
+
+/// A test run whose output the CLI writes to a file is named, before it
+/// starts, by a record of its own: the wrapper's process id, the file and
+/// the command read out of the CLI's `eval`; the same run on a pipe, and a
+/// command that is no build or test run, are not.
+#[test]
+fn a_test_run_written_to_a_file_is_named_for_its_output_to_be_followed() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let records = records_in(dir.path());
+    let output = dir.path().join("run.output");
+    // Quoted as the CLI quotes it, each quote in the command closed, escaped
+    // and opened again.
+    let line = |command: &str| {
+        let quoted = command.replace('\'', "'\\''");
+        format!("true && eval '{quoted}' < /dev/null")
+    };
+    let to_file = |command: &str| {
+        let file = std::fs::File::create(&output).expect("the output file is made");
+        Command::new(env!("CARGO_BIN_EXE_niobe"))
+            .arg(line(command))
+            .env("NIOBE_MEASURE", &records)
+            .env("CLAUDE_CODE_SHELL", "bash")
+            .env_remove("NIOBE_SHELL_PREFIX_BEFORE")
+            .stdin(Stdio::null())
+            .stdout(file)
+            .status()
+            .expect("the binary runs")
+    };
+    let run = "pytest --version >/dev/null 2>&1; echo 'test a ... ok'";
+    assert!(to_file(run).success());
+    assert!(to_file("echo not a test run").success());
+    assert!(wrapped(&records, &line(run)).status.success());
+
+    let written = std::fs::read_to_string(&records).expect("the records file reads");
+    let started: Vec<&str> = written
+        .lines()
+        .filter(|line| line.starts_with("o "))
+        .collect();
+    assert_eq!(started.len(), 1, "{written}");
+    let json: serde_json::Value =
+        serde_json::from_str(&started[0][2..]).expect("the record is JSON");
+    assert_eq!(json["command"], run);
+    let named = std::path::PathBuf::from(json["output"].as_str().expect("a path"));
+    assert_eq!(
+        named.canonicalize().expect("the file named is there"),
+        output.canonicalize().expect("the output file is there")
+    );
+    // The start record names the wrapper the record of its end names.
+    let after = written
+        .lines()
+        .skip_while(|line| !line.starts_with("o "))
+        .nth(1)
+        .expect("the run's end follows its start");
+    assert_eq!(
+        after.split(' ').nth(4).map(str::to_owned),
+        Some(json["pid"].to_string())
+    );
+}
