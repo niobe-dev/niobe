@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help    example-app        opus-5  ● 1 agent at work  13:41
+ ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
+ ┃   from the LRU.                                             ┃ │ 5h       62%  resets 16:40     │
+ ┃                                                             ┃ │    in 2h 59m · out ~14:52      │
+ ┃   Edited 1 file +6 −2                                       ┃ │ 7d       18%  resets Tue 15:00 │
+ ┃                                                             ┃ │    in 4d 1h · ~6.1%/d · lasts  │
+ ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ ────────────────────────────── │
+ ┃                                                             ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃   call shape.                                               ┃ │ ────────────────────────────── │
+ ┃                                                             █ │ context  13% ▓░░░░░ 25k / 200k │
+ ┃ ✗ Bash           npm test                     exit 1 · 0.4s █ └────────────────────────────────┘
+ ┃   └ 1 failing: fetch returns the cached body on a 304       █ ┌─────────── Changes ────────────┐
+ ┃                                                             █ │ ⎇ main ↑3                      █
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     █ │ ▾ Working tree  +≥977 −≥259    █
+ ┃   still red — the 304 path asserts a body that is no longer █ │   ▾ catalog/                   █
+ ┃   sent.                                                     █ │     ▾ cache/                   █
+ ┃                                                             █ │       lru.ts           +31  −9 █
+ ┃   Used AskUserQuestion                                      █ │       index.ts         +12  −0 █
+ ┃                                                             █ │     fetch.ts          +149 −12 │
+ ┃                                          ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  █ │     etag.ts            +88 −41 │
+ ┃                                           Chat about this   █ │   ▾ docs/                      │
+ ┃                                          ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  █ │     ▾ adr/                     │
+ ┃                                                             █ │       0004-etags.md    +34  −1 │
+ ┃ ⠋ 1 agent at work                                           ┃ │     ▾ diagrams/                │
+ ┃   └ [•_•] test Cover tests… ▸ reading tests/stream…  1m 42s ┃ │       cache.png          —   — │
+ ┃ ─────────────────────────────────────────────────────────── ┃ │     caching.md         +64 −22 │
+ ┃  ask  >  Ask for a change · @ file           Ctrl+J newline ┃ │   ▾ server/                    │
+ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └────────────────────────────────┘
+EscStop 1Help   2Session   3Editor   4Logos   5Diff   6Rewind   7MCP   8Memory   9Settings   0Quit

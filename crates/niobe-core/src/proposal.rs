@@ -171,6 +171,19 @@ pub struct Answered {
     pub notes: Option<String>,
 }
 
+/// The words [`wants_to_talk`] opens with, which no other refusal of
+/// questions does.
+const WANTS_TO_TALK: &str =
+    "The operator wants to talk these questions over before answering them.";
+
+/// Whether `said`, what a refusal of questions told the agent, is the
+/// operator choosing to talk them over ([`wants_to_talk`]) rather than any
+/// other refusal — `niobe -p`'s, which has nobody to ask, among them: what
+/// a session read back tells the two apart by.
+pub fn talks_over(said: &str) -> bool {
+    said.starts_with(WANTS_TO_TALK)
+}
+
 /// What the agent is told when the operator would rather talk the questions
 /// over than answer them: the call is refused with these words, which ask
 /// the agent to find out what the operator wants to clarify before asking
@@ -181,11 +194,10 @@ pub struct Answered {
 /// to, since questions are answered in the order asked; they go under it as
 /// notes on an answer go under the answer.
 pub fn wants_to_talk(questions: &[Question], answered: &[Answered], notes: Option<&str>) -> String {
-    let mut said = String::from(
-        "The operator wants to talk these questions over before answering them. \
-         They may have more context, or questions of their own. Ask them what they \
-         would like to clarify, take their reply into account, and ask the questions \
-         again, reworded if that helps.\nThe questions asked:",
+    let mut said = format!(
+        "{WANTS_TO_TALK} They may have more context, or questions of their own. Ask \
+         them what they would like to clarify, take their reply into account, and ask \
+         the questions again, reworded if that helps.\nThe questions asked:"
     );
     let mut talked_over = notes;
     for question in questions {
@@ -357,6 +369,21 @@ mod tests {
             ),
             "{said}"
         );
+    }
+
+    #[test]
+    fn only_the_words_of_questions_talked_over_read_as_talking_them_over() {
+        let asked = [Question {
+            header: None,
+            text: "Ship it?".to_owned(),
+            options: Vec::new(),
+            multiple: false,
+        }];
+        assert!(talks_over(&wants_to_talk(&asked, &[], Some("why now"))));
+        assert!(!talks_over(
+            "Refused: niobe -p runs with no one at the terminal to answer questions."
+        ));
+        assert!(!talks_over(""));
     }
 
     #[test]

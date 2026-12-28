@@ -1035,6 +1035,9 @@ fn result(call: &Call, theme: &Theme) -> Vec<Span<'static>> {
         }];
     };
     let mut spans = match (outcome, call.exit_code, call.lines) {
+        (ToolOutcome::Denied, _, _) if call.talked_over => {
+            return vec![Span::styled("talked over", dim)];
+        }
         (ToolOutcome::Denied, _, _) => return vec![Span::styled("denied", theme_del(theme))],
         (ToolOutcome::Interrupted, _, _) => vec![Span::styled("stopped", dim)],
         (ToolOutcome::Failed, Some(status), _) => {

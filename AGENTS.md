@@ -92,8 +92,9 @@ reviewers that encode both, for an agent working in this tree.
   preview the agent drew of it — and the answers the operator gave
   questions, with any notes they added, which no standing rule ever gives, since leave alone
   reaches the agent as questions nobody answered, and the words a question the operator would
-  rather talk over is refused with; `test_run.rs` recognises a shell
-  command that runs `cargo test` and reads the counts out of its output, only where the output
+  rather talk over is refused with, which no other refusal opens with (`talks_over`);
+  `test_run.rs` recognises a shell command that runs `cargo test` and reads the counts out of
+  its output, only where the output
   holds the whole run, and where it does not, whether what is left shows the run failing after its
   tests started, and which tests each failing binary listed wherever its list survived, so
   every backend reads a test run the same way; `trim.rs` is a cargo command's output with cargo's progress
@@ -508,7 +509,8 @@ reviewers that encode both, for an agent working in this tree.
   `summary.rs` sums up the session's calls between two things it said as one dim line of what
   they did — `Read 3 files, edited 1 file +6 −2, ran 2 shell commands, 41 tests passed` — and
   leaves a row only to a call that failed or was refused, one a question waits on and one the
-  operator ran; a hand-off to a sub-agent is counted from the moment it is made (`started 4
+  operator ran — questions the operator chose to talk over being no refusal to read, since
+  their answer says so; a hand-off to a sub-agent is counted from the moment it is made (`started 4
   agents`), the agent itself listed once, at the foot, and its own words and calls left to the
   view narrowed to it; Ctrl+O draws every call, and the session's replies and its notices carry
   their glyph and no head line naming them; what an agent says of its work as it goes — a
@@ -552,7 +554,8 @@ reviewers that encode both, for an agent working in this tree.
   code's colours, ticked with Space where several may be chosen, Tab writing an answer of
   the operator's own and `n` notes on the one chosen, either on several lines and either
   edited where `written.rs`'s cursor stands, which the arrows, Home and End move, and "Chat about
-  this" refusing them to talk them over, and go back with the leave to go ahead; the frame takes
+  this" refusing them to talk them over — drawn as the operator's answer, the call it refused
+  `talked over` under Ctrl+O and none of Niobe's words to the agent, live and read back — and go back with the leave to go ahead; the frame takes
   the transcript's width, and one put aside with Esc says so on the prompt, and a click on it
   brings it back, `tags.rs` names each sub-agent by one short word of the kind of agent
   it was asked to be, numbered where two would read alike, `compaction.rs` draws the row a

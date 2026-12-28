@@ -1531,6 +1531,11 @@ pub struct Call {
     /// refused it at the prompt with words of their own: drawn whole under
     /// its row, since it is what the agent was told to do instead.
     pub answer: Option<String>,
+    /// Whether it put questions to the operator and they chose to talk them
+    /// over instead ([`TALKED_OVER`]): refused, but by a choice the questions
+    /// offered rather than as a failure, and with words of Niobe's own to the
+    /// agent that are not the operator's to read again.
+    pub talked_over: bool,
     /// When it started running: its start, or the moment it was allowed
     /// where it waited on a question first, so that the time the operator
     /// took to answer is not read as the time the tool took.
@@ -1560,6 +1565,7 @@ impl Call {
             programs: None,
             command: None,
             answer: None,
+            talked_over: false,
             started: at,
         }
     }
@@ -1571,7 +1577,9 @@ impl Call {
         self.outcome = Some(ending.outcome);
         self.bytes = Some(ending.bytes);
         self.exit_code = ending.exit_code;
-        self.error = ending.error;
+        // The refusal of questions talked over carries back the words Niobe
+        // sent the agent, which the operator's own answer already stands for.
+        self.error = ending.error.filter(|_| !self.talked_over);
         self.took = match (ending.outcome, self.started, at) {
             (ToolOutcome::Denied, _, _) => None,
             (
@@ -1594,12 +1602,14 @@ impl Call {
         self.outcome.is_none() && !self.interrupted
     }
 
-    /// Whether the call ran and did not succeed, or was not allowed to run.
+    /// Whether the call ran and did not succeed, or was not allowed to run
+    /// for any reason but the operator choosing to talk its questions over.
     pub fn failed(&self) -> bool {
-        matches!(
-            self.outcome,
-            Some(ToolOutcome::Failed | ToolOutcome::Denied)
-        )
+        match self.outcome {
+            Some(ToolOutcome::Failed) => true,
+            Some(ToolOutcome::Denied) => !self.talked_over,
+            Some(ToolOutcome::Ok | ToolOutcome::Interrupted) | None => false,
+        }
     }
 }
 
@@ -3988,6 +3998,26 @@ impl App {
         });
     }
 
+    /// Puts the operator's choice to talk the agent's questions over in the
+    /// transcript as their answer, where the refusal it is would otherwise
+    /// read as a call that failed. Notable, as an answer is.
+    fn push_talked_over(&mut self) {
+        self.push(Entry {
+            queued: false,
+            attention: Attention::of(&Event::UserMessage {
+                text: String::new(),
+            }),
+            kind: EntryKind::User,
+            head: String::new(),
+            meta: String::new(),
+            body: TALKED_OVER.to_owned(),
+            streaming: false,
+            at: self.at,
+            calls: Vec::new(),
+            agent: None,
+        });
+    }
+
     /// Puts what `event` says in the transcript, where it says anything there.
     /// `ended` is the call that ended with the event before it, which a file
     /// change is drawn under.
@@ -4555,8 +4585,12 @@ impl App {
                 let asked = self.forget_ask(id);
                 // A question is refused only to talk it over, in words of
                 // Niobe's own that say so to the agent: they are not words
-                // the operator wrote.
-                let written = match asked.as_ref().is_some_and(Ask::asks_the_operator) {
+                // the operator wrote, and the choice is drawn as their answer.
+                let questions = asked.as_ref().is_some_and(Ask::asks_the_operator);
+                let talked_over = questions
+                    && *decision == PermissionDecision::Deny
+                    && message.as_deref().is_some_and(niobe_core::talks_over);
+                let written = match questions {
                     true => None,
                     false => message.clone(),
                 };
@@ -4573,15 +4607,16 @@ impl App {
                         exit_code: None,
                         error: None,
                     };
-                    self.end_call(at, index, refused);
                     if let Some(call) = self
                         .entries
                         .get_mut(at)
                         .and_then(|entry| entry.calls.get_mut(index))
                     {
                         call.answer = written;
+                        call.talked_over = talked_over;
                     }
-                } else if *decision == PermissionDecision::Deny {
+                    self.end_call(at, index, refused);
+                } else if *decision == PermissionDecision::Deny && !talked_over {
                     let agent = asked.as_ref().and_then(|ask| ask.agent.clone());
                     let (tool, what) = match &asked {
                         Some(ask) => (
@@ -4611,6 +4646,9 @@ impl App {
                         calls: Vec::new(),
                         agent: tag,
                     });
+                }
+                if talked_over {
+                    self.push_talked_over();
                 }
             }
 
@@ -13962,6 +14000,12 @@ fn kept_with<'a>(
 /// the draft it had set aside.
 const DRAFT_KEPT: &str = "your draft is kept \u{b7} \u{2191} brings it back";
 
+/// The answer a question offers last, which refuses the questions so the
+/// operator can talk them over with the agent instead: what the dialog
+/// labels it, and what the transcript draws as the operator's answer once it
+/// is chosen.
+pub(crate) const TALKED_OVER: &str = "Chat about this";
+
 /// What opening another session says where there is no record to open one
 /// from: a log being read back.
 const NO_RECORD_HINT: &str =
@@ -17854,6 +17898,124 @@ mod tests {
                 answers: Vec::new(),
             }]
         );
+    }
+
+    /// "Chat about this" is a choice the dialog offers, not a failure: the
+    /// transcript draws it as the operator's own answer, and the call it
+    /// refused as nothing to read — no failure, no words meant for the agent
+    /// — however the backend reports the refusal after, live and read back.
+    #[test]
+    fn chatting_about_the_questions_is_drawn_as_the_operators_choice() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut live = app().attached();
+        let mut events = vec![
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+        ];
+        for event in &events {
+            live.apply(event);
+        }
+        live.on_key(key(KeyCode::Char('3')));
+        assert_eq!(live.ask_selected(), Answer::No);
+        live.on_key(key(KeyCode::Enter));
+        let produced = live.take_produced();
+        let [
+            Event::PermissionResponse {
+                message: Some(said),
+                ..
+            },
+        ] = produced.as_slice()
+        else {
+            panic!("the questions are refused to talk over: {produced:?}");
+        };
+        let refused = Event::ToolCallEnd {
+            id: "q1".into(),
+            name: "AskUserQuestion".to_owned(),
+            input: "{}".to_owned(),
+            output: said.clone(),
+            bytes: 0,
+            outcome: ToolOutcome::Denied,
+            summary: None,
+            exit_code: None,
+            error: Some(said.clone()),
+            command: None,
+            untrimmed: None,
+            decided: None,
+        };
+        live.apply(&refused);
+        events.extend(produced.iter().cloned());
+        events.push(refused);
+        let mut read_back = app();
+        for event in &events {
+            read_back.apply(event);
+        }
+
+        for app in [&live, &read_back] {
+            let users: Vec<_> = app
+                .entries()
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::User)
+                .map(|entry| entry.body.as_str())
+                .collect();
+            assert_eq!(users, [TALKED_OVER], "the choice is the operator's answer");
+            assert!(
+                app.entries()
+                    .iter()
+                    .all(|entry| entry.kind != EntryKind::Failure && !entry.body.contains(said)),
+                "{:#?}",
+                app.entries()
+            );
+            let tools: Vec<_> = app
+                .entries()
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Tool)
+                .collect();
+            let [call] = tools.as_slice() else {
+                panic!("the call is in the transcript once: {tools:#?}");
+            };
+            assert!(!call.calls[0].failed(), "{call:?}");
+            assert_eq!(call.calls[0].error, None, "Niobe's words to the agent");
+            assert!(
+                crate::summary::summed(call),
+                "nothing about the call asks to be read"
+            );
+        }
+    }
+
+    /// Questions refused in any words but those of talking them over — as
+    /// `niobe -p` refuses them, with nobody at the terminal — are no answer
+    /// of the operator's: read back, the call is drawn refused, as it was.
+    #[test]
+    fn questions_refused_with_nobody_to_ask_read_back_as_refused() {
+        let said = "Refused: niobe -p runs with no one at the terminal to answer questions.";
+        let mut read_back = app();
+        for event in [
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+            Event::PermissionResponse {
+                id: "q1".into(),
+                decision: PermissionDecision::Deny,
+                message: Some(said.to_owned()),
+                answers: Vec::new(),
+            },
+        ] {
+            read_back.apply(&event);
+        }
+        assert!(
+            read_back
+                .entries()
+                .iter()
+                .all(|entry| entry.kind != EntryKind::User),
+            "{:#?}",
+            read_back.entries()
+        );
+        let call = read_back
+            .entries()
+            .iter()
+            .flat_map(|entry| &entry.calls)
+            .next()
+            .expect("the call is in the transcript");
+        assert!(call.failed() && !call.talked_over, "{call:?}");
     }
 
     /// Notes written on the question the operator would rather talk over

@@ -11,6 +11,8 @@
 //! that went as they should is counted on a dim line of its own, and only
 //! what asks to be read stays a row: a call that failed or was refused, one
 //! a question about is waiting on, and one the operator ran with `!`.
+//! Questions the operator chose to talk over are refused, but by an answer
+//! the transcript draws as theirs, so their call is counted on the line.
 //!
 //! A hand-off to a sub-agent is counted too, from the moment it is made:
 //! while the agent runs, its row at the foot of the transcript says which it
@@ -54,7 +56,10 @@ fn went_as_it_should(call: &Call) -> bool {
     let outcome = match call.outcome {
         None => !call.interrupted,
         Some(ToolOutcome::Ok) => true,
-        Some(ToolOutcome::Failed | ToolOutcome::Denied | ToolOutcome::Interrupted) => false,
+        // The operator chose to talk its questions over, which their answer
+        // in the transcript says.
+        Some(ToolOutcome::Denied) => call.talked_over,
+        Some(ToolOutcome::Failed | ToolOutcome::Interrupted) => false,
     };
     outcome && !call.asked && call.answer.is_none() && call.error.is_none()
 }

@@ -2251,12 +2251,18 @@ fn a_question_on_a_window_too_small_to_draw_it_takes_no_answer_until_the_window_
 /// then several of three.
 fn session_asking_questions() -> App {
     let mut app = running_session();
+    app.apply(&questions_put());
+    app
+}
+
+/// The request [`session_asking_questions`] puts its two questions in.
+fn questions_put() -> Event {
     let choice = |label: &str, means: Option<&str>| niobe_core::Choice {
         label: label.to_owned(),
         description: means.map(str::to_owned),
         preview: None,
     };
-    app.apply(&Event::PermissionRequest {
+    Event::PermissionRequest {
         id: "toolu_questions".into(),
         tool: "AskUserQuestion".to_owned(),
         input: r#"{"questions":[{"question":"The loop is done. Is pushing to main the deploy, or should I also cut a release?"}]}"#
@@ -2299,8 +2305,7 @@ fn session_asking_questions() -> App {
         reason: None,
         agent: None,
         no_standing_answer: false,
-    });
-    app
+    }
 }
 
 /// The words on the top border of the question's frame, between `┌─` and the
@@ -2310,6 +2315,89 @@ fn question_title(frame: &str) -> Option<String> {
     let (_, after) = row.split_once("┌─ ")?;
     let (title, _) = after.split_once(" ─")?;
     Some(title.to_owned())
+}
+
+/// Choosing "Chat about this" is drawn as the operator's answer, and the
+/// call it refused as a call that went as it should — no failure, no
+/// "denied", none of the words Niobe sent the agent — live and read back
+/// alike, and under Ctrl+O as talked over.
+#[test]
+fn questions_talked_over_are_drawn_as_the_operators_answer_live_and_read_back() {
+    use niobe_core::ToolOutcome;
+    use niobe_tui::app::Answer;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let started = Event::ToolCallStart {
+        id: "toolu_questions".into(),
+        name: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        summary: None,
+        agent: None,
+        touches: Vec::new(),
+    };
+    let mut live = running_session().attached();
+    live.apply(&started);
+    live.apply(&questions_put());
+    live.answer(Answer::No);
+    let produced = live.take_produced();
+    let [
+        response @ Event::PermissionResponse {
+            message: Some(said),
+            ..
+        },
+    ] = produced.as_slice()
+    else {
+        panic!("the questions are refused to talk over: {produced:?}");
+    };
+    let refused = Event::ToolCallEnd {
+        id: "toolu_questions".into(),
+        name: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        output: said.clone(),
+        bytes: 0,
+        outcome: ToolOutcome::Denied,
+        summary: None,
+        exit_code: None,
+        error: Some(said.clone()),
+        command: None,
+        untrimmed: None,
+        decided: None,
+    };
+    live.apply(&refused);
+    let mut read_back = running_session();
+    for event in [&started, &questions_put(), response, &refused] {
+        read_back.apply(event);
+    }
+
+    // The menu row says whether a backend is attached, which one read back
+    // never is; everything under it is the same.
+    let body = |frame: &str| frame.lines().skip(1).collect::<Vec<_>>().join("\n");
+    let frame = screen(&mut live, 100, 30);
+    assert_eq!(body(&frame), body(&screen(&mut read_back, 100, 30)));
+    assert!(frame.contains("Chat about this"), "{frame}");
+    let opening: String = said.chars().take(30).collect();
+    let asked_row_failed = |frame: &str| {
+        frame
+            .lines()
+            .any(|row| row.contains("AskUserQuestion") && row.contains('\u{2717}'))
+    };
+    for absent in ["denied", opening.as_str()] {
+        assert!(!frame.contains(absent), "{absent:?} in {frame}");
+    }
+    assert!(!asked_row_failed(&frame), "{frame}");
+    assert_snapshot("questions_talked_over", &frame);
+
+    let every_call = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    live.on_key(every_call);
+    read_back.on_key(every_call);
+    let full = screen(&mut live, 100, 30);
+    assert_eq!(body(&full), body(&screen(&mut read_back, 100, 30)));
+    assert!(full.contains("talked over"), "{full}");
+    for absent in ["denied", opening.as_str()] {
+        assert!(!full.contains(absent), "{absent:?} in {full}");
+    }
+    assert!(!asked_row_failed(&full), "{full}");
+    assert_snapshot("questions_talked_over_every_call", &full);
 }
 
 /// A question the agent puts to the operator is drawn as the question —

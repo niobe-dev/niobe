@@ -36,7 +36,7 @@ pub use goal::{Goal, GoalReport, Standing};
 pub use image::{Image, ImageError, MediaType};
 pub use keys::{Bindable, Chord, Keymap, KeymapError};
 pub use permission::{Allowlist, Rule, RuleError};
-pub use proposal::{Action, Answered, Choice, Proposal, Question, wants_to_talk};
+pub use proposal::{Action, Answered, Choice, Proposal, Question, talks_over, wants_to_talk};
 pub use session::{
     FileChanges, InFlightTools, OpenTouch, OperatorSave, Owed, SessionState, TestRunRecord,
     ToolTotals, Totals, TurnRecord, WorkTotals,

@@ -4540,7 +4540,7 @@ fn question_body(
                         })
                         .unwrap_or_default(),
                     (Answer::No, Some(_)) => (
-                        "Chat about this".to_owned(),
+                        crate::app::TALKED_OVER.to_owned(),
                         "the agent asks what to clarify".to_owned(),
                     ),
                     (
