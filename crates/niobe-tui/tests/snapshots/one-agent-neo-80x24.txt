@@ -16,8 +16,8 @@
 ║                                                                              ║
 ║ ⠋ 3 agents at work                                                           ║
 ║   ├ [•_•] test  Cover tests… ▸ reading tests/stream.… sonnet — calls  1m 42s ║
-║   ├ [•_•] deep1 Review fetc…                                 2 calls      0s ║
-║   └ [•_•] deep2 Review cach…                                 1 call       0s ║
+║   ├ [•_•] deep1 Review fetc… ▸ The etag is stored bu…        2 calls      0s ║
+║   └ [•_•] deep2 Review cach… ▸ Let me check how evic…        1 call       0s ║
 ║ ──────────────────────────────────────────────────────────────────────────── ║
 ║  ask  >  Ask for a change · @ file · Ctrl+F find              Ctrl+J newline ║
 ╚══════════════════════════════════════════════════════════════════════════════╝

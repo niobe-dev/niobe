@@ -22,8 +22,8 @@
  ┃                                                                           ┃ │       etag.ts                +41 −37 │
  ┃                                                                           ┃ │     index.ts                  +8  −6 │
  ┃ ⠋ 2 agents at work                                                        ┃ │   ▾ tests/                           │
- ┃   ├ [•_•] review…1 Review fetch.py                         1 call  2m 59s ┃ │     ▾ fixtures/                      │
- ┃   └ [•_•] review…4 Review store.py                         1 call  2m 59s ┃ │       …st_not_modified.json  +97  −0 │
+ ┃   ├ [•_•] review…1 Review fetc… ▸ Find where the etag is… 2 calls  2m 59s ┃ │     ▾ fixtures/                      │
+ ┃   └ [•_•] review…4 Review stor… ▸ pytest · tail           2 calls  2m 59s ┃ │       …st_not_modified.json  +97  −0 │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     etag.test.ts            +122  −8 │
  ┃  —  >  Ask for a change · @ file          Shift+Tab mode · Ctrl+J newline ┃ │     fetch.test.ts            +76 −14 │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘

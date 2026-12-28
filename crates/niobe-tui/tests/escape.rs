@@ -321,6 +321,20 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             },
         ])
     }));
+    all.extend(check("what an agent says it is on", |p| {
+        with(vec![
+            Event::AgentSpawn {
+                id: AgentId::from("qa"),
+                parent: None,
+                kind: None,
+                label: format!("agent {p}"),
+            },
+            Event::Narration {
+                text: format!("first {p}\nnewest {p}"),
+                agent: Some(AgentId::from("qa")),
+            },
+        ])
+    }));
     all.extend(check("message to an agent", |p| {
         let mut app = with(vec![
             Event::AgentSpawn {

@@ -831,7 +831,9 @@ fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
 }
 
 /// Four agents set to work by one prompt: the turn counts the hand-off, each
-/// agent still at work is listed once, at the foot, and each that stopped is
+/// agent still at work is listed once, at the foot — on the words it
+/// described its command with, or on the programs that command runs where
+/// nothing else is known — and each that stopped is
 /// one row in the turn saying how, with its calls and how long it ran — no
 /// row of the hand-off naming them again, and none of their calls.
 #[test]
@@ -847,10 +849,14 @@ fn four_agents_at_work_are_listed_at_the_foot_and_each_end_is_one_row() {
             .map(str::to_owned)
             .collect()
     };
-    for task in ["Review fetch.py", "Review store.py"] {
+    for (task, focus) in [
+        ("Review fetc", "▸ Find where the etag is"),
+        ("Review stor", "▸ pytest · tail"),
+    ] {
         let rows = named(task);
         assert_eq!(rows.len(), 1, "{task} is listed once:\n{frame}");
         assert!(rows[0].contains("[•_•] review"), "{frame}");
+        assert!(rows[0].contains(focus), "{focus}:\n{frame}");
     }
     for (task, end) in [
         (

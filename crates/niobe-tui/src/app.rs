@@ -2966,6 +2966,28 @@ enum Owed {
 
 /// Whether `decision` is a standing rule's answer, which asked nobody,
 /// rather than the operator's.
+/// The newest line an agent said in `entry`, where the entry is its words —
+/// what it said of its work as it went, or its own message — and holds any:
+/// what a sub-agent's row at the foot says it is on.
+fn said_line(entry: &Entry) -> Option<&str> {
+    match entry.kind {
+        EntryKind::Narration | EntryKind::SubAgent => entry
+            .body
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty()),
+        EntryKind::User
+        | EntryKind::Agent
+        | EntryKind::Tool
+        | EntryKind::Failure
+        | EntryKind::Notice
+        | EntryKind::Background
+        | EntryKind::AgentEnded
+        | EntryKind::Turn(_)
+        | EntryKind::Compacted(_) => None,
+    }
+}
+
 fn answered_by_rule(decision: PermissionDecision) -> bool {
     match decision {
         PermissionDecision::AllowByRule => true,
@@ -4996,14 +5018,46 @@ impl App {
             .map_or_else(|| id.to_string(), str::to_owned)
     }
 
-    /// What sub-agent `id`'s open call is doing, in a few words —
-    /// `cargo test`, `reading ui.rs` — or `None` where it has none running.
-    pub fn agent_doing(&self, id: &AgentId) -> Option<String> {
-        self.agent_entries.of(id).iter().rev().find_map(|&at| {
-            let entry = self.entries.get(at)?;
-            let call = entry.calls.iter().rev().find(|call| call.running())?;
-            Some(crate::doing::brief(&entry.head, call))
-        })
+    /// What sub-agent `id` is on, in the task's words where it wrote any:
+    /// the newest line it said, or how its backend says it described the
+    /// shell command it is running where that came after; then its open call
+    /// said briefly — `editing ui.rs` — which names the programs a command
+    /// runs only where nothing else is known; then the last step its backend
+    /// reported. `None` where nothing is known.
+    pub fn agent_focus(&self, id: &AgentId) -> Option<String> {
+        let mut open = None;
+        let mut words = None;
+        for &at in self.agent_entries.of(id).iter().rev() {
+            let Some(entry) = self.entries.get(at) else {
+                continue;
+            };
+            if open.is_none() {
+                open = entry
+                    .calls
+                    .iter()
+                    .rev()
+                    .find(|call| call.running())
+                    .map(|call| (entry.head.as_str(), call));
+            }
+            if let Some(line) = said_line(entry) {
+                words = Some(line);
+                break;
+            }
+        }
+        let latest = self
+            .agents
+            .get(id)
+            .and_then(|agent| agent.latest.as_deref());
+        // The backend reports the step a running command is on by the words
+        // the agent described it with, which no row of the call carries.
+        let described = open
+            .filter(|(_, call)| call.programs.is_some())
+            .and(latest)
+            .map(crate::doing::observed);
+        described
+            .or_else(|| words.map(str::to_owned))
+            .or_else(|| open.map(|(head, call)| crate::doing::brief(head, call)))
+            .or_else(|| latest.map(crate::doing::observed))
     }
 
     /// How many tool calls sub-agent `id` has made since it was last set to
@@ -31039,9 +31093,85 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.agent_doing(&AgentId::new("a1")).as_deref(),
+            app.agent_focus(&AgentId::new("a1")).as_deref(),
             Some("grep"),
-            "what the agent is doing is said briefly"
+            "with nothing else known, the programs it runs"
+        );
+    }
+
+    /// What a sub-agent's row says it is on is the task's words wherever the
+    /// agent wrote any — the newest line it said, or how it described the
+    /// command it is running — then the file it is editing, and the programs
+    /// it runs only where nothing else is known.
+    #[test]
+    fn a_sub_agents_focus_is_its_own_words_before_the_file_it_edits_and_the_programs_it_runs() {
+        let a1 = AgentId::new("a1");
+        let by_agent = |id: &str, name: &str, summary: &str| Event::ToolCallStart {
+            id: id.into(),
+            name: name.to_owned(),
+            input: "{}".to_owned(),
+            summary: Some(summary.to_owned()),
+            agent: Some("a1".into()),
+            touches: Vec::new(),
+        };
+        let said = |words: &str| Event::Narration {
+            text: words.to_owned(),
+            agent: Some("a1".into()),
+        };
+        let stepped = |step: &str| Event::AgentProgress {
+            id: "a1".into(),
+            model: None,
+            context_tokens: None,
+            latest: Some(step.to_owned()),
+        };
+        let mut app = app().attached();
+        app.apply(&Event::AgentSpawn {
+            id: "a1".into(),
+            parent: None,
+            kind: None,
+            label: "fix the cache".to_owned(),
+        });
+        assert_eq!(app.agent_focus(&a1), None, "nothing known yet");
+
+        app.apply(&by_agent("e1", "Edit", "src/cache/ui.rs"));
+        assert_eq!(
+            app.agent_focus(&a1).as_deref(),
+            Some("editing ui.rs"),
+            "no words yet: the file it is editing"
+        );
+        app.apply(&end("e1", "Edit"));
+
+        app.apply(&said(
+            "Looking at the cache.\n\nThe key ignores the locale.",
+        ));
+        assert_eq!(
+            app.agent_focus(&a1).as_deref(),
+            Some("The key ignores the locale."),
+            "the newest line it said"
+        );
+
+        app.apply(&by_agent("r1", "Read", "src/cache/key.rs"));
+        app.apply(&stepped("Reading src/cache/key.rs"));
+        assert_eq!(
+            app.agent_focus(&a1).as_deref(),
+            Some("The key ignores the locale."),
+            "a file it reads is no focus of the task's: its words stand"
+        );
+        app.apply(&end("r1", "Read"));
+
+        app.apply(&by_agent("s1", "Bash", "grep -rn locale src | head"));
+        app.apply(&stepped("Running Find where the locale is read"));
+        assert_eq!(
+            app.agent_focus(&a1).as_deref(),
+            Some("Find where the locale is read"),
+            "how it described the command it runs, newer than what it said"
+        );
+
+        app.apply(&said("The locale comes from the request."));
+        assert_eq!(
+            app.agent_focus(&a1).as_deref(),
+            Some("The locale comes from the request."),
+            "what it said since"
         );
     }
 

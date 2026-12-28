@@ -7576,9 +7576,9 @@ fn agent_figures(
 /// one, by its family where no other listed agent's model shares it, and its
 /// cell is blank where none did.
 ///
-/// What it is doing is the call the agent has open, said briefly
-/// ([`crate::doing`]), and otherwise the last thing its backend reported it
-/// doing; an agent that said nothing leaves its cell blank.
+/// What it is doing is what it is on in the task's words where it wrote any,
+/// and otherwise its open call said briefly ([`App::agent_focus`]); an agent
+/// nothing is known of leaves its cell blank.
 fn agent_rows(
     app: &App,
     session: &SessionState,
@@ -7634,10 +7634,7 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
         .collect();
     let doing: Vec<Option<String>> = running
         .iter()
-        .map(|agent| {
-            app.agent_doing(&agent.id)
-                .or_else(|| agent.latest.as_deref().map(crate::doing::observed))
-        })
+        .map(|agent| app.agent_focus(&agent.id))
         .collect();
     let sub_agents = running
         .into_iter()

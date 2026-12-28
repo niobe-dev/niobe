@@ -285,11 +285,14 @@ reviewers that encode both, for an agent working in this tree.
   or `&` in the command colour, with how long it has run and, where the same command ran to
   the end earlier, a bar of this run against that one marked as an estimate, a test run saying
   so, and the sub-agents running, a row each opening with a robot's face, `[•_•]`, that blinks by
-  the clock, its task, what it is doing after `▸`, its model, its calls since it was last set to
+  the clock, its task, what it is on after `▸`, its model, its calls since it was last set to
   work and how long it has run each in a column that starts in one place on every row and that
-  what it is doing never moves — an em dash where its backend said it is at a step and no call of
-  it was seen — in the few words `doing.rs` makes of its open call or of what the backend said of
-  it, `grep · sed`, `reading ui.rs`, none saying that it runs — and after them, in the same
+  what it is on never moves — an em dash where its backend said it is at a step and no call of
+  it was seen — in the task's words where the agent wrote any, the newest line it said or the
+  words it described the command it is running with, which its backend's report of the step
+  carries, and otherwise in the few words `doing.rs` makes of its open call or of what the backend
+  said of it, `editing ui.rs`, `reading ui.rs`, the programs a command runs, `grep · sed`, only
+  where nothing else is known, none saying that it runs — and after them, in the same
   columns, each agent at work in a process of its own, which `separate.rs` names by its program and
   by its prompt from the word where that parts from the others'; while a
   question waits only the working line is drawn there. The Activity pane — those,

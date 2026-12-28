@@ -30,8 +30,8 @@
  ┃                                                                           █ │     caching.md               +64 −22 │
  ┃ ⠋ 5 agents at work                                                        ┃ │   ▾ server/                          │
  ┃   ├ [•_•] test   Cover tests/… ▸ reading tests/stream.rs  — calls  1m 42s ┃ │     ▾ handlers/                      │
- ┃   ├ [•_•] deep1  Review fetch…                            2 calls      0s ┃ │       manifest.ts            +97  −4 │
- ┃   ├ [•_•] deep2  Review cache…                            1 call       0s ┃ │       health.ts               +3 −19 │
+ ┃   ├ [•_•] deep1  Review fetch… ▸ The etag is stored but … 2 calls      0s ┃ │       manifest.ts            +97  −4 │
+ ┃   ├ [•_•] deep2  Review cache… ▸ Let me check how evicti… 1 call       0s ┃ │       health.ts               +3 −19 │
  ┃   ├ [•_•] claude …brief-1.md …                            — calls  1h 31m ┃ │     ▾ middleware/                    │
  ┃   └ [•_•] claude …brief-2.md …                            — calls  1h 30m ┃ │       etag.ts                +41 −37 │
  ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     index.ts                  +8  −6 │

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! What a sub-agent is doing, in the few words its row at the foot of the
-//! transcript has room for: `cargo test · tail`, `reading ui.rs`. A program
-//! is named alone, since everything listed there is running.
+//! What a sub-agent's call is doing, in the few words its row at the foot of
+//! the transcript has room for: `reading ui.rs`, `cargo test · tail`. A
+//! program is named alone, since everything listed there is running.
 //!
 //! The call's own row in the transcript says it whole; this is the glance a
 //! row shared with the agent's tag, task, model and clock can give it, so a
 //! file is named by its last component and a shell call by the programs it
-//! ran rather than by its command line.
+//! ran rather than by its command line. The row says it only where the agent
+//! wrote no words of its own to say instead (`App::agent_focus`).
 
 use crate::app::Call;
 use niobe_core::work::{Deed, deed};

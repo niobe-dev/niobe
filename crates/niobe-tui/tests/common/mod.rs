@@ -830,7 +830,9 @@ pub fn session_with_two_agents_at_work() -> App {
 /// Four reviewers set to work at once by one prompt, on a clock that does
 /// not move: each reads a file, `cache` finishes after 2m 10s and `etag`
 /// fails after 1m 5s, and the other two are still at work when the pane is
-/// read, 3m after they were spawned.
+/// read, 3m after they were spawned, each running a command — `fetch` one its
+/// backend reports by the words it described it with, `store` one nothing
+/// more is known of.
 pub fn session_with_four_agents() -> App {
     let clock = Clock::fixed(0).expect("UTC is an offset");
     let mut app = App::new(read_repository()).with_clock(clock.clone());
@@ -922,6 +924,33 @@ pub fn session_with_four_agents() -> App {
                 id: AgentId::new("cache"),
                 outcome: AgentOutcome::Completed,
             },
+        ),
+        (
+            140,
+            call(
+                "grep-fetch",
+                "Bash",
+                "grep -n etag catalog/fetch.py",
+                Some(AgentId::new("fetch")),
+            ),
+        ),
+        (
+            140,
+            Event::AgentProgress {
+                id: AgentId::new("fetch"),
+                model: None,
+                context_tokens: None,
+                latest: Some("Running Find where the etag is compared".to_owned()),
+            },
+        ),
+        (
+            150,
+            call(
+                "test-store",
+                "Bash",
+                "pytest -q tests/test_store.py | tail -5",
+                Some(AgentId::new("store")),
+            ),
         ),
     ]);
     for (after, event) in &events {
