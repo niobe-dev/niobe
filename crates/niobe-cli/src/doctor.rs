@@ -30,7 +30,13 @@ use crate::reaping::{end_and_reap, has_ended, own_group};
 /// How long a CLI's version or status command is given. A status command
 /// that has not answered by then is reported as not answering, rather than
 /// held on to.
-const PROBE_DEADLINE: Duration = Duration::from_secs(5);
+///
+/// Long enough that only a hang reaches it: endpoint security can hold a
+/// program's first start for seconds on a loaded Mac, and a program just
+/// installed — `niobe`, `logos`, a CLI updated in place — is on its first
+/// start when the doctor asks it, and answers once let go. Ctrl+C ends a
+/// probe at once whatever is left of it.
+const PROBE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Where to read how to install the `claude` CLI.
 const CLAUDE_INSTALL: &str = "https://docs.claude.com/en/docs/claude-code/setup";
@@ -721,6 +727,16 @@ fn probe(
     args: &[&str],
     stopped: &dyn Fn() -> bool,
 ) -> Result<(bool, String), String> {
+    probe_within(program, args, stopped, PROBE_DEADLINE)
+}
+
+/// [`probe`], given `deadline` rather than [`PROBE_DEADLINE`].
+fn probe_within(
+    program: &Path,
+    args: &[&str],
+    stopped: &dyn Fn() -> bool,
+    deadline: Duration,
+) -> Result<(bool, String), String> {
     if stopped() {
         return Err(STOPPED.to_owned());
     }
@@ -733,7 +749,7 @@ fn probe(
         .stderr(Stdio::null());
     own_group(&mut command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let until = Instant::now() + PROBE_DEADLINE;
+    let until = Instant::now() + deadline;
     let printed = pieces_of(child.stdout.take());
     let ended = ended_by(&mut child, until, stopped);
     // Ended or not, nothing it started outlives the probe: something left in
@@ -1572,12 +1588,34 @@ mod tests {
 
     #[test]
     fn a_program_that_never_answers_is_stopped_at_the_deadline() {
+        let deadline = Duration::from_secs(1);
         let started = Instant::now();
 
-        let said = probe(Path::new("/bin/sleep"), &["60"], &|| false);
+        let said = probe_within(Path::new("/bin/sleep"), &["60"], &|| false, deadline);
 
         assert_eq!(said, Err("it did not answer in time".to_owned()));
-        assert!(started.elapsed() < PROBE_DEADLINE + Duration::from_secs(5));
+        assert!(started.elapsed() < deadline + Duration::from_secs(5));
+    }
+
+    /// Endpoint security can hold a program's first start for seconds on a
+    /// loaded Mac, as it holds a freshly installed `niobe` or `logos`; the
+    /// program answers once let go, and reads as answering.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_whose_first_start_is_held_for_seconds_still_answers() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let started_once = dir.path().join("started");
+        let script = stand_in(
+            dir.path(),
+            &format!(
+                "[ -e '{0}' ] || {{ : > '{0}'; sleep 7; }}\necho 1.0",
+                started_once.display()
+            ),
+        );
+
+        let said = probe(&script, &["--version"], &|| false);
+
+        assert_eq!(said, Ok((true, "1.0\n".to_owned())));
     }
 
     /// A program that ended right at the deadline printed its answer before
@@ -1688,14 +1726,15 @@ mod tests {
                 escaped.display()
             ),
         );
+        let deadline = Duration::from_secs(2);
         let started = Instant::now();
 
-        let said = probe(&script, &["--version"], &|| false);
+        let said = probe_within(&script, &["--version"], &|| false, deadline);
 
         let took = started.elapsed();
         let _ = rustix::process::kill_process(written_pid(&escaped), rustix::process::Signal::KILL);
         assert_eq!(said, Ok((true, "1.0\n".to_owned())));
-        assert!(took < PROBE_DEADLINE + Duration::from_secs(5), "{took:?}");
+        assert!(took < deadline + Duration::from_secs(5), "{took:?}");
     }
 
     /// An empty executable file at `path`, which the lookup takes for a
