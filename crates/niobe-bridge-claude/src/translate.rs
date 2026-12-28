@@ -2806,6 +2806,10 @@ impl Translator {
                         calls.push(spawned.event(&id));
                         self.agents.spawn(&id, spawned);
                     }
+                    let addressed = self.addressed_by(&name, &input).map(|to| Event::Addressed {
+                        call: ToolCallId::new(id.clone()),
+                        agent: AgentId::new(to.to_owned()),
+                    });
                     calls.push(Event::ToolCallStart {
                         id: ToolCallId::new(id),
                         name,
@@ -2814,6 +2818,7 @@ impl Translator {
                         agent: agent.clone(),
                         touches,
                     });
+                    calls.extend(addressed);
                 }
                 // A tool result never rides on an assistant message, and
                 // redacted thinking has no words to show.
@@ -3343,10 +3348,29 @@ impl Translator {
             "WebFetch" => field("url").map(str::to_owned),
             "WebSearch" | "ToolSearch" => field("query").map(str::to_owned),
             "Skill" => field("skill").map(str::to_owned),
+            // The CLI carries the message whole and again cut short, beside
+            // its recipient twice over; the message is what it says.
+            _ if work::messages_agent(name) => field("message")
+                .or_else(|| field("summary"))
+                .map(first_line),
             _ if AGENT_TOOLS.contains(&name) => field("description").map(str::to_owned),
             _ if path_argument(name).is_some() => path(),
             _ => scalars_of(input),
         }
+    }
+
+    /// The sub-agent a call to `name` sends a message to, by the id it was
+    /// spawned with: the CLI names it by its own task id, which the agent's
+    /// start joined to that call. `None` for a call that sends no message,
+    /// and for one to an agent this process never saw start — spawned by an
+    /// earlier process, or named some other way — which says nothing rather
+    /// than guess.
+    fn addressed_by(&self, name: &str, input: &serde_json::Value) -> Option<&str> {
+        if !work::messages_agent(name) {
+            return None;
+        }
+        let to = input.get("to").and_then(serde_json::Value::as_str)?;
+        self.agents.by_task(to)
     }
 
     /// Where a call works, as the session reads its arguments: the path a
@@ -5927,8 +5951,15 @@ fn scalars_of(input: &serde_json::Value) -> Option<String> {
     let serde_json::Value::Object(fields) = input else {
         return None;
     };
+    let texts: Vec<Option<String>> = fields
+        .values()
+        .map(|value| value.as_str().map(first_line))
+        .collect();
     let mut pairs: Vec<(u8, String)> = fields
         .iter()
+        .enumerate()
+        .filter(|(at, _)| !said_by_another(*at, &texts))
+        .map(|(_, field)| field)
         .map(|(key, value)| {
             let (rank, value) = match value {
                 serde_json::Value::String(text) => (0, first_line(text)),
@@ -5942,6 +5973,39 @@ fn scalars_of(input: &serde_json::Value) -> Option<String> {
     pairs.sort_by_key(|(rank, _)| *rank);
     let pairs: Vec<String> = pairs.into_iter().map(|(_, pair)| pair).collect();
     (!pairs.is_empty()).then(|| pairs.join(", "))
+}
+
+/// The most arguments [`said_by_another`] compares with each other.
+const COMPARED_MOST: usize = 64;
+
+/// Whether the argument at `at` among those `texts` shows — `None` for one
+/// that is not text — is shown by another already: the same words, kept at
+/// their first place, or a copy cut short with `…` of words another holds
+/// whole or cut later, as the CLI carries a message beside a preview of it.
+///
+/// Past [`COMPARED_MOST`] arguments none is compared, since each is compared
+/// with every other: a call carrying thousands is read whole rather than
+/// costing millions of comparisons.
+fn said_by_another(at: usize, texts: &[Option<String>]) -> bool {
+    if texts.len() > COMPARED_MOST {
+        return false;
+    }
+    let Some(Some(text)) = texts.get(at) else {
+        return false;
+    };
+    let cut = text.strip_suffix('…');
+    texts
+        .iter()
+        .enumerate()
+        .filter(|(other_at, _)| *other_at != at)
+        .filter_map(|(other_at, other)| Some((other_at, other.as_deref()?)))
+        .any(|(other_at, other)| match cut {
+            _ if other == text => other_at < at,
+            Some(stem) => {
+                other.starts_with(stem) && (!other.ends_with('…') || other.len() > text.len())
+            }
+            None => false,
+        })
 }
 
 /// The text of a tool result, which the CLI writes either as a string or as
@@ -14099,6 +14163,58 @@ mod tests {
         assert_eq!(
             touches_of_call(line),
             touched("src/lib.rs", TouchKind::Read)
+        );
+    }
+
+    #[test]
+    fn arguments_that_carry_the_same_words_are_read_once() {
+        assert_eq!(
+            summary_of_call(
+                "mcp__x__post",
+                r#"{"content":"The build wrapper has been fi…","message":"The build wrapper has been fixed","to":"a1","recipient":"a1","n":2}"#
+            )
+            .as_deref(),
+            Some("message: The build wrapper has been fixed, recipient: a1, n: 2"),
+            "the cut copy and the second naming of the recipient are left out"
+        );
+        assert_eq!(
+            summary_of_call("mcp__x__post", r#"{"a":"fix","b":"fixed"}"#).as_deref(),
+            Some("a: fix, b: fixed"),
+            "a word only the start of another, and not cut, is words of its own"
+        );
+        let many: serde_json::Map<String, serde_json::Value> = (0..=COMPARED_MOST)
+            .map(|n| (format!("k{n:03}"), serde_json::Value::from("same")))
+            .collect();
+        let said = summary_of_call("mcp__x__post", &serde_json::Value::Object(many).to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            said.matches("same").count(),
+            COMPARED_MOST + 1,
+            "past the most compared, every argument is read"
+        );
+    }
+
+    #[test]
+    fn a_message_to_an_agent_this_process_never_saw_start_names_no_agent() {
+        let mut translator = translator().in_dir("/repo");
+        let events = translator.line(&call(
+            "m1",
+            "SendMessage",
+            r#"{"to":"a819f5cc82e486a11","message":"Now the tests.\nAll of them.","content":"Now the…"}"#,
+        ));
+        let summaries: Vec<Option<&str>> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolCallStart { summary, .. } => Some(summary.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(summaries, [Some("Now the tests. …")]);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Addressed { .. })),
+            "{events:?}"
         );
     }
 

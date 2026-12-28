@@ -321,6 +321,30 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             },
         ])
     }));
+    all.extend(check("message to an agent", |p| {
+        let mut app = with(vec![
+            Event::AgentSpawn {
+                id: AgentId::from("qa"),
+                parent: None,
+                kind: Some(format!("kind {p}")),
+                label: format!("agent {p}"),
+            },
+            Event::ToolCallStart {
+                id: "message".into(),
+                name: "SendMessage".into(),
+                input: "{}".into(),
+                summary: Some(format!("words {p}")),
+                agent: None,
+                touches: Vec::new(),
+            },
+            Event::Addressed {
+                call: "message".into(),
+                agent: AgentId::from("qa"),
+            },
+        ]);
+        app.show_every_call();
+        app
+    }));
     all.extend(check("agent ended", |p| {
         with(vec![
             Event::AgentSpawn {

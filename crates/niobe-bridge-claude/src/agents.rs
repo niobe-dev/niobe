@@ -172,6 +172,12 @@ impl Agents {
         ended.then(|| id.to_owned())
     }
 
+    /// The agent the CLI's task `task` is, by the call that spawned it,
+    /// where its start was seen.
+    pub(crate) fn by_task(&self, task: &str) -> Option<&str> {
+        self.tasks.get(task).map(String::as_str)
+    }
+
     /// What the agent call `id` spawned was spawned as.
     pub(crate) fn spawned(&self, id: &str) -> Option<&Spawned> {
         self.agents.get(id).map(|agent| &agent.spawned)

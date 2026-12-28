@@ -1040,6 +1040,7 @@ fn send_produced(
             | SessionEvent::AgentSpawn { .. }
             | SessionEvent::AgentProgress { .. }
             | SessionEvent::AgentExit { .. }
+            | SessionEvent::Addressed { .. }
             | SessionEvent::BackgroundCommandStarted { .. }
             | SessionEvent::BackgroundCommandEnded { .. }
             | SessionEvent::Wakeup { .. }

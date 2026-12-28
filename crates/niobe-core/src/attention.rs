@@ -97,6 +97,7 @@ impl Attention {
             | Event::Account { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
+            | Event::Addressed { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::Wakeup { .. }
             | Event::Commands { .. }

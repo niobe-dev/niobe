@@ -1,0 +1,60 @@
+ Niobe  Session  Context  Model  View  Help              niobe                       claude-sonnet-5-5  ○ not attached  
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐ 
+ ┃ ⚙ Agent                  Echo one                                   984 B ┃ │ sonnet-5-5  65% ▓▓▓▓▓▓▓▓░░░░  263k   │ 
+ ┃ ⚙ Bash           general echo                                         3 B ┃ │ haiku-5-5   35% ▓▓▓▓░░░░░░░░  142k   │ 
+ ┃                                                                           ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░  317k   │ 
+ ┃ ◆ I started the echoer agent in the background and I'm waiting for its    ┃ │ +263k reported by the CLI, not per … │ 
+ ┃   completion notification. The Agent tool here has no name parameter, so  ┃ └──────────────────────────────────────┘ 
+ ┃   I couldn't set that name; I'll address the agent by its ID instead.     ┃ ┌────────────── Changes ───────────────┐ 
+ ┃                                                                           ┃ │ ⎇ main                               │ 
+ ┃ · The CLI counted 70757 tokens for this turn beyond what its messages     ┃ │ ▾ Working tree  —                    │ 
+ ┃   reported. The session's totals hold them where the CLI's bill carried   ┃ │   not read yet                       │ 
+ ┃   them; no message accounts for them.                                     ┃ │                                      │ 
+ ┃   turn 1 · CLI session 06e3941f-b004-4833-8007-9be742d4c6e3 · per message ┃ │                                      │ 
+ ┃   0 in, 0 out, 0 cache read, 0 cache write, 0 for an hour · reported 4    ┃ │                                      │ 
+ ┃   in, 316 out, 25441 cache read, 44996 cache write, 44996 for an hour     ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ ⚙ SubagentHandb… general message: done one                           61 B ┃ │                                      │ 
+ ┃ · general › finished: Echo one · 2 calls                                  ┃ │                                      │ 
+ ┃ ⚙ ToolSearch             select:SendMessage                           0 B ┃ │                                      │ 
+ ┃ ⚙ SendMessage            to general: Now run the Bash command `sl…  163 B ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ ◆ I sent the second instruction, and the agent has resumed. I'm waiting   ┃ │                                      │ 
+ ┃   for its second completion notification.                                 ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ · The CLI counted 142667 tokens for this turn beyond what its messages    ┃ │                                      │ 
+ ┃   reported. The session's totals hold them where the CLI's bill carried   ┃ │                                      │ 
+ ┃   them; no message accounts for them.                                     ┃ │                                      │ 
+ ┃   turn 2 · CLI session 06e3941f-b004-4833-8007-9be742d4c6e3 · per message ┃ │                                      │ 
+ ┃   0 in, 0 out, 0 cache read, 0 cache write, 0 for an hour · reported 8    ┃ │                                      │ 
+ ┃   in, 228 out, 138868 cache read, 3563 cache write, 3563 for an hour      ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ ⚙ Bash           general sleep · echo                                 3 B ┃ │                                      │ 
+ ┃ ⚙ SubagentHandb… general message: done two                           61 B ┃ │                                      │ 
+ ┃ · general › finished: Echo one · 2 calls                                  ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ ◆ The agent's report done two is in. I'm waiting for the completion       ┃ │                                      │ 
+ ┃   notification before I reply with the final word.                        ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ · The CLI counted 49081 tokens for this turn beyond what its messages     ┃ │                                      │ 
+ ┃   reported. The session's totals hold them where the CLI's bill carried   ┃ │                                      │ 
+ ┃   them; no message accounts for them.                                     ┃ │                                      │ 
+ ┃   turn 3 · CLI session 06e3941f-b004-4833-8007-9be742d4c6e3 · per message ┃ │                                      │ 
+ ┃   0 in, 0 out, 0 cache read, 0 cache write, 0 for an hour · reported 4    ┃ │                                      │ 
+ ┃   in, 119 out, 48559 cache read, 399 cache write, 399 for an hour         ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃                                                                           ┃ │                                      │ 
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │                                      │ 
+ ┃  auto  >  Ask for a change · Ctrl+F find                   Ctrl+J newline ┃ │                                      │ 
+ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘ 
+EscStop 1Help     2Session     3Editor     4Logos     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit    

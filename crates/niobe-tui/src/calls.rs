@@ -289,14 +289,44 @@ fn file_name(path: &str) -> &str {
 /// What a call's row says it does: the programs an agent's shell command
 /// ran, whose whole command Ctrl+T draws under the row; for one that changed
 /// the agent's own notes while the diffs are shut, that it updated its
-/// memory and which note; and otherwise what the backend read it as.
+/// memory and which note; and otherwise what the backend read it as — after
+/// the sub-agent it is addressed to, where it sends one a message.
 fn doing(call: &Call, detail: Detail) -> String {
+    let did = did(call, detail);
+    match &call.to {
+        Some(agent) => format!("to {agent}: {did}"),
+        None => did,
+    }
+}
+
+/// [`doing`] without whom the call is addressed to.
+fn did(call: &Call, detail: Detail) -> String {
     if let Some(programs) = &call.programs {
         return programs.clone();
     }
     match call.memory && !detail.diffs_open {
         true => format!("{MEMORY} · {}", file_name(&call.what)),
         false => call.what.clone(),
+    }
+}
+
+/// What a run of calls does, on its group's row: each call's [`doing`], or,
+/// where every call is addressed to one agent, that agent once before what
+/// each says.
+fn run_doing(calls: &[Call], detail: Detail) -> String {
+    let one = calls.first().and_then(|call| call.to.as_deref());
+    let joined = |each: fn(&Call, Detail) -> String| {
+        calls
+            .iter()
+            .map(|call| each(call, detail))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match one {
+        Some(agent) if calls.iter().all(|call| call.to.as_deref() == Some(agent)) => {
+            format!("to {agent}: {}", joined(did))
+        }
+        _ => joined(doing),
     }
 }
 
@@ -310,11 +340,7 @@ fn group(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let glyph = "▾";
-    let what = calls
-        .iter()
-        .map(|call| doing(call, detail))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let what = run_doing(calls, detail);
     let mut lines = vec![row(
         (glyph, colour),
         (&entry.head, calls.len()),
@@ -2331,6 +2357,46 @@ mod tests {
     /// Of what a failed command printed, the last lines are drawn under it
     /// behind Ctrl+T, with how many are above them, each cut to a bound
     /// rather than wrapped into hundreds of rows.
+    #[test]
+    fn a_message_to_a_sub_agent_names_the_agent_before_its_words() {
+        let mut app = app();
+        app.apply(&Event::AgentSpawn {
+            id: "a1".into(),
+            parent: None,
+            kind: Some("reviewer".to_owned()),
+            label: "reviewer: Review fetch.py".to_owned(),
+        });
+        for id in ["Now the tests.", "And the docs."] {
+            app.apply(&start(id, "SendMessage"));
+            app.apply(&Event::Addressed {
+                call: id.into(),
+                agent: "a1".into(),
+            });
+            app.apply(&end(id, "SendMessage", ToolOutcome::Ok, None));
+        }
+        let entry = app
+            .entries()
+            .iter()
+            .find(|entry| entry.head == "SendMessage")
+            .expect("the messages are an entry");
+        let detail = Detail {
+            columns: Columns::of(app.entries()),
+            ..Detail::default()
+        };
+        let drawn: String = lines(entry, 120, detail, &Theme::default())
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.to_string()))
+            .collect();
+        let tag = &app.agent_tags()[0];
+        for said in [
+            format!("SendMessage ×2 to {tag}: Now the tests., And the docs."),
+            format!("├ to {tag}: Now the tests."),
+            format!("└ to {tag}: And the docs."),
+        ] {
+            assert!(drawn.contains(&said), "{said} in {drawn:?}");
+        }
+    }
+
     #[test]
     fn a_failed_commands_output_is_its_last_lines_each_bounded() {
         let mut app = app();

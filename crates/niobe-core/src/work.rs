@@ -256,6 +256,12 @@ pub fn spawns_agent(tool: &str) -> bool {
     matches!(tool, "Agent" | "Task")
 }
 
+/// Whether a call to `tool` sends a message to a sub-agent the session
+/// spawned, setting a finished one to work again.
+pub fn messages_agent(tool: &str) -> bool {
+    tool == "SendMessage"
+}
+
 /// An MCP tool's server and tool, as a person reads them.
 ///
 /// An MCP tool arrives as `mcp__<server>__<tool>`, and the server as the

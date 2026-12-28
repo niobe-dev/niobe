@@ -1560,6 +1560,19 @@ pub enum Event {
         outcome: AgentOutcome,
     },
 
+    /// A call the session made is addressed to one of its sub-agents: a
+    /// message sent to it, which sets a finished agent to work again and
+    /// reaches a running one between its steps. Said just after the call's
+    /// start, only where the backend could tell from the call's arguments
+    /// which of the agents the session spawned it names; a call to an agent
+    /// it cannot tell says nothing.
+    Addressed {
+        /// The call, as its [`Event::ToolCallStart`] named it.
+        call: ToolCallId,
+        /// The sub-agent it is addressed to, by the id it was spawned with.
+        agent: AgentId,
+    },
+
     /// A shell command the backend moved to the background is running: the
     /// call that started it has ended, and the command goes on until an
     /// [`Event::BackgroundCommandEnded`] names the same call. The backend
@@ -1756,6 +1769,7 @@ impl Event {
             | Event::TestRun { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
+            | Event::Addressed { .. }
             | Event::AgentExit { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
@@ -1825,6 +1839,7 @@ impl Event {
             | Event::TestRun { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
+            | Event::Addressed { .. }
             | Event::AgentExit { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }

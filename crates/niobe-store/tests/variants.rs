@@ -263,6 +263,10 @@ fn one_of_each() -> Vec<Event> {
             id: AgentId::new("agent-8"),
             outcome: AgentOutcome::Cancelled,
         },
+        Event::Addressed {
+            call: "toolu_message".into(),
+            agent: AgentId::new("toolu_agent"),
+        },
         Event::Commands {
             commands: vec![SlashCommand {
                 name: text("review"),
@@ -381,6 +385,7 @@ fn every_variant_is_listed() {
             Event::AgentSpawn { .. } => "agent_spawn",
             Event::AgentProgress { .. } => "agent_progress",
             Event::AgentExit { .. } => "agent_exit",
+            Event::Addressed { .. } => "addressed",
             Event::BackgroundCommandStarted { .. } => "background_command_started",
             Event::BackgroundCommandEnded { .. } => "background_command_ended",
             Event::Wakeup { .. } => "wakeup",
@@ -398,7 +403,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 56, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 57, "every variant has one value: {seen:?}");
 }
 
 #[test]

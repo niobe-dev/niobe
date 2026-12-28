@@ -99,3 +99,91 @@ fn narrowed_to_a_sub_agent_the_transcript_draws_its_messages_and_calls_alone() {
         assert_eq!(app.entries_shown().len(), everything);
     }
 }
+
+const RESUMED_AGENT: &str =
+    include_str!("../../niobe-bridge-claude/tests/fixtures/resumed-agent.jsonl");
+
+/// The screen `app` draws at 120×30, row by row.
+fn screen(app: &mut App) -> String {
+    screen_of(app, 30)
+}
+
+/// The screen `app` draws 120 wide and `height` high, row by row.
+fn screen_of(app: &mut App, height: u16) -> String {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, height))
+        .expect("a test backend cannot fail");
+    terminal
+        .draw(|frame| niobe_tui::ui::draw(frame, app))
+        .expect("a test backend cannot fail");
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer.cell((x, y)).map_or(" ", |cell| cell.symbol()))
+                .collect::<String>()
+                + "\n"
+        })
+        .collect()
+}
+
+fn assert_snapshot(name: &str, frame: &str) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots")
+        .join(format!("{name}.txt"));
+    if niobe_tui::snapshots::updating().unwrap_or_else(|refused| panic!("{refused}")) {
+        std::fs::write(&path, frame).expect("the snapshot can be written");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "no snapshot at {}: {error}\nrun `UPDATE_SNAPSHOTS=1 cargo test` to write one",
+            path.display()
+        )
+    });
+    assert_eq!(frame, expected, "the frame moved from {name}");
+}
+
+/// The recorded message that sets a finished agent to work again, which the
+/// CLI carries as its text whole, its text cut short and its recipient
+/// twice: summed up it is counted as a message sent, and drawn every call it
+/// is one row naming the agent it went to, before its words, once.
+#[test]
+fn a_recorded_message_to_an_agent_is_counted_and_drawn_once_with_whom_it_went_to() {
+    let mut translator = Translator::new("max");
+    let events: Vec<Event> = RESUMED_AGENT
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .flat_map(|line| translator.line(line))
+        .collect();
+    let mut app = App::new(Repo {
+        name: "niobe".to_owned(),
+        branch: Some("main".to_owned()),
+        ..Repo::default()
+    });
+    app.extend(&events);
+    let tag = app
+        .agent_tags()
+        .first()
+        .cloned()
+        .expect("the recording spawns an agent");
+
+    let summed = screen(&mut app);
+    assert!(summed.contains("sent 1 message to an agent"), "{summed}");
+    assert_snapshot("agent-messaged-120x30", &summed);
+
+    app.show_every_call();
+    let every = screen_of(&mut app, 60);
+    let rows: Vec<&str> = every
+        .lines()
+        .filter(|line| line.contains("⚙ SendMessage"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{every}");
+    assert!(
+        rows[0].contains(&format!("to {tag}: Now run the Bash command")),
+        "{every}"
+    );
+    for repeated in ["content:", "message:", "recipient"] {
+        assert!(!rows[0].contains(repeated), "{repeated} in {}", rows[0]);
+    }
+    assert_snapshot("agent-messaged-every-call-120x60", &every);
+}

@@ -1548,6 +1548,10 @@ pub struct Call {
     /// offered rather than as a failure, and with words of Niobe's own to the
     /// agent that are not the operator's to read again.
     pub talked_over: bool,
+    /// The tag of the sub-agent the call is addressed to, where it sends one
+    /// a message and the backend said which: drawn before what the call
+    /// does, and named again with the agent's other rows.
+    pub to: Option<String>,
     /// When it started running: its start, or the moment it was allowed
     /// where it waited on a question first, so that the time the operator
     /// took to answer is not read as the time the tool took.
@@ -1578,6 +1582,7 @@ impl Call {
             command: None,
             answer: None,
             talked_over: false,
+            to: None,
             started: at,
         }
     }
@@ -2370,6 +2375,10 @@ pub struct App {
     /// what renames the entry when another agent's name makes its own
     /// ambiguous, and what keeps two agents' calls out of one run.
     agent_entries: AgentEntries,
+    /// Where each call addressed to a sub-agent is — its entry's place and
+    /// its own in the entry — renamed with the agent's entries: by place,
+    /// since a call that has ended is no longer known by its id.
+    addressed: BTreeMap<AgentId, Vec<(usize, usize)>>,
     /// The entry a call to the same tool would join, while nothing has come
     /// between it and the next call: see [`Entry::calls`] for what breaks a
     /// run.
@@ -3181,6 +3190,7 @@ impl App {
             tool_entries: BTreeMap::new(),
             cut_entries: BTreeMap::new(),
             agent_entries: AgentEntries::default(),
+            addressed: BTreeMap::new(),
             run: None,
             reply: None,
             compaction: None,
@@ -3673,6 +3683,7 @@ impl App {
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
             | Event::AgentExit { .. }
+            | Event::Addressed { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
             | Event::Wakeup { .. }
@@ -3715,6 +3726,7 @@ impl App {
         self.cut_entries.clear();
         self.only_agent = None;
         self.agent_entries.clear();
+        self.addressed.clear();
         let running = self.session.running_agents();
         self.agents.retain(|agent| running.contains(&agent.id));
         self.run = None;
@@ -4780,6 +4792,18 @@ impl App {
             }
             // A call the agent still had running reports no end now that it
             // has gone, and the fold has cut it.
+            Event::Addressed { call, agent } => {
+                let tag = self.sub_agent_tag(agent);
+                if let Some(&place) = self.tool_entries.get(call)
+                    && let Some(addressed) = self.call_at_mut(place)
+                {
+                    addressed.to = Some(tag);
+                    let places = self.addressed.entry(agent.clone()).or_default();
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+            }
             Event::AgentExit { id, outcome } => {
                 // An end said twice is one end, said once.
                 let first = self
@@ -5017,6 +5041,11 @@ impl App {
     fn rename_agents_entries(&mut self, renamed: &[AgentId]) {
         for id in renamed {
             let tag = self.sub_agent_tag(id);
+            for place in self.addressed.get(id).cloned().unwrap_or_default() {
+                if let Some(call) = self.call_at_mut(place) {
+                    call.to = Some(tag.clone());
+                }
+            }
             for &at in self.agent_entries.of(id) {
                 if let Some(entry) = self.entries.get_mut(at) {
                     entry.agent = Some(tag.clone());
@@ -5078,7 +5107,12 @@ impl App {
 
     /// The call `id` names, while it runs.
     fn call_mut(&mut self, id: &ToolCallId) -> Option<&mut Call> {
-        let &(at, index) = self.tool_entries.get(id)?;
+        let &place = self.tool_entries.get(id)?;
+        self.call_at_mut(place)
+    }
+
+    /// The call at `index` in the entry at `at`, running or not.
+    fn call_at_mut(&mut self, (at, index): (usize, usize)) -> Option<&mut Call> {
         self.entries
             .get_mut(at)
             .and_then(|entry| entry.calls.get_mut(index))
@@ -9591,6 +9625,7 @@ impl App {
             | Event::TestRun { .. }
             | Event::Wakeup { .. }
             | Event::AgentProgress { .. }
+            | Event::Addressed { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. }
@@ -27346,6 +27381,79 @@ mod tests {
     /// it was started. Once it ends, the turn says so once, in a row of its
     /// own: how it ended, what it was set to do, its calls and how long it
     /// ran — the same live and read back, and under its own tag.
+    #[test]
+    fn a_message_to_a_sub_agent_carries_its_tag_and_follows_it_when_renamed() {
+        let spawn = |id: &str| Event::AgentSpawn {
+            id: id.into(),
+            parent: None,
+            kind: Some("reviewer".to_owned()),
+            label: format!("reviewer: Review {id}"),
+        };
+        let message = Event::ToolCallStart {
+            id: "m1".into(),
+            name: "SendMessage".to_owned(),
+            input: "{}".to_owned(),
+            summary: Some("Now the tests.".to_owned()),
+            agent: None,
+            touches: Vec::new(),
+        };
+        let addressed = Event::Addressed {
+            call: "m1".into(),
+            agent: "a1".into(),
+        };
+        // Ended before the agent is renamed, as every call is by the time a
+        // session read back whole names its agents.
+        let sent = Event::ToolCallEnd {
+            id: "m1".into(),
+            name: "SendMessage".to_owned(),
+            input: "{}".to_owned(),
+            output: String::new(),
+            bytes: 1,
+            outcome: ToolOutcome::Ok,
+            summary: Some("Now the tests.".to_owned()),
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+            decided: None,
+        };
+        let to = |app: &App| {
+            app.entries()
+                .iter()
+                .flat_map(|entry| &entry.calls)
+                .find(|call| call.what == "Now the tests.")
+                .and_then(|call| call.to.clone())
+        };
+        let mut live = App::new(Repo::default());
+        for event in [&spawn("a1"), &message, &addressed, &sent] {
+            live.apply(event);
+        }
+        assert_eq!(to(&live).as_deref(), Some(live.agent_tags()[0].as_str()));
+        let alone = live.agent_tags()[0].clone();
+
+        live.apply(&spawn("a2"));
+        let renamed = live.agent_tags()[0].clone();
+        assert_ne!(renamed, alone, "a second reviewer numbers the first");
+        assert_eq!(to(&live), Some(renamed.clone()));
+
+        let mut read_back = App::new(Repo::default());
+        read_back.reading_back(|app| {
+            for event in [&spawn("a1"), &message, &addressed, &sent, &spawn("a2")] {
+                app.apply(event);
+            }
+        });
+        assert_eq!(to(&read_back), Some(renamed));
+
+        let mut nobody = App::new(Repo::default());
+        nobody.apply(&message);
+        nobody.apply(&addressed);
+        assert_eq!(
+            to(&nobody).as_deref(),
+            Some("a1"),
+            "an agent never spawned is named by its id"
+        );
+    }
+
     #[test]
     fn an_agent_that_ended_is_one_row_in_the_turn_saying_how_with_its_calls_and_time() {
         use std::time::{Duration, SystemTime};

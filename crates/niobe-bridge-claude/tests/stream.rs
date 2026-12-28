@@ -10,8 +10,8 @@
 
 use niobe_bridge_claude::{Translator, transcript};
 use niobe_core::event::{
-    AgentOutcome, Backend, Billing, CompactTrigger, Event, PermissionDecision, ToolOutcome,
-    UsageWindow,
+    AgentId, AgentOutcome, Backend, Billing, CompactTrigger, Event, PermissionDecision,
+    ToolOutcome, UsageWindow,
 };
 use niobe_core::session::SessionState;
 
@@ -3265,6 +3265,40 @@ fn a_sub_agent_an_earlier_process_spawned_is_running_once_it_is_sent_a_message()
         .collect();
     assert!(resumed.lines().count() > 10, "the recording holds a resume");
     assert_eq!(running_after_each_line(&resumed), [(0, 0), (1, 1), (0, 3)]);
+}
+
+/// The message that sets the finished agent to work again reads as what it
+/// says, once, though the CLI carries it in three arguments, and is said to
+/// be addressed to the agent the first call spawned, which the CLI names by
+/// a task id of its own.
+#[test]
+fn a_message_to_a_sub_agent_reads_as_its_words_and_names_the_agent_it_went_to() {
+    let events = translate(RESUMED_AGENT);
+    let at = events
+        .iter()
+        .position(
+            |event| matches!(event, Event::ToolCallStart { name, .. } if name == "SendMessage"),
+        )
+        .expect("the recording sends a message");
+    let Event::ToolCallStart { id, summary, .. } = &events[at] else {
+        unreachable!("found as a call's start");
+    };
+    assert_eq!(
+        summary.as_deref(),
+        Some("Now run the Bash command `sleep 3; echo two`, then answer with: done two")
+    );
+    assert_eq!(
+        events.get(at + 1),
+        Some(&Event::Addressed {
+            call: id.clone(),
+            agent: AgentId::new("toolu_01452RiiCM1aJMxeGyqPYd8K"),
+        })
+    );
+    let addressed = events
+        .iter()
+        .filter(|event| matches!(event, Event::Addressed { .. }))
+        .count();
+    assert_eq!(addressed, 1, "one message, said once");
 }
 
 const LOGOS_DECIDE: &str = include_str!("fixtures/logos-decide.jsonl");

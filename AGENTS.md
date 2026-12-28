@@ -57,7 +57,9 @@ reviewers that encode both, for an agent working in this tree.
   `TouchKind`, read off its arguments by the backend — and a `Wakeup` says when the backend
   will next start a turn of its own on a wakeup the agent scheduled, or that none is pending,
   and a background command's end says, where the backend read it, which command it was, how it
-  ended and with what exit code (`CommandEnded`), notable only where it failed;
+  ended and with what exit code (`CommandEnded`), notable only where it failed, and an
+  `Addressed` says which sub-agent a call the session made sends a message to, by the id it was
+  spawned with, where the backend could tell;
   `path.rs` is a path as the operator reads it,
   relative to where the session runs (`relative_to`) — `src/lib.rs`, `.` for that directory, and a
   path outside it climbing with `..` or absolute — read by its parts and never against the disk,
@@ -515,7 +517,8 @@ reviewers that encode both, for an agent working in this tree.
   their answer says so — a run of calls to one tool with such a call in it counted on the line
   and drawn after it with that call alone, and a command that exited non-zero one row saying
   how, what it printed behind Ctrl+T, its last ten lines; a hand-off to a sub-agent is counted
-  from the moment it is made (`started 4 agents`), the agent itself listed once, at the foot,
+  from the moment it is made (`started 4 agents`) and a message sent to one too (`sent 5
+  messages to agents`), the agent itself listed once, at the foot,
   while it runs, and its end one dim row under its tag — how it ended, its task, its calls and
   how long it ran (`failed: Review etag.py · 1 call · 1m 05s`), drawn after the run of calls it
   came in — and its own words and calls left to the view narrowed to it, which sums that agent's calls up
@@ -529,7 +532,9 @@ reviewers that encode both, for an agent working in this tree.
   half-cell top and bottom and square corners, casting the theme's `shadow` a column right and
   half a row down, no name over it, what became of it under it — and so each answer the
   operator gave a question the agent put, the question quoted at the bubble's top. `calls.rs` draws a tool call, in that full view, as a row of a table — its name, the tag of the sub-agent that made
-  it where one did, each in a column as wide as the transcript's widest, what it does, and on the
+  it where one did, each in a column as wide as the transcript's widest, what it does — after
+  `to <tag>:` where it sends a sub-agent a message, said once on a run's row where all of the
+  run's go to one — and on the
   right what it cost, by what the backend reported and the shell's own clock — the whole row dim
   but for a failure, so the agents' words in the body colour are what the eye finds, and a shell
   call named by the programs it ran (`cargo test · tail`, read with `work.rs`) with the whole
@@ -742,7 +747,10 @@ reviewers that encode both, for an agent working in this tree.
   servers every `init` lists, each with the tools of the session's that are its own, and the
   CLI's answer to `mcp_status` — why a server failed, its scope, its transport and command or
   address (never its arguments, environment or headers) — which it keeps for every later
-  `init`, and reads a `ScheduleWakeup` that ran as the wakeup it scheduled, at the
+  `init`, and words a `SendMessage` as its message's first line and says the agent it
+  addresses (`Addressed`) where its `to` is a task id an agent's start was joined to, and reads
+  a tool it does not know as its arguments with any that repeats another's words — the same,
+  or cut short with `…` — left out, and reads a `ScheduleWakeup` that ran as the wakeup it scheduled, at the
   `scheduledFor` its report names, or as none pending where it stopped the loop — one the CLI
   refused, its scheduler off, failing with the CLI's words and setting nothing — and reads a
   call that succeeded to the `decide` tool of the server that answer says
@@ -1323,7 +1331,9 @@ reviewers that encode both, for an agent working in this tree.
   `tests/billing.rs` folds the bridge's recordings into the shell and compares the Usage pane
   with the pictures in its `tests/snapshots/`, one per way a session is billed. `tests/agents.rs` folds the
   recording with sub-agents and narrows the transcript to each, against what the bridge said each
-  agent sent. `tests/at_work.rs` folds the recording of a sub-agent left at work in the
+  agent sent, and the recording of a finished agent sent another message, whose message is
+  counted on the summary line and drawn under Ctrl+O once with the agent it went to, against
+  the pictures in its `tests/snapshots/`. `tests/at_work.rs` folds the recording of a sub-agent left at work in the
   background past its turn and holds the menu row and the foot to saying it is at work until it
   ends. `tests/read_back.rs` runs every one of the bridge's stream recordings as a live
   shell would, the operator answering each question for good, into a real store, and holds the

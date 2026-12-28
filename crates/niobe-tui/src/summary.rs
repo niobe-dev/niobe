@@ -89,6 +89,8 @@ enum Tally {
     Did(Deed),
     /// A sub-agent set to work.
     Agent,
+    /// A message sent to a sub-agent.
+    Message,
     /// An edit of the notes the agent keeps for itself.
     Memory,
     Shell,
@@ -111,6 +113,9 @@ impl Tally {
         }
         if work::spawns_agent(tool) {
             return Self::Agent;
+        }
+        if work::messages_agent(tool) {
+            return Self::Message;
         }
         if let Some(server) = crate::app::label_server(tool) {
             return Self::Server(server.to_owned());
@@ -246,6 +251,10 @@ fn phrase(tally: &Tally, counted: &Counted<'_>) -> String {
             calls => format!("searched the web {calls} times"),
         },
         Tally::Agent => format!("started {}", plural(calls, "agent", "agents")),
+        Tally::Message => match calls {
+            1 => "sent 1 message to an agent".to_owned(),
+            calls => format!("sent {calls} messages to agents"),
+        },
         Tally::Memory => "updated memory".to_owned(),
         Tally::Shell => format!("ran {}", plural(calls, "shell command", "shell commands")),
         Tally::Server(name) | Tally::Tool(name) => match calls {
@@ -502,8 +511,18 @@ mod tests {
             "Started 1 agent"
         );
         assert_eq!(
-            sentence(&[calls("SendMessage", vec![ended("a7a2")])]),
-            "Used SendMessage"
+            sentence(&[calls("SendMessage", vec![ended("Now the tests.")])]),
+            "Sent 1 message to an agent"
+        );
+        let five = (0..5)
+            .map(|n| ended(&format!("Look at part {n}")))
+            .collect();
+        assert_eq!(
+            sentence(&[
+                calls("Read", vec![ended("fetch.py")]),
+                calls("SendMessage", five)
+            ]),
+            "Read 1 file, sent 5 messages to agents"
         );
     }
 

@@ -4921,6 +4921,23 @@ mod tests {
     }
 
     #[test]
+    fn a_message_in_a_transcript_names_the_agent_it_went_to() {
+        let mut lines = LAUNCHED.to_vec();
+        lines.extend(MESSAGED);
+        let addressed: Vec<Event> = folded(&lines)
+            .into_iter()
+            .filter(|event| matches!(event, Event::Addressed { .. }))
+            .collect();
+        assert_eq!(
+            addressed,
+            [Event::Addressed {
+                call: "toolu_m".into(),
+                agent: AgentId::new("toolu_a"),
+            }]
+        );
+    }
+
+    #[test]
     fn a_sub_agent_in_a_transcript_sent_a_message_after_it_ended_works_again() {
         let first_end = notification("toolu_a", "completed");
         let second_end = notification("toolu_m", "completed");

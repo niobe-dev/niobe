@@ -1005,6 +1005,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::ModelRefused { .. }
         | Event::TestRun { .. }
         | Event::AgentProgress { .. }
+        | Event::Addressed { .. }
         | Event::BackgroundCommandStarted { .. }
         | Event::BackgroundCommandEnded { .. }
         | Event::Wakeup { .. }
@@ -1794,7 +1795,7 @@ impl SessionState {
             // A sub-agent's own figures are what a pane draws beside it. Its
             // context size is not a spend, and its tokens are already in the
             // session's usage records, so nothing here counts them again.
-            Event::AgentProgress { .. } => {}
+            Event::AgentProgress { .. } | Event::Addressed { .. } => {}
 
             // An exit without a spawn is still an agent that ended. One the
             // backend's end already counted as interrupted did not also

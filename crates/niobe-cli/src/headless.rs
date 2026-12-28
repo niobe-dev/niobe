@@ -457,6 +457,7 @@ fn run_waiting(
                 | Event::TestRun { .. }
                 | Event::AgentSpawn { .. }
                 | Event::AgentProgress { .. }
+                | Event::Addressed { .. }
                 | Event::AgentExit { .. }
                 | Event::BackgroundCommandStarted { .. }
                 | Event::BackgroundCommandEnded { .. }
