@@ -11452,3 +11452,88 @@ fn a_transcript_narrowed_to_one_agent_sums_its_calls_up() {
         assert!(frame.contains(command), "{command} not drawn:\n{frame}");
     }
 }
+
+/// The machine read at `busy` of its processors and `held` of its memory.
+fn machine_at(busy: f64, held: f64) -> Reading {
+    Reading {
+        cpu: Some(Cpu {
+            time: Duration::from_secs(252),
+            busy: Some(busy),
+            floor: false,
+        }),
+        memory: Some(Memory {
+            now: (16_000_000_000.0 * held) as u64,
+            peak: 16_000_000_000,
+            processes: 4,
+            machine: Some(16_000_000_000),
+        }),
+        disk: None,
+    }
+}
+
+/// The colour of the first filled cell of the meter on the row `label`
+/// opens, in the Usage pane as drawn.
+fn meter_colour(app: &mut App, label: &str) -> Option<Color> {
+    let (width, height) = (120, 30);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+        .expect("a test backend cannot fail");
+    terminal
+        .draw(|frame| niobe_tui::ui::draw(frame, app))
+        .expect("a test backend cannot fail");
+    let buffer = terminal.backend().buffer();
+    (0..height).find_map(|y| {
+        let row: String = (0..width)
+            .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol().to_owned()))
+            .collect();
+        let at = row.find(&format!("│ {label} "))?;
+        let from = row[..at].chars().count() as u16;
+        (from..width)
+            .filter_map(|x| buffer.cell((x, y)))
+            .find(|cell| cell.symbol() == "▓")
+            .map(|cell| cell.fg)
+    })
+}
+
+/// A machine kept busy or full is drawn as a warning and then as an error,
+/// never in the accent, which in a green theme says all is well: low,
+/// warning and danger in every built-in theme at both depths.
+#[test]
+fn the_machines_meters_read_plain_then_warning_then_error_in_every_theme() {
+    for theme in builtins() {
+        for depth in [Depth::Sixteen, Depth::TrueColour] {
+            let mut app = unmetered_session().with_depth(depth).with_theme(theme);
+            let drawn = *app.theme();
+            for (share, expected) in [(0.35, drawn.fg), (0.75, drawn.warn), (0.95, drawn.del)] {
+                app.set_resources(machine_at(share, share));
+                for label in ["cpu", "memory"] {
+                    assert_eq!(
+                        meter_colour(&mut app, label),
+                        Some(expected),
+                        "{label} at {share} in {} ({depth:?})",
+                        drawn.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The machine's rows as a warning and as an error read as the plain one
+/// does: the level is in the colour alone.
+#[test]
+fn the_machines_meters_at_a_warning_and_at_an_error_keep_their_layout() {
+    let mut app = unmetered_session();
+    app.set_resources(machine_at(0.75, 0.75));
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("cpu        75% ▓▓▓▓▓▓▓▓▓░░░"), "{frame}");
+    assert!(
+        frame.contains("memory     75% ▓▓▓▓▓▓▓▓▓░░░ 12 GB"),
+        "{frame}"
+    );
+    assert_snapshot("machine-warning-120x30", &frame);
+
+    app.set_resources(machine_at(0.95, 0.95));
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("cpu        95% ▓▓▓▓▓▓▓▓▓▓▓░"), "{frame}");
+    assert_snapshot("machine-danger-120x30", &frame);
+}

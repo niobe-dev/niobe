@@ -49,7 +49,7 @@ use crate::app::{
 use crate::calls::Detail;
 use crate::clock::{self, Stamp};
 use crate::counts::count;
-use crate::meter::meter;
+use crate::meter::{Reads, colour, meter};
 use crate::pace::{self, Outlook};
 use crate::prices::Prices;
 use crate::text;
@@ -109,17 +109,34 @@ const PICK_CURSOR: &str = "› ";
 const PICK_CURRENT: &str = "· ";
 
 /// The share of a budget at which the Usage pane starts saying so in the
-/// colour it uses for anything waiting on the operator. The same fraction the
-/// transcript warning uses, so the pane and the warning agree.
+/// theme's warning colour. The same fraction the transcript warning uses, so
+/// the pane and the warning agree.
 const BUDGET_SHOWN_HOT: f64 = 0.8;
 
-/// The share of a plan's usage window from which its meter is drawn in the
-/// theme's warning colour.
-const WINDOW_RUNNING_LOW: f64 = 0.5;
+/// How a plan's usage window reads: a warning from half gone, when pacing
+/// the rest of it starts to matter, and an error from nine tenths, when what
+/// is left may not see a long turn through.
+const WINDOW: Reads = Reads::HighIsBad {
+    warn: 0.5,
+    danger: 0.9,
+};
 
-/// The share of a plan's usage window from which its meter is drawn in the
-/// theme's error colour: what is left may not see a long turn through.
-const WINDOW_RUN_OUT: f64 = 0.9;
+/// How the context and the machine's processors and memory read: a warning
+/// from seven tenths and an error from nine. The context has no level of its
+/// own to keep — the one it was drawn hot at was the budget's — and a machine
+/// kept nine tenths busy or full is one the operator feels.
+const LOAD: Reads = Reads::HighIsBad {
+    warn: 0.7,
+    danger: 0.9,
+};
+
+/// How the session's spend against its budget reads: a warning from
+/// [`BUDGET_SHOWN_HOT`], where the transcript warns too, and an error once
+/// the budget is spent.
+const BUDGET: Reads = Reads::HighIsBad {
+    warn: BUDGET_SHOWN_HOT,
+    danger: 1.0,
+};
 
 /// Columns between the menus and the session's identity, and between one
 /// segment of that identity and the next.
@@ -6269,7 +6286,7 @@ fn level_lines(
     // see [`extra`].
     if let Some((said, spending)) = extra(windows) {
         let style = match spending {
-            true => Style::new().fg(theme.hot).bold(),
+            true => Style::new().fg(theme.warn).bold(),
             false => dim,
         };
         lines.push(Line::from(vec![
@@ -6405,7 +6422,7 @@ const NO_FIGURE: &str = "—";
 const OVERAGE_ON: &str = " · on";
 
 /// What the `extra` row says after its em dash, and whether it is the plan
-/// spending beyond its fee, which is drawn hot. `None` where nothing beyond
+/// spending beyond its fee, which is drawn as a warning. `None` where nothing beyond
 /// the fee is being spent or may be — the backend refused it, for whatever
 /// reason, or said nothing — which is no row at all: a row that only says
 /// nothing more can be charged carries no figure and nothing to act on.
@@ -6649,7 +6666,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
                 *tokens as f64 / session_tokens as f64,
                 model_tokens(app, *tokens),
                 costed.then(|| model_cost(totals, model, app.prices())),
-                Style::new().fg(theme.fg),
+                Style::new().fg(colour(0.0, Reads::Neither, theme)),
             )
         })
         .collect();
@@ -6668,7 +6685,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         hit.unwrap_or(0.0),
         String::new(),
         None,
-        Style::new().fg(theme.add),
+        Style::new().fg(colour(hit.unwrap_or(0.0), Reads::HighIsGood, theme)),
     ));
     lines.extend(uncounted);
     lines
@@ -6767,10 +6784,7 @@ fn context_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         false => window_share(share),
     };
     let (filled, track) = meter(share, cells);
-    let style = match share >= BUDGET_SHOWN_HOT {
-        true => Style::new().fg(theme.hot),
-        false => Style::new().fg(theme.fg),
-    };
+    let style = Style::new().fg(colour(share, LOAD, theme));
     vec![Line::from(vec![
         label,
         Span::styled(shown, style.bold()),
@@ -6937,10 +6951,7 @@ fn share_spans(
         .saturating_sub(text::width(&figure))
         .min(METER_CELLS);
     let (filled, track) = meter(share, cells);
-    let style = match share >= BUDGET_SHOWN_HOT {
-        true => Style::new().fg(theme.hot),
-        false => Style::new().fg(theme.fg),
-    };
+    let style = Style::new().fg(colour(share, LOAD, theme));
     vec![
         Span::styled(window_share(share), style.bold()),
         Span::raw(SHARE_GAP),
@@ -7167,15 +7178,16 @@ fn push_age(
 /// billed both ways counts its metered part, and says so as its cost does.
 /// Where nothing said how the session is billed, the spend is an em dash as
 /// the session's cost is, and on a plan the row draws no dollar figure at all:
-/// it shows none the pane withholds, though it still turns hot as what the
-/// backend counts nears the budget, as the warning in the transcript still
-/// comes.
+/// it shows none the pane withholds, though it still turns to a warning as
+/// what the backend counts nears the budget, as the warning in the transcript
+/// still comes, and to an error once it is spent ([`BUDGET`]).
 fn budget_line(app: &App, budget: f64, width: usize, theme: &Theme) -> Line<'static> {
     let billed = Billed::of(app.session());
     let spent = known_spend(billed.counted(app.session()), app.prices());
-    let hot = spent
+    let share = spent
         .as_ref()
-        .is_some_and(|(_, usd)| *usd >= budget * BUDGET_SHOWN_HOT);
+        .map_or(0.0, |(_, usd)| *usd / budget.max(f64::MIN_POSITIVE));
+    let hot = share >= BUDGET_SHOWN_HOT;
     let figure = match billed {
         Billed::Metered | Billed::Both => spent.as_ref().map(|(text, _)| text.as_str()),
         Billed::Plan | Billed::Unknown => None,
@@ -7198,9 +7210,10 @@ fn budget_line(app: &App, budget: f64, width: usize, theme: &Theme) -> Line<'sta
             format!("{head}{amounts}")
         }
     };
+    let style = Style::new().fg(colour(share, BUDGET, theme));
     Line::from(row).style(match hot {
-        true => Style::new().fg(theme.hot).bold(),
-        false => Style::new().fg(theme.fg),
+        true => style.bold(),
+        false => style,
     })
 }
 
@@ -9036,8 +9049,8 @@ fn counted_row(
 }
 
 /// How a window's meter and share are coloured: plain, then in the theme's
-/// warning colour from [`WINDOW_RUNNING_LOW`], then in its error colour from
-/// [`WINDOW_RUN_OUT`].
+/// warning colour from half gone, then in its error colour from nine tenths
+/// ([`WINDOW`]).
 ///
 /// A window gets three states where a budget gets two because the window is
 /// the one the operator can do nothing about until it comes back: half gone
@@ -9046,15 +9059,7 @@ fn counted_row(
 /// negative or a NaN, which [`window_share`] draws as a dash — is drawn plain,
 /// since nothing was reported to be low.
 fn window_style(window: &UsageWindow, theme: &Theme) -> Style {
-    let share = window.utilization;
-    let colour = if share >= WINDOW_RUN_OUT {
-        theme.del
-    } else if share >= WINDOW_RUNNING_LOW {
-        theme.warn
-    } else {
-        theme.fg
-    };
-    Style::new().fg(colour)
+    Style::new().fg(colour(window.utilization, WINDOW, theme))
 }
 
 /// The F-key bar: Esc and what it stops, then the ten keys, each sized by
@@ -11469,6 +11474,25 @@ mod tests {
             budget_row(Billing::Metered, &[priced(Some(1.25)), priced(None)], 40),
             "budget ≥$1.25/$5.00"
         );
+    }
+
+    /// A budget near spent reads as a warning and one spent as an error, in
+    /// the theme's colours for them, never in its accent: in a green theme
+    /// the accent says all is well.
+    #[test]
+    fn a_budget_reads_plain_then_warning_then_error_as_it_is_spent() {
+        for theme in crate::theme::builtins() {
+            for (spent, expected) in [(1.0, theme.fg), (4.25, theme.warn), (5.5, theme.del)] {
+                let mut app = App::new(crate::app::Repo::default()).with_budget(5.0);
+                app.apply(&niobe_core::event::Event::Billing {
+                    billing: Billing::Metered,
+                });
+                app.apply(&priced(Some(spent)));
+                let lines = money_lines(&app, 40, &theme);
+                let row = lines.last().expect("a budget draws its row");
+                assert_eq!(row.style.fg, Some(expected), "${spent} in {}", theme.name);
+            }
+        }
     }
 
     #[test]

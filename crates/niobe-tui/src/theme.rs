@@ -239,8 +239,9 @@ pub struct Theme {
     /// The accent: hot keys, the session cost, the selected item.
     pub hot: Color,
     /// Something running low that has not run out: a plan's usage window past
-    /// half gone. What has run out is drawn in [`Theme::del`], the theme's
-    /// colour for an error, so the two read as one scale.
+    /// half gone, the context or the machine past seven tenths, a budget near
+    /// spent. What has run out is drawn in [`Theme::del`], the theme's colour
+    /// for an error, so the two read as one scale (`meter::colour`).
     pub warn: Color,
 
     /// The menu bar, and behind an open menu.

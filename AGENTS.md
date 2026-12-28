@@ -587,7 +587,9 @@ reviewers that encode both, for an agent working in this tree.
   used since it began, from its share as it was read and its reset less the window's length, and
   whether at that pace it lasts to the reset or when it runs out, which the line under each window
   says beside how long is left, marked as an estimate — `meter.rs` the two-tone bar every share in that
-  pane is drawn with, `tree.rs` hangs the working tree's files, or every file the repository
+  pane is drawn with, and its colour by whether the share is better high, as the cache's hit
+  rate is, worse high — a warning, then an error — as a plan's window, the context, the
+  machine and the budget are, or neither, as a model's part is, `tree.rs` hangs the working tree's files, or every file the repository
   lists, in a tree of their directories, a directory holding nothing but another joined with it into one node, each a
   section the cursor walks to and Enter folds to a row of its files' count and lines, and
   in the Changes pane each file a stop too, Enter on which opens what changed in it in a dialog,
