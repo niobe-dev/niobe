@@ -7,34 +7,34 @@
  ┃   └ 404 object_not_found — the page is not shared with the integration    ┃ │ ──────────────────────────────────── │
  ┃                                                                           █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃                                                                           █ │ ──────────────────────────────────── │
- ┃   Edited 1 file +6 −2                                                     █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃                                                                           █ └──────────────────────────────────────┘
- ┃ ◆ Rewriting the 304 test around the cached body.                          █ ┌────────────── Changes ───────────────┐
- ┃                                                                           █ │ ⎇ main ↑3                            █
- ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │ ▾ Working tree  +≥977 −≥259          █
+ ┃                                                                           █ │ not counted: agent processes         │
+ ┃   Edited 1 file +6 −2                                                     █ │   claude ×1                          │
+ ┃                                                                           █ │   claude · opus ×1                   │
+ ┃ ◆ Rewriting the 304 test around the cached body.                          █ │ ──────────────────────────────────── │
+ ┃                                                                           █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ └──────────────────────────────────────┘
+ ┃                                                                           █ ┌────────────── Changes ───────────────┐
+ ┃ ✗ Bash           npm test                                   exit 1 · 0.4s █ │ ⎇ main ↑3                            █
+ ┃   └ 1 failing: fetch returns the cached body on a 304                     █ │ ▾ Working tree  +≥977 −≥259          █
  ┃                                                                           █ │   ▾ catalog/                         █
- ┃ ✗ Bash           npm test                                   exit 1 · 0.4s █ │     ▾ cache/                         █
- ┃   └ 1 failing: fetch returns the cached body on a 304                     █ │       lru.ts                 +31  −9 █
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │     ▾ cache/                         █
+ ┃   304 path asserts a body that is no longer sent.                         █ │       lru.ts                 +31  −9 █
  ┃                                                                           █ │       index.ts               +12  −0 █
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │     fetch.ts                +149 −12 █
- ┃   304 path asserts a body that is no longer sent.                         █ │     etag.ts                  +88 −41 █
- ┃                                                                           █ │   ▾ docs/                            █
- ┃                              ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  █ │     ▾ adr/                           █
- ┃                               Review fetch.py and cache.py in parallel.   █ │       0004-etags.md          +34  −1 █
- ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  █ │     ▾ diagrams/                      █
- ┃                                                                           █ │       cache.png                —   — █
- ┃   Started 2 agents                                                        █ │     caching.md               +64 −22 █
- ┃                                                                           █ │   ▾ server/                          █
- ┃ ◆ Both reviewers are working.                                             █ │     ▾ handlers/                      █
- ┃                                                                           █ │       manifest.ts            +97  −4 │
- ┃ ⠋ 5 agents at work                                                        ┃ │       health.ts               +3 −19 │
- ┃   ├ [•_•] test   Cover tests/… ▸ reading tests/stream.rs  — calls  1m 42s ┃ │     ▾ middleware/                    │
- ┃   ├ [•_•] deep1  Review fetch…                            2 calls      0s ┃ │       etag.ts                +41 −37 │
- ┃   ├ [•_•] deep2  Review cache…                            1 call       0s ┃ │     index.ts                  +8  −6 │
- ┃   ├ [•_•] claude …brief-1.md …                            — calls  1h 31m ┃ │   ▾ tests/                           │
- ┃   └ [•_•] claude …brief-2.md …                            — calls  1h 30m ┃ │     ▾ fixtures/                      │
- ┃ ───────────────────────────────────────────────────────────────────────── ┃ │       …st_not_modified.json  +97  −0 │
- ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │     etag.test.ts            +122  −8 │
+ ┃                              ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  █ │     fetch.ts                +149 −12 █
+ ┃                               Review fetch.py and cache.py in parallel.   █ │     etag.ts                  +88 −41 █
+ ┃                              ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  █ │   ▾ docs/                            █
+ ┃                                                                           █ │     ▾ adr/                           █
+ ┃   Started 2 agents                                                        █ │       0004-etags.md          +34  −1 █
+ ┃                                                                           █ │     ▾ diagrams/                      █
+ ┃ ◆ Both reviewers are working.                                             █ │       cache.png                —   — │
+ ┃                                                                           █ │     caching.md               +64 −22 │
+ ┃ ⠋ 5 agents at work                                                        ┃ │   ▾ server/                          │
+ ┃   ├ [•_•] test   Cover tests/… ▸ reading tests/stream.rs  — calls  1m 42s ┃ │     ▾ handlers/                      │
+ ┃   ├ [•_•] deep1  Review fetch…                            2 calls      0s ┃ │       manifest.ts            +97  −4 │
+ ┃   ├ [•_•] deep2  Review cache…                            1 call       0s ┃ │       health.ts               +3 −19 │
+ ┃   ├ [•_•] claude …brief-1.md …                            — calls  1h 31m ┃ │     ▾ middleware/                    │
+ ┃   └ [•_•] claude …brief-2.md …                            — calls  1h 30m ┃ │       etag.ts                +41 −37 │
+ ┃ ───────────────────────────────────────────────────────────────────────── ┃ │     index.ts                  +8  −6 │
+ ┃  ask  >  Ask for a change · @ file · Ctrl+F find           Ctrl+J newline ┃ │   ▾ tests/                           │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────┘
 EscStop 1Help     2Session     3Editor     4Logos     5Diff     6Rewind     7MCP     8Memory     9Settings     0Quit

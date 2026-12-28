@@ -6391,7 +6391,10 @@ fn spend_rows(app: &App) -> usize {
         0 => 0,
         rows => rows + 1,
     };
-    models + usize::from(beyond_messages(app) > 0) + app.spike().map_or(0, |_| SPIKE_ROWS)
+    models
+        + usize::from(beyond_messages(app) > 0)
+        + app.spike().map_or(0, |_| SPIKE_ROWS)
+        + uncounted_rows(app)
 }
 
 /// How many rows [`spike_lines`] draws.
@@ -6453,6 +6456,63 @@ fn beyond_messages_line(tokens: u64, width: usize, theme: &Theme) -> Line<'stati
     Line::from(text::truncate(&row, width)).style(Style::new().fg(theme.dim))
 }
 
+/// What heads the rows of agents started in processes of their own.
+const NOT_COUNTED: &str = "not counted: agent processes";
+
+/// The most programs and models named under [`NOT_COUNTED`]; the rest are
+/// counted on a row of their own.
+const UNCOUNTED_KINDS: usize = 3;
+
+/// How many rows [`uncounted_lines`] draws.
+fn uncounted_rows(app: &App) -> usize {
+    match app.uncounted().kinds().len() {
+        0 => 0,
+        kinds if kinds > UNCOUNTED_KINDS => UNCOUNTED_KINDS + 2,
+        kinds => kinds + 1,
+    }
+}
+
+/// The agents the conversation's work started in processes of their own,
+/// which bill the account while none of their tokens reach the session, so
+/// that no figure above silently leaves them out: each program and model,
+/// and how many of it ran — at least that many where too many ran to tell
+/// apart.
+///
+/// ```text
+/// not counted: agent processes
+///   niobe · sonnet ×264
+///   claude ×1
+/// ```
+fn uncounted_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let uncounted = app.uncounted();
+    let kinds = uncounted.kinds();
+    if kinds.is_empty() {
+        return Vec::new();
+    }
+    let at_least = if uncounted.floor() { "\u{2265}" } else { "" };
+    let row =
+        |text: String| Line::from(text::truncate(&text, width)).style(Style::new().fg(theme.dim));
+    let mut lines = vec![row(NOT_COUNTED.to_owned())];
+    lines.extend(kinds.iter().take(UNCOUNTED_KINDS).map(|(kind, count)| {
+        let program = text::controls_shown(&kind.program);
+        row(match &kind.model {
+            Some(model) => format!(
+                "  {program} \u{b7} {} \u{d7}{at_least}{count}",
+                text::controls_shown(model)
+            ),
+            None => format!("  {program} \u{d7}{at_least}{count}"),
+        })
+    }));
+    if kinds.len() > UNCOUNTED_KINDS {
+        let more: u64 = kinds
+            .iter()
+            .skip(UNCOUNTED_KINDS)
+            .fold(0, |sum, (_, count)| sum.saturating_add(*count));
+        lines.push(row(format!("  and {at_least}{more} more")));
+    }
+    lines
+}
+
 /// What the row of tokens no message reported says they are.
 const BEYOND_MESSAGES_LABEL: &str = "reported by the CLI, not per message";
 
@@ -6496,8 +6556,9 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         .spike()
         .into_iter()
         .flat_map(|spike| spike_lines(spike, width, theme));
+    let uncounted = uncounted_lines(app, width, theme);
     if spent.is_empty() {
-        return beyond.into_iter().chain(spike).collect();
+        return beyond.into_iter().chain(spike).chain(uncounted).collect();
     }
 
     let columns = usage_label_column(app, width);
@@ -6583,6 +6644,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     ));
     lines.extend(beyond);
     lines.extend(spike);
+    lines.extend(uncounted);
     lines
 }
 
@@ -12286,6 +12348,72 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(spend_rows(&app), rows.len());
+    }
+
+    /// Agents the session's work started in processes of their own bill the
+    /// account, but no token of theirs reaches the session: the pane names
+    /// them, by program and model and how many ran, as not counted — still
+    /// once they have ended, and whether or not the session's own agent has
+    /// spent anything yet.
+    #[test]
+    fn agents_in_processes_of_their_own_are_named_as_not_counted() {
+        use niobe_core::resources::AgentProcess;
+        use std::time::{Duration, SystemTime};
+        let agent = |pid: u32, program: &str, model: Option<&str>| AgentProcess {
+            pid,
+            program: program.to_owned(),
+            task: Some("Answer the question in question.md".to_owned()),
+            model: model.map(str::to_owned),
+            since: SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(pid)),
+        };
+        for mut app in [spending(&[]), spending(&[("claude-opus-5-5", 40_000)])] {
+            assert!(
+                !spend_of(&app, 40)
+                    .iter()
+                    .any(|row| row.contains(NOT_COUNTED)),
+                "nothing ran apart yet"
+            );
+            app.set_agent_processes(&[
+                agent(10, "niobe", Some("sonnet")),
+                agent(11, "claude", None),
+            ]);
+            app.set_agent_processes(&[
+                agent(10, "niobe", Some("sonnet")),
+                agent(12, "niobe", Some("sonnet")),
+            ]);
+            app.set_agent_processes(&[]);
+
+            let rows = spend_of(&app, 40);
+            let at = rows
+                .iter()
+                .position(|row| row == NOT_COUNTED)
+                .unwrap_or_else(|| panic!("{rows:?}"));
+            assert_eq!(
+                rows[at + 1..at + 3],
+                ["  niobe · sonnet ×2", "  claude ×1"],
+                "{rows:?}"
+            );
+            assert_eq!(spend_rows(&app), rows.len());
+
+            app.set_agent_processes(&[
+                agent(13, "codex", None),
+                agent(14, "claude", Some("haiku")),
+                agent(15, "claude", Some("opus")),
+            ]);
+            let rows = spend_of(&app, 40);
+            assert_eq!(
+                rows[rows.len() - 5..],
+                [
+                    NOT_COUNTED,
+                    "  niobe · sonnet ×2",
+                    "  claude ×1",
+                    "  claude · haiku ×1",
+                    "  and 2 more",
+                ],
+                "{rows:?}"
+            );
+            assert_eq!(spend_rows(&app), rows.len());
+        }
     }
 
     /// A prompt wider than the pane is cut inside its quotes, so the row

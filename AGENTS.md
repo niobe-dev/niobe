@@ -642,7 +642,10 @@ reviewers that encode both, for an agent working in this tree.
   those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
   turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the opening
   of the prompt that began it, quoted, and what it took against an average turn — never by a
-  turn number — which is not said in the transcript; and
+  turn number — which is not said in the transcript; `uncounted.rs` keeps the agents the
+  conversation's work started in processes of their own, each once by its process id and when
+  it started, counted by program and model, which the Usage pane names under its model rows as
+  `not counted: agent processes`, since none of their tokens reach the session; and
   `clock.rs` is the time the shell draws by, read by the loop once a tick and handed
   in, and absent where the machine has no timezone or a log recorded no times. `alert.rs` is how
   the shell calls the operator back — the bell, and the `OSC 9` or `OSC 777` notification the

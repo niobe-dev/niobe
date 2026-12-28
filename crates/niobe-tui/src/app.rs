@@ -2736,6 +2736,9 @@ pub struct App {
     /// The newest turn of this conversation that spent more than three times
     /// what the turns before it averaged, which the Usage pane says.
     spike: Option<crate::spike::Spike>,
+    /// The agents the conversation's work started in processes of their
+    /// own, whose spend no figure of the session holds.
+    uncounted: crate::uncounted::Uncounted,
     /// Whether a backend is listening. The shell holds no backend handle; this
     /// is the one bit of it the transcript needs, so that a prompt with nowhere
     /// to go says so instead of looking sent.
@@ -3287,6 +3290,7 @@ impl App {
             budget_warned: false,
             spikes_judged: None,
             spike: None,
+            uncounted: crate::uncounted::Uncounted::default(),
             attached: false,
             modes_before: VecDeque::new(),
             mode_kept: None,
@@ -3693,6 +3697,7 @@ impl App {
         // A spike is measured against its own conversation's turns, and the
         // next conversation has none yet.
         self.spike = None;
+        self.uncounted.start_over();
         self.queued_prompts.clear();
         self.tool_entries.clear();
         self.cut_entries.clear();
@@ -8819,6 +8824,13 @@ impl App {
     /// the ones before.
     pub fn set_agent_processes(&mut self, agents: &[niobe_core::resources::AgentProcess]) {
         self.separate = crate::separate::listed(agents);
+        self.uncounted.saw(agents);
+    }
+
+    /// The agents the conversation's work started in processes of their
+    /// own, which the Usage pane names as not counted.
+    pub(crate) fn uncounted(&self) -> &crate::uncounted::Uncounted {
+        &self.uncounted
     }
 
     /// The agents at work in processes of their own, as their rows name them.

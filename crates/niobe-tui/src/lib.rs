@@ -88,6 +88,7 @@ pub mod theme;
 mod tree;
 pub mod trust;
 pub mod ui;
+mod uncounted;
 pub mod usage;
 pub mod watch;
 mod written;
