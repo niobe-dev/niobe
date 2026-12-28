@@ -702,6 +702,27 @@ fn at_work(p: &str) -> App {
     app
 }
 
+/// What every request of a fresh conversation carries, opened with `b`: its
+/// parts are named and its memory files found by the CLI, in whatever bytes.
+fn base_context_page(p: &str) -> App {
+    use niobe_core::event::{BaseContext, ContextFile, ContextPart};
+
+    let mut app = with(vec![Event::BaseContext(BaseContext {
+        total: 70,
+        parts: vec![ContextPart {
+            name: format!("part{p}"),
+            tokens: 30,
+        }],
+        files: vec![ContextFile {
+            path: format!("notes{p}.md"),
+            scope: Some(format!("scope{p}")),
+            tokens: 40,
+        }],
+    })]);
+    app.perform(niobe_tui::menu::Action::BaseContext);
+    app
+}
+
 fn overview_page(p: &str) -> App {
     let mut app = running_session();
     app.perform(niobe_tui::menu::Action::Overview);
@@ -1086,6 +1107,8 @@ type Site = (&'static str, fn(&str) -> App, &'static str);
 const SITES: &[Site] = &[
     ("suggestion", suggested, "Tab takes suggestion"),
     ("configured", configured, "effort"),
+    ("base-context-part", base_context_page, "part"),
+    ("base-context-file", base_context_page, "scope"),
     ("mcp-list", mcp_list, "srv"),
     ("mcp-detail", mcp_detail, "reports"),
     ("memory-list", memory_list, "notes/"),

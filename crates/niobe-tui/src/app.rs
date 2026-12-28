@@ -3692,6 +3692,7 @@ impl App {
             | Event::ModelSelected { .. }
             | Event::ModelRefused { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Account { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
@@ -4704,6 +4705,7 @@ impl App {
             | Event::ModelSelected { .. }
             | Event::ModelRefused { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Account { .. }
             | Event::UsageWindows(_)
             | Event::Billing { .. }
@@ -7111,6 +7113,7 @@ impl App {
             | Action::NotableOnly
             | Action::OneAgent
             | Action::Overview
+            | Action::BaseContext
             | Action::Pane(_)
             | Action::Screen(_)
             | Action::Theme
@@ -7171,6 +7174,7 @@ impl App {
             Action::GroupByAgent => self.group_by_agent(),
             Action::NotableOnly => self.show_notable_only(),
             Action::Overview => self.open_overview(),
+            Action::BaseContext => self.open_base_context(),
             Action::OneAgent => self.pick_agent(),
             Action::Pane(pane) => self.toggle_pane(pane),
             Action::Theme => self.pick_theme(),
@@ -7375,6 +7379,21 @@ impl App {
             crate::overview::READING,
         ));
         self.overview_wanted = true;
+    }
+
+    /// Opens what every request of a fresh conversation carries, part by
+    /// part and file by file, or says on the bar that the backend has not
+    /// said: a page of nothing would read as a base of nothing.
+    fn open_base_context(&mut self) {
+        match self.session.base_context() {
+            Some(base) => {
+                self.detail = Some(crate::detail::Detail::styled(
+                    crate::base::TITLE,
+                    crate::base::lines(base),
+                ));
+            }
+            None => self.hint = Some(crate::base::UNKNOWN.to_owned()),
+        }
     }
 
     fn open_memory(&mut self) {
@@ -9343,6 +9362,7 @@ impl App {
             KeyCode::Char('n') => self.show_notable_only(),
             KeyCode::Char('s') => self.pick_agent(),
             KeyCode::Char('o') => self.open_overview(),
+            KeyCode::Char('b') => self.open_base_context(),
             KeyCode::Char('t') if pane == Pane::Activity => self.count_tools_by_name(),
             // With a turn running, Esc is the bar's stop wherever the keyboard
             // is: a wheel notch over a pane gives it the keys unnoticed, and a
@@ -9627,6 +9647,7 @@ impl App {
             | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Context(_)
             | Event::CompactionStarted
             | Event::CompactionEnded
@@ -15556,6 +15577,35 @@ mod tests {
         assert_eq!(app.composed(), "t", "nothing more was typed");
         app.on_key(key(KeyCode::Char('t')));
         assert!(!app.tools_by_name(), "the key turns the count back");
+    }
+
+    /// `b` from a side pane opens what every request of a fresh conversation
+    /// carries, once the backend has said; before then the bar says it has
+    /// not, and no page opens with nothing on it.
+    #[test]
+    fn b_from_a_side_pane_opens_the_base_context_once_the_backend_has_said() {
+        use niobe_core::event::{BaseContext, ContextPart};
+
+        let mut app = laid_out();
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.focus(), Focus::Pane(Pane::Changes));
+        app.on_key(key(KeyCode::Char('b')));
+        assert!(app.detail().is_none());
+        assert_eq!(app.hint(), Some(crate::base::UNKNOWN));
+        assert_eq!(app.composed(), "", "the key is the pane's, not typed");
+
+        app.apply(&Event::BaseContext(BaseContext {
+            total: 3_053,
+            parts: vec![ContextPart {
+                name: "System prompt".to_owned(),
+                tokens: 3_053,
+            }],
+            files: Vec::new(),
+        }));
+        app.on_key(key(KeyCode::Char('b')));
+        let page = app.detail().expect("the page opens");
+        assert_eq!(page.title(), crate::base::TITLE);
+        assert!(page.text().contains("System prompt"), "{}", page.text());
     }
 
     #[test]

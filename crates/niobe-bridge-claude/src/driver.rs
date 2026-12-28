@@ -233,6 +233,9 @@ enum Opening {
     Usage,
     /// Which settings are in force, the model among them (`get_settings`).
     Settings,
+    /// What the context holds, which before any turn is what every request
+    /// of a fresh conversation carries (`get_context_usage`).
+    Context,
 }
 
 /// The rewinds the thread reading the CLI has not been told about yet, for
@@ -1308,6 +1311,7 @@ impl Session {
                         match about {
                             Opening::Usage => translator.asked_for_usage(&request_id),
                             Opening::Settings => translator.asked_for_settings(&request_id),
+                            Opening::Context => translator.asked_for_context(&request_id),
                         }
                     }
                 }
@@ -1783,6 +1787,24 @@ impl Session {
         )
     }
 
+    /// Asks the CLI what its context holds, so the session shows what every
+    /// request of a fresh conversation carries before any turn.
+    ///
+    /// Asked once the CLI has answered `initialize`, before any prompt, so
+    /// what it counts is the setup alone: the system prompt Niobe's words are
+    /// appended to, the tools, the MCP servers' tools and instructions, the
+    /// agents, the memory files and the skills. Claude Code 2.1.358 answers
+    /// it with no turn, counting with the provider's token counter, which
+    /// asks the API and bills nothing, or estimating where that fails. A CLI
+    /// that does not take the request refuses it, which is not said: the
+    /// pane says it does not know.
+    fn ask_context(&mut self) -> std::io::Result<()> {
+        self.ask_opening(
+            Opening::Context,
+            serde_json::json!({ "subtype": "get_context_usage", "detail": "summary" }),
+        )
+    }
+
     /// Sends `request`, asked once the CLI has answered `initialize`, having
     /// told the reading thread what its answer is about.
     fn ask_opening(&mut self, about: Opening, request: serde_json::Value) -> std::io::Result<()> {
@@ -1897,6 +1919,7 @@ impl Session {
         if self.usage_wanted.swap(false, Ordering::Relaxed) {
             let _ = self.ask_usage();
             let _ = self.ask_settings();
+            let _ = self.ask_context();
         }
         let called_for = self
             .follow_ups
@@ -4427,6 +4450,59 @@ mod tests {
             serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true })
         );
         assert_eq!(request["request_id"], "niobe-2");
+    }
+
+    /// What a fresh conversation carries is asked for once the CLI has
+    /// answered `initialize`, after the plan's windows and the settings, and
+    /// answered before any turn.
+    #[cfg(unix)]
+    #[test]
+    fn the_base_context_is_asked_for_as_the_cli_starts_and_answered_before_any_turn() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let asked = scratch.path().join("asked");
+        let initialized = r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-1","response":{"commands":[{"name":"compact"}]}}}"#;
+        let context = r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-4","response":{"categories":[{"id":"system_prompt","name":"System prompt","tokens":3053,"kind":"used"},{"id":"messages","name":"Messages","tokens":900,"kind":"used"}],"memoryFiles":[]}}}"#;
+        let (mut session, _dir) = started(&format!(
+            "read -r initialize\nprintf '%s\\n' '{initialized}'\n\
+             read -r usage\nread -r settings\nread -r context\n\
+             printf '%s\\n' \"$context\" > '{asked}'\n\
+             printf '%s\\n' '{context}'\nexec sleep 30\n",
+            asked = asked.display()
+        ));
+
+        let started = Instant::now();
+        let mut events = Vec::new();
+        while !events
+            .iter()
+            .any(|event| matches!(event, Event::BaseContext(_)))
+        {
+            assert!(
+                started.elapsed() < PATIENCE,
+                "the base context never came: {events:#?}"
+            );
+            events.extend(session.drain());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(
+            events.contains(&Event::BaseContext(niobe_core::event::BaseContext {
+                total: 3053,
+                parts: vec![niobe_core::event::ContextPart {
+                    name: "System prompt".to_owned(),
+                    tokens: 3053,
+                }],
+                files: Vec::new(),
+            })),
+            "{events:#?}"
+        );
+        let said = std::fs::read_to_string(&asked).expect("the stand-in wrote what it read");
+        let request: serde_json::Value =
+            serde_json::from_str(said.trim()).expect("the request is JSON");
+        assert_eq!(
+            request["request"],
+            serde_json::json!({ "subtype": "get_context_usage", "detail": "summary" })
+        );
+        assert_eq!(request["request_id"], "niobe-4");
     }
 
     /// The session is titled from the prompts that say something, asked

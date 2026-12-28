@@ -8,11 +8,11 @@
 ┃   Edited 1 file +6 −2         │ Notable only                  n │            ┃
 ┃                               │ Just one agent…               s │            ┃
 ┃ ◆ Rewriting the 304 test aroun│ Project overview…             o │            █
-┃                               │ Usage pane                shown │            █
-┃ ◆ The notebook that demonstrat│ Changes pane              shown │hape.       █
-┃                               │ Theme…                          │            █
-┃ ✗ Bash           npm test     └─────────────────────────────────┘it 1 · 0.4s █
-┃                                                                              █
+┃                               │ Base context…                 b │            █
+┃ ◆ The notebook that demonstrat│ Usage pane                shown │hape.       █
+┃                               │ Changes pane              shown │            █
+┃ ✗ Bash           npm test     │ Theme…                          │it 1 · 0.4s █
+┃                               └─────────────────────────────────┘            █
 ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304  █
 ┃   path asserts a body that is no longer sent.                                █
 ┃                                                                              █

@@ -12,10 +12,10 @@
 
 use niobe_core::diff::{Hunk, Line};
 use niobe_core::event::{
-    AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Context, Event,
-    McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal, PermissionDecision,
-    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch, TouchKind, Usage,
-    UsageWindow, UsageWindows,
+    AgentId, AgentOutcome, Backend, BaseContext, Billing, ChangeScope, CompactTrigger, Context,
+    ContextFile, ContextPart, Event, McpServer, McpStatus, Mode, ModelOption, Overage,
+    OverageRefusal, PermissionDecision, SessionMeta, SlashCommand, TokenCounts, ToolCallId,
+    ToolOutcome, Touch, TouchKind, Usage, UsageWindow, UsageWindows,
 };
 use niobe_core::proposal::{Action, Proposal};
 use niobe_core::test_run::{FailedTests, TestCounts};
@@ -194,6 +194,18 @@ fn one_of_each() -> Vec<Event> {
         Event::Account {
             plan: Some(text("Claude Ultra")),
         },
+        Event::BaseContext(BaseContext {
+            total: 3_053,
+            parts: vec![ContextPart {
+                name: text("System prompt"),
+                tokens: 3_053,
+            }],
+            files: vec![ContextFile {
+                path: text("/home/dev/app/AGENTS.md"),
+                scope: Some(text("Project")),
+                tokens: 57_785,
+            }],
+        }),
         Event::FileChange {
             path: text("src/a.rs"),
             added: Some(1),
@@ -378,6 +390,7 @@ fn every_variant_is_listed() {
             Event::ModelRefused { .. } => "model_refused",
             Event::ModelConfigured { .. } => "model_configured",
             Event::Account { .. } => "account",
+            Event::BaseContext(_) => "base_context",
             Event::FileChange { .. } => "file_change",
             Event::OperatorEdit { .. } => "operator_edit",
             Event::EditsHanded { .. } => "edits_handed",
@@ -403,7 +416,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 57, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 58, "every variant has one value: {seen:?}");
 }
 
 #[test]

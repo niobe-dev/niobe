@@ -122,10 +122,10 @@ use std::path::{Component, Path, PathBuf};
 use niobe_core::decision;
 use niobe_core::diff::{self, Hunk, Line};
 use niobe_core::event::{
-    AgentId, AgentOutcome, Backend, Billing, ChangeScope, CommandEnd, CommandEnded, CompactTrigger,
-    Context, Event, McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal,
-    PermissionDecision, SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch,
-    Usage, UsageWindow, UsageWindows,
+    AgentId, AgentOutcome, Backend, BaseContext, Billing, ChangeScope, CommandEnd, CommandEnded,
+    CompactTrigger, Context, ContextFile, ContextPart, Event, McpServer, McpStatus, Mode,
+    ModelOption, Overage, OverageRefusal, PermissionDecision, SessionMeta, SlashCommand,
+    TokenCounts, ToolCallId, ToolOutcome, Touch, Usage, UsageWindow, UsageWindows,
 };
 use niobe_core::goal::GoalReport;
 use niobe_core::model::Spelling;
@@ -729,6 +729,10 @@ pub struct Translator {
     /// CLI has not answered yet: a CLI that refuses one has said nothing of
     /// its model, and the session waits for a turn to name it.
     settings_requests: BTreeSet<String>,
+    /// The `request_id`s of the `get_context_usage` requests Niobe made that
+    /// the CLI has not answered yet: a CLI that refuses one cannot say what
+    /// a fresh conversation carries, and the pane says it does not know.
+    context_requests: BTreeSet<String>,
     /// Per-message usage since the last `result`, for the turn reconciliation.
     turn: Counts,
     /// Of the per-message cache writes since the last `result`, the ones
@@ -977,6 +981,7 @@ impl Translator {
             usage_wanted: None,
             usage_requests: BTreeSet::new(),
             settings_requests: BTreeSet::new(),
+            context_requests: BTreeSet::new(),
             mcp_status_refused: false,
             turn: Counts::default(),
             turn_1h: Some(0),
@@ -1375,6 +1380,13 @@ impl Translator {
     /// starts on is said before a turn names it.
     pub fn asked_for_settings(&mut self, request_id: &str) {
         self.settings_requests.insert(request_id.to_owned());
+    }
+
+    /// Records that the control request `request_id` asks the CLI what its
+    /// context holds (`get_context_usage`), which before any turn is what
+    /// every request of a fresh conversation carries.
+    pub fn asked_for_context(&mut self, request_id: &str) {
+        self.context_requests.insert(request_id.to_owned());
     }
 
     /// Records that the control request `request_id` asks the CLI to
@@ -1781,6 +1793,17 @@ impl Translator {
             {
                 let effort = applied.effort.filter(|effort| !effort.is_empty());
                 out.push(Event::ModelConfigured { model, effort });
+            }
+            return;
+        }
+        if let Some(id) = outcome.request_id.as_deref()
+            && self.context_requests.remove(id)
+        {
+            if let Some(event) = outcome
+                .response
+                .and_then(|answer| base_context(answer, |path| self.relative(path)))
+            {
+                out.push(Event::BaseContext(event));
             }
             return;
         }
@@ -6549,6 +6572,64 @@ fn overage(status: &str, reason: &str) -> Overage {
         }),
         _ => Overage::Unreported,
     }
+}
+
+/// The most parts, and the most memory files, a base context keeps: more than
+/// the CLI has, and a bound on what a CLI writing nonsense can make the
+/// session hold and the pane lay out.
+const BASE_CONTEXT_ITEMS: usize = 256;
+
+/// What every request of a fresh conversation carries, from the answer to
+/// `get_context_usage`: each part the CLI counts as in use, but the
+/// conversation's messages, and each memory file.
+///
+/// The messages are left out because they are the conversation's, not the
+/// setup's: on a resumed conversation they hold its history, and before any
+/// turn the session-start notes the CLI files there move with what the
+/// session does. A part that counted nothing is no part, and each memory
+/// file is named as the operator reads a path, `relative`. `None` for an
+/// answer with no part in use, which says nothing a fresh conversation
+/// carries.
+fn base_context(
+    answer: wire::ControlAnswer,
+    relative: impl Fn(&str) -> String,
+) -> Option<BaseContext> {
+    let parts: Vec<ContextPart> = answer
+        .categories?
+        .into_iter()
+        .filter(|part| part.kind.as_deref() == Some("used"))
+        .filter(|part| part.id.as_deref() != Some("messages"))
+        .filter_map(|part| {
+            let tokens = part.tokens.filter(|tokens| *tokens > 0)?;
+            let name = part.name.filter(|name| !name.is_empty())?;
+            Some(ContextPart { name, tokens })
+        })
+        .take(BASE_CONTEXT_ITEMS)
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let files = answer
+        .memory_files
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|file| {
+            Some(ContextFile {
+                path: relative(&file.path.filter(|path| !path.is_empty())?),
+                scope: file.scope.filter(|scope| !scope.is_empty()),
+                tokens: file.tokens?,
+            })
+        })
+        .take(BASE_CONTEXT_ITEMS)
+        .collect();
+    let total = parts
+        .iter()
+        .fold(0u64, |total, part| total.saturating_add(part.tokens));
+    Some(BaseContext {
+        total,
+        parts,
+        files,
+    })
 }
 
 /// Where the plan's windows stand as the answer to `get_usage` has them, in
@@ -15964,6 +16045,96 @@ error: could not compile `demo` (lib test) due to 1 previous error";
         assert_eq!(refused, [], "an older CLI's refusal is no warning");
         let unnamed = translator.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-4","response":{"applied":{"model":null}}}}"#);
         assert_eq!(unnamed, []);
+    }
+
+    /// The answer to `get_context_usage` recorded from Claude Code 2.1.358
+    /// before any turn, cut to its parts and four of its memory files, the
+    /// paths written under `/home/dev`.
+    const CONTEXT_ANSWER: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-4","response":{"categories":[{"id":"system_prompt","name":"System prompt","tokens":3053,"kind":"used"},{"id":"system_tools","name":"System tools","tokens":11050,"kind":"used"},{"id":"mcp_tools","name":"MCP tools","tokens":1705,"kind":"used"},{"id":"mcp_instructions","name":"MCP server instructions","tokens":4368,"kind":"used"},{"id":"mcp_tools_deferred","name":"MCP tools (deferred)","tokens":422820,"isDeferred":true,"kind":"deferred"},{"id":"system_tools_deferred","name":"System tools (deferred)","tokens":13008,"isDeferred":true,"kind":"deferred"},{"id":"custom_agents","name":"Custom agents","tokens":2525,"kind":"used"},{"id":"memory_files","name":"Memory files","tokens":63211,"kind":"used"},{"id":"skills","name":"Skills","tokens":9456,"kind":"used"},{"id":"messages","name":"Messages","tokens":13691,"kind":"used"},{"id":"autocompact_buffer","name":"Autocompact buffer","tokens":33000,"kind":"buffer"},{"id":"free_space","name":"Free space","tokens":857941,"kind":"free"}],"totalTokens":109059,"maxTokens":1000000,"percentage":11,"model":"claude-opus-5-5","memoryFiles":[{"path":"/home/dev/.claude/CLAUDE.md","type":"User","tokens":103},{"path":"/home/dev/app/CLAUDE.md","type":"Project","tokens":16},{"path":"/home/dev/app/AGENTS.md","type":"Project","tokens":57785},{"path":"/home/dev/.claude/projects/-home-dev-app/memory/MEMORY.md","type":"AutoMem","tokens":4266}],"mcpTools":[],"apiUsage":null}}}"#;
+
+    /// What a fresh conversation carries is every part the CLI counts as in
+    /// use but the messages, which are the conversation's, each in the CLI's
+    /// order, with the memory files beside them; the deferred tools, the
+    /// buffer and the free space are no part of it. A memory file inside the
+    /// session's directory is named relative to it, and one outside it as
+    /// the CLI named it. The total is the parts'
+    /// sum worked by hand: 3053 + 11050 + 1705 + 4368 + 2525 + 63211 + 9456.
+    #[test]
+    fn the_answer_to_get_context_usage_is_the_base_context_without_the_messages() {
+        let mut translator = Translator::new("max").in_dir("/home/dev/app");
+        translator.asked_for_context("niobe-4");
+        let events = translator.line(CONTEXT_ANSWER);
+
+        let part = |name: &str, tokens: u64| ContextPart {
+            name: name.to_owned(),
+            tokens,
+        };
+        let file = |path: &str, scope: &str, tokens: u64| ContextFile {
+            path: path.to_owned(),
+            scope: Some(scope.to_owned()),
+            tokens,
+        };
+        assert_eq!(
+            events,
+            [Event::BaseContext(BaseContext {
+                total: 95_368,
+                parts: vec![
+                    part("System prompt", 3053),
+                    part("System tools", 11050),
+                    part("MCP tools", 1705),
+                    part("MCP server instructions", 4368),
+                    part("Custom agents", 2525),
+                    part("Memory files", 63211),
+                    part("Skills", 9456),
+                ],
+                files: vec![
+                    file("/home/dev/.claude/CLAUDE.md", "User", 103),
+                    file("CLAUDE.md", "Project", 16),
+                    file("AGENTS.md", "Project", 57785),
+                    file(
+                        "/home/dev/.claude/projects/-home-dev-app/memory/MEMORY.md",
+                        "AutoMem",
+                        4266
+                    ),
+                ],
+            })]
+        );
+    }
+
+    /// A CLI that does not take the request refuses it, which says only
+    /// that it cannot say: no error, and no base context.
+    #[test]
+    fn a_refusal_of_get_context_usage_says_nothing() {
+        let mut translator = Translator::new("max");
+        translator.asked_for_context("niobe-4");
+        let refused = translator.line(r#"{"type":"control_response","response":{"subtype":"error","request_id":"niobe-4","error":"Unknown control request subtype: get_context_usage"}}"#);
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    /// An answer that is not one to this request — no parts at all — is
+    /// none, and a part with no name or no count is passed over rather than
+    /// shown as a nameless row or a zero.
+    #[test]
+    fn a_context_answer_with_no_parts_is_none_and_a_part_missing_its_count_is_passed_over() {
+        let mut translator = Translator::new("max");
+        translator.asked_for_context("niobe-4");
+        assert!(translator.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-4","response":{"totalTokens":5}}}"#).is_empty());
+        translator.asked_for_context("niobe-6");
+        assert!(translator.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-6","response":{"categories":[{"id":"messages","name":"Messages","tokens":9,"kind":"used"},{"id":"free_space","name":"Free space","tokens":9,"kind":"free"}]}}}"#).is_empty(), "no part in use but the messages is no base");
+
+        translator.asked_for_context("niobe-5");
+        let events = translator.line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-5","response":{"categories":[{"id":"system_prompt","name":"System prompt","tokens":40,"kind":"used"},{"id":"skills","name":"Skills","kind":"used"},{"id":"x","tokens":9,"kind":"used"},{"id":"mcp_tools","name":"MCP tools","tokens":0,"kind":"used"}]}}}"#);
+        assert_eq!(
+            events,
+            [Event::BaseContext(BaseContext {
+                total: 40,
+                parts: vec![ContextPart {
+                    name: "System prompt".to_owned(),
+                    tokens: 40,
+                }],
+                files: Vec::new(),
+            })]
+        );
     }
 
     #[test]

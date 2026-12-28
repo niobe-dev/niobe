@@ -85,6 +85,9 @@ pub enum Action {
     /// Shows every session recorded here, folded: what was built and how
     /// it went.
     Overview,
+    /// Shows what every request of a fresh conversation carries, part by
+    /// part and file by file.
+    BaseContext,
     /// Shows a pane of the right-hand stack, or hides it.
     Pane(SidePane),
     /// Opens the list of themes.
@@ -136,6 +139,7 @@ impl Action {
             Action::NotableOnly => "leave routine entries out of the transcript",
             Action::OneAgent => "show one sub-agent's entries alone, or all of them again",
             Action::Overview => "what every session here built and how it went",
+            Action::BaseContext => "what every prompt carries, part by part and file by file",
             Action::Pane(_) => "show or hide that pane",
             Action::Theme => "pick the palette the shell draws in",
             Action::Shortcuts => "list the keys the shell answers to",
@@ -272,6 +276,7 @@ pub const MENUS: [Menu; 6] = [
             item("Notable only", 0, "n", Action::NotableOnly),
             item("Just one agent…", 0, "s", Action::OneAgent),
             item("Project overview…", 0, "o", Action::Overview),
+            item("Base context…", 0, "b", Action::BaseContext),
             item("Usage pane", 0, "", Action::Pane(SidePane::Usage)),
             item("Changes pane", 0, "", Action::Pane(SidePane::Changes)),
             item("Theme…", 0, "", Action::Theme),

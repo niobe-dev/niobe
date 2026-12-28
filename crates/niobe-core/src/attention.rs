@@ -94,6 +94,7 @@ impl Attention {
             | Event::ModeUnknown
             | Event::ModelSelected { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Account { .. }
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }

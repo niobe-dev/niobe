@@ -11537,3 +11537,36 @@ fn the_machines_meters_at_a_warning_and_at_an_error_keep_their_layout() {
     assert!(frame.contains("cpu        95% ▓▓▓▓▓▓▓▓▓▓▓░"), "{frame}");
     assert_snapshot("machine-danger-120x30", &frame);
 }
+
+/// What every request of a fresh conversation carries sits under the
+/// context's meter as the CLI counted it, marked an estimate and said to be
+/// the CLI's where the row has room; a narrower pane gives up the gloss
+/// before the figure.
+#[test]
+fn the_base_context_sits_under_the_context_as_the_cli_counted_it() {
+    use niobe_core::event::{BaseContext, ContextPart};
+
+    let mut app = unmetered_session();
+    app.apply(&Event::BaseContext(BaseContext {
+        total: 95_368,
+        parts: vec![ContextPart {
+            name: "System prompt".to_owned(),
+            tokens: 95_368,
+        }],
+        files: Vec::new(),
+    }));
+    let frame = screen(&mut app, 120, 30);
+    assert!(
+        frame.contains("│ base      ~95k counted by the CLI"),
+        "{frame}"
+    );
+    let rows: Vec<&str> = frame.lines().collect();
+    let context = rows.iter().position(|row| row.contains("│ context "));
+    let base = rows.iter().position(|row| row.contains("│ base "));
+    assert_eq!(base, context.map(|at| at + 1), "{frame}");
+    assert_snapshot("base-context-120x30", &frame);
+
+    let narrow = screen(&mut app, 102, 30);
+    assert!(narrow.contains("│ base      ~95k "), "{narrow}");
+    assert!(!narrow.contains("counted by the CL"), "{narrow}");
+}

@@ -440,6 +440,7 @@ fn run_waiting(
                 | Event::ServedElsewhere
                 | Event::Account { .. }
                 | Event::ModelConfigured { .. }
+                | Event::BaseContext(_)
                 | Event::Context(_)
                 | Event::Cleared
                 | Event::CompactionStarted

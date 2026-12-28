@@ -1033,6 +1033,7 @@ fn send_produced(
             | SessionEvent::ModeUnknown
             | SessionEvent::ModelRefused { .. }
             | SessionEvent::ModelConfigured { .. }
+            | SessionEvent::BaseContext(_)
             | SessionEvent::Account { .. }
             | SessionEvent::FileChange { .. }
             | SessionEvent::TestRun { .. }

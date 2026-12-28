@@ -1140,6 +1140,45 @@ pub(crate) struct ControlAnswer {
     /// or the CLI could not read them. Recorded from Claude Code 2.1.322 on a
     /// Max login, before any turn.
     pub(crate) rate_limits: Option<PlanLimits>,
+    /// What the context holds, by part, as the CLI counted it: the answer to
+    /// `get_context_usage`. Recorded from Claude Code 2.1.358 before any turn:
+    /// `{"id":"system_prompt","name":"System prompt","tokens":3053,
+    /// "kind":"used"}`, then the tools, the MCP tools and their instructions,
+    /// the agents, the memory files, the skills and the messages, each
+    /// `used`, and the deferred tools, the autocompact buffer and the free
+    /// space under other kinds.
+    pub(crate) categories: Option<Vec<ContextCategory>>,
+    /// The memory files the CLI loads with every prompt, each with its
+    /// tokens, in the answer to `get_context_usage`.
+    #[serde(rename = "memoryFiles")]
+    pub(crate) memory_files: Option<Vec<MemoryFileUsage>>,
+}
+
+/// One part of the context in the answer to `get_context_usage`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ContextCategory {
+    /// What the part is, in a word the CLI does not show (`system_prompt`,
+    /// `messages`).
+    pub(crate) id: Option<String>,
+    /// The part as the CLI's `/context` names it (`System prompt`).
+    pub(crate) name: Option<String>,
+    /// Its tokens, as the CLI counted them.
+    pub(crate) tokens: Option<u64>,
+    /// `used` for a part the context holds; `deferred`, `buffer` and `free`
+    /// for what it does not.
+    pub(crate) kind: Option<String>,
+}
+
+/// One memory file in the answer to `get_context_usage`. Recorded from
+/// Claude Code 2.1.358: `{"path":"/abs/AGENTS.md","type":"Project",
+/// "tokens":57785}`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MemoryFileUsage {
+    pub(crate) path: Option<String>,
+    /// Where the CLI found it: `User`, `Project`, `AutoMem` were recorded.
+    #[serde(rename = "type")]
+    pub(crate) scope: Option<String>,
+    pub(crate) tokens: Option<u64>,
 }
 
 /// The account in the answer to `initialize`. Recorded from Claude Code

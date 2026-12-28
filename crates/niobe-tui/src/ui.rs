@@ -6065,8 +6065,16 @@ fn usage_figure_columns(app: &App) -> usize {
             Some(window) => share + text::width(&context_figures(context.tokens, window, floor)),
             None => text::width(&context_size(context.tokens, floor)),
         },
-        None => context_rows(app) * text::width(NO_FIGURE),
+        None => match app.compaction_unmeasured() {
+            true => text::width(NO_FIGURE),
+            false => 0,
+        },
     };
+    let base = app
+        .session()
+        .base_context()
+        .map_or(0, |base| text::width(&base_figure(base)));
+    let context = context.max(base);
     // The disk row is left out: it gives up its own gap before the column
     // every other row's label is set in narrows for it (`disk_row`).
     let machine = app.resources().map_or(0, |reading| {
@@ -6710,12 +6718,50 @@ const CONTEXT_LABEL: &str = "context";
 /// request, and none before — nothing has been measured, and a row at `0%`
 /// would say the context is empty. A compaction that did not say what it left
 /// keeps the row, as a dash, until the next request measures it: the figure
-/// it had is of a conversation the model no longer has.
+/// it had is of a conversation the model no longer has. And one more, once
+/// the backend has counted what a fresh conversation carries, which it can
+/// before any request.
 ///
 /// The pane is sized from this before it is drawn, so it has to agree with
 /// [`context_lines`] exactly; a test holds the two together.
 fn context_rows(app: &App) -> usize {
     usize::from(app.session().context().is_some() || app.compaction_unmeasured())
+        + usize::from(app.session().base_context().is_some())
+}
+
+/// The label the base context's row carries.
+const BASE_LABEL: &str = "base";
+
+/// What the base context's figure is said to be, after it, where the row has
+/// room: the count is the CLI's, and may be its own estimate.
+const BASE_GLOSS: &str = " counted by the CLI";
+
+/// What every request of a fresh conversation carries, as the backend
+/// counted it: marked `~`, since the CLI's count may be its own estimate,
+/// and said to be the CLI's where the row has room. `b` lists its parts.
+fn base_figure(base: &niobe_core::event::BaseContext) -> String {
+    format!("~{}", compact(base.total))
+}
+
+/// The base context's row, under the context's meter: none until the
+/// backend has counted it, as the context's own row waits for a request.
+fn base_line(app: &App, labels: usize, width: usize, theme: &Theme) -> Option<Line<'static>> {
+    let base = app.session().base_context()?;
+    let figure = base_figure(base);
+    let column = labels.min(width.saturating_sub(text::width(&figure)));
+    let room = width.saturating_sub(column + text::width(&figure));
+    let gloss = match text::width(BASE_GLOSS) <= room {
+        true => BASE_GLOSS,
+        false => "",
+    };
+    Some(Line::from(vec![
+        Span::styled(usage_label(BASE_LABEL, column), Style::new().fg(theme.dim)),
+        Span::styled(
+            text::truncate(&figure, width.saturating_sub(column)),
+            Style::new().fg(theme.fg),
+        ),
+        Span::styled(gloss, Style::new().fg(theme.dim)),
+    ]))
 }
 
 /// How big the window the last request went into is: what the backend
@@ -6746,7 +6792,17 @@ fn context_window(app: &App, context: &Context) -> Option<u64> {
 /// said the compaction left, which leaves out what every request sends beside
 /// it: the share and the size are marked `≥` and rounded down, so the row
 /// claims no more than was reported.
+///
+/// Under it, what every request of a fresh conversation carries, once the
+/// backend has counted it ([`base_line`]).
 fn context_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = context_meter_lines(app, width, theme);
+    lines.extend(base_line(app, usage_label_column(app, width), width, theme));
+    lines
+}
+
+/// The context's own row: see [`context_lines`].
+fn context_meter_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let dim = Style::new().fg(theme.dim);
     let labels = usage_label_column(app, width);
     let label = Span::styled(usage_label(CONTEXT_LABEL, labels), dim);

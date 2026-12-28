@@ -335,6 +335,52 @@ pub struct UsageWindows {
     pub overage: Overage,
 }
 
+/// What every request of a fresh conversation carries before a word of it is
+/// said — the system prompt, the tools, the memory files, the skills and the
+/// rest the backend loads with each prompt — as the backend counted it.
+///
+/// A cost paid on every turn, which is why it is shown. The counts are the
+/// backend's: Claude Code counts them with the provider's token counter and,
+/// where that fails, estimates them itself without saying which it did, so
+/// they are drawn as an estimate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseContext {
+    /// Every token the backend counted as in use before the conversation's
+    /// first prompt: the sum of [`BaseContext::parts`].
+    pub total: u64,
+    /// What the total is made of, each named as the backend names it, in its
+    /// order.
+    #[serde(default)]
+    pub parts: Vec<ContextPart>,
+    /// The memory files the backend loads with every prompt, each with its
+    /// tokens, in the order it loads them; their sum is one of the parts.
+    #[serde(default)]
+    pub files: Vec<ContextFile>,
+}
+
+/// One part of a [`BaseContext`]: the system prompt, the tools, the memory
+/// files taken together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextPart {
+    /// The part, as the backend names it (`System tools`).
+    pub name: String,
+    /// Its tokens, as the backend counted them.
+    pub tokens: u64,
+}
+
+/// One memory file of a [`BaseContext`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextFile {
+    /// The file, relative to where the session runs ([`crate::path::relative_to`]).
+    pub path: String,
+    /// Where the backend found it, in its word (`Project`, `User`), where it
+    /// said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Its tokens, as the backend counted them.
+    pub tokens: u64,
+}
+
 /// Whether a plan may spend beyond its flat fee, as its backend reported.
 ///
 /// Three states and not a flag, because the backend saying nothing and the
@@ -1196,6 +1242,12 @@ pub enum Event {
         effort: Option<String>,
     },
 
+    /// What every request of a fresh conversation carries before a word of
+    /// it is said, as the backend counted it before any turn. The last report
+    /// stands, and a clear of the conversation keeps it: it is the backend's
+    /// setup, not the conversation's.
+    BaseContext(BaseContext),
+
     /// How much the main agent's last request put in front of the model.
     ///
     /// Carried apart from [`Event::Usage`] because a usage record is money
@@ -1729,6 +1781,7 @@ impl Event {
             | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. } => true,
@@ -1819,6 +1872,7 @@ impl Event {
             | Event::ServedElsewhere
             | Event::Account { .. }
             | Event::ModelConfigured { .. }
+            | Event::BaseContext(_)
             | Event::Context(_)
             | Event::Cleared
             | Event::CompactionStarted

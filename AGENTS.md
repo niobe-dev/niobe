@@ -56,7 +56,9 @@ reviewers that encode both, for an agent working in this tree.
   says where it works — each file or directory it reads, searches or edits, a `Touch` of a
   `TouchKind`, read off its arguments by the backend — and a `Wakeup` says when the backend
   will next start a turn of its own on a wakeup the agent scheduled, or that none is pending,
-  and a background command's end says, where the backend read it, which command it was, how it
+  and a `BaseContext` what every request of a fresh conversation carries — its total, each part
+  and each memory file with its tokens, as the backend counted them before any turn — which the
+  fold keeps through a clear (`base_context`), and a background command's end says, where the backend read it, which command it was, how it
   ended and with what exit code (`CommandEnded`), notable only where it failed, and an
   `Addressed` says which sub-agent a call the session made sends a message to, by the id it was
   spawned with, where the backend could tell;
@@ -685,7 +687,11 @@ reviewers that encode both, for an agent working in this tree.
   none to show, no line differs or the read was cut. `s` in a side
   pane or View › Just one agent… narrows the transcript to one sub-agent's own entries — what the
   bridge read under that agent's id, and nothing of the session's — and its title says whose,
-  until the key again shows everything. `overview.rs` is the trait the loop asks for the project
+  until the key again shows everything. `b` in a side pane or View › Base context… opens, in
+  `detail.rs`'s dialog, what every request of a fresh conversation carries, laid out by
+  `base.rs` — the total, each part and each memory file, the most first, each marked `~` since
+  the CLI's count may be its own estimate — which the Usage pane's `base` row under the
+  context's meter sums, or says on the bar that the backend has not said. `overview.rs` is the trait the loop asks for the project
   overview that `o` in a side pane or View › Project overview… opens — written by the binary each
   time it opens, never waited on — read in `detail.rs`'s dialog, its lines broken
   between words. `logos.rs` is the trait the loop asks, once a tick and never waiting, what the
@@ -794,7 +800,11 @@ reviewers that encode both, for an agent working in this tree.
   shows them before its first turn, and with `get_settings` which model its settings start it
   on, which the menu row names until a turn's `init` does, and the effort they start it at, which
   it names beside the model until one is picked here, beside the plan the `initialize`
-  answer says the sign-in is on, in the CLI's words and with nothing of who is signed in — asks it
+  answer says the sign-in is on, in the CLI's words and with nothing of who is signed in, and
+  with `get_context_usage` what its context holds, which before any prompt is what every
+  request of a fresh conversation carries: each part it counts as in use but the messages,
+  which are the conversation's, and each memory file, named relative to where the session
+  runs, as the `BaseContext` the Usage pane sums — asks it
   `mcp_status` whenever an `init` lists a server standing otherwise than it last said, and after
   `mcp_reconnect`, which it sends for the MCP view's `r` — starts it with
   `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` and sends each prompt with a `uuid`, which

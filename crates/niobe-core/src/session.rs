@@ -30,9 +30,9 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{
-    AgentId, AgentOutcome, Billing, ChangeScope, CompactTrigger, Context, Event, McpServer, Mode,
-    ModelOption, OPERATOR_SHELL, SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome,
-    Touch, TouchKind, Usage, UsageWindow, UsageWindows,
+    AgentId, AgentOutcome, BaseContext, Billing, ChangeScope, CompactTrigger, Context, Event,
+    McpServer, Mode, ModelOption, OPERATOR_SHELL, SessionMeta, SlashCommand, TokenCounts,
+    ToolCallId, ToolOutcome, Touch, TouchKind, Usage, UsageWindow, UsageWindows,
 };
 
 /// Token and cost totals, summed from every [`Event::Usage`] in the stream.
@@ -995,6 +995,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::ServedElsewhere
         | Event::Account { .. }
         | Event::ModelConfigured { .. }
+        | Event::BaseContext(_)
         | Event::Context(_)
         | Event::CompactionStarted
         | Event::CompactionEnded
@@ -1217,6 +1218,9 @@ pub struct SessionState {
     models: Vec<ModelOption>,
     /// The MCP servers the backend last said it has configured.
     mcp_servers: Vec<McpServer>,
+    /// What every request of a fresh conversation carries, as the backend
+    /// last counted it.
+    base_context: Option<BaseContext>,
     /// The goal the operator set, while it is worked toward and, once a
     /// check found it met or the operator cleared it, until their next
     /// prompt. A clear of the conversation ends it, as the backend does.
@@ -1476,6 +1480,7 @@ impl SessionState {
             }
 
             Event::Account { plan } => self.plan = plan.clone(),
+            Event::BaseContext(base) => self.base_context = Some(base.clone()),
 
             Event::Titled { title } => self.title = Some(title.clone()),
 
@@ -2123,6 +2128,7 @@ impl SessionState {
             commands: std::mem::take(&mut self.commands),
             models: std::mem::take(&mut self.models),
             mcp_servers: std::mem::take(&mut self.mcp_servers),
+            base_context: self.base_context.take(),
             permission_requests: pending_permissions.len() as u64,
             pending_permissions,
             agents_spawned: running,
@@ -2803,6 +2809,13 @@ impl SessionState {
     /// order. Empty until it has said, or where it has none.
     pub fn mcp_servers(&self) -> &[McpServer] {
         &self.mcp_servers
+    }
+
+    /// What every request of a fresh conversation carries before a word of
+    /// it is said, as the backend last counted it; `None` until it has, or
+    /// where it cannot say.
+    pub fn base_context(&self) -> Option<&BaseContext> {
+        self.base_context.as_ref()
     }
 
     /// The goal the operator set, while it is worked toward, and how it
@@ -7852,6 +7865,35 @@ mod tests {
         let names: Vec<&str> = state.commands().iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["review_changes (MCP)"]);
         assert!(SessionState::new().commands().is_empty());
+    }
+
+    /// The base context is the backend's setup, so its last count stands and
+    /// a clear of the conversation, which starts a new one on the same setup,
+    /// keeps it.
+    #[test]
+    fn the_last_base_context_the_backend_counted_stands_through_a_clear() {
+        use crate::event::{ContextFile, ContextPart};
+
+        let base = |total: u64| BaseContext {
+            total,
+            parts: vec![ContextPart {
+                name: "System prompt".to_owned(),
+                tokens: total,
+            }],
+            files: vec![ContextFile {
+                path: "/work/app/AGENTS.md".to_owned(),
+                scope: Some("Project".to_owned()),
+                tokens: 40,
+            }],
+        };
+        assert_eq!(SessionState::new().base_context(), None);
+        let state = SessionState::replay(&[
+            Event::BaseContext(base(900)),
+            prompt(),
+            Event::BaseContext(base(1_000)),
+            Event::Cleared,
+        ]);
+        assert_eq!(state.base_context(), Some(&base(1_000)));
     }
 
     #[test]

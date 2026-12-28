@@ -8,11 +8,11 @@
  ┃ · doc › failed: Write docs/et│ Notable only                  n │          █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
  ┃ ✗ Notion·update… {}          │ Just one agent…               s │   failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   └ 404 object_not_found — th│ Project overview…             o │ration    █ │ ──────────────────────────────────── │
- ┃                              │ Usage pane                shown │          █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃ ◆ Caching the etag beside the│ Changes pane              shown │ the LRU. █ └──────────────────────────────────────┘
- ┃                              │ Theme…                          │          █ ┌────────────── Changes ───────────────┐
- ┃   Edited 1 file +6 −2        └─────────────────────────────────┘          █ │ ⎇ main ↑3                            █
- ┃                                                                           █ │ ▾ Working tree  +≥977 −≥259          █
+ ┃                              │ Base context…                 b │          █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃ ◆ Caching the etag beside the│ Usage pane                shown │ the LRU. █ └──────────────────────────────────────┘
+ ┃                              │ Changes pane              shown │          █ ┌────────────── Changes ───────────────┐
+ ┃   Edited 1 file +6 −2        │ Theme…                          │          █ │ ⎇ main ↑3                            █
+ ┃                              └─────────────────────────────────┘          █ │ ▾ Working tree  +≥977 −≥259          █
  ┃ ◆ Rewriting the 304 test around the cached body.                          █ │   ▾ catalog/                         █
  ┃                                                                           █ │     ▾ cache/                         █
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │       lru.ts                 +31  −9 █
