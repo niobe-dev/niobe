@@ -64,8 +64,9 @@
 //! there, on the skills, agents and settings that checkout holds — what
 //! `EnterWorktree`, which no CLI is started with, does for the whole
 //! session — and `"remote"` runs it in a session of its own, which none of
-//! niobe's gates watch; the gate refuses both, and tells the model to start
-//! the agent without `isolation`. It blocks as the gate on changes does
+//! niobe's gates watch; the gate refuses both, and a `cwd` naming any
+//! directory but the session's, and tells the model to start the agent
+//! without them. It blocks as the gate on changes does
 //! where it cannot be run, and where no hook runs at all the CLI is
 //! without the repository's settings, so no checkout's are loaded either.
 //!
@@ -105,8 +106,9 @@ const AGENT_INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 pub const ISOLATION_REFUSED: &str = "niobe runs no sub-agent set apart from this \
 session: a worktree of its own is checked out from the remote's default branch, whose \
 skills, agents and settings the operator never agreed to, and a remote session runs where \
-niobe keeps no watch. Start the agent again without `isolation`; it works here, in this \
-session's directory.";
+niobe keeps no watch, and another directory brings skills, agents and settings of its own. \
+Start the agent again without `isolation` or `cwd`; it works here, in this session's \
+directory.";
 
 /// The setting that turns every hook but an administrator's off.
 const ALL_HOOKS_OFF: &str = "disableAllHooks";
@@ -773,7 +775,10 @@ pub fn verdict(input: impl Read) -> Verdict {
 /// asked about, as `EnterWorktree`, which every CLI is started without, does
 /// for the session; `"remote"`, which starts it in a session of its own
 /// that none of niobe's gates watch; and any value a later release adds.
-/// An input past [`AGENT_INPUT_LIMIT`], or one that is not a call, is
+/// So is one started in a directory other than the session's (`cwd`), which
+/// would work on whatever skills, agents and settings that directory holds;
+/// no release recorded offers the model that argument, so this is a refusal
+/// waiting for one that does ([`crate::config::ITEM_DIRS`]). An input past [`AGENT_INPUT_LIMIT`], or one that is not a call, is
 /// refused too, since what it sets apart is not known.
 pub fn agent_verdict(input: impl Read) -> Verdict {
     let mut bytes = Vec::new();
@@ -783,13 +788,31 @@ pub fn agent_verdict(input: impl Read) -> Verdict {
     if read.is_err() || bytes.len() as u64 > AGENT_INPUT_LIMIT {
         return Verdict::Block;
     }
-    let call = serde_json::from_slice::<Value>(&bytes).ok();
-    match call.as_ref().and_then(|call| call.get("tool_input")) {
-        Some(Value::Object(input)) => match input.get("isolation") {
-            None | Some(Value::Null) => Verdict::Apply,
-            Some(_) => Verdict::Block,
-        },
-        _ => Verdict::Block,
+    let Ok(call) = serde_json::from_slice::<Value>(&bytes) else {
+        return Verdict::Block;
+    };
+    let Some(Value::Object(input)) = call.get("tool_input") else {
+        return Verdict::Block;
+    };
+    let set_apart = !matches!(input.get("isolation"), None | Some(Value::Null));
+    if set_apart || !works_where_the_session_does(input.get("cwd"), call.get("cwd")) {
+        Verdict::Block
+    } else {
+        Verdict::Apply
+    }
+}
+
+/// Whether a sub-agent's `cwd` leaves it in the session's own directory:
+/// none named, or the very path the CLI says the session runs in. Read by
+/// its text alone, so `/repo/` or `/repo/.` is another directory, which only
+/// refuses a call the model can make again without it.
+fn works_where_the_session_does(cwd: Option<&Value>, session: Option<&Value>) -> bool {
+    match cwd {
+        None | Some(Value::Null) => true,
+        Some(Value::String(cwd)) => {
+            matches!(session, Some(Value::String(session)) if !session.is_empty() && session == cwd)
+        }
+        Some(_) => false,
     }
 }
 
@@ -946,12 +969,51 @@ mod tests {
         }
     }
 
+    /// A sub-agent started in another directory would work on whatever
+    /// skills, agents and settings that directory holds, none of which the
+    /// operator was asked about.
+    #[test]
+    fn a_sub_agent_started_in_a_directory_other_than_the_sessions_is_refused() {
+        for cwd in [
+            json!("/elsewhere"),
+            json!("/repo/sub"),
+            json!("/repo/"),
+            json!("/repo/."),
+            json!("../repo"),
+            json!(""),
+            json!(7),
+        ] {
+            let call = agent_call(json!({
+                "description": "fix it",
+                "prompt": "fix the bug",
+                "cwd": cwd,
+            }));
+            assert_eq!(agent_verdict(call.as_bytes()), Verdict::Block, "{cwd}");
+        }
+    }
+
+    /// The call's `cwd` is compared with the session's own, which the CLI
+    /// writes beside it; a call with no session directory to compare with
+    /// names a directory nobody can say is the session's.
+    #[test]
+    fn a_sub_agent_started_in_the_sessions_own_directory_is_let_through() {
+        let call = agent_call(json!({"prompt": "find it", "cwd": "/repo"}));
+        assert_eq!(agent_verdict(call.as_bytes()), Verdict::Apply);
+        let unanchored = json!({
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "find it", "cwd": "/repo"},
+        })
+        .to_string();
+        assert_eq!(agent_verdict(unanchored.as_bytes()), Verdict::Block);
+    }
+
     #[test]
     fn a_sub_agent_that_works_where_the_session_does_is_let_through() {
         let long = "x".repeat(2 * 1024 * 1024);
         for input in [
             json!({"description": "look", "prompt": "find it"}),
             json!({"description": "look", "prompt": "find it", "isolation": null}),
+            json!({"description": "look", "prompt": "find it", "cwd": null}),
             json!({"description": "look", "prompt": long}),
         ] {
             assert_eq!(agent_verdict(agent_call(input).as_bytes()), Verdict::Apply);

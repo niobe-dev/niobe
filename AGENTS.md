@@ -1216,8 +1216,10 @@ reviewers that encode both, for an agent working in this tree.
   that refuses a sub-agent set apart with `isolation` — `"worktree"`, which checks a worktree
   out from the remote's default branch and runs the agent on that checkout's skills, agents and
   settings, as `EnterWorktree` would the session, `"remote"`, a session of its own no gate of
-  niobe's watches, and any value it does not know — by exiting with 2 and saying on standard
-  error to start the agent without it, which the CLI hands the model, an input it cannot read or
+  niobe's watches, and any value it does not know — and one started with a `cwd` naming any
+  directory but the session's, which would bring that directory's skills, agents and settings
+  and which no release recorded offers the model yet, by exiting with 2 and saying on standard
+  error to start the agent without them, which the CLI hands the model, an input it cannot read or
   past 16 MiB refused too, ending `|| exit 2` as the gate on changes does;
   written not in the repository but in a
   directory of the session's own under the system's temporary directory, made new under a name

@@ -546,6 +546,16 @@ pub(crate) const WORKSPACE_FILES: [&str; 2] = [".claude/settings.json", LOCAL_SE
 /// the skills, agents and settings of the remote's default branch, which
 /// nothing here gathers: that call is refused instead
 /// ([`crate::settings::agent_verdict`]).
+///
+/// A sub-agent started in a directory of its choosing, by the `cwd` the
+/// `claude` CLI describes for its `Agent` tool, could work on that
+/// directory's. Claude Code 2.1.358 carries that description but offers the
+/// model no such argument: the tool's schema in every request it sent held
+/// `description`, `prompt`, `subagent_type`, `model`, `effort`, `isolation`
+/// and `run_in_background`, with no settings sources loaded and with the
+/// operator's own. What such an agent would load is so not measured, and
+/// the gate refuses a `cwd` naming any directory but the session's, so a
+/// release that offers it loads nothing unasked.
 pub const ITEM_DIRS: [&str; 4] = [
     ".claude/agents",
     ".claude/skills",
