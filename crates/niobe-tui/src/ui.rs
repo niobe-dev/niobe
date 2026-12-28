@@ -1105,11 +1105,17 @@ fn state_label(app: &App) -> String {
     // Agents at work after the turn that started them ended are work the
     // session is doing; how long they have been at it is each one's own,
     // which its row at the foot says.
-    match app.agents_at_work() {
-        0 => pulse_label(pulse),
-        agents => format!("\u{25cf} {}", at_work(agents)),
+    // A wakeup pending is the session coming back by itself, which an idle
+    // one would deny.
+    match (app.agents_at_work(), app.wakes_at()) {
+        (0, None) => pulse_label(pulse),
+        (0, Some(when)) => format!("{WAKEUP_GLYPH} wakes {when}"),
+        (agents, _) => format!("\u{25cf} {}", at_work(agents)),
     }
 }
+
+/// What marks a wakeup the agent scheduled, on the menu row and at the foot.
+const WAKEUP_GLYPH: &str = "\u{25f7}";
 
 /// `1 agent at work`, `3 agents at work`.
 fn at_work(agents: usize) -> String {
@@ -3958,7 +3964,9 @@ fn agents_line(
 /// a head — the working line while a turn runs, `still running` otherwise —
 /// and under it each shell command running — the agent's, the backend's
 /// background ones and the operator's own — and each sub-agent running, a
-/// row apiece. `None` where nothing is at work.
+/// row apiece — and, last, when a wakeup the agent scheduled starts its next
+/// turn, which heads the foot alone where nothing else is at work. `None`
+/// where nothing is at work and nothing is to wake the agent.
 ///
 /// A command a running sub-agent has open is left to that agent's row, which
 /// says what it runs: listed as well, it would be drawn twice.
@@ -3994,13 +4002,35 @@ fn live_rows(app: &App, width: usize, theme: &Theme) -> Option<Live> {
         })
         .collect();
     items.extend(running_agent_rows(app, room, theme));
+    let wakes_at = app.wakes_at();
     let head = match (app.activity(), app.agents_at_work()) {
         (Some(activity), _) => working_line(&activity, width, theme),
-        (None, _) if items.is_empty() => return None,
+        (None, _) if items.is_empty() => {
+            // Nothing else at work: the wakeup is the whole of what is to
+            // come, and heads the foot itself.
+            return wakes_at.map(|when| Live {
+                head: wakeup_line(&when, width, theme),
+                items: Vec::new(),
+            });
+        }
         (None, 0) => Line::from(Span::styled(STILL_RUNNING, Style::new().fg(theme.dim))),
         (None, agents) => agents_line(agents, app.pulse().since, width, theme),
     };
+    items.extend(wakes_at.map(|when| wakeup_line(&when, room, theme)));
     Some(Live { head, items })
+}
+
+/// `◷ wakes at 14:06`: when a wakeup the agent scheduled starts its next
+/// turn, cut to `width`.
+fn wakeup_line(when: &str, width: usize, theme: &Theme) -> Line<'static> {
+    let room = width.saturating_sub(text::width(WAKEUP_GLYPH) + 1);
+    Line::from(vec![
+        Span::styled(format!("{WAKEUP_GLYPH} "), Style::new().fg(theme.hot)),
+        Span::styled(
+            text::truncate(&format!("wakes at {when}"), room),
+            Style::new().fg(theme.dim),
+        ),
+    ])
 }
 
 /// What is at work, as [`live_rows`] lists it.

@@ -1499,6 +1499,19 @@ pub enum Event {
         id: ToolCallId,
     },
 
+    /// When the backend will next start a turn of the agent's own accord, on
+    /// a wakeup the agent asked it for, as the backend reported it. Replaces
+    /// the one before: a backend holds one wakeup pending at a time.
+    ///
+    /// The session ends it itself where the backend's process ends, since the
+    /// process that held the wakeup is gone with it.
+    Wakeup {
+        /// When it fires, in seconds since the Unix epoch, as the backend
+        /// scheduled it. `None` once none is pending: it fired, or the agent
+        /// cancelled it.
+        at: Option<u64>,
+    },
+
     /// Every command the backend offers to run from a prompt, as it now
     /// stands. Replaces the list before it whole: a backend sends it again
     /// when the list changes, and a command it no longer lists is one it will
@@ -1664,6 +1677,7 @@ impl Event {
             | Event::AgentExit { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
+            | Event::Wakeup { .. }
             | Event::TurnTotalDiffers { .. }
             | Event::Notice { .. }
             | Event::LimitReached { .. }
@@ -1732,6 +1746,7 @@ impl Event {
             | Event::AgentExit { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
+            | Event::Wakeup { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. }

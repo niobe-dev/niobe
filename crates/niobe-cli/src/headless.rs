@@ -460,6 +460,7 @@ fn run_waiting(
                 | Event::AgentExit { .. }
                 | Event::BackgroundCommandStarted { .. }
                 | Event::BackgroundCommandEnded { .. }
+                | Event::Wakeup { .. }
                 | Event::Commands { .. }
                 | Event::McpServers { .. }
                 | Event::Models { .. }

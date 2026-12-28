@@ -1007,6 +1007,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::AgentProgress { .. }
         | Event::BackgroundCommandStarted { .. }
         | Event::BackgroundCommandEnded { .. }
+        | Event::Wakeup { .. }
         | Event::Commands { .. }
         | Event::McpServers { .. }
         | Event::Models { .. }
@@ -1201,6 +1202,9 @@ pub struct SessionState {
     /// The calls whose shell command the backend moved to the background
     /// and has not said ended.
     background_commands: BTreeSet<ToolCallId>,
+    /// When the backend will next start a turn of its own on a wakeup the
+    /// agent scheduled, in seconds since the Unix epoch, while one is pending.
+    wakeup: Option<u64>,
     errors: u64,
     /// What the backend's own turn totals carried beyond what the turns'
     /// messages reported, summed over the session.
@@ -1785,6 +1789,8 @@ impl SessionState {
                 self.background_commands.remove(id);
             }
 
+            Event::Wakeup { at } => self.wakeup = *at,
+
             // A sub-agent's own figures are what a pane draws beside it. Its
             // context size is not a spend, and its tokens are already in the
             // session's usage records, so nothing here counts them again.
@@ -2028,6 +2034,8 @@ impl SessionState {
     /// was, since no later process says it for this one; the next process
     /// is heard from afresh.
     fn process_ended(&mut self) {
+        // The process held the wakeup, and nothing fires it now.
+        self.wakeup = None;
         self.bill_what_waited();
         self.totals.strand();
         self.metered.strand();
@@ -2122,6 +2130,9 @@ impl SessionState {
             // A command in the background is the backend's, not the
             // conversation's, and goes on past a clear as an agent does.
             background_commands: std::mem::take(&mut self.background_commands),
+            // So is a wakeup: the backend's process holds it, and fires it
+            // into whichever conversation it then holds.
+            wakeup: self.wakeup.take(),
             tools: ToolTotals {
                 started: in_flight_tools.len() as u64,
                 ..ToolTotals::default()
@@ -2761,6 +2772,14 @@ impl SessionState {
     /// the backend will take up again in a turn of its own once it ends.
     pub fn background_commands(&self) -> &BTreeSet<ToolCallId> {
         &self.background_commands
+    }
+
+    /// When the backend will next start a turn of its own on a wakeup the
+    /// agent scheduled, in seconds since the Unix epoch, as it reported it;
+    /// `None` while none is pending, and from the moment the backend's process
+    /// that held one ends.
+    pub fn wakeup(&self) -> Option<u64> {
+        self.wakeup
     }
 
     /// The most sub-agents that ran at once.
@@ -5153,6 +5172,32 @@ mod tests {
             state.background_commands().is_empty(),
             "the backend's commands end with it"
         );
+    }
+
+    #[test]
+    fn a_wakeup_is_pending_past_its_turn_until_it_fires_or_is_replaced() {
+        let mut state = SessionState::new();
+        assert_eq!(state.wakeup(), None);
+
+        state.apply(&Event::Wakeup { at: Some(1_800) });
+        state.apply(&Event::TurnEnded);
+        assert_eq!(state.wakeup(), Some(1_800), "the turn's end leaves it set");
+        state.apply(&Event::Wakeup { at: Some(2_400) });
+        assert_eq!(state.wakeup(), Some(2_400), "a backend holds one at a time");
+        state.apply(&Event::Wakeup { at: None });
+        assert_eq!(state.wakeup(), None);
+    }
+
+    #[test]
+    fn a_wakeup_goes_with_the_backends_process_and_stays_past_a_clear() {
+        let set = Event::Wakeup { at: Some(1_800) };
+
+        let cleared = SessionState::replay(&[set.clone(), Event::Cleared]);
+        assert_eq!(cleared.wakeup(), Some(1_800), "the process still holds it");
+        for end in [Event::ProcessEnded, Event::SessionLeft] {
+            let state = SessionState::replay(&[set.clone(), end.clone()]);
+            assert_eq!(state.wakeup(), None, "{end:?}");
+        }
     }
 
     #[test]

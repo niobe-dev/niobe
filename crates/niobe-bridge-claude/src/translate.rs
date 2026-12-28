@@ -1480,6 +1480,9 @@ impl Translator {
                 self.commands_held.insert(id);
             }
             "started" => {
+                if lifecycle.wakeup_source.as_deref() == Some(LOOP_WAKEUP) {
+                    out.push(Event::Wakeup { at: None });
+                }
                 if self.commands_held.remove(&id) {
                     out.push(Event::PromptTaken);
                     self.answer_owed = true;
@@ -3121,6 +3124,7 @@ impl Translator {
             let id = ToolCallId::new(tool_use_id);
             let backgrounded =
                 backgrounded.then(|| Event::BackgroundCommandStarted { id: id.clone() });
+            let wakeup = wakeup(&name, outcome, &arguments, reported.as_ref());
             let tested = tested.map(|run| Event::TestRun {
                 id: id.clone(),
                 counts: run.counts,
@@ -3145,6 +3149,7 @@ impl Translator {
             out.extend(change);
             out.extend(tested);
             out.extend(backgrounded);
+            out.extend(wakeup);
         }
     }
 
@@ -5456,6 +5461,14 @@ const NOTEBOOK_TOOL: &str = "NotebookEdit";
 /// an exit status.
 const SHELL_TOOL: &str = "Bash";
 
+/// The tool the CLI schedules the agent's own next turn with, which runs
+/// only where its scheduler does: with it off it refuses the call, saying so.
+const WAKEUP_TOOL: &str = "ScheduleWakeup";
+
+/// The `wakeup_source` of the `command_lifecycle` line on which a wakeup
+/// [`WAKEUP_TOOL`] scheduled fires, as recorded from Claude Code 2.1.358.
+const LOOP_WAKEUP: &str = "loop_wakeup";
+
 /// How the CLI opens a failed shell command's result.
 const EXIT_CODE_PREFIX: &str = "Exit code ";
 
@@ -5961,6 +5974,29 @@ fn opening_line(text: &str) -> Option<String> {
 
 /// Whether a shell call's report says the CLI moved its command to the
 /// background, so that its result is of its launch and its end comes later.
+/// What a finished call says of the wakeup pending, where it was a call to
+/// [`WAKEUP_TOOL`] that ran: the time it scheduled, which the CLI reports in
+/// milliseconds as `scheduledFor`, or none once it stopped the loop. A call
+/// that failed — the CLI's scheduler off — or whose report carries no time
+/// says nothing, rather than a wakeup nobody set.
+fn wakeup(
+    tool: &str,
+    outcome: ToolOutcome,
+    arguments: &serde_json::Value,
+    reported: Option<&serde_json::Value>,
+) -> Option<Event> {
+    if tool != WAKEUP_TOOL || outcome != ToolOutcome::Ok {
+        return None;
+    }
+    if arguments.get("stop").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some(Event::Wakeup { at: None });
+    }
+    let millis = reported?.get("scheduledFor")?.as_u64()?;
+    Some(Event::Wakeup {
+        at: Some(millis / 1_000),
+    })
+}
+
 fn moved_to_background(reported: Option<&serde_json::Value>) -> bool {
     reported
         .and_then(|report| serde_json::from_value::<wire::ShellReport>(report.clone()).ok())
@@ -12769,6 +12805,69 @@ mod tests {
         format!(
             r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","is_error":false,"content":{content}}}]}},"tool_use_result":{reported}}}"#
         )
+    }
+
+    fn wakeups(events: &[Event]) -> Vec<Option<u64>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Wakeup { at } => Some(*at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// As Claude Code 2.1.358 answered a `ScheduleWakeup` with its scheduler
+    /// on: the time it fires, in milliseconds, beside its sentence.
+    const SCHEDULED: &str = r#"{"scheduledFor":1798415640000,"clampedDelaySeconds":60,"wasClamped":false,"endsTurnWhenAlone":false,"outsideLoop":true}"#;
+
+    #[test]
+    fn a_wakeup_the_cli_scheduled_is_pending_from_its_result_until_it_fires() {
+        let mut translator = translator();
+        translator.line(&call(
+            "toolu_w",
+            "ScheduleWakeup",
+            r#"{"delaySeconds":60,"reason":"probe","prompt":"Reply: woke."}"#,
+        ));
+        let scheduled = translator.line(&result_with(
+            "toolu_w",
+            "Next wakeup scheduled for 00:54:00 (in 116s).",
+            SCHEDULED,
+        ));
+        assert_eq!(wakeups(&scheduled), [Some(1_798_415_640)], "{scheduled:?}");
+
+        translator.line(&ended_after(2));
+        let fired = translator.line(
+            r#"{"type":"command_lifecycle","command_uuid":"w-1","state":"started","wakeup_source":"loop_wakeup","scheduled_for":1798415640000}"#,
+        );
+        assert_eq!(wakeups(&fired), [None], "{fired:?}");
+    }
+
+    #[test]
+    fn a_wakeup_the_cli_refused_or_a_prompt_it_started_sets_none() {
+        let mut translator = translator();
+        translator.line(&call("toolu_w", "ScheduleWakeup", r#"{"delaySeconds":60}"#));
+        let refused = translator.line(&result(
+            "toolu_w",
+            "Error: Scheduled tasks are turned off in this session, so no wakeup was scheduled.",
+            true,
+        ));
+        assert_eq!(wakeups(&refused), [], "{refused:?}");
+
+        let started = translator.line(&said_of("typed", "started"));
+        assert_eq!(wakeups(&started), [], "only a wakeup firing ends one");
+    }
+
+    #[test]
+    fn a_loop_the_agent_stopped_leaves_no_wakeup_pending() {
+        let mut translator = translator();
+        translator.line(&call("toolu_s", "ScheduleWakeup", r#"{"stop":true}"#));
+        let stopped = translator.line(&result(
+            "toolu_s",
+            "Loop stopped — cancelled 1 pending wakeup(s).",
+            false,
+        ));
+        assert_eq!(wakeups(&stopped), [None], "{stopped:?}");
     }
 
     /// The hunks every file change in the events carries, one list per change.

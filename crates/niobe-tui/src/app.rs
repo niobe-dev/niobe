@@ -3645,6 +3645,7 @@ impl App {
             | Event::AgentExit { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
+            | Event::Wakeup { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. }
@@ -4638,6 +4639,7 @@ impl App {
                 self.shell_times.retain(|_, (_, timed)| timed != id);
             }
             Event::BackgroundCommandEnded { .. } => {}
+            Event::Wakeup { .. } => {}
 
             // Straight after its call's end, so in the same tick and at the
             // same clock: the moment the call finished.
@@ -8782,6 +8784,16 @@ impl App {
         &self.separate
     }
 
+    /// When a wakeup the agent scheduled starts its next turn, as the menu
+    /// row and the foot say it — `14:06` today, `Tue 09:00` on another day —
+    /// while one is pending and still to come. `None` where none is, where it
+    /// has gone by, as a session read back long after has it, and where the
+    /// machine names no timezone to say it in.
+    pub fn wakes_at(&self) -> Option<String> {
+        let at = self.session().wakeup()?;
+        crate::clock::upcoming(self.stamp()?, self.moment(at)?)
+    }
+
     /// How many agents are at work: the sub-agents running, in the
     /// background or not, and the agents in processes of their own. Neither
     /// waits on a turn, so a session with any at work is not idle whether or
@@ -9444,6 +9456,7 @@ impl App {
             | Event::ModelSelected { .. }
             | Event::ModelRefused { .. }
             | Event::TestRun { .. }
+            | Event::Wakeup { .. }
             | Event::AgentProgress { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }

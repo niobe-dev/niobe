@@ -249,6 +249,9 @@ fn one_of_each() -> Vec<Event> {
         Event::BackgroundCommandEnded {
             id: ToolCallId::new("t9"),
         },
+        Event::Wakeup {
+            at: Some(1_798_415_640),
+        },
         Event::AgentExit {
             id: AgentId::new("agent-8"),
             outcome: AgentOutcome::Cancelled,
@@ -373,6 +376,7 @@ fn every_variant_is_listed() {
             Event::AgentExit { .. } => "agent_exit",
             Event::BackgroundCommandStarted { .. } => "background_command_started",
             Event::BackgroundCommandEnded { .. } => "background_command_ended",
+            Event::Wakeup { .. } => "wakeup",
             Event::Commands { .. } => "commands",
             Event::McpServers { .. } => "mcp_servers",
             Event::Models { .. } => "models",
@@ -387,7 +391,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 55, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 56, "every variant has one value: {seen:?}");
 }
 
 #[test]

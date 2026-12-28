@@ -1239,7 +1239,7 @@ pub(crate) struct Progress {}
 /// `completed` or `cancelled`.
 ///
 /// Sent as a top-level `type`, not as a `system` subtype. Only what it says
-/// of a message the CLI held is read: a turn's start and end already arrive
+/// of a message the CLI held, and what woke it to start one of its own, is read: a turn's start and end already arrive
 /// as the stream's first event and the `result`, and a message the CLI
 /// cancelled once it had started it ends its turn with an aborted `result`
 /// that is read as the operator's stop. One it held and cancelled — a stop
@@ -1250,6 +1250,11 @@ pub(crate) struct Progress {}
 pub(crate) struct Lifecycle {
     pub(crate) command_uuid: Option<String>,
     pub(crate) state: Option<String>,
+    /// On the `started` of a turn the CLI began on its own: what woke it.
+    /// `loop_wakeup` for a wakeup the agent scheduled with `ScheduleWakeup`,
+    /// as recorded from 2.1.358, beside the `scheduled_for` it was set for.
+    #[serde(default)]
+    pub(crate) wakeup_source: Option<String>,
 }
 
 /// `prompt_suggestion`: what the CLI's model guesses the operator types

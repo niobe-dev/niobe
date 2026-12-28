@@ -2302,6 +2302,70 @@ fn a_background_agent_outlives_the_turn_that_started_it_and_ends_before_the_next
     assert!(slept < exited && exited < ends[1], "{events:#?}");
 }
 
+/// A wakeup the agent scheduled with the CLI's scheduler on is pending from
+/// its call's end, at the minute the CLI rounded it to, and fires the turn
+/// the CLI starts on its own, as the README beside the recording lays out.
+#[test]
+fn a_recorded_wakeup_is_pending_from_its_call_until_the_turn_it_fires() {
+    let events = translate(include_str!("fixtures/wakeup-fires.jsonl"));
+
+    assert!(warnings(&events).is_empty(), "{events:#?}");
+    let at = |wanted: &Event| {
+        events
+            .iter()
+            .position(|event| event == wanted)
+            .unwrap_or_else(|| panic!("no {wanted:?} in {events:#?}"))
+    };
+    let ends: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| matches!(event, Event::TurnEnded).then_some(at))
+        .collect();
+    assert_eq!(ends.len(), 2, "{events:#?}");
+    let set = at(&Event::Wakeup {
+        at: Some(1_798_415_640),
+    });
+    let fired = at(&Event::Wakeup { at: None });
+
+    assert!(set < ends[0], "set in the turn that called it");
+    assert!(ends[0] < fired && fired < ends[1], "fired by the next turn");
+}
+
+/// With the CLI's scheduler off, as Niobe starts it unless the user's config
+/// turns it on, the CLI refuses the call and says why, and the call fails
+/// with its words: nothing is pending, and the screen says it will not wake.
+#[test]
+fn a_recorded_wakeup_the_cli_refused_fails_with_its_words_and_sets_nothing() {
+    let events = translate(include_str!("fixtures/wakeup-refused.jsonl"));
+
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Wakeup { .. })),
+        "{events:#?}"
+    );
+    let failed = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolCallEnd {
+                name,
+                outcome,
+                error,
+                ..
+            } if name == "ScheduleWakeup" => Some((*outcome, error.clone())),
+            _ => None,
+        })
+        .expect("the call ends");
+    assert_eq!(failed.0, niobe_core::ToolOutcome::Failed, "{events:#?}");
+    assert!(
+        failed
+            .1
+            .as_deref()
+            .is_some_and(|error| error.contains("Scheduled tasks are turned off")),
+        "{failed:?}"
+    );
+}
+
 fn interrupted() -> Vec<Event> {
     translate(include_str!("fixtures/interrupted.jsonl"))
 }

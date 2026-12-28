@@ -1693,6 +1693,46 @@ jq -c 'select(.type=="result") | {line: input_line_number, subtype, num_turns, r
 menu row to read `● 1 agent at work` and the foot to list the agent, then
 folds the rest and expects the session idle.
 
+## `wakeup-fires.jsonl` and `wakeup-refused.jsonl`
+
+A wakeup the agent asked the CLI for, recorded twice from Claude Code
+2.1.358 on 28 December 2026 on `claude-sonnet-5-6`, headless as
+`background-agent-outlives-turn.jsonl` was and edited as it is, one prompt
+sent while the CLI was idle: "Call the ScheduleWakeup tool exactly once with
+delaySeconds 60, reason "probe", noop false, and prompt "Reply with the single
+word: woke." Then reply with the single word: scheduled, and end your turn."
+`wakeup-fires.jsonl` ran with the CLI's scheduler on; `wakeup-refused.jsonl`
+with `CLAUDE_CODE_DISABLE_CRON=1`, as Niobe starts every CLI unless the user's
+config turns the scheduler on.
+
+What they settle, read off them with `jq`:
+
+- **With the scheduler on, the call's report says when it fires** (line 19
+  of `wakeup-fires.jsonl`): `scheduledFor` 1798415640000 milliseconds, the
+  minute after the one asked for, beside the sentence "Next wakeup scheduled
+  for 00:54:00 (in 116s)". The turn ends at line 32: `success`, `num_turns` 2,
+  "scheduled".
+- **It fires on a `command_lifecycle` of its own** (line 34): `started`,
+  `wakeup_source` `loop_wakeup`, `scheduled_for` the same 1798415640000, before
+  the bare `init` of a turn no prompt started, which ends at line 45 with
+  "woke".
+- **With the scheduler off, the CLI refuses the call** (line 22 of
+  `wakeup-refused.jsonl`), as an error whose report is its words: "Error:
+  Scheduled tasks are turned off in this session, so no wakeup was
+  scheduled. Reminders and timed check-ins aren't available here." No turn
+  follows the one that asked (line 50).
+
+```sh
+jq -c 'select(.type=="user") | {line: input_line_number, r: .tool_use_result}' wakeup-fires.jsonl wakeup-refused.jsonl
+jq -c 'select(.type=="command_lifecycle" and .wakeup_source) | {line: input_line_number, state, wakeup_source, scheduled_for}' wakeup-fires.jsonl
+jq -c 'select(.type=="result") | {line: input_line_number, subtype, num_turns, result}' wakeup-fires.jsonl wakeup-refused.jsonl
+```
+
+`tests/stream.rs` expects `Event::Wakeup` at 1798415640 seconds before the
+first `TurnEnded` and a `Wakeup` with none pending between the two, and of
+the refused call a failed `ScheduleWakeup` carrying the CLI's words and no
+`Wakeup` at all.
+
 ## `cut-off.jsonl`
 
 **Assembled, not recorded as a whole**, from a session on Claude Code 2.1.288

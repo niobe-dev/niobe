@@ -54,7 +54,9 @@ reviewers that encode both, for an agent working in this tree.
   `EditsHanded` records that the agent was told of them beside a prompt it took in, from which the
   fold keeps the saves not yet told (`untold_saves`), live and read back alike — and a call's start
   says where it works — each file or directory it reads, searches or edits, a `Touch` of a
-  `TouchKind`, read off its arguments by the backend; `path.rs` is a path as the operator reads it,
+  `TouchKind`, read off its arguments by the backend — and a `Wakeup` says when the backend
+  will next start a turn of its own on a wakeup the agent scheduled, or that none is pending;
+  `path.rs` is a path as the operator reads it,
   relative to where the session runs (`relative_to`) — `src/lib.rs`, `.` for that directory, and a
   path outside it climbing with `..` or absolute — read by its parts and never against the disk,
   and whether such a path is a place below that directory (`is_inside`), neither it nor a climb
@@ -71,7 +73,8 @@ reviewers that encode both, for an agent working in this tree.
   the hash of what it wrote there, unknown from the first change that did not say which lines,
   and the prompt the backend last guessed the operator sends next (`suggestion`, from a
   `PromptSuggested` that came while no turn ran), until a turn begins or the conversation is
-  cleared; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  cleared, and when a wakeup the agent scheduled starts its next turn (`wakeup`), until it
+  fires or is cancelled or the process that held it ends, a clear leaving it; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
@@ -254,8 +257,9 @@ reviewers that encode both, for an agent working in this tree.
   draws it, the menu row naming the project the session runs in, by its directory, centred
   between the menus and the model and drawn as a block in the menus' hot colour, cut or left
   off where the row has no room once the model and the session's state are drawn — the
-  state, once no turn runs, counting the sub-agents and agent processes still at work, an
-  idle session being one with none — and
+  state, once no turn runs, counting the sub-agents and agent processes still at work, or
+  where none is, saying when a wakeup the agent scheduled brings it back (`◷ wakes 14:06`), an
+  idle session being one with neither — and
   leaving the routine entries out where `n` is pressed in a side pane, each run of them
   a row that counts them, beside the session a stack a third of the body wide, between 34 and
   52 columns, of the Usage pane and the Changes pane — the branch, the working tree, and the
@@ -269,7 +273,8 @@ reviewers that encode both, for an agent working in this tree.
   saying why where `gh` could not read them — and at the foot of the
   transcript, under
   the working line or, once no turn is, how many agents are still at work beside a spinner, or
-  `still running` where only commands are, a branch for each thing at work: the shell
+  `still running` where only commands are, or `◷ wakes at 14:06` where only a wakeup the agent
+  scheduled is to come, which is the last row otherwise, a branch for each thing at work: the shell
   commands running — the agent's calls the session waits on, the operator's `!` commands and the
   backend's background ones, but not a call a running sub-agent has open — each opening with `$`
   or `&` in the command colour, with how long it has run and, where the same command ran to
@@ -688,7 +693,8 @@ reviewers that encode both, for an agent working in this tree.
   In the Claude bridge: `wire.rs` is the CLI's stream-json protocol and is private to the crate,
   `translate.rs` turns one message of it into events and owns no process — and reads, off the
   CLI's `command_lifecycle` lines, when it takes in a prompt it held because it was busy with
-  another or with a turn, one it started on its own among them, as `PromptTaken`, and when it
+  another or with a turn, one it started on its own among them, as `PromptTaken`, and the one
+  a wakeup fires on (`wakeup_source` `loop_wakeup`) as no wakeup pending, and when it
   drops one it held unread — a stop cancels each queued behind the turn — as `PromptWithdrawn`,
   and a turn that ends with one still held, or with the CLI counting one still queued, as a turn that says
   another follows — and reads the words of a thinking block, where the CLI carries
@@ -720,7 +726,10 @@ reviewers that encode both, for an agent working in this tree.
   servers every `init` lists, each with the tools of the session's that are its own, and the
   CLI's answer to `mcp_status` — why a server failed, its scope, its transport and command or
   address (never its arguments, environment or headers) — which it keeps for every later
-  `init`, and reads a call that succeeded to the `decide` tool of the server that answer says
+  `init`, and reads a `ScheduleWakeup` that ran as the wakeup it scheduled, at the
+  `scheduledFor` its report names, or as none pending where it stopped the loop — one the CLI
+  refused, its scheduler off, failing with the CLI's words and setting nothing — and reads a
+  call that succeeded to the `decide` tool of the server that answer says
   calls itself `logos`, whatever the operator named it, and of no server written alike that
   calls itself otherwise, as the decision it recorded, its `what` on the call's end, and marks an edit
   under the CLI's `projects/<project>/memory/` as the agent's own notes, and holds a notice that

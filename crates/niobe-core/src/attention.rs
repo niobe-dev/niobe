@@ -99,6 +99,7 @@ impl Attention {
             | Event::AgentProgress { .. }
             | Event::BackgroundCommandStarted { .. }
             | Event::BackgroundCommandEnded { .. }
+            | Event::Wakeup { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. }

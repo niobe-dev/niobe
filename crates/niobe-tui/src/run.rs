@@ -1042,6 +1042,7 @@ fn send_produced(
             | SessionEvent::AgentExit { .. }
             | SessionEvent::BackgroundCommandStarted { .. }
             | SessionEvent::BackgroundCommandEnded { .. }
+            | SessionEvent::Wakeup { .. }
             | SessionEvent::Commands { .. }
             | SessionEvent::Models { .. }
             | SessionEvent::TurnTotalDiffers { .. }

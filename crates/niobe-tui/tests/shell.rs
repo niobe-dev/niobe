@@ -899,6 +899,62 @@ fn agents_at_work_after_their_turn_ended_keep_the_session_from_reading_as_idle()
     assert_eq!(foot(&mut app), None, "nothing is at work");
 }
 
+/// A wakeup the agent scheduled is what brings it back once its turn has
+/// ended: the menu row and the foot say when, so the operator knows the
+/// session will start again by itself — and once nothing is pending, that
+/// it will not.
+#[test]
+fn a_wakeup_pending_after_the_turn_says_when_the_agent_comes_back() {
+    use niobe_core::event::AgentOutcome;
+    let mut app = session_with_two_agents_at_work().attached();
+    app.apply(&Event::TurnEnded);
+    for id in ["a1", "toolu_fetch", "toolu_cache"] {
+        app.apply(&Event::AgentExit {
+            id: AgentId::new(id),
+            outcome: AgentOutcome::Completed,
+        });
+    }
+    let rows = |app: &mut App| screen(app, 120, 40);
+    let foot = |frame: &str| {
+        frame
+            .lines()
+            .map(in_session)
+            .map(str::trim)
+            .find(|row| row.contains("wakes at"))
+            .map(str::to_owned)
+    };
+    let now = app
+        .stamp()
+        .expect("the session is drawn by a clock")
+        .at()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the session's clock is after the epoch")
+        .as_secs();
+
+    app.apply(&Event::Wakeup {
+        at: Some(now + 25 * 60),
+    });
+    let frame = rows(&mut app);
+    let menu = frame.lines().next().unwrap_or_default();
+    assert!(menu.contains("◷ wakes 14:06"), "{menu}");
+    assert_eq!(foot(&frame).as_deref(), Some("◷ wakes at 14:06"), "{frame}");
+
+    app.apply(&Event::Wakeup { at: None });
+    let frame = rows(&mut app);
+    assert!(frame.lines().next().unwrap_or_default().contains("○ idle"));
+    assert_eq!(foot(&frame), None, "{frame}");
+
+    app.apply(&Event::Wakeup {
+        at: Some(now.saturating_sub(60)),
+    });
+    let frame = rows(&mut app);
+    assert!(
+        frame.lines().next().unwrap_or_default().contains("○ idle"),
+        "a time gone by is no wakeup to wait for"
+    );
+    assert_eq!(foot(&frame), None, "{frame}");
+}
+
 /// Grouped by agent from a side pane, each agent's rows read top to bottom
 /// under a heading with its tag and task, and the bar says the key that
 /// ungroups them.
