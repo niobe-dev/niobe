@@ -1,16 +1,16 @@
  Niobe  Session  Context  Model  View  Help    example-app        opus-5  ● 1 agent at work  13:41
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
- ┃   116 +     etag: res.headers.get("ETag"),                  ┃ │ 5h       62%  resets 16:40     │
- ┃   117       body,                                           ┃ │    in 2h 59m · out ~14:52      │
- ┃   └ allowed by you                                          ┃ │ 7d       18%  resets Tue 15:00 │
- ┃                                                             ┃ │    in 4d 1h · ~6.1%/d · lasts  │
- ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ ────────────────────────────── │
- ┃                                                             ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
- ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
- ┃   call shape.                                               ┃ │ ────────────────────────────── │
- ┃                                                             ┃ │ context  13% ▓░░░░░ 25k / 200k │
- ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ └────────────────────────────────┘
- ┃   └ 1 failing: fetch returns the cached body on a 304       ┃ ┌─────────── Changes ────────────┐
+ ┃   115     cache.set(url, {                                  ┃ │ 5h       62%  resets 16:40     │
+ ┃   116 +     etag: res.headers.get("ETag"),                  ┃ │    in 2h 59m · out ~14:52      │
+ ┃   117       body,                                           ┃ │ 7d       18%  resets Tue 15:00 │
+ ┃   └ allowed by you                                          ┃ │    in 4d 1h · ~6.1%/d · lasts  │
+ ┃                                                             ┃ │ ────────────────────────────── │
+ ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
+ ┃                                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ ────────────────────────────── │
+ ┃   call shape.                                               ┃ │ context  13% ▓░░░░░ 25k / 200k │
+ ┃                                                             ┃ └────────────────────────────────┘
+ ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ ┌─────────── Changes ────────────┐
  ┃                                                             ┃ │ ⎇ main ↑3                      █
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ │ ▾ Working tree  +≥977 −≥259    █
  ┃   still red — the 304 path asserts a body that is no longer █ │   ▾ catalog/                   █

@@ -166,7 +166,9 @@ pub(crate) fn lines(
         EntryKind::Failure => theme.del,
         _ => theme.dim,
     };
-    let mut lines = match entry.calls.as_slice() {
+    let read = to_be_read(entry, detail);
+    let calls = read.as_deref().unwrap_or(&entry.calls);
+    let mut lines = match calls {
         calls if !detail.diffs_open && all_memory(calls) => {
             remembered(entry, calls, width, detail, colour, theme)
         }
@@ -175,6 +177,21 @@ pub(crate) fn lines(
     };
     lines.push(Line::from(""));
     lines
+}
+
+/// The calls of a run a summary line counts the rest of, where the
+/// transcript sums calls up: those that ask to be read, the line above them
+/// saying what the others did. `None` where every call is drawn.
+fn to_be_read(entry: &Entry, detail: Detail) -> Option<Vec<Call>> {
+    let whose = entry.agent.as_deref();
+    (detail.compact && !detail.grouped && crate::summary::partly_summed(entry, whose)).then(|| {
+        entry
+            .calls
+            .iter()
+            .filter(|call| !crate::summary::went_as_it_should(call))
+            .cloned()
+            .collect()
+    })
 }
 
 /// A call on its own: its row, then the reason it failed or the lines it
@@ -402,9 +419,14 @@ fn under(
             lines
         }
         (None, Some(run), _, _) => vec![test_line(run, room, theme)],
-        (None, None, true, _) => match &call.answer {
-            Some(said) => answer_lines(said, room, theme),
-            None => vec![reason(call, room, theme)],
+        (None, None, true, _) => match (&call.answer, call.exit_code) {
+            (Some(said), _) => answer_lines(said, room, theme),
+            // The row says how the command exited; what it printed is the
+            // why, read behind Ctrl+T rather than a line of it on every
+            // failure.
+            (None, Some(_)) if !detail.diffs_open => Vec::new(),
+            (None, Some(_)) => failure_output(call, room, theme),
+            (None, None) => vec![reason(call, room, theme)],
         },
         // The agent's own notes keep their lines behind Ctrl+T.
         (None, None, false, Some(_)) if call.memory && !detail.diffs_open => Vec::new(),
@@ -753,6 +775,38 @@ fn figures_width(figures: &[(u8, Span<'static>)]) -> usize {
         .sum::<usize>()
         + separators
 }
+
+/// What a command that exited non-zero printed, its last
+/// [`FAILURE_ROWS`] lines and how many are above them, or that the backend
+/// gave nothing of it.
+fn failure_output(call: &Call, room: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let Some(printed) = call.error.as_deref().filter(|said| !said.trim().is_empty()) else {
+        return vec![reason(call, room, theme)];
+    };
+    let dim = Style::new().fg(theme.dim);
+    let all: Vec<&str> = printed.trim_end().lines().collect();
+    let kept = all.len().saturating_sub(FAILURE_ROWS);
+    let mut lines = Vec::new();
+    if kept > 0 {
+        lines.push(Line::from(Span::styled(
+            format!("… {kept} lines above"),
+            dim.italic(),
+        )));
+    }
+    lines.extend(all.iter().skip(kept).flat_map(|line| {
+        text::wrap(&text::truncate(line, FAILURE_LINE), room.max(1))
+            .into_iter()
+            .map(|part| Line::from(Span::styled(part, Style::new().fg(theme.fg))))
+    }));
+    lines
+}
+
+/// How many of the last lines a failed command printed are drawn under it.
+const FAILURE_ROWS: usize = 10;
+
+/// The cells of each of those lines drawn, the rest cut: a command can print
+/// one line of tens of kilobytes, which wrapped would be hundreds of rows.
+const FAILURE_LINE: usize = 1_000;
 
 /// The first line of the backend's reason for a call that did not succeed,
 /// or that it gave none.
@@ -2242,12 +2296,84 @@ mod tests {
         assert_eq!(drawn(&app)[1].trim(), "└ tests failed · counts not read");
     }
 
+    /// The row says how a failed command exited; what it printed is behind
+    /// Ctrl+T, not a line of it under every failure.
     #[test]
-    fn a_test_run_whose_build_failed_keeps_the_reason_the_call_failed() {
+    fn a_test_run_whose_build_failed_says_its_exit_and_shows_what_it_printed_behind_ctrl_t() {
         let mut app = app();
         tested(&mut app, 101, None, false);
 
-        assert_eq!(drawn(&app)[1].trim(), "└ Exit code 101");
+        let rows = drawn(&app);
+        assert!(rows[0].ends_with("exit 101"), "{rows:?}");
+        assert_eq!(rows[1..], [String::new()], "{rows:?}");
+
+        let detail = Detail {
+            diffs_open: true,
+            columns: Columns::of(app.entries()),
+            ..Detail::default()
+        };
+        let opened: Vec<String> = lines(&app.entries()[0], 80, detail, &Theme::default())
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            opened[1].trim().starts_with("$ "),
+            "the command first: {opened:?}"
+        );
+        assert_eq!(opened[2].trim(), "Exit code 101", "{opened:?}");
+    }
+
+    /// Of what a failed command printed, the last lines are drawn under it
+    /// behind Ctrl+T, with how many are above them, each cut to a bound
+    /// rather than wrapped into hundreds of rows.
+    #[test]
+    fn a_failed_commands_output_is_its_last_lines_each_bounded() {
+        let mut app = app();
+        let printed: String = (1..=25)
+            .map(|n| format!("line {n}\n"))
+            .chain(std::iter::once("x".repeat(50_000)))
+            .collect();
+        app.apply(&start("t1", "Bash"));
+        app.apply(&Event::ToolCallEnd {
+            id: "t1".into(),
+            name: "Bash".to_owned(),
+            input: String::new(),
+            output: String::new(),
+            bytes: 1_024,
+            outcome: ToolOutcome::Failed,
+            summary: Some("make".to_owned()),
+            exit_code: Some(2),
+            error: Some(printed),
+            command: None,
+            untrimmed: None,
+            decided: None,
+        });
+        let detail = Detail {
+            diffs_open: true,
+            columns: Columns::of(app.entries()),
+            ..Detail::default()
+        };
+        let opened: Vec<String> = lines(&app.entries()[0], 80, detail, &Theme::default())
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(opened[2].trim(), "… 16 lines above", "{opened:?}");
+        assert_eq!(opened[3].trim(), "line 17", "{opened:?}");
+        assert!(
+            opened.iter().any(|row| row.trim() == "line 25"),
+            "{opened:?}"
+        );
+        assert!(opened.len() < 40, "{} rows", opened.len());
     }
 
     #[test]

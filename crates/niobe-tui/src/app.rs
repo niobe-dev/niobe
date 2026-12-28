@@ -18010,7 +18010,7 @@ mod tests {
             assert!(!call.calls[0].failed(), "{call:?}");
             assert_eq!(call.calls[0].error, None, "Niobe's words to the agent");
             assert!(
-                crate::summary::summed(call),
+                crate::summary::summed(call, None),
                 "nothing about the call asks to be read"
             );
         }

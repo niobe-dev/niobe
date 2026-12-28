@@ -512,9 +512,12 @@ reviewers that encode both, for an agent working in this tree.
   they did — `Read 3 files, edited 1 file +6 −2, ran 2 shell commands, 41 tests passed` — and
   leaves a row only to a call that failed or was refused, one a question waits on and one the
   operator ran — questions the operator chose to talk over being no refusal to read, since
-  their answer says so; a hand-off to a sub-agent is counted from the moment it is made (`started 4
-  agents`), the agent itself listed once, at the foot, and its own words and calls left to the
-  view narrowed to it; a command the backend ran in the background ending is a row only where it
+  their answer says so — a run of calls to one tool with such a call in it counted on the line
+  and drawn after it with that call alone, and a command that exited non-zero one row saying
+  how, what it printed behind Ctrl+T, its last ten lines; a hand-off to a sub-agent is counted
+  from the moment it is made (`started 4 agents`), the agent itself listed once, at the foot,
+  and its own words and calls left to the view narrowed to it, which sums that agent's calls up
+  the same way; a command the backend ran in the background ending is a row only where it
   failed — one dim line of the shell's with the glyph `·`, saying how and with what exit code,
   never in the agent's voice — the foot having said the rest by no longer listing it;
   Ctrl+O draws every call and every such end, and the session's replies and its notices carry

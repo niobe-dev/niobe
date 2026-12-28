@@ -2802,11 +2802,13 @@ pub(crate) enum Slot {
         last: usize,
         count: usize,
     },
-    /// A run of the session's own calls drawn as the one line that says
-    /// what they did: the first and the last entry of the run. Every entry
-    /// between them [`crate::summary::summed`] is true of is in the run;
-    /// the others between them are sub-agents' entries, which the line
-    /// leaves out.
+    /// A run of one agent's calls drawn as the one line that says what they
+    /// did: the first and the last entry of the run. Every entry between
+    /// them of the first one's agent [`crate::summary::summed`] or
+    /// [`crate::summary::partly_summed`] is true of is in the run — the
+    /// last, where partly, drawn after the line with the calls that ask to
+    /// be read — and the others between them are other agents' entries,
+    /// which the line leaves out.
     Summary {
         first: usize,
         last: usize,
@@ -3409,8 +3411,8 @@ pub(crate) fn order(
             .collect(),
         None => by_agent(entries, grouped),
     };
-    let mut order = match compact && !grouped && only.is_none() {
-        true => compacted(entries, order),
+    let mut order = match compact && !grouped {
+        true => compacted(entries, order, only),
         false => order,
     };
     // A turn's end draws nothing, and is not counted among what a view of the
@@ -3426,11 +3428,14 @@ pub(crate) fn order(
     }
 }
 
-/// `order` with each run of the session's calls that
-/// [`crate::summary::summed`] is true of as one [`Slot::Summary`], and
-/// without the sub-agents' entries — their words, their calls — but for
-/// those [`asks_to_be_read`] is true of, nor a background command's end
-/// that is routine, as every end but a failure is.
+/// `order` with each run of the calls of `only` — the session's own where
+/// it is `None`, the one sub-agent's the transcript is narrowed to
+/// otherwise — that [`crate::summary::summed`] is true of as one
+/// [`Slot::Summary`], a run of calls some of which ask to be read counted on
+/// that line and drawn after it with those alone, and without the
+/// sub-agents' entries — their words, their calls — but for those
+/// [`asks_to_be_read`] is true of, nor a background command's end that is
+/// routine, as every end but a failure is.
 ///
 /// What a sub-agent did is not the session's to say: its words are its
 /// conversation with the session, which the session's own reply reads for
@@ -3438,7 +3443,7 @@ pub(crate) fn order(
 /// agent itself listed at the foot while it runs. A run goes on
 /// across the sub-agents' entries it leaves out, since agents working side
 /// by side interleave with the session's calls without interrupting them.
-fn compacted(entries: &[Entry], order: Vec<Slot>) -> Vec<Slot> {
+fn compacted(entries: &[Entry], order: Vec<Slot>, only: Option<&str>) -> Vec<Slot> {
     let mut shown: Vec<Slot> = Vec::with_capacity(order.len());
     for slot in order {
         let Slot::Entry(at) = slot else {
@@ -3448,7 +3453,7 @@ fn compacted(entries: &[Entry], order: Vec<Slot>) -> Vec<Slot> {
         let Some(entry) = entries.get(at) else {
             continue;
         };
-        if entry.agent.is_some() && !asks_to_be_read(entry) {
+        if only.is_none() && entry.agent.is_some() && !asks_to_be_read(entry) {
             continue;
         }
         // A background command that ended as it should is news the foot gave
@@ -3456,13 +3461,18 @@ fn compacted(entries: &[Entry], order: Vec<Slot>) -> Vec<Slot> {
         if entry.kind == EntryKind::Background && entry.attention < Attention::Notable {
             continue;
         }
-        match (crate::summary::summed(entry), shown.last_mut()) {
-            (true, Some(Slot::Summary { last, .. })) => *last = at,
-            (true, _) => shown.push(Slot::Summary {
-                first: at,
-                last: at,
-            }),
-            (false, _) => shown.push(slot),
+        let summed = crate::summary::summed(entry, only);
+        if summed || crate::summary::partly_summed(entry, only) {
+            match shown.last_mut() {
+                Some(Slot::Summary { last, .. }) => *last = at,
+                _ => shown.push(Slot::Summary {
+                    first: at,
+                    last: at,
+                }),
+            }
+        }
+        if !summed {
+            shown.push(slot);
         }
     }
     shown
@@ -3479,12 +3489,18 @@ fn asks_to_be_read(entry: &Entry) -> bool {
 
 /// What the run of calls from `first` to `last` did, as its summary line
 /// says it.
+///
+/// A run is one agent's — the session's own, or the one sub-agent's the
+/// transcript is narrowed to — and its first entry says whose.
 fn summary_of(entries: &[Entry], first: usize, last: usize) -> String {
+    let whose = entries.get(first).and_then(|entry| entry.agent.as_deref());
     let run = entries
         .get(first..=last)
         .unwrap_or_default()
         .iter()
-        .filter(|entry| crate::summary::summed(entry));
+        .filter(|entry| {
+            crate::summary::summed(entry, whose) || crate::summary::partly_summed(entry, whose)
+        });
     crate::summary::sentence(run)
 }
 
@@ -13187,11 +13203,12 @@ mod tests {
             call.outcome = Some(niobe_core::event::ToolOutcome::Ok);
             call
         };
-        let failed = {
-            let mut call = ok("gone.py");
+        let failing = |what: &str| {
+            let mut call = ok(what);
             call.outcome = Some(niobe_core::event::ToolOutcome::Failed);
             call
         };
+        let failed = failing("gone.py");
         let entries = [
             entry(EntryKind::Agent, "claude", Vec::new(), None),
             entry(EntryKind::Tool, "Read", vec![ok("a.py")], None),
@@ -13204,6 +13221,12 @@ mod tests {
             entry(EntryKind::Tool, "Agent", vec![ok("review")], None),
             entry(EntryKind::Agent, "claude", Vec::new(), None),
             entry(EntryKind::Tool, "Edit", vec![ok("a.py")], None),
+            entry(
+                EntryKind::Failure,
+                "Bash",
+                vec![ok("ls"), failing("make"), ok("pwd")],
+                None,
+            ),
         ];
 
         assert_eq!(
@@ -13218,11 +13241,17 @@ mod tests {
                 Slot::Entry(9),
                 Slot::Summary {
                     first: 10,
-                    last: 10
+                    last: 11
                 },
+                Slot::Entry(11),
             ],
             "a sub-agent's words and calls are left out without ending the run; \
-             its failure, the session's own and a hand-off are rows"
+             its failure, the session's own and a hand-off are rows, and a run \
+             with a failure in it is counted on the line and drawn after it"
+        );
+        assert_eq!(
+            summary_of(&entries, 10, 11),
+            "Edited 1 file, ran 2 shell commands"
         );
         assert_eq!(
             summary_of(&entries, 1, 4),
@@ -13231,12 +13260,16 @@ mod tests {
 
         let every: Vec<Slot> = (0..entries.len()).map(Slot::Entry).collect();
         assert_eq!(order(&entries, false, false, None, false), every);
-        assert!(
-            !order(&entries, false, false, Some("deep1"), true)
-                .iter()
-                .any(|slot| matches!(slot, Slot::Summary { .. })),
-            "narrowed to one agent, its rows are what is asked for"
+        assert_eq!(
+            order(&entries, false, false, Some("deep1"), true),
+            [
+                Slot::Entry(2),
+                Slot::Summary { first: 3, last: 3 },
+                Slot::Entry(5),
+            ],
+            "narrowed to one agent, its calls are summed up as the session's are"
         );
+        assert_eq!(summary_of(&entries, 3, 3), "Read 1 file");
     }
 
     #[test]

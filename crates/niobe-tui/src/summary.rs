@@ -10,14 +10,17 @@
 //! So, unless the operator asks for every call (Ctrl+O), a run of calls
 //! that went as they should is counted on a dim line of its own, and only
 //! what asks to be read stays a row: a call that failed or was refused, one
-//! a question about is waiting on, and one the operator ran with `!`.
+//! a question about is waiting on, and one the operator ran with `!`. A run
+//! of calls to one tool with such a call in it is counted on the line all
+//! the same, and drawn after it with that call alone.
 //! Questions the operator chose to talk over are refused, but by an answer
 //! the transcript draws as theirs, so their call is counted on the line.
 //!
 //! A hand-off to a sub-agent is counted too, from the moment it is made:
 //! while the agent runs, its row at the foot of the transcript says which it
 //! is and what it is doing, and said here as well it would be listed twice.
-//! Its own words and calls are left to the view narrowed to it.
+//! Its own words and calls are left to the view narrowed to it, which sums
+//! up that agent's calls as the session's are summed here.
 //!
 //! Every count is of the calls the line stands for; a figure a call did not
 //! report is left out of the line rather than read as a zero. The lines the
@@ -40,19 +43,35 @@ use niobe_core::work::{self, Deed, Work};
 const INDENT: usize = 2;
 
 /// Whether `entry` is counted on a summary line rather than drawn as rows of
-/// its own: one or more of the session's own calls, none of which asks to
-/// be read — see the module's notes.
-pub(crate) fn summed(entry: &Entry) -> bool {
-    entry.kind == EntryKind::Tool
-        && entry.agent.is_none()
+/// its own: one or more calls of `whose` — the session's own agent where
+/// `None`, a sub-agent's tag where the transcript is narrowed to it — none
+/// of which asks to be read — see the module's notes.
+pub(crate) fn summed(entry: &Entry, whose: Option<&str>) -> bool {
+    counts(entry, whose) && entry.calls.iter().all(went_as_it_should)
+}
+
+/// Whether `entry` is a run of `whose` calls some of which a summary line
+/// counts and some of which ask to be read: those are its rows, and the
+/// others are said on the line with the calls before them.
+pub(crate) fn partly_summed(entry: &Entry, whose: Option<&str>) -> bool {
+    counts(entry, whose)
+        && entry.calls.iter().any(went_as_it_should)
+        && !entry.calls.iter().all(went_as_it_should)
+}
+
+/// Whether `entry` is calls of `whose` that a summary line may count: never
+/// the operator's own, which they ran and read. A run with a call that
+/// failed is a failure's entry, and its other calls are still counted.
+fn counts(entry: &Entry, whose: Option<&str>) -> bool {
+    matches!(entry.kind, EntryKind::Tool | EntryKind::Failure)
+        && entry.agent.as_deref() == whose
         && entry.head != OPERATOR_SHELL
         && !entry.calls.is_empty()
-        && entry.calls.iter().all(went_as_it_should)
 }
 
 /// Whether a call ran, or is running, without anything the operator has to
-/// read about it.
-fn went_as_it_should(call: &Call) -> bool {
+/// read about it: one a summary line counts, and the others its rows.
+pub(crate) fn went_as_it_should(call: &Call) -> bool {
     let outcome = match call.outcome {
         None => !call.interrupted,
         Some(ToolOutcome::Ok) => true,
@@ -134,15 +153,17 @@ impl Default for Counted<'_> {
     }
 }
 
-/// What the calls of `entries` did, as the sentence their line says: each
-/// kind of thing in the order the calls first did it, then what the last
-/// test run among them reported, then what is still running.
+/// What the calls of `entries` that went as they should did, as the
+/// sentence their line says: each kind of thing in the order the calls first
+/// did it, then what the last test run among them reported, then what is
+/// still running.
 pub(crate) fn sentence<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> String {
     let mut tallies: Vec<(Tally, Counted<'a>)> = Vec::new();
     let mut tested = None;
     let mut running = None;
     for entry in entries {
-        for call in &entry.calls {
+        // A call that asks to be read is a row of its own, not a count here.
+        for call in entry.calls.iter().filter(|call| went_as_it_should(call)) {
             // A hand-off is made once its call starts; what is still
             // running is the agent, which the foot of the transcript lists.
             if call.running() && !work::spawns_agent(&entry.head) {
@@ -474,7 +495,7 @@ mod tests {
             calls("Read", vec![ended("fetch.py")]),
             calls("Agent", vec![handed(), ended("Cover the cache"), handed()]),
         ];
-        assert!(entries.iter().all(summed));
+        assert!(entries.iter().all(|entry| summed(entry, None)));
         assert_eq!(sentence(&entries), "Read 1 file, started 3 agents");
         assert_eq!(
             sentence(&[calls("Task", vec![handed()])]),
@@ -517,11 +538,11 @@ mod tests {
 
     #[test]
     fn what_asks_to_be_read_is_not_summed() {
-        assert!(summed(&calls("Read", vec![ended("a.py")])));
-        assert!(summed(&calls(
-            "Read",
-            vec![Call::started("a.py".into(), None)]
-        )));
+        assert!(summed(&calls("Read", vec![ended("a.py")]), None));
+        assert!(summed(
+            &calls("Read", vec![Call::started("a.py".into(), None)]),
+            None
+        ));
 
         let mut failed = ended("a.py");
         failed.outcome = Some(ToolOutcome::Failed);
@@ -537,21 +558,21 @@ mod tests {
         answered.answer = Some("do it another way".into());
         for call in [failed, denied, stopped, cut, asked, answered] {
             assert!(
-                !summed(&calls("Read", vec![ended("b.py"), call.clone()])),
+                !summed(&calls("Read", vec![ended("b.py"), call.clone()]), None),
                 "{call:?}"
             );
         }
 
         let mut failed = ended("review fetch.py");
         failed.outcome = Some(ToolOutcome::Failed);
-        assert!(!summed(&calls("Agent", vec![failed])));
-        assert!(!summed(&calls(OPERATOR_SHELL, vec![ended("ls")])));
+        assert!(!summed(&calls("Agent", vec![failed]), None));
+        assert!(!summed(&calls(OPERATOR_SHELL, vec![ended("ls")]), None));
         let mut theirs = calls("Read", vec![ended("a.py")]);
         theirs.agent = Some("deep1".into());
-        assert!(!summed(&theirs));
+        assert!(!summed(&theirs, None));
         let mut said = calls("Read", vec![ended("a.py")]);
         said.kind = EntryKind::Agent;
-        assert!(!summed(&said));
+        assert!(!summed(&said, None));
     }
 
     #[test]

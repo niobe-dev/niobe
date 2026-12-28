@@ -1,8 +1,8 @@
  Niobe  Session  Context  Model  View  Help    example-app               opus-5  ● 1 agent at work
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
- ┃                                                             ┃ │ 5h          —                  │
- ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ 7d          —                  │
- ┃   └ 1 failing: fetch returns the cached body on a 304       ┃ │ ────────────────────────────── │
+ ┃   call shape.                                               ┃ │ 5h          —                  │
+ ┃                                                             ┃ │ 7d          —                  │
+ ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ ────────────────────────────── │
  ┃                                                             ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░   40k │
  ┃   still red — the 304 path asserts a body that is no longer ┃ │ ────────────────────────────── │

@@ -1,23 +1,23 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
- ┃ ◆ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ History ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓   │
- ┃   ┃   Prompts   Sessions                                                                             4 listed  ┃   │
+ ┃   ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ History ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓   │
+ ┃ ◆ ┃   Prompts   Sessions                                                                             4 listed  ┃   │
  ┃   ┃  filter ▏type to filter                                                                                    ┃00 │
  ┃   ┃                                                                                                            ┃   │
  ┃   ┃    1m  this session      1 prompt  add etag support to the catalog fetcher so we stop re-downloading unc…  ┃── │
- ┃ ✗ ┃   58m  #12              2 prompts  add etag support to the static handler ⏎…                               ┃   │
- ┃   ┃    2d  claude 2f6c1e10          —  rename the crate                                                        ┃   │
+ ┃   ┃   58m  #12              2 prompts  add etag support to the static handler ⏎…                               ┃   │
+ ┃ ✗ ┃    2d  claude 2f6c1e10          —  rename the crate                                                        ┃   │
  ┃   ┃    3d  #11 in use        1 prompt  why does the resume test hang?                                          ┃── │
- ┃ ◆ ┃                                                                                                            ┃0k │
- ┃   ┃                                                                                                            ┃───┘
+ ┃   ┃                                                                                                            ┃0k │
+ ┃ ◆ ┃                                                                                                            ┃───┘
  ┃   ┃                                                                                                            ┃───┐
  ┃   ┃                                                                                                            ┃   █
- ┃ ◆ ┃                                                                                                            ┃   █
  ┃   ┃                                                                                                            ┃   █
  ┃ ◆ ┃                                                                                                            ┃   █
- ┃   ┃                                                                                                            ┃−9 █
- ┃ ✗ ┃  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ┃−0 █
- ┃   ┃    1  add etag support to the static handler ⏎…                                                            ┃12 │
+ ┃   ┃                                                                                                            ┃   █
+ ┃ ◆ ┃                                                                                                            ┃−9 █
+ ┃   ┃  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ┃−0 █
+ ┃ ✗ ┃    1  add etag support to the static handler ⏎…                                                            ┃12 │
  ┃   ┃    2  and a test for the 304 path                                                                          ┃41 │
  ┃ ◆ ┃                                                                                                            ┃   │
  ┃   ┃                                                                                                            ┃   │

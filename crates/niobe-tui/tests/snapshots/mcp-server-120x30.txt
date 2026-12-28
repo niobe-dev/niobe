@@ -1,23 +1,23 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
- ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃   test file.                                                              ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
- ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃   Read 3 files, used Notion 2 times                                       █ │    in 4d 1h · ~6.1%/d · lasts        │
- ┃                                                                           █ │ ──────────────────────────────────── │
- ┃ ✗ Notion·update… {}                                                failed █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
- ┃                                                                           █ │ ──────────────────────────────────── │
- ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃        ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ MCP servers · remote docs ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓────────┘
- ┃   Edite┃                                                                                                  ┃────────┐
- ┃        ┃  status       failed                                                                             ┃        █
- ┃ ◆ Rewri┃  why          ECONNREFUSED: Unable to connect. Is the computer able to access the url?           ┃        █
- ┃        ┃  scope        local                                                                              ┃        █
- ┃ ◆ The n┃  reached by   http · http://127.0.0.1:9/mcp                                                      ┃        █
- ┃        ┃  calls itself —                                                                                  ┃+31  −9 █
- ┃ ✗ Bash ┃  tools        none                                                                               ┃+12  −0 █
- ┃   └ 1 f┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ scroll · Esc back ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛149 −12 │
+ ┃                                                                           ┃ │ 5h         62% ▓▓░░ resets 16:40     │
+ ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃   test file.                                                              ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃                                                                           █ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃   Read 3 files, used Notion 2 times                                       █ │ ──────────────────────────────────── │
+ ┃                                                                           █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
+ ┃ ✗ Notion·update… {}                                                failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ ──────────────────────────────────── │
+ ┃                                                                           █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
+ ┃ ◆ Cachi┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ MCP servers · remote docs ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓────────┘
+ ┃        ┃                                                                                                  ┃────────┐
+ ┃   Edite┃  status       failed                                                                             ┃        █
+ ┃        ┃  why          ECONNREFUSED: Unable to connect. Is the computer able to access the url?           ┃        █
+ ┃ ◆ Rewri┃  scope        local                                                                              ┃        █
+ ┃        ┃  reached by   http · http://127.0.0.1:9/mcp                                                      ┃        █
+ ┃ ◆ The n┃  calls itself —                                                                                  ┃+31  −9 █
+ ┃        ┃  tools        none                                                                               ┃+12  −0 █
+ ┃ ✗ Bash ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ scroll · Esc back ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛149 −12 │
  ┃                                                                           █ │     etag.ts                  +88 −41 │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │

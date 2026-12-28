@@ -20,9 +20,9 @@
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │     fetch.ts                            +149 −12 │
  ┃                                                                                                                                               ┃ │     etag.ts                              +88 −41 │
  ┃ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s ┃ │   ▾ docs/                                        │
- ┃   └ 1 failing: fetch returns the cached body on a 304                                                                                         ┃ │     ▾ adr/                                       │
- ┃                                                                                                                                               ┃ │       0004-etags.md                      +34  −1 │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │     ▾ diagrams/                                  │
+ ┃                                                                                                                                               ┃ │     ▾ adr/                                       │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │       0004-etags.md                      +34  −1 │
+ ┃                                                                                                                                               ┃ │     ▾ diagrams/                                  │
  ┃                                                                                                                                               ┃ │       cache.png                            —   — │
  ┃                                                                                                                                               ┃ │     caching.md                           +64 −22 │
  ┃                                                                                                                                               ┃ │   ▾ server/                                      │

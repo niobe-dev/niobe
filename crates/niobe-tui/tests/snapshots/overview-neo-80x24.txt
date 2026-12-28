@@ -1,17 +1,17 @@
  Niobe  Session  Context  Model  View  Help      opus-5  ○ not attached  13:41
 ╔════ > add etag support to the catalog fetcher so we stop re-downloading… ════╗
-║   ╔══════════════════════════ Project overview ══════════════════════════╗   ║
+║ ✗ ╔══════════════════════════ Project overview ══════════════════════════╗ed ║
 ║   ║                                                                      ║   ║
-║ ◆ ║  # What has been built in catalog                                    ║   ║
-║   ║                                                                      ║   ║
+║   ║  # What has been built in catalog                                    ║   ║
+║ ◆ ║                                                                      ║   ║
 ║   ║  2 sessions recorded, the first started 2026-09-18 12:00 UTC and     ║   ║
 ║   ║  the last 2026-09-18 12:00 UTC.                                      ║   ║
-║ ◆ ║                                                                      ║   █
-║   ║  ## Highlights                                                       ║   █
-║ ◆ ║                                                                      ║   █
-║   ║  - 0 turns ended.                                                    ║   █
-║ ✗ ║  - 6 prompts sent, 15 replies from the agent.                        ║4s █
-║   ║  - 24 of 27 tool calls finished without failing.                     ║   █
+║   ║                                                                      ║   █
+║ ◆ ║  ## Highlights                                                       ║   █
+║   ║                                                                      ║   █
+║ ◆ ║  - 0 turns ended.                                                    ║   █
+║   ║  - 6 prompts sent, 15 replies from the agent.                        ║   █
+║ ✗ ║  - 24 of 27 tool calls finished without failing.                     ║4s █
 ║   ║                                                                      ║   █
 ║ ◆ ║  ## Lowlights                                                        ║4  █
 ║   ║                                                                      ║   █

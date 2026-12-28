@@ -43,6 +43,9 @@ fn narrowed_to_a_sub_agent_the_transcript_draws_its_messages_and_calls_alone() {
         .collect();
     let mut app = App::new(Repo::default());
     app.extend(&events);
+    // Every call drawn, so each is an entry of its own to count: narrowed,
+    // the calls that went as they should are otherwise summed up on a line.
+    app.show_every_call();
     let everything = app.entries_shown().len();
 
     assert!(agents.len() >= 2, "the recording's agents: {agents:?}");

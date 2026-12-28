@@ -1,23 +1,23 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
- ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │ 5h         62% ▓▓░░ resets 16:40     │
- ┃   test file.                                                              ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
- ┃                                                                           ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
- ┃   Read 3 files, used Notion 2 times                                       █ │    in 4d 1h · ~6.1%/d · lasts        │
- ┃                                                                           █ │ ──────────────────────────────────── │
- ┃ ✗ Notion·update… ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓▓▓▓▓▓▓▓▓   49k    │
- ┃   └ 404 object_no┃                                                                              ┃▓▓▓▓▓▓░░   40k    │
- ┃                  ┃  Profile   claude · default                                                  ┃───────────────── │
- ┃ ◆ Caching the eta┃  Model     opus-5                                                            ┃░░░░░░ 25k / 200k │
- ┃                  ┃  Effort    —                                                                 ┃──────────────────┘
- ┃   Edited 1 file +┃  Mode      ask                                                               ┃es ───────────────┐
- ┃                  ┃  Theme     cyber                                                             ┃                  █
- ┃ ◆ Rewriting the 3┃                                                                              ┃77 −≥259          █
- ┃                  ┃  Config files, the later over the earlier:                                   ┃                  █
- ┃ ◆ The notebook th┃    /home/me/.config/niobe/config.toml                                        ┃                  █
- ┃                  ┃    /home/me/src/niobe/.niobe/config.toml — not there                         ┃          +31  −9 █
- ┃ ✗ Bash           ┃                                                                              ┃          +12  −0 █
- ┃   └ 1 failing: fe┃  niobe reads them as a session starts, so a change takes effect in the next  ┃         +149 −12 │
+ ┃                                                                           ┃ │ 5h         62% ▓▓░░ resets 16:40     │
+ ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one     ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
+ ┃   test file.                                                              ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
+ ┃                                                                           █ │    in 4d 1h · ~6.1%/d · lasts        │
+ ┃   Read 3 files, used Notion 2 times                                       █ │ ──────────────────────────────────── │
+ ┃                  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓▓▓▓▓▓▓▓▓   49k    │
+ ┃ ✗ Notion·update… ┃                                                                              ┃▓▓▓▓▓▓░░   40k    │
+ ┃   └ 404 object_no┃  Profile   claude · default                                                  ┃───────────────── │
+ ┃                  ┃  Model     opus-5                                                            ┃░░░░░░ 25k / 200k │
+ ┃ ◆ Caching the eta┃  Effort    —                                                                 ┃──────────────────┘
+ ┃                  ┃  Mode      ask                                                               ┃es ───────────────┐
+ ┃   Edited 1 file +┃  Theme     cyber                                                             ┃                  █
+ ┃                  ┃                                                                              ┃77 −≥259          █
+ ┃ ◆ Rewriting the 3┃  Config files, the later over the earlier:                                   ┃                  █
+ ┃                  ┃    /home/me/.config/niobe/config.toml                                        ┃                  █
+ ┃ ◆ The notebook th┃    /home/me/src/niobe/.niobe/config.toml — not there                         ┃          +31  −9 █
+ ┃                  ┃                                                                              ┃          +12  −0 █
+ ┃ ✗ Bash           ┃  niobe reads them as a session starts, so a change takes effect in the next  ┃         +149 −12 │
  ┃                  ┃  one.                                                                        ┃          +88 −41 │
  ┃ ◆ Etags cached in┃                                                                              ┃                  │
  ┃   304 path assert┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ o open · Esc close ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                  │

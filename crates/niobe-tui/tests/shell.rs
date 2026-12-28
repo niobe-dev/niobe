@@ -11208,3 +11208,143 @@ fn the_logos_view_without_logos_says_so_and_where_it_is_installed() {
     assert_eq!(app.take_logos_asks(), []);
     assert_snapshot("logos-view-absent-120x30", &screen(&mut app, 120, 30));
 }
+
+/// A shell call the session's agent made, from its start to its end, which
+/// fails with `said` where `code` is not zero.
+fn shell_call(id: &str, command: &str, agent: Option<&str>, code: i32, said: &str) -> [Event; 2] {
+    let failed = code != 0;
+    [
+        Event::ToolCallStart {
+            id: id.into(),
+            name: "Bash".to_owned(),
+            input: command.to_owned(),
+            summary: None,
+            agent: agent.map(Into::into),
+            touches: Vec::new(),
+        },
+        Event::ToolCallEnd {
+            id: id.into(),
+            name: "Bash".to_owned(),
+            input: command.to_owned(),
+            output: said.to_owned(),
+            bytes: said.len() as u64,
+            outcome: match failed {
+                true => niobe_core::event::ToolOutcome::Failed,
+                false => niobe_core::event::ToolOutcome::Ok,
+            },
+            summary: None,
+            exit_code: Some(code),
+            error: failed.then(|| said.to_owned()),
+            command: Some(command.to_owned()),
+            untrimmed: None,
+            decided: None,
+        },
+    ]
+}
+
+/// A run of shell commands one of which failed is the line that sums up the
+/// rest and one row for the failure, naming what it ran and how it exited;
+/// what the failed command printed is behind Ctrl+T, and every command is a
+/// row under Ctrl+O.
+#[test]
+fn a_run_of_shell_commands_with_a_failure_is_a_line_and_the_failures_row() {
+    let printed = "(eval):1: no matches found: --include=*.py";
+    let session = || {
+        let mut app = running_session();
+        app.apply(&Event::UserMessage {
+            text: "look around the repository".to_owned(),
+        });
+        for (id, command, code, said) in [
+            ("s1", "jq . package.json", 0, "{}"),
+            ("s2", "sqlite3 app.db .tables", 0, "users"),
+            ("s3", "grep -r fetch --include=*.py", 1, printed),
+            ("s4", "fd -e ts", 0, "src"),
+            ("s5", "du -sh .", 0, "4.0K ."),
+        ] {
+            for event in shell_call(id, command, None, code, said) {
+                app.apply(&event);
+            }
+        }
+        app.apply(&Event::AssistantMessage {
+            text: "The search found nothing.".to_owned(),
+            agent: None,
+        });
+        app
+    };
+
+    let frame = screen(&mut session(), 120, 40);
+    assert!(frame.contains("Ran 4 shell commands"), "{frame}");
+    let failed: Vec<&str> = frame
+        .lines()
+        .filter(|row| row.contains("grep") && row.contains("exit 1"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{frame}");
+    assert!(!frame.contains("exit 0"), "{frame}");
+    for good in ["jq", "sqlite3", " fd ", " du "] {
+        assert!(!frame.contains(good), "{good} drawn as a row:\n{frame}");
+    }
+    assert!(!frame.contains(printed), "{frame}");
+
+    let mut opened = session();
+    opened.open_diffs();
+    let frame = screen(&mut opened, 120, 40);
+    assert!(frame.contains(printed), "{frame}");
+
+    let mut every = session();
+    every.show_every_call();
+    let frame = screen(&mut every, 120, 40);
+    for command in ["jq", "sqlite3", "grep", " fd", " du"] {
+        assert!(frame.contains(command), "{command} not drawn:\n{frame}");
+    }
+}
+
+/// Narrowed to one sub-agent, the transcript sums up what its calls did as
+/// the session's are summed, rather than drawing a row with its size for
+/// every search and read; Ctrl+O draws every call.
+#[test]
+fn a_transcript_narrowed_to_one_agent_sums_its_calls_up() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = running_session();
+    app.apply(&Event::AgentSpawn {
+        id: "explorer".into(),
+        parent: None,
+        kind: Some("Explore".to_owned()),
+        label: "Explore: find the fetch code".to_owned(),
+    });
+    for (id, command) in [
+        ("e1", "jq . package.json"),
+        ("e2", "sqlite3 app.db .tables"),
+        ("e3", "fd -e ts"),
+    ] {
+        for event in shell_call(id, command, Some("explorer"), 0, "ok") {
+            app.apply(&event);
+        }
+    }
+    app.apply(&Event::AssistantMessage {
+        text: "The fetch code is in src/fetch.ts.".to_owned(),
+        agent: Some("explorer".into()),
+    });
+    app.perform(niobe_tui::menu::Action::OneAgent);
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.only_agent_tag().expect("Enter narrows the transcript");
+
+    let frame = screen(&mut app, 120, 40);
+    assert!(frame.contains("Ran 3 shell commands"), "{frame}");
+    for command in ["jq", "sqlite3", " fd"] {
+        assert!(
+            !frame.contains(command),
+            "{command} drawn as a row:\n{frame}"
+        );
+    }
+    assert!(
+        frame.contains("The fetch code is in src/fetch.ts."),
+        "{frame}"
+    );
+
+    app.show_every_call();
+    let frame = screen(&mut app, 120, 40);
+    for command in ["jq", "sqlite3", " fd"] {
+        assert!(frame.contains(command), "{command} not drawn:\n{frame}");
+    }
+}

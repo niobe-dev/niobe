@@ -3,7 +3,7 @@
  ║ ↳ deep2  deep-reasoner: Review cache.py                                                                                                       ║ │ 5h         62% ▓▓▓▓▓▓▓░░░░░ resets 16:40         │
  ║   Let me check how eviction is triggered.                                                                                                     ║ │    in 2h 59m · ~31%/h · out ~14:52               │
  ║                                                                                                                                               ║ │ 7d         18% ▓▓░░░░░░░░░░ resets Tue 15:00     │
- ║ ⚙ Read deep2 catalog/cache.py                                                                                                          2.8 kB ║ │    in 4d 1h · ~6.1%/d · lasts                    │
+ ║   Read 1 file                                                                                                                                 ║ │    in 4d 1h · ~6.1%/d · lasts                    │
  ║                                                                                                                                               ║ │ ──────────────────────────────────────────────── │
  ║                                                                                                                                               ║ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  ║                                                                                                                                               ║ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
