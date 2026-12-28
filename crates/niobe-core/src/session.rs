@@ -913,6 +913,9 @@ struct Unconfirmed {
     /// The goal it let go of, which had ended and was kept until the next
     /// prompt.
     goal: Option<Goal>,
+    /// The errors since the prompt before it, which folding it in took off
+    /// what is still to be read.
+    errors_read: u64,
 }
 
 impl Unconfirmed {
@@ -924,6 +927,7 @@ impl Unconfirmed {
         self.captions_turn |= earlier.captions_turn;
         self.first |= earlier.first;
         self.goal = self.goal.take().or(earlier.goal);
+        self.errors_read = self.errors_read.saturating_add(earlier.errors_read);
     }
 }
 
@@ -1212,6 +1216,8 @@ pub struct SessionState {
     /// agent scheduled, in seconds since the Unix epoch, while one is pending.
     wakeup: Option<u64>,
     errors: u64,
+    /// The errors reported since the operator last sent a prompt.
+    errors_since_prompt: u64,
     /// What the backend's own turn totals carried beyond what the turns'
     /// messages reported, summed over the session.
     beyond_messages: TokenCounts,
@@ -1388,9 +1394,11 @@ impl SessionState {
     }
 
     /// Takes back what folding `prompt` in did, no later prompt of the turn
-    /// doing it instead: the captions it gave, the ended goal it let go of
-    /// and the turn it opened, where the backend was heard in none.
+    /// doing it instead: the captions it gave, the errors it took as read,
+    /// the ended goal it let go of and the turn it opened, where the backend
+    /// was heard in none.
     fn take_back(&mut self, prompt: Unconfirmed) {
+        self.errors_since_prompt = self.errors_since_prompt.saturating_add(prompt.errors_read);
         if prompt.first {
             self.first_prompt = None;
         }
@@ -1503,7 +1511,9 @@ impl SessionState {
             // comes: joined, what the conversation spent before the prompt is
             // its first turn's, as it is live.
             Event::UserMessage { text } => {
+                let errors_read = std::mem::take(&mut self.errors_since_prompt);
                 let unconfirmed = Unconfirmed {
+                    errors_read,
                     text: text.clone(),
                     opened: (!self.turn_running).then(|| self.unopened()),
                     captions_turn: self.turn_prompt.is_none(),
@@ -1833,6 +1843,7 @@ impl SessionState {
 
             Event::Error { message, fatal } => {
                 bump(&mut self.errors);
+                bump(&mut self.errors_since_prompt);
                 if *fatal {
                     self.fatal_error = Some(message.clone());
                     // Nothing is left to take an answer: a prompt the session
@@ -1849,7 +1860,10 @@ impl SessionState {
             // A request the backend could not sign in for failed, as one
             // that errored did, but nothing else of the session's changes:
             // the backend is still there, and goes on once signed in again.
-            Event::SignInNeeded { .. } => bump(&mut self.errors),
+            Event::SignInNeeded { .. } => {
+                bump(&mut self.errors);
+                bump(&mut self.errors_since_prompt);
+            }
 
             // A notice changes nothing that is counted: it explains the
             // numbers around it, and the transcript is where it is read.
@@ -2811,6 +2825,14 @@ impl SessionState {
     /// How many errors were reported.
     pub fn errors(&self) -> u64 {
         self.errors
+    }
+
+    /// How many errors were reported since the operator last sent a prompt:
+    /// what they still have to read of what went wrong, since sending a
+    /// prompt is what they do once they have read it, and an error an earlier
+    /// turn hit says nothing about this one.
+    pub fn errors_since_prompt(&self) -> u64 {
+        self.errors_since_prompt
     }
 
     /// The commands the backend last said it runs from a prompt, in its
@@ -5354,6 +5376,35 @@ mod tests {
         });
         assert_eq!(state.errors(), 2);
         assert_eq!(state.fatal_error(), Some("backend exited"));
+    }
+
+    /// What the operator still has to read of what went wrong is what went
+    /// wrong since they last sent a prompt: sending one is what they do once
+    /// they have read it, and an error an earlier turn hit says nothing about
+    /// this one. The session's whole count is kept apart.
+    #[test]
+    fn errors_before_the_operators_last_prompt_are_not_still_to_be_read() {
+        let error = |message: &str| Event::Error {
+            message: message.to_owned(),
+            fatal: false,
+        };
+        let mut state = SessionState::replay(&[
+            prompt(),
+            error("tool timed out"),
+            Event::SignInNeeded {
+                message: "Failed to authenticate".to_owned(),
+            },
+            Event::TurnEnded,
+        ]);
+        assert_eq!(state.errors_since_prompt(), 2);
+
+        state.apply(&prompt());
+        assert_eq!(state.errors_since_prompt(), 0, "the next prompt reads them");
+        assert_eq!(state.errors(), 2, "the session's count keeps them");
+
+        state.apply(&error("the backend stopped answering"));
+        assert_eq!(state.errors_since_prompt(), 1);
+        assert_eq!(state.errors(), 3);
     }
 
     /// A request the backend could not sign in for failed, and the session

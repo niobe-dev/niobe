@@ -1029,14 +1029,17 @@ struct Segment {
 /// What the session is, what it is doing, and what time it is — in the order
 /// the row gives them up, which is right to left.
 ///
-/// Errors come first because they are the last thing to be dropped: a session
+/// Errors come first because they are the last thing to be dropped: a turn
 /// that hit errors says so wherever the operator is looking, without opening
-/// a pane. The mock has no error count, and a count with nowhere to be read is
-/// worse than a row that is one segment longer when something went wrong.
+/// a pane. Only the errors since the operator last sent a prompt are counted:
+/// each is in the transcript where it happened, and sending the next prompt
+/// is what the operator does once they have read it, so the count says what
+/// is still to be read and goes once it has been, rather than growing for the
+/// whole session until nobody reads it.
 fn identity_segments(app: &App, theme: &Theme) -> Vec<Segment> {
     let mut segments = Vec::new();
 
-    let errors = app.session().errors();
+    let errors = app.session().errors_since_prompt();
     if errors > 0 {
         segments.push(Segment {
             text: match errors {
@@ -10675,6 +10678,31 @@ mod tests {
             row_of(&app).first().map(String::as_str),
             Some("⚠ 1 error"),
             "errors lead the group, so they are the last segment a narrow row drops"
+        );
+    }
+
+    /// The count is what is still to be read of what went wrong: an error an
+    /// earlier turn hit is read by the time the operator sends the next
+    /// prompt, so the row stops saying it, and a count that only ever grew
+    /// would be one nobody reads.
+    #[test]
+    fn errors_from_before_the_last_prompt_leave_the_row() {
+        let mut app = attached_session();
+        app.apply(&niobe_core::event::Event::Error {
+            message: "the backend stopped answering".to_owned(),
+            fatal: false,
+        });
+        app.apply(&niobe_core::event::Event::TurnEnded);
+        assert_eq!(row_of(&app).first().map(String::as_str), Some("⚠ 1 error"));
+
+        app.apply(&niobe_core::event::Event::UserMessage {
+            text: "try again".to_owned(),
+        });
+
+        assert!(
+            !row_of(&app).iter().any(|segment| segment.contains("error")),
+            "{:?}",
+            row_of(&app)
         );
     }
 

@@ -84,7 +84,9 @@ reviewers that encode both, for an agent working in this tree.
   `PromptSuggested` that came while no turn ran), until a turn begins or the conversation is
   cleared, and when a wakeup the agent scheduled starts its next turn (`wakeup`), until it
   fires or is cancelled or the process that held it ends, a clear leaving it, and the side
-  questions asked and what became of each (`asides`), until a clear; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  questions asked and what became of each (`asides`), until a clear, and the errors reported
+  since the operator last sent a prompt (`errors_since_prompt`), which the menu row counts and
+  the next prompt clears, the session's whole count kept apart; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed

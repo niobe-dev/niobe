@@ -320,6 +320,13 @@ fn sequence(seed: u64, len: usize) -> Vec<Event> {
 #[derive(Default)]
 struct Model {
     usage_records: u64,
+    /// Errors reported since the last prompt or clear.
+    errors_since_prompt: u64,
+    /// Each prompt the running turn took, oldest first, with the errors
+    /// sending it took as read, which it gives back where it reached no
+    /// backend: to the prompt after it, which would have taken them as read
+    /// had it never been sent, or else to the count.
+    errors_read: Vec<(String, u64)>,
     /// Tokens folded while no turn ran and since the last turn ended, which
     /// a turn ended without a prompt is counted from.
     between: u64,
@@ -452,6 +459,26 @@ impl Model {
             && !in_no_conversation(event)
         {
             unheard.ended_last = false;
+        }
+        if !before.turn_running() && !before.clearing() {
+            self.errors_read.clear();
+        }
+        match event {
+            Event::UserMessage { text } => {
+                let read = std::mem::take(&mut self.errors_since_prompt);
+                self.errors_read.push((text.clone(), read));
+            }
+            Event::Error { .. } | Event::SignInNeeded { .. } => self.errors_since_prompt += 1,
+            Event::PromptUndelivered { text, .. } => {
+                if let Some(at) = self.errors_read.iter().rposition(|(sent, _)| sent == text) {
+                    let (_, read) = self.errors_read.remove(at);
+                    match self.errors_read.get_mut(at) {
+                        Some((_, next)) => *next += read,
+                        None => self.errors_since_prompt += read,
+                    }
+                }
+            }
+            _ => {}
         }
         if let Event::UserMessage { text } = event {
             if self.first_prompt.is_none() {
@@ -766,6 +793,12 @@ fn check(seed: u64, at: usize, event: &Event, state: &SessionState, model: &Mode
     let totals = state.totals();
 
     assert_eq!(state.caption(), model.first_prompt, "caption, {}", why());
+    assert_eq!(
+        state.errors_since_prompt(),
+        model.errors_since_prompt,
+        "errors since the prompt, {}",
+        why()
+    );
     assert_eq!(totals.records, model.usage_records, "{}", why());
     let by_model: u64 = totals.tokens_by_model.values().sum();
     assert_eq!(by_model, totals.tokens(), "per-model tokens, {}", why());
@@ -1306,6 +1339,11 @@ fn a_conversation_read_back_from_its_clear_has_the_turns_and_totals_it_had_live(
             assert_eq!(read_back.totals().records, live.totals().records, "{why}");
             assert_eq!(read_back.user_messages(), live.user_messages(), "{why}");
             assert_eq!(read_back.errors(), live.errors(), "{why}");
+            assert_eq!(
+                read_back.errors_since_prompt(),
+                live.errors_since_prompt(),
+                "{why}"
+            );
             assert_eq!(read_back.decisions(), live.decisions(), "{why}");
             assert_eq!(files(&read_back), files(&live), "{why}");
             assert_eq!(read_back.clearing(), live.clearing(), "{why}");
