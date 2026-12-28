@@ -3003,18 +3003,29 @@ mod background {
             .collect()
     }
 
+    /// How each command ended travels on its end, in no notice of its own,
+    /// so the shell decides whether it is worth a row.
     #[test]
-    fn each_background_commands_end_is_a_notice_naming_the_command_and_its_status() {
-        let notices: Vec<String> = events()
+    fn each_background_commands_end_names_the_command_and_how_it_ended() {
+        let events = events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Notice { message } if message.contains("background command"))),
+            "{events:?}"
+        );
+        let ends: Vec<String> = events
             .into_iter()
             .filter_map(|event| match event {
-                Event::Notice { message } => Some(message),
+                Event::BackgroundCommandEnded {
+                    ended: Some(ended), ..
+                } => Some(ended.said()),
                 _ => None,
             })
             .collect();
 
         assert_eq!(
-            notices,
+            ends,
             [
                 "the background command `sleep 2; echo finished-in-background` finished with \
                  exit code 0",

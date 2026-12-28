@@ -1602,7 +1602,7 @@ fn two_side_files_naming_one_call_say_which_was_not_read() {
 }
 
 #[test]
-fn a_read_back_background_commands_end_is_the_notice_the_live_stream_gave() {
+fn a_read_back_background_commands_end_is_the_one_the_live_stream_gave() {
     let read_back = folded_session(BACKGROUND);
     let mut translator = niobe_bridge_claude::Translator::new("max").in_dir("/repo");
     let live: Vec<Event> = include_str!("fixtures/background-commands.jsonl")
@@ -1611,13 +1611,24 @@ fn a_read_back_background_commands_end_is_the_notice_the_live_stream_gave() {
         .flat_map(|line| translator.line(line))
         .collect();
 
+    let ends = |events: &[Event]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::BackgroundCommandEnded {
+                    ended: Some(ended), ..
+                } => Some(ended.said()),
+                _ => None,
+            })
+            .collect()
+    };
     assert_eq!(
-        notices(&read_back),
+        ends(&read_back),
         [
             "the background command `sleep 2; echo finished-in-background` finished with exit \
              code 0",
             "the background command `sleep 3; echo about-to-fail; exit 3` failed with exit code 3",
         ]
     );
-    assert_eq!(notices(&read_back), notices(&live));
+    assert_eq!(ends(&read_back), ends(&live));
 }

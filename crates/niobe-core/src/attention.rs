@@ -98,7 +98,6 @@ impl Attention {
             | Event::AgentSpawn { .. }
             | Event::AgentProgress { .. }
             | Event::BackgroundCommandStarted { .. }
-            | Event::BackgroundCommandEnded { .. }
             | Event::Wakeup { .. }
             | Event::Commands { .. }
             | Event::McpServers { .. }
@@ -112,6 +111,18 @@ impl Attention {
             // The notice beside it is what tells the operator; this is the
             // fold's record of where one process gave way to the next.
             Event::ProcessEnded => Self::Routine,
+            // A command that ran in the background ending is routine news,
+            // which the foot already says by dropping it from what runs; one
+            // that failed is worth a row.
+            Event::BackgroundCommandEnded { ended, .. } => {
+                match ended
+                    .as_ref()
+                    .is_some_and(crate::event::CommandEnded::failed)
+                {
+                    true => Self::Notable,
+                    false => Self::Routine,
+                }
+            }
         }
     }
 }
@@ -239,5 +250,39 @@ mod tests {
             Attention::Notable.max(Attention::Routine),
             Attention::Notable
         );
+    }
+
+    #[test]
+    fn a_background_command_that_failed_is_notable_and_any_other_end_routine() {
+        use crate::event::{CommandEnd, CommandEnded};
+        let ended = |how: CommandEnd, exit_code: Option<i32>| Event::BackgroundCommandEnded {
+            id: ToolCallId::new("b1"),
+            ended: Some(CommandEnded {
+                command: "cargo test".to_owned(),
+                how,
+                exit_code,
+            }),
+        };
+        assert_eq!(
+            Attention::of(&ended(CommandEnd::Failed, Some(101))),
+            Attention::Notable
+        );
+        assert_eq!(
+            Attention::of(&ended(CommandEnd::Finished, Some(3))),
+            Attention::Notable
+        );
+        assert_eq!(
+            Attention::of(&ended(CommandEnd::Finished, Some(0))),
+            Attention::Routine
+        );
+        assert_eq!(
+            Attention::of(&ended(CommandEnd::Stopped, Some(143))),
+            Attention::Routine
+        );
+        let unsaid = Event::BackgroundCommandEnded {
+            id: ToolCallId::new("b1"),
+            ended: None,
+        };
+        assert_eq!(Attention::of(&unsaid), Attention::Routine);
     }
 }

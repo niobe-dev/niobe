@@ -5131,7 +5131,7 @@ mod tests {
         events
             .iter()
             .filter_map(|event| match event {
-                Event::BackgroundCommandEnded { id } => Some(id.to_string()),
+                Event::BackgroundCommandEnded { id, .. } => Some(id.to_string()),
                 _ => None,
             })
             .collect()
@@ -5162,6 +5162,9 @@ mod tests {
             .filter_map(|event| match event {
                 Event::Notice { message } => Some(message.clone()),
                 Event::AssistantMessage { text, .. } => Some(format!("reply: {text}")),
+                Event::BackgroundCommandEnded {
+                    ended: Some(ended), ..
+                } => Some(ended.said()),
                 _ => None,
             })
             .collect();
@@ -5214,15 +5217,17 @@ mod tests {
             ["toolu_bg1", "toolu_bg2"],
             "{events:?}"
         );
-        let notices: Vec<&str> = events
+        let ends: Vec<String> = events
             .iter()
             .filter_map(|event| match event {
-                Event::Notice { message } => Some(message.as_str()),
+                Event::BackgroundCommandEnded {
+                    ended: Some(ended), ..
+                } => Some(ended.said()),
                 _ => None,
             })
             .collect();
         assert_eq!(
-            notices,
+            ends,
             [
                 "the background command `cargo build` failed with exit code 101",
                 "the background command `cargo build` finished with exit code 0",

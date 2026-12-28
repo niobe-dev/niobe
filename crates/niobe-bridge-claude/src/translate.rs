@@ -122,10 +122,10 @@ use std::path::{Component, Path, PathBuf};
 use niobe_core::decision;
 use niobe_core::diff::{self, Hunk, Line};
 use niobe_core::event::{
-    AgentId, AgentOutcome, Backend, Billing, ChangeScope, CompactTrigger, Context, Event,
-    McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal, PermissionDecision,
-    SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch, Usage, UsageWindow,
-    UsageWindows,
+    AgentId, AgentOutcome, Backend, Billing, ChangeScope, CommandEnd, CommandEnded, CompactTrigger,
+    Context, Event, McpServer, McpStatus, Mode, ModelOption, Overage, OverageRefusal,
+    PermissionDecision, SessionMeta, SlashCommand, TokenCounts, ToolCallId, ToolOutcome, Touch,
+    Usage, UsageWindow, UsageWindows,
 };
 use niobe_core::goal::GoalReport;
 use niobe_core::model::Spelling;
@@ -2483,9 +2483,9 @@ impl Translator {
         let mut out = Vec::new();
         if let Some(command) = self.background.remove(id) {
             self.background_ended.insert(id.to_owned());
-            out.push(background_ended(&command, status, summary));
             out.push(Event::BackgroundCommandEnded {
                 id: ToolCallId::new(id),
+                ended: Some(background_ended(command, status, summary)),
             });
             return out;
         }
@@ -6003,44 +6003,29 @@ fn moved_to_background(reported: Option<&serde_json::Value>) -> bool {
         .is_some_and(|report| report.background_task_id.is_some())
 }
 
-/// The notice that a shell command the CLI ran in the background ended, with
-/// `status` and `summary` as its notification spells them.
+/// How a shell command the CLI ran in the background ended, with `status`
+/// and `summary` as its notification spells them.
 ///
-/// A notice, and not an error, whatever the status: the command failing is
-/// the command's outcome, which the model reads and answers as it does a
-/// failed call, and the session goes on. The exit code is the CLI's, read out
-/// of its summary (`… failed with exit code 3`), since the notification
-/// carries none of its own.
-fn background_ended(command: &str, status: Option<&str>, summary: Option<&str>) -> Event {
+/// Never an error, whatever the status: the command failing is the
+/// command's outcome, which the model reads and answers as it does a failed
+/// call, and the session goes on. The exit code is the CLI's, read out of its
+/// summary (`… failed with exit code 3`), since the notification carries none
+/// of its own.
+fn background_ended(command: String, status: Option<&str>, summary: Option<&str>) -> CommandEnded {
     let how = match status {
-        Some("completed") => "finished".to_owned(),
-        Some("failed") => "failed".to_owned(),
-        Some("stopped" | "killed") => "was stopped".to_owned(),
-        Some(other) => format!("ended as `{other}`"),
-        None => "ended".to_owned(),
+        Some("completed") => CommandEnd::Finished,
+        Some("failed") => CommandEnd::Failed,
+        Some("stopped" | "killed") => CommandEnd::Stopped,
+        Some(other) => CommandEnd::Unread {
+            status: Some(other.to_owned()),
+        },
+        None => CommandEnd::Unread { status: None },
     };
-    let code = summary
-        .and_then(exit_code_in)
-        .map(|code| format!(" with exit code {code}"))
-        .unwrap_or_default();
-    Event::Notice {
-        message: format!(
-            "the background command {} {how}{code}",
-            quoted_command(command)
-        ),
+    CommandEnded {
+        command,
+        how,
+        exit_code: summary.and_then(exit_code_in),
     }
-}
-
-/// A shell command as a notice names it: its first line in backticks, and an
-/// ellipsis after it where more lines follow.
-pub(crate) fn quoted_command(command: &str) -> String {
-    let mut lines = command.lines();
-    let first = lines.next().unwrap_or_default().trim();
-    let more = match lines.next() {
-        Some(_) => " …",
-        None => "",
-    };
-    format!("`{first}{more}`")
 }
 
 /// How the CLI opens its summary of a background command that ended of
@@ -13691,6 +13676,19 @@ mod tests {
         );
     }
 
+    /// How each background command `events` ends reads in words.
+    fn ended_said(events: &[Event]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::BackgroundCommandEnded {
+                    ended: Some(ended), ..
+                } => Some(ended.said()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn command_notified(status: &str, summary: &str) -> String {
         format!(
             r#"{{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"toolu_bash","status":"{status}","output_file":"/tmp/b1.output","summary":"{summary}"}}"#
@@ -13710,15 +13708,14 @@ mod tests {
 
         assert_eq!(
             ended,
-            [
-                Event::Notice {
-                    message: "the background command `cargo test …` failed with exit code 101"
-                        .to_owned()
-                },
-                Event::BackgroundCommandEnded {
-                    id: ToolCallId::new("toolu_bash")
-                }
-            ]
+            [Event::BackgroundCommandEnded {
+                id: ToolCallId::new("toolu_bash"),
+                ended: Some(CommandEnded {
+                    command: "cargo test\n--release".to_owned(),
+                    how: CommandEnd::Failed,
+                    exit_code: Some(101),
+                }),
+            }]
         );
         assert!(again.is_empty(), "{again:?}");
     }
@@ -13811,7 +13808,7 @@ mod tests {
             "failed",
             r#"Background command \"Run the tests\" failed with exit code 101"#,
         ));
-        assert_eq!(notices(&ended).len(), 1, "{ended:?}");
+        assert_eq!(ended_said(&ended).len(), 1, "{ended:?}");
 
         let woken = translator.line(r#"{"type":"system","subtype":"init","session_id":"s-1"}"#);
         assert_eq!(notices(&woken), Vec::<String>::new());
@@ -13842,14 +13839,14 @@ mod tests {
 
         assert_eq!(
             events,
-            [
-                Event::Notice {
-                    message: "the background command `sleep 60` was stopped".to_owned()
-                },
-                Event::BackgroundCommandEnded {
-                    id: ToolCallId::new("toolu_bash")
-                }
-            ]
+            [Event::BackgroundCommandEnded {
+                id: ToolCallId::new("toolu_bash"),
+                ended: Some(CommandEnded {
+                    command: "sleep 60".to_owned(),
+                    how: CommandEnd::Stopped,
+                    exit_code: None,
+                }),
+            }]
         );
     }
 
@@ -13867,10 +13864,8 @@ mod tests {
         ));
 
         assert_eq!(
-            events.first(),
-            Some(&Event::Notice {
-                message: "the background command `./serve.sh` was stopped".to_owned()
-            }),
+            ended_said(&events),
+            ["the background command `./serve.sh` was stopped"],
             "{events:?}"
         );
     }
@@ -13888,10 +13883,8 @@ mod tests {
         ));
 
         assert_eq!(
-            events.first(),
-            Some(&Event::Notice {
-                message: "the background command `./check.sh` finished".to_owned()
-            }),
+            ended_said(&events),
+            ["the background command `./check.sh` finished"],
             "{events:?}"
         );
     }

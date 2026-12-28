@@ -457,7 +457,7 @@ fn ends_at_the_edge(row: &str, said: &str) -> bool {
 /// session's replies are.
 #[test]
 fn a_notice_is_drawn_with_no_name_over_it() {
-    let said = "the background command `cargo test` finished with exit code 0";
+    let said = "the image was too large to attach and was left out";
     let mut app = running_session();
     app.apply(&Event::Notice {
         message: said.to_owned(),
@@ -465,6 +465,49 @@ fn a_notice_is_drawn_with_no_name_over_it() {
     let frame = screen(&mut app, 120, 30);
     assert!(frame.contains(&format!("· {said}")), "{frame}");
     assert!(!frame.contains("· claude"), "{frame}");
+}
+
+/// A command the backend ran in the background ending is drawn only where
+/// it failed, and then as one dim row of the shell's, never in the colour
+/// the agent's words are drawn in; one that finished or was stopped is no
+/// row until every call is drawn.
+#[test]
+fn a_background_command_that_failed_is_one_dim_row_and_one_that_finished_none() {
+    use niobe_core::event::{CommandEnd, CommandEnded};
+    let ended = |command: &str, how, exit_code| Event::BackgroundCommandEnded {
+        id: command.into(),
+        ended: Some(CommandEnded {
+            command: command.to_owned(),
+            how,
+            exit_code,
+        }),
+    };
+    let failed = "the background command `cargo test` failed with exit code 101";
+    let finished = "the background command `npm run dev` finished with exit code 0";
+    let session = || {
+        let mut app = running_session();
+        app.apply(&ended("npm run dev", CommandEnd::Finished, Some(0)));
+        app.apply(&ended("cargo test", CommandEnd::Failed, Some(101)));
+        app
+    };
+
+    let frame = screen(&mut session(), 120, 30);
+    assert!(frame.contains(&format!("· {failed}")), "{frame}");
+    assert!(!frame.contains(finished), "{frame}");
+    for theme in builtins() {
+        for depth in [Depth::Sixteen, Depth::TrueColour] {
+            let palette = theme.at(depth);
+            let mut app = session().with_depth(depth).with_theme(theme);
+            let fg = style_at(&mut app, 120, 30, failed).and_then(|style| style.fg);
+            assert_eq!(fg, Some(palette.dim), "{}", palette.name);
+        }
+    }
+
+    let mut every = session();
+    every.show_every_call();
+    let frame = screen(&mut every, 120, 30);
+    assert!(frame.contains(&format!("· {finished}")), "{frame}");
+    assert!(frame.contains(&format!("· {failed}")), "{frame}");
 }
 
 /// A prompt sent while the agent is at work waits for the agent to take it
@@ -10294,7 +10337,10 @@ fn a_background_command_is_listed_as_still_running_after_its_turn() {
         "{frame}"
     );
 
-    app.apply(&Event::BackgroundCommandEnded { id: "b1".into() });
+    app.apply(&Event::BackgroundCommandEnded {
+        id: "b1".into(),
+        ended: None,
+    });
     let ended = screen(&mut app, 120, 30);
     assert!(!ended.contains("still running"), "{ended}");
 }

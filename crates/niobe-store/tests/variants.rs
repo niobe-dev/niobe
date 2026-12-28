@@ -248,6 +248,13 @@ fn one_of_each() -> Vec<Event> {
         },
         Event::BackgroundCommandEnded {
             id: ToolCallId::new("t9"),
+            ended: Some(niobe_core::event::CommandEnded {
+                command: text("cargo test"),
+                how: niobe_core::event::CommandEnd::Unread {
+                    status: Some(text("paused")),
+                },
+                exit_code: Some(-1),
+            }),
         },
         Event::Wakeup {
             at: Some(1_798_415_640),
@@ -441,6 +448,7 @@ fn events_in_the_shapes_earlier_releases_wrote_still_read() {
         r#"{"type":"permission_request","id":"t","tool":"Bash","input":"{}"}"#,
         r#"{"type":"session_meta","backend":"claude","profile":"p","model":"m"}"#,
         r#"{"type":"context","tokens":1,"model":"m"}"#,
+        r#"{"type":"background_command_ended","id":"t"}"#,
     ];
     for line in older {
         let event: Result<Event, _> = serde_json::from_str(line);

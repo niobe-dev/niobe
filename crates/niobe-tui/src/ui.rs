@@ -3352,6 +3352,7 @@ fn said_in(entry: &Entry) -> Vec<String> {
         | EntryKind::Tool
         | EntryKind::Failure
         | EntryKind::Notice
+        | EntryKind::Background
         | EntryKind::Turn(_)
         | EntryKind::Compacted(_) => {}
     }
@@ -3428,7 +3429,8 @@ pub(crate) fn order(
 /// `order` with each run of the session's calls that
 /// [`crate::summary::summed`] is true of as one [`Slot::Summary`], and
 /// without the sub-agents' entries — their words, their calls — but for
-/// those [`asks_to_be_read`] is true of.
+/// those [`asks_to_be_read`] is true of, nor a background command's end
+/// that is routine, as every end but a failure is.
 ///
 /// What a sub-agent did is not the session's to say: its words are its
 /// conversation with the session, which the session's own reply reads for
@@ -3447,6 +3449,11 @@ fn compacted(entries: &[Entry], order: Vec<Slot>) -> Vec<Slot> {
             continue;
         };
         if entry.agent.is_some() && !asks_to_be_read(entry) {
+            continue;
+        }
+        // A background command that ended as it should is news the foot gave
+        // by no longer listing it, and breaks no run of calls.
+        if entry.kind == EntryKind::Background && entry.attention < Attention::Notable {
             continue;
         }
         match (crate::summary::summed(entry), shown.last_mut()) {
@@ -3708,6 +3715,7 @@ fn is_row(entry: &Entry) -> bool {
         | EntryKind::Tool
         | EntryKind::Failure
         | EntryKind::Notice
+        | EntryKind::Background
         | EntryKind::Turn(_)
         | EntryKind::Compacted(_) => {
             !entry.calls.is_empty()
@@ -5545,6 +5553,7 @@ fn entry_lines(
         EntryKind::Turn(_) => return Vec::new(),
         EntryKind::Compacted(row) => return crate::compaction::compacted(row, width, theme),
         EntryKind::SubAgent => return crate::calls::said(entry, width, detail, theme),
+        EntryKind::Background => return background_lines(&entry.body, width, theme),
         EntryKind::User => {
             let words = body_lines(entry, crate::bubble::room(width), detail, theme, commands);
             return crate::bubble::lines(&entry.head, words, &entry.meta, width, theme);
@@ -5756,7 +5765,7 @@ fn body_lines(
                 .collect()
         }
         EntryKind::Narration => narration_lines(entry, width, detail, theme),
-        EntryKind::Tool | EntryKind::Failure | EntryKind::Notice => {
+        EntryKind::Tool | EntryKind::Failure | EntryKind::Notice | EntryKind::Background => {
             plain_lines(&entry.body, width, theme.fg)
         }
     }
@@ -5816,6 +5825,25 @@ fn thinking_opening(row: &str, tag: &str, theme: &Theme) -> Line<'static> {
 ///
 /// The colour is on each span rather than on the line, because the entry's
 /// lines are rebuilt behind a gutter from their spans alone.
+/// A background command's end as the rows of one dim line, under the
+/// gutter's mark: news the foot already gave by no longer listing the
+/// command, so it is drawn as quietly as the transcript draws anything, and
+/// never in the voice the agent's words are drawn in.
+fn background_lines(said: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let style = Style::new().fg(theme.dim);
+    text::wrap(said.trim_end(), width.saturating_sub(GUTTER))
+        .into_iter()
+        .enumerate()
+        .map(|(row, piece)| {
+            let lead = match row {
+                0 => format!("{} ", EntryKind::Background.glyph()),
+                _ => " ".repeat(GUTTER),
+            };
+            Line::from(vec![Span::styled(lead, style), Span::styled(piece, style)])
+        })
+        .collect()
+}
+
 fn plain_lines(body: &str, width: usize, colour: Color) -> Vec<Line<'static>> {
     text::wrap(body.trim_end(), width)
         .into_iter()

@@ -1210,6 +1210,9 @@ pub enum EntryKind {
     Failure,
     /// The shell itself, explaining something.
     Notice,
+    /// A shell command the backend ran in the background ending, which says
+    /// how. Routine but where it failed, and drawn as one dim row.
+    Background,
     /// Where a turn ended, with what the turn did and spent. Drawn as
     /// nothing: the next prompt's bubble is where the next turn is seen to
     /// start, and what a turn spent is the Usage pane's to show. It is kept
@@ -1285,7 +1288,7 @@ impl EntryKind {
             Self::Narration => "∴",
             Self::Tool => "⚙",
             Self::Failure => "!",
-            Self::Notice => "·",
+            Self::Notice | Self::Background => "·",
             Self::Turn(_) => "─",
             Self::Compacted(_) => "⇣",
         }
@@ -1298,7 +1301,11 @@ impl EntryKind {
             Self::Agent | Self::SubAgent => theme.agent,
             Self::Tool => theme.tool,
             Self::Failure => theme.del,
-            Self::Narration | Self::Notice | Self::Turn(_) | Self::Compacted(_) => theme.dim,
+            Self::Narration
+            | Self::Notice
+            | Self::Background
+            | Self::Turn(_)
+            | Self::Compacted(_) => theme.dim,
         }
     }
 }
@@ -4677,15 +4684,30 @@ impl App {
             | Event::Commands { .. }
             | Event::McpServers { .. }
             | Event::Models { .. } => {}
-            // The command's end is told by the notice the backend reports
-            // beside it; the call's row already says it was moved to the
-            // background.
             // A command moved to the background ended its call when it was
             // moved, which is no measure of how long the command takes.
             Event::BackgroundCommandStarted { id } => {
                 self.shell_times.retain(|_, (_, timed)| timed != id);
             }
-            Event::BackgroundCommandEnded { .. } => {}
+            // Its end is a row of its own, which the transcript leaves out
+            // where it is routine news; an end the backend said nothing of
+            // how is no row, the notice beside it saying what is known.
+            Event::BackgroundCommandEnded { ended, .. } => {
+                if let Some(ended) = ended {
+                    self.push(Entry {
+                        queued: false,
+                        attention: Attention::Routine,
+                        kind: EntryKind::Background,
+                        head: String::new(),
+                        meta: String::new(),
+                        body: ended.said(),
+                        streaming: false,
+                        at: self.at,
+                        calls: Vec::new(),
+                        agent: None,
+                    });
+                }
+            }
             Event::Wakeup { .. } => {}
 
             // Straight after its call's end, so in the same tick and at the
@@ -27263,6 +27285,65 @@ mod tests {
         assert!(app.take_file_refreshes().is_empty());
     }
 
+    /// A command that ran in the background ending is routine news, which
+    /// the foot says by no longer listing it: the transcript, read for what
+    /// the agent said, leaves it out unless the command failed, and then it
+    /// is one dim row of its own, never words of the agent's. Every call
+    /// drawn (Ctrl+O) shows each end, and a session read back the same.
+    #[test]
+    fn a_background_commands_end_is_a_row_only_where_it_failed_or_every_call_is_drawn() {
+        use niobe_core::event::{CommandEnd, CommandEnded};
+        let ended =
+            |id: &str, command: &str, how: CommandEnd, exit_code| Event::BackgroundCommandEnded {
+                id: id.into(),
+                ended: Some(CommandEnded {
+                    command: command.to_owned(),
+                    how,
+                    exit_code,
+                }),
+            };
+        let events = [
+            ended("b1", "npm run dev", CommandEnd::Finished, Some(0)),
+            ended("b2", "sleep 60", CommandEnd::Stopped, None),
+            ended("b3", "cargo test", CommandEnd::Failed, Some(101)),
+        ];
+        let mut live = app().attached();
+        let mut read_back = app();
+        for event in &events {
+            live.apply(event);
+            read_back.apply(event);
+        }
+        let shown = |app: &App| -> Vec<(EntryKind, String)> {
+            app.entries_shown()
+                .into_iter()
+                .map(|entry| (entry.kind, entry.body.clone()))
+                .collect()
+        };
+        for app in [&mut live, &mut read_back] {
+            assert_eq!(
+                shown(app),
+                [(
+                    EntryKind::Background,
+                    "the background command `cargo test` failed with exit code 101".to_owned()
+                )]
+            );
+            app.show_every_call();
+            assert_eq!(
+                shown(app)
+                    .into_iter()
+                    .map(|(_, said)| said)
+                    .collect::<Vec<_>>(),
+                [
+                    "the background command `npm run dev` finished with exit code 0",
+                    "the background command `sleep 60` was stopped",
+                    "the background command `cargo test` failed with exit code 101",
+                ]
+            );
+        }
+        let failed = live.entries().last().expect("the failure is kept");
+        assert_eq!(failed.attention, Attention::Notable);
+    }
+
     /// A shell command the backend ran in the background can write any
     /// file as a call that ran it in the foreground can, and its end is said
     /// long after its call's.
@@ -27272,7 +27353,10 @@ mod tests {
         app.apply(&Event::BackgroundCommandStarted { id: "b1".into() });
         assert!(app.take_file_refreshes().is_empty(), "it has not ended");
 
-        app.apply(&Event::BackgroundCommandEnded { id: "b1".into() });
+        app.apply(&Event::BackgroundCommandEnded {
+            id: "b1".into(),
+            ended: None,
+        });
         assert_eq!(app.take_file_refreshes(), ["a.rs"]);
     }
 
@@ -30659,7 +30743,10 @@ mod tests {
         );
 
         app.apply(&end("b2", "Bash"));
-        app.apply(&Event::BackgroundCommandEnded { id: "b1".into() });
+        app.apply(&Event::BackgroundCommandEnded {
+            id: "b1".into(),
+            ended: None,
+        });
         assert_eq!(running(&app), [("tail -f log/dev.log".to_owned(), false)]);
     }
 

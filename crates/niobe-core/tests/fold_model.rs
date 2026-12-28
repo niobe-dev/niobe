@@ -272,7 +272,10 @@ fn event(rng: &mut Rng, kinds: &[u64]) -> Event {
             message: "note".to_owned(),
         },
         30 | 31 => Event::BackgroundCommandStarted { id: call },
-        32 | 33 => Event::BackgroundCommandEnded { id: call },
+        32 | 33 => Event::BackgroundCommandEnded {
+            id: call,
+            ended: None,
+        },
         34 => Event::PromptNotSent {
             text: "go".to_owned(),
             why: None,
@@ -1048,7 +1051,7 @@ impl Open {
             Event::BackgroundCommandStarted { id } => {
                 self.background.insert(id.clone());
             }
-            Event::BackgroundCommandEnded { id } => {
+            Event::BackgroundCommandEnded { id, .. } => {
                 self.background.remove(id);
             }
             Event::UserMessage { .. } | Event::CommandsHanded { .. }

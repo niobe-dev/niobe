@@ -71,7 +71,8 @@ use crate::group::Keeper;
 use crate::sources::{self, SettingSources};
 use crate::spilled;
 use crate::tap::Tap;
-use crate::translate::{ModelAnswer, Spent, Translator, quoted_command};
+use crate::translate::{ModelAnswer, Spent, Translator};
+use niobe_core::event::quoted_command;
 
 /// The binary this bridge drives, as looked up on `PATH`.
 pub const BINARY: &str = "claude";
@@ -2023,7 +2024,7 @@ impl Session {
                 .and_then(|(ended, command)| (ended == *id).then_some(command));
             self.background_commands.insert(id.clone(), command);
         }
-        if let Event::BackgroundCommandEnded { id } = event {
+        if let Event::BackgroundCommandEnded { id, .. } = event {
             self.background_commands.remove(id);
         }
     }
@@ -2061,9 +2062,11 @@ impl Session {
                     Some(how) => left_running_by_the_cli(command.as_deref(), how),
                     None => stopped_with_the_cli(command.as_deref()),
                 };
+                // How it ended is not known, which the notice says in words
+                // of its own.
                 [
                     Event::Notice { message },
-                    Event::BackgroundCommandEnded { id },
+                    Event::BackgroundCommandEnded { id, ended: None },
                 ]
             });
         agents
@@ -6385,7 +6388,7 @@ read -r rest
         let ended = events
             .iter()
             .position(|event| {
-                matches!(event, Event::BackgroundCommandEnded { id } if id.as_str() == "toolu_cmd")
+                matches!(event, Event::BackgroundCommandEnded { id, .. } if id.as_str() == "toolu_cmd")
             })
             .expect("the command's end is reported");
         assert!(
@@ -6447,7 +6450,7 @@ read -r rest
         let ended = events
             .iter()
             .position(|event| {
-                matches!(event, Event::BackgroundCommandEnded { id } if id.as_str() == "toolu_cmd")
+                matches!(event, Event::BackgroundCommandEnded { id, .. } if id.as_str() == "toolu_cmd")
             })
             .expect("the command is no longer followed");
         assert!(

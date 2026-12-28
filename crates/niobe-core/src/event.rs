@@ -684,6 +684,84 @@ pub enum CompactTrigger {
     Unstated,
 }
 
+/// How a shell command the backend moved to the background ended, as the
+/// backend said.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CommandEnded {
+    /// The command, as the call that started it ran it.
+    pub command: String,
+    /// How it ended.
+    pub how: CommandEnd,
+    /// The status it exited with, where the backend named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+/// How a background command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandEnd {
+    /// It ran to its end.
+    Finished,
+    /// It ended failing.
+    Failed,
+    /// It was stopped before it ended: by the agent, the operator or the
+    /// backend.
+    Stopped,
+    /// The backend said it ended in words this version does not read, kept
+    /// as it said them where it said any.
+    Unread {
+        /// The backend's own word for how it ended.
+        status: Option<String>,
+    },
+}
+
+impl CommandEnded {
+    /// Whether the command failed: it ended failing, or ran to an end with
+    /// a status other than 0. A command stopped is not one that failed.
+    pub fn failed(&self) -> bool {
+        match self.how {
+            CommandEnd::Failed => true,
+            CommandEnd::Finished => self.exit_code.is_some_and(|code| code != 0),
+            CommandEnd::Stopped | CommandEnd::Unread { .. } => false,
+        }
+    }
+
+    /// How the end reads in words: `the background command `cargo test`
+    /// failed with exit code 101`.
+    pub fn said(&self) -> String {
+        let how = match &self.how {
+            CommandEnd::Finished => "finished".to_owned(),
+            CommandEnd::Failed => "failed".to_owned(),
+            CommandEnd::Stopped => "was stopped".to_owned(),
+            CommandEnd::Unread {
+                status: Some(status),
+            } => format!("ended as `{status}`"),
+            CommandEnd::Unread { status: None } => "ended".to_owned(),
+        };
+        let code = self
+            .exit_code
+            .map(|code| format!(" with exit code {code}"))
+            .unwrap_or_default();
+        format!(
+            "the background command {} {how}{code}",
+            quoted_command(&self.command)
+        )
+    }
+}
+
+/// A shell command as a notice names it: its first line in backticks, and
+/// an ellipsis after it where more lines follow.
+pub fn quoted_command(command: &str) -> String {
+    let mut lines = command.lines();
+    let first = lines.next().unwrap_or_default().trim();
+    let more = match lines.next() {
+        Some(_) => " …",
+        None => "",
+    };
+    format!("`{first}{more}`")
+}
+
 /// How a sub-agent finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1493,10 +1571,14 @@ pub enum Event {
     },
 
     /// The background command call `id` started has ended, however it
-    /// ended. How it went is in the notice the backend reports beside it.
+    /// ended.
     BackgroundCommandEnded {
         /// The call that started the command.
         id: ToolCallId,
+        /// How it ended, as the backend said. `None` in a record from before
+        /// events carried it, where a notice beside it says so instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended: Option<CommandEnded>,
     },
 
     /// When the backend will next start a turn of the agent's own accord, on
@@ -2550,5 +2632,36 @@ mod tests {
         ] {
             assert!(!not_working.is_main_agent_at_work(), "{not_working:?}");
         }
+    }
+
+    #[test]
+    fn a_background_commands_end_says_how_it_ended_in_the_words_a_notice_used() {
+        let ended = |command: &str, how: CommandEnd, exit_code: Option<i32>| CommandEnded {
+            command: command.to_owned(),
+            how,
+            exit_code,
+        };
+        assert_eq!(
+            ended("cargo test\n  --workspace", CommandEnd::Failed, Some(101)).said(),
+            "the background command `cargo test …` failed with exit code 101"
+        );
+        assert_eq!(
+            ended("sleep 60", CommandEnd::Stopped, None).said(),
+            "the background command `sleep 60` was stopped"
+        );
+        assert_eq!(
+            ended("./check.sh", CommandEnd::Finished, None).said(),
+            "the background command `./check.sh` finished"
+        );
+        let unread = CommandEnd::Unread {
+            status: Some("paused".to_owned()),
+        };
+        assert_eq!(
+            ended("x", unread, Some(0)).said(),
+            "the background command `x` ended as `paused` with exit code 0"
+        );
+        assert!(ended("x", CommandEnd::Finished, Some(1)).failed());
+        assert!(!ended("x", CommandEnd::Finished, None).failed());
+        assert!(!ended("x", CommandEnd::Stopped, Some(143)).failed());
     }
 }

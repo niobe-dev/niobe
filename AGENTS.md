@@ -55,7 +55,9 @@ reviewers that encode both, for an agent working in this tree.
   fold keeps the saves not yet told (`untold_saves`), live and read back alike — and a call's start
   says where it works — each file or directory it reads, searches or edits, a `Touch` of a
   `TouchKind`, read off its arguments by the backend — and a `Wakeup` says when the backend
-  will next start a turn of its own on a wakeup the agent scheduled, or that none is pending;
+  will next start a turn of its own on a wakeup the agent scheduled, or that none is pending,
+  and a background command's end says, where the backend read it, which command it was, how it
+  ended and with what exit code (`CommandEnded`), notable only where it failed;
   `path.rs` is a path as the operator reads it,
   relative to where the session runs (`relative_to`) — `src/lib.rs`, `.` for that directory, and a
   path outside it climbing with `..` or absolute — read by its parts and never against the disk,
@@ -512,7 +514,10 @@ reviewers that encode both, for an agent working in this tree.
   operator ran — questions the operator chose to talk over being no refusal to read, since
   their answer says so; a hand-off to a sub-agent is counted from the moment it is made (`started 4
   agents`), the agent itself listed once, at the foot, and its own words and calls left to the
-  view narrowed to it; Ctrl+O draws every call, and the session's replies and its notices carry
+  view narrowed to it; a command the backend ran in the background ending is a row only where it
+  failed — one dim line of the shell's with the glyph `·`, saying how and with what exit code,
+  never in the agent's voice — the foot having said the rest by no longer listing it;
+  Ctrl+O draws every call and every such end, and the session's replies and its notices carry
   their glyph and no head line naming them; what an agent says of its work as it goes — a
   `Narration`, never its reply — is one of the things it said, drawn dim and slanted under `∴`, a sub-agent's opening with the tag its calls carry, but where its rows are grouped under its heading. `bubble.rs` draws the operator's prompt as a
   messenger draws what one sends — on the right, in a bubble of the theme's `user_bg` with
@@ -880,8 +885,8 @@ reviewers that encode both, for an agent working in this tree.
   instant, whose order the stamps do not decide, leaving its lines unlocated rather than placed by
   a guess —
   and its answer from the same file; a shell command the CLI ran in the
-  background is running from its call's end, and ends, where the CLI says it did, as a notice
-  naming the command, how it ended and the exit code the CLI's summary names, and where the
+  background is running from its call's end, and ends, where the CLI says it did, with the
+  command, how it ended and the exit code the CLI's summary names (`CommandEnded`), and where the
   session's own background work ends while a turn is under way, after the turn's `init` or its
   agent's last call result and before its `result`, that turn's end says another follows, since
   no request of it took the news in and the CLI answers it in a turn of its own; `conformance.rs`

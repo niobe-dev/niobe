@@ -919,7 +919,7 @@ mod tests {
                     said("the tests are running"),
                     Event::TurnEnded,
                 ],
-                vec![Event::BackgroundCommandEnded { id }],
+                vec![Event::BackgroundCommandEnded { id, ended: None }],
                 vec![said("two tests failed"), Event::TurnEnded],
             ],
             &Allowlist::new(),
@@ -978,6 +978,7 @@ mod tests {
         batches.push(vec![
             Event::BackgroundCommandEnded {
                 id: ToolCallId::new("toolu_build"),
+                ended: None,
             },
             said("the build passed"),
             Event::TurnEnded,
@@ -1004,6 +1005,7 @@ mod tests {
         batches.extend(std::iter::repeat_with(Vec::new).take(3));
         batches.push(vec![Event::BackgroundCommandEnded {
             id: ToolCallId::new("toolu_build"),
+            ended: None,
         }]);
         let (turn, waited) = ran_graced(batches, OWED_TURN_GRACE, Duration::from_millis(50));
 
@@ -1062,7 +1064,7 @@ mod tests {
             ],
             vec![
                 said("the first command finished"),
-                Event::BackgroundCommandEnded { id },
+                Event::BackgroundCommandEnded { id, ended: None },
                 Event::TurnFollows,
                 Event::TurnEnded,
             ],

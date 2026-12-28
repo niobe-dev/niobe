@@ -366,6 +366,21 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             message: format!("notice {p}"),
         }])
     }));
+    // An end that does not say it failed is drawn only with every call.
+    all.extend(check("background command ended", |p| {
+        let mut app = with(vec![Event::BackgroundCommandEnded {
+            id: "bg".into(),
+            ended: Some(niobe_core::event::CommandEnded {
+                command: format!("command {p}"),
+                how: niobe_core::event::CommandEnd::Unread {
+                    status: Some(format!("status {p}")),
+                },
+                exit_code: Some(1),
+            }),
+        }]);
+        app.show_every_call();
+        app
+    }));
     all.extend(check("error", |p| {
         with(vec![Event::Error {
             message: format!("error {p}"),

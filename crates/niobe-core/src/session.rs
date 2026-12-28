@@ -1785,7 +1785,7 @@ impl SessionState {
             Event::BackgroundCommandStarted { id } => {
                 self.background_commands.insert(id.clone());
             }
-            Event::BackgroundCommandEnded { id } => {
+            Event::BackgroundCommandEnded { id, .. } => {
                 self.background_commands.remove(id);
             }
 
@@ -5163,7 +5163,10 @@ mod tests {
             state.background_commands().contains(&id),
             "the turn's end does not end the command"
         );
-        state.apply(&Event::BackgroundCommandEnded { id: id.clone() });
+        state.apply(&Event::BackgroundCommandEnded {
+            id: id.clone(),
+            ended: None,
+        });
         assert!(state.background_commands().is_empty());
 
         state.apply(&Event::BackgroundCommandStarted { id });
