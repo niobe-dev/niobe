@@ -8,7 +8,8 @@ Copyright (c) Viacheslav Shynkarenko
 A terminal coding agent that keeps you aware of what is being built and how: what the agent
 did, decided and touched, what it is doing now and what it cost, on screen while it happens.
 Every cost figure is either one the backend reported or labelled as an estimate; where there
-is no figure, the screen shows an em dash.
+is no figure, the screen shows an em dash. [`docs/figures.md`](docs/figures.md) says what each
+label and mark means.
 
 ![Niobe in the cyber theme: the agent's replies with its calls summed up between them, a
 failed test run, and beside them the plan's windows and the tokens, the branch and the working

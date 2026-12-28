@@ -176,7 +176,9 @@ reviewers that encode both, for an agent working in this tree.
   `error.rs` names the file, line and key of a price that cannot be used. The same file dates each model's
   context window in its `[[context]]` entries, which the shell's context meter falls back on where
   the backend has not reported one. `tests/prices.rs` checks the table against costs computed by
-  hand, and `tests/contexts.rs` its windows against the published sizes.
+  hand, and `tests/contexts.rs` its windows against the published sizes. `docs/figures.md` at the
+  repository's root says, for a reader of the README, where each figure on screen comes from and
+  what each of its marks means.
 - **`crates/niobe-config/`** — the config: profiles, each a backend plus the environment,
   arguments and credential refresh it runs with (the refresh command is read and listed, and not
   run yet: nothing tells an expired login from another failure) and, where the backend cannot tell, how the
