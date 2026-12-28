@@ -58,18 +58,12 @@ pub enum Action {
     AddFile,
     /// Lists the backend's MCP servers, as it last reported them.
     Mcp,
-    /// Gives the keyboard to the pane the sub-agents are listed in.
-    SubAgents,
-    /// The backend's hooks.
-    Hooks,
     /// Opens the list of models the backend offers, or the profile names.
     SwitchModel,
     /// Moves the session to the next permission mode.
     CycleMode,
     /// Opens the list of effort levels.
     Effort,
-    /// Says what the plan's windows stand at.
-    Usage,
     /// Opens a search through the transcript.
     Find,
     /// Opens every cut diff, or cuts them again.
@@ -127,12 +121,9 @@ impl Action {
             Action::Memory => "show what the agent is told and remembers",
             Action::AddFile => "name a file for the prompt",
             Action::Mcp => "list the MCP servers, why one failed, and reconnect one",
-            Action::SubAgents => "say where the sub-agents running are listed",
-            Action::Hooks => "the backend's hooks, as /hooks",
             Action::SwitchModel => "pick one of the models the backend offers",
             Action::CycleMode => "the next permission mode",
             Action::Effort => "pick an effort level",
-            Action::Usage => "what the plan's usage windows stand at",
             Action::Find => "search the transcript",
             Action::Diff => "open every cut diff and whole command, or cut them again",
             Action::GroupByAgent => "group sub-agent rows by agent",
@@ -252,8 +243,6 @@ pub const MENUS: [Menu; 6] = [
             item("Memory…", 0, "F8", Action::Memory),
             item("Add file…", 0, "@", Action::AddFile),
             item("MCP servers", 1, "F7  /mcp", Action::Mcp),
-            item("Sub-agents", 0, "", Action::SubAgents),
-            item("Hooks", 0, "", Action::Hooks),
         ],
     },
     Menu {
@@ -262,7 +251,6 @@ pub const MENUS: [Menu; 6] = [
             item("Switch model…", 0, "/model", Action::SwitchModel),
             item("Next mode", 0, "⇧Tab", Action::CycleMode),
             item("Effort…", 0, "/effort", Action::Effort),
-            item("Cost & usage", 0, "", Action::Usage),
         ],
     },
     Menu {
@@ -337,7 +325,7 @@ const fn typed(name: &'static str, action: Action, backend: bool) -> Typed {
 /// One table, so a command and the menu item that does the same cannot drift
 /// apart: whichever way the operator asks, the action runs one path. A
 /// command not here goes to the backend as typed.
-pub const TYPED: [Typed; 25] = [
+pub const TYPED: [Typed; 24] = [
     typed("bug", Action::ReportBug, false),
     typed("clear", Action::NewSession, true),
     typed("compact", Action::Compact, true),
@@ -348,7 +336,6 @@ pub const TYPED: [Typed; 25] = [
     typed("exit", Action::Quit, false),
     typed("export", Action::Export, false),
     typed("help", Action::Shortcuts, false),
-    typed("hooks", Action::Hooks, true),
     typed("login", Action::SignIn, false),
     typed("logos", Action::Screen(Screen::Logos), false),
     typed("logout", Action::SignOut, false),
@@ -638,6 +625,28 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An item whose whole effect was a line saying where to go instead —
+    /// the sub-agents listed at the transcript's foot, the plan's windows the
+    /// Usage pane already draws, a `/hooks` the backend lists to no session
+    /// niobe drives — taught that the menus are decoration, so none is
+    /// offered, by the menus or as a typed command.
+    #[test]
+    fn the_menus_offer_no_item_that_only_says_where_to_go_instead() {
+        let labels: Vec<&str> = MENUS
+            .iter()
+            .flat_map(|menu| menu.items)
+            .map(|item| item.label)
+            .collect();
+
+        for gone in ["Sub-agents", "Hooks", "Cost & usage"] {
+            assert!(
+                !labels.contains(&gone),
+                "{gone} is still offered: {labels:?}"
+            );
+        }
+        assert!(typed_command("/hooks").is_none());
+    }
 
     #[test]
     fn claude_codes_names_for_what_the_shell_has_its_own_of_are_the_shells() {

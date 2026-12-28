@@ -6236,10 +6236,7 @@ const METER_CELLS: usize = 12;
 /// that rounds to it reads `>99%`, as [`share_label`] draws them: `100%` says
 /// the window is gone, which the meter beside it, keeping a cell of track,
 /// does not. A level of the whole or past it is drawn as it is.
-///
-/// Cost & usage reads a window out in these words too, so that the menu and
-/// the pane never say two things about one window.
-pub(crate) fn window_share(utilization: f64) -> String {
+fn window_share(utilization: f64) -> String {
     if !utilization.is_finite() || utilization < 0.0 {
         return format!("{:>3} ", "—");
     }
@@ -6288,9 +6285,8 @@ const AWAITED_SAID: &str = "asked of the backend";
 
 /// The line under windows carried over from an earlier session: when they
 /// were recorded, since they are not a measurement of now, and that they are
-/// an earlier session's where nothing says when. Cost & usage reads it out
-/// after the windows in the same words.
-pub(crate) fn carried_said(app: &App, at: Option<Stamp>) -> String {
+/// an earlier session's where nothing says when.
+fn carried_said(app: &App, at: Option<Stamp>) -> String {
     match at
         .zip(app.stamp())
         .and_then(|(at, now)| clock::past(now, at))

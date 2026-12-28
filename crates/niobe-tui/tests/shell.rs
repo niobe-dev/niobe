@@ -4828,7 +4828,7 @@ fn a_cycled_mode_is_produced_for_the_backend_and_a_denied_key_is_not() {
 }
 
 #[test]
-fn the_plans_usage_windows_are_the_headline_and_cost_and_usage_says_when_they_come_back() {
+fn the_plans_usage_windows_are_the_headline_of_the_usage_pane() {
     let mut app = running_session();
     let frame = screen(&mut app, 120, 30);
 
@@ -4840,19 +4840,6 @@ fn the_plans_usage_windows_are_the_headline_and_cost_and_usage_says_when_they_co
     // Both resets are the same day the session is read on, so both read as a
     // time on the clock rather than as a weekday.
     assert!(frame.contains("resets 16:40"), "{frame}");
-
-    app.perform(niobe_tui::menu::Action::Usage);
-    let pressed = screen(&mut app, 200, 60);
-    // The item reads the windows out against the same moment the pane draws
-    // them at: one clock, or the shell says two things about one window.
-    assert!(
-        pressed.contains("5h window 62%, resets in 2h 59m"),
-        "{pressed}"
-    );
-    assert!(
-        pressed.contains("7d window 18%, resets in 4d 1h"),
-        "{pressed}"
-    );
 }
 
 /// The picture of a pane with no windows in it and no word on how the session
@@ -5172,13 +5159,7 @@ fn a_session_no_backend_reported_a_window_for_shows_no_window_at_all() {
     let frame = screen(&mut app, 120, 30);
     assert!(!frame.contains("/5h"), "{frame}");
     assert!(!frame.contains("/7d"), "{frame}");
-
-    // And Cost & usage says what it does not do yet rather than reading out
-    // a window nobody reported.
-    app.perform(niobe_tui::menu::Action::Usage);
-    let pressed = screen(&mut app, 120, 30);
-    assert!(pressed.contains("not implemented yet"), "{pressed}");
-    assert!(!pressed.contains("window 0%"), "{pressed}");
+    assert!(!frame.contains("window 0%"), "{frame}");
 }
 
 #[test]

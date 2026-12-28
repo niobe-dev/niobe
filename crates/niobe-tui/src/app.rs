@@ -7183,7 +7183,6 @@ impl App {
             Action::Mcp => true,
             Action::Effort => self.listed("effort"),
             Action::Rewind => self.sent.len() > self.sent_since,
-            Action::Hooks => self.listed("hooks"),
             Action::SignIn => self.signs_in.is_some() && self.runs_commands,
             Action::SignOut => false,
             Action::Resume => self.remembers,
@@ -7204,9 +7203,7 @@ impl App {
             | Action::Quit
             | Action::Export
             | Action::AddFile
-            | Action::SubAgents
             | Action::CycleMode
-            | Action::Usage
             | Action::Find
             | Action::Diff
             | Action::GroupByAgent
@@ -7259,16 +7256,9 @@ impl App {
             Action::Memory => self.open_memory(),
             Action::AddFile => self.start_mention(),
             Action::Mcp => self.mcp = Some(crate::mcp::View::default()),
-            Action::SubAgents => self.show_sub_agents(),
-            Action::Hooks => self.send_or_say(
-                "hooks",
-                "The backend lists no /hooks to a session niobe drives; its hooks are set in \
-                 its own settings files",
-            ),
             Action::SwitchModel => self.pick_model(),
             Action::CycleMode => self.cycle_mode(),
             Action::Effort => self.pick_effort(),
-            Action::Usage => self.hint = Some(self.cost_hint(self.read_at())),
             Action::Find => self.open_find(),
             Action::Diff => self.open_diffs(),
             Action::GroupByAgent => self.group_by_agent(),
@@ -7405,34 +7395,11 @@ impl App {
         self.produce(turn);
     }
 
-    /// Sends the backend's command `name` where it lists one, and says
-    /// `otherwise` where it does not.
-    fn send_or_say(&mut self, name: &str, otherwise: &str) {
-        match self.listed(name) {
-            true => self.send_command(name, None),
-            false => self.hint = Some(otherwise.to_owned()),
-        }
-    }
-
     /// Hides `pane` of the right-hand stack, or shows it again.
     fn toggle_pane(&mut self, pane: crate::menu::SidePane) {
         if !self.hidden.remove(&pane) {
             self.hidden.insert(pane);
         }
-    }
-
-    /// Gives the keyboard to the session pane, at whose foot the sub-agents
-    /// running are listed, and says so.
-    fn show_sub_agents(&mut self) {
-        self.focus = Focus::Session;
-        let said = match self.agents.iter().any(SubAgent::is_running) {
-            true => "The sub-agents running are listed at the foot of the transcript",
-            false => {
-                "No sub-agent is running: the ones running are listed at the foot of the \
-                 transcript, and View › Just one agent… shows one's entries alone"
-            }
-        };
-        self.hint = Some(said.to_owned());
     }
 
     /// Starts naming a file at the cursor, with the list of files open.
@@ -8626,9 +8593,8 @@ impl App {
 
     /// The windows the session's fold holds, where they are the selected
     /// account's: none where the session's record holds them under a profile
-    /// other than the one it was taken up again under. The Usage pane and
-    /// Cost & usage both read the levels here, so neither shows another
-    /// account's.
+    /// other than the one it was taken up again under, so the Usage pane
+    /// never shows another account's.
     fn account_windows(&self) -> Option<&UsageWindows> {
         let elsewhere = self.windows_recorded && self.windows_of_another_profile();
         self.session.usage_windows().filter(|_| !elsewhere)
@@ -8654,8 +8620,7 @@ impl App {
     }
 
     /// The plan's windows as they stand at `now`, in seconds since the Unix
-    /// epoch: what [`App::plan_windows`] draws, and what Cost & usage reads
-    /// out, so the menu and the pane never say two things about one window.
+    /// epoch: what [`App::plan_windows`] draws.
     fn plan_windows_at(&self, now: u64) -> PlanWindows {
         let folded = self.account_windows().copied();
         let recorded = match (folded, self.windows_recorded) {
@@ -13753,38 +13718,6 @@ impl App {
         });
     }
 
-    /// What Cost & usage says: the plan's windows and when they come back,
-    /// where the Usage pane draws them — the very windows it draws at `now`,
-    /// each whose reset has come around since unmeasured, and those carried
-    /// from an earlier reading said to be so in the pane's words — and
-    /// otherwise that the breakdown behind the item is not implemented yet.
-    ///
-    /// `now` is seconds since the Unix epoch, taken by the caller so that the
-    /// wording can be asserted against a fixed clock.
-    pub fn cost_hint(&self, now: u64) -> String {
-        let (windows, carried) = match self.plan_windows_at(now) {
-            PlanWindows::Reported { windows, .. } => (windows, None),
-            PlanWindows::Carried { windows, at } => {
-                (windows, Some(crate::ui::carried_said(self, at)))
-            }
-            PlanWindows::None | PlanWindows::Awaited => {
-                return "Cost & usage — the usage breakdown is not implemented yet".to_owned();
-            }
-        };
-        let mut parts = Vec::new();
-        if let Some(window) = windows.five_hour {
-            parts.push(window_hint("5h", window, now));
-        }
-        if let Some(window) = windows.seven_day {
-            parts.push(window_hint("7d", window, now));
-        }
-        if windows.using_overage {
-            parts.push("spending beyond the plan".to_owned());
-        }
-        parts.extend(carried);
-        format!("Cost & usage — {}", parts.join(" · "))
-    }
-
     /// The moment the shell is reading the session at, in seconds since the
     /// Unix epoch.
     ///
@@ -14966,40 +14899,6 @@ fn since_reset(windows: UsageWindows, now: u64) -> UsageWindows {
 /// reading whose reset has come around since. It is not a number, which is
 /// what the Usage pane draws as an em dash with no meter, never as a `0%`.
 const UNMEASURED: f64 = f64::NAN;
-
-/// One window, as Cost & usage reads it out: `5h window 62%, resets in 2h 14m`.
-///
-/// The level is in the Usage pane's words — `<1%`, `>99%`, an em dash for a
-/// level below nothing — since a `0%` beside a touched window, or a `100%`
-/// beside one with room left, says something the pane above it does not.
-///
-/// `window` is one [`since_reset`] has read at `now`, as the pane draws it: a
-/// window whose reset has come around since holds a level nothing measured,
-/// which is said as such rather than counted down from nothing — a replayed
-/// session is read long after the window it recorded came back — with the
-/// next reset where the window has a fixed one, and the five-hour window none,
-/// since it starts again only with the next request.
-///
-/// The reset is shown as the time left rather than as a wall clock, because
-/// what the operator is deciding is whether to wait, and a clock time would
-/// have to pick a time zone to be read in.
-fn window_hint(label: &str, window: UsageWindow, now: u64) -> String {
-    let share = crate::ui::window_share(window.utilization);
-    let used = share.trim();
-    let level = match window.utilization.is_finite() {
-        true => format!("{label} window {used}"),
-        false => format!("{label} window {used}, not measured since its reset"),
-    };
-    match (window.resets_at, window.utilization.is_finite()) {
-        (None, true) => format!("{level}, no reset time reported"),
-        (None, false) => level,
-        (Some(at), _) if at <= now => format!("{level}, already reset"),
-        (Some(at), _) => format!(
-            "{level}, resets in {}",
-            crate::clock::left(Duration::from_secs(at - now))
-        ),
-    }
-}
 
 /// What asking for one sub-agent's entries says before there are any agents.
 const NO_AGENTS_HINT: &str = "No sub-agents yet: the list holds the ones this conversation started";
@@ -21507,250 +21406,6 @@ mod tests {
         assert_eq!(app.scroll(), 0);
         app.scroll_down(20);
         assert_eq!(app.scroll(), 0);
-    }
-
-    /// A five-hour window a third gone with an hour and a half to run, and a
-    /// seven-day window a fifth gone with four days left.
-    fn windows(now: u64) -> UsageWindows {
-        UsageWindows {
-            five_hour: Some(UsageWindow {
-                utilization: 0.33,
-                resets_at: Some(now + 5_400),
-            }),
-            seven_day: Some(UsageWindow {
-                utilization: 0.23,
-                resets_at: Some(now + 367_200),
-            }),
-            using_overage: false,
-            overage: niobe_core::event::Overage::Unreported,
-        }
-    }
-
-    #[test]
-    fn cost_and_usage_reads_out_both_windows_and_when_each_comes_back() {
-        const NOW: u64 = 1_789_000_000;
-
-        let mut app = app();
-        app.apply(&Event::UsageWindows(windows(NOW)));
-
-        assert_eq!(
-            app.cost_hint(NOW),
-            "Cost & usage — 5h window 33%, resets in 1h 30m · 7d window 23%, resets in 4d 6h"
-        );
-    }
-
-    /// Cost & usage reads out the level the Usage pane draws, in the pane's
-    /// words: a window touched but under half a percent is not one nobody
-    /// used, one half a percent short of the whole is not gone, and a level
-    /// below nothing is no level at all.
-    #[test]
-    fn cost_and_usage_reads_a_window_as_the_usage_pane_draws_it() {
-        const NOW: u64 = 1_789_000_000;
-        let read_out = |five_hour: f64, seven_day: f64| {
-            let mut app = app();
-            let mut levels = windows(NOW);
-            levels.five_hour = levels.five_hour.map(|window| UsageWindow {
-                utilization: five_hour,
-                ..window
-            });
-            levels.seven_day = levels.seven_day.map(|window| UsageWindow {
-                utilization: seven_day,
-                ..window
-            });
-            app.apply(&Event::UsageWindows(levels));
-            app.cost_hint(NOW)
-        };
-
-        assert_eq!(
-            read_out(0.004, 0.995),
-            "Cost & usage — 5h window <1%, resets in 1h 30m · 7d window >99%, resets in 4d 6h"
-        );
-        assert_eq!(
-            read_out(-0.2, 1.0),
-            "Cost & usage — 5h window —, resets in 1h 30m · 7d window 100%, resets in 4d 6h"
-        );
-    }
-
-    #[test]
-    fn cost_and_usage_on_a_session_with_no_windows_says_what_it_does_not_do_yet() {
-        let mut app = app();
-        assert!(
-            app.cost_hint(0)
-                .contains("the usage breakdown is not implemented yet")
-        );
-
-        // Choosing it is what puts the line under the transcript, read at the
-        // moment the loop last ticked, before the windows come back.
-        const NOW: u64 = 1_789_000_000;
-        app.apply(&Event::UsageWindows(windows(NOW)));
-        app.tick(
-            Instant::now(),
-            Some(Stamp::new(
-                std::time::UNIX_EPOCH + Duration::from_secs(NOW),
-                None,
-            )),
-        );
-        app.perform(crate::menu::Action::Usage);
-        assert!(
-            app.hint()
-                .is_some_and(|hint| hint.contains("5h window 33%")),
-            "{:?}",
-            app.hint()
-        );
-    }
-
-    /// The Usage pane draws none of the levels a session recorded under one
-    /// profile once it is taken up again under another, since they are
-    /// another account's; Cost & usage reads the same levels out, so it
-    /// withholds them too.
-    #[test]
-    fn cost_and_usage_reads_out_no_window_another_profile_recorded() {
-        const NOW: u64 = 1_789_000_000;
-        let resumed_under = |profile: &str| {
-            let mut app = app();
-            app.apply(&Event::SessionMeta(SessionMeta {
-                backend: Backend::Claude,
-                profile: "max".to_owned(),
-                model: Some("claude-opus-5".to_owned()),
-                backend_session: None,
-            }));
-            app.apply(&Event::UsageWindows(windows(NOW)));
-            app.resumed();
-            app.with_profile(SelectedProfile {
-                name: profile.to_owned(),
-                backend: Backend::Claude,
-                models: Vec::new(),
-                billing: None,
-            })
-        };
-
-        assert!(
-            resumed_under("max")
-                .cost_hint(NOW)
-                .contains("5h window 33%"),
-            "the profile's own levels are read out"
-        );
-        let other = resumed_under("company").cost_hint(NOW);
-        assert!(!other.contains("window"), "{other}");
-    }
-
-    #[test]
-    fn a_window_that_has_since_come_back_is_not_counted_down_from_nothing() {
-        const NOW: u64 = 1_789_000_000;
-
-        let mut app = app();
-        app.apply(&Event::UsageWindows(UsageWindows {
-            five_hour: Some(UsageWindow {
-                utilization: 0.9,
-                resets_at: Some(NOW - 1),
-            }),
-            seven_day: Some(UsageWindow {
-                utilization: 0.4,
-                resets_at: None,
-            }),
-            using_overage: true,
-            overage: niobe_core::event::Overage::Unreported,
-        }));
-
-        // The level before the reset is not now's, and spending beyond the
-        // plan was a state of the window that was full, as the pane draws it.
-        assert_eq!(
-            app.cost_hint(NOW),
-            "Cost & usage — 5h window —, not measured since its reset · 7d window 40%, no \
-             reset time reported"
-        );
-    }
-
-    /// A seven-day window comes back at the same moment every week, so once
-    /// its reset has passed Cost & usage counts down to the next one, as the
-    /// pane names it, beside a level nothing has measured since.
-    #[test]
-    fn a_seven_day_window_that_has_come_back_counts_down_to_its_next_reset() {
-        const NOW: u64 = 1_789_000_000;
-
-        let mut app = app();
-        app.apply(&Event::UsageWindows(UsageWindows {
-            five_hour: None,
-            seven_day: Some(UsageWindow {
-                utilization: 0.4,
-                resets_at: Some(NOW - 3_600),
-            }),
-            using_overage: false,
-            overage: niobe_core::event::Overage::Unreported,
-        }));
-
-        assert_eq!(
-            app.cost_hint(NOW),
-            "Cost & usage — 7d window —, not measured since its reset, resets in 6d 23h"
-        );
-    }
-
-    /// Windows an earlier session recorded are what the pane draws until this
-    /// session's backend reports, so Cost & usage reads them out too, said to
-    /// be an earlier reading in the pane's words.
-    #[test]
-    fn cost_and_usage_reads_out_an_earlier_sessions_windows_as_the_pane_dates_them() {
-        const NOW: u64 = 1_789_000_000;
-
-        let app = app().with_carried_windows(
-            windows(NOW),
-            std::time::UNIX_EPOCH + Duration::from_secs(NOW - 600),
-        );
-
-        assert!(
-            matches!(app.plan_windows_at(NOW), PlanWindows::Carried { .. }),
-            "{:?}",
-            app.plan_windows_at(NOW)
-        );
-        assert_eq!(
-            app.cost_hint(NOW),
-            "Cost & usage — 5h window 33%, resets in 1h 30m · 7d window 23%, resets in 4d 6h · \
-             as of an earlier session"
-        );
-    }
-
-    /// Cost & usage and the Usage pane read the windows at one moment alike:
-    /// once a five-hour window's reset has come around with no newer report,
-    /// the pane draws its level unmeasured and no `extra` row, so the menu
-    /// reads out neither the stale level nor the plan spending beyond its fee.
-    #[test]
-    fn cost_and_usage_reads_a_window_that_has_since_reset_as_the_usage_pane_does() {
-        const NOW: u64 = 1_789_000_000;
-
-        let mut app = app();
-        app.apply(&Event::UsageWindows(UsageWindows {
-            five_hour: Some(UsageWindow {
-                utilization: 0.9,
-                resets_at: Some(NOW - 1),
-            }),
-            seven_day: None,
-            using_overage: true,
-            overage: niobe_core::event::Overage::Unreported,
-        }));
-        app.tick(
-            Instant::now(),
-            Some(Stamp::new(
-                std::time::UNIX_EPOCH + Duration::from_secs(NOW),
-                None,
-            )),
-        );
-
-        let PlanWindows::Reported { windows, .. } = app.plan_windows() else {
-            panic!("the session's own report is what the pane draws");
-        };
-        assert!(
-            windows
-                .five_hour
-                .is_some_and(|window| window.utilization.is_nan())
-                && !windows.using_overage,
-            "the pane draws the window unmeasured and no extra row: {windows:?}"
-        );
-
-        app.perform(crate::menu::Action::Usage);
-        assert_eq!(
-            app.hint(),
-            Some("Cost & usage — 5h window —, not measured since its reset")
-        );
     }
 
     #[test]
@@ -29281,12 +28936,7 @@ mod tests {
     fn what_the_shell_cannot_do_says_why_rather_than_doing_nothing() {
         use crate::menu::Action;
 
-        for action in [
-            Action::SignIn,
-            Action::Resume,
-            Action::Rewind,
-            Action::Hooks,
-        ] {
+        for action in [Action::SignIn, Action::Resume, Action::Rewind] {
             let mut app = app();
             app.perform(action);
             assert!(
