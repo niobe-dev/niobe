@@ -155,6 +155,19 @@ const TITLE_SAVE: &[u8] = b"\x1b[22;0t";
 /// Pops what [`TITLE_SAVE`] pushed (`CSI 23 ; 0 t`), putting that title back.
 const TITLE_RESTORE: &[u8] = b"\x1b[23;0t";
 
+/// Whether the terminal was last told of progress it still shows on its tab
+/// or taskbar, and so is owed [`crate::alert::PROGRESS_CLEARED`] as it is
+/// handed back. Kept here rather than asked of the guard's owner, since the
+/// panic hook hands the terminal back without it.
+static PROGRESS_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the progress just written leaves the terminal showing some,
+/// which every way the terminal is handed back then takes away. Never set
+/// for a terminal not known to read it, which is never written one.
+pub fn progress_shown(shown: bool) {
+    PROGRESS_SHOWN.store(shown, Ordering::SeqCst);
+}
+
 /// Asks which keyboard enhancements the terminal has on, then for its primary
 /// device attributes.
 ///
@@ -372,7 +385,8 @@ fn enter_screen(out: &mut impl Write) -> io::Result<()> {
 /// into the shell the operator returns to at every click and every paste. The keyboard is popped before the
 /// alternate screen is left, because the protocol keeps one stack per screen
 /// and the push was made on this one. The title goes back last, on the screen
-/// the operator returns to.
+/// the operator returns to, and the progress a tab shows after it, where the
+/// shell left some.
 fn leave(out: &mut impl Write, keyboard: Asked) -> io::Result<()> {
     out.write_all(MOUSE_OFF)?;
     out.write_all(PASTE_OFF)?;
@@ -383,6 +397,9 @@ fn leave(out: &mut impl Write, keyboard: Asked) -> io::Result<()> {
     }
     execute!(out, LeaveAlternateScreen, Show)?;
     out.write_all(TITLE_RESTORE)?;
+    if PROGRESS_SHOWN.swap(false, Ordering::SeqCst) {
+        out.write_all(crate::alert::PROGRESS_CLEARED.as_bytes())?;
+    }
     out.flush()
 }
 

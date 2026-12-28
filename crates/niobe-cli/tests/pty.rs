@@ -532,6 +532,10 @@ fn shell_command(slave: &File, cwd: &Path) -> Command {
         // Which notification the shell sends is read off it, and the
         // terminal running the tests is not the one under test.
         .env_remove("TERM_PROGRAM")
+        .env_remove("TERM_PROGRAM_VERSION")
+        // So is whether it shows progress on a tab.
+        .env_remove("TERM_FEATURES")
+        .env_remove("WT_SESSION")
         // A Niobe session hands its own commands this switch, which the
         // stand-ins report; the binary under test is to set it itself.
         .env_remove("CLAUDE_CODE_DISABLE_CRON")
@@ -2849,13 +2853,19 @@ const WRITES_DOWN_ITS_ARGUMENTS_CLAUDE: &str = "#!/bin/sh\n\
 /// Sends a turn in a terminal that says it is iTerm2 under the user config
 /// `config`, and gives back everything that reached the terminal.
 fn a_turn_ended_in_iterm(config: &str) -> String {
+    a_turn_ended_in(config, &[("TERM_PROGRAM", "iTerm.app")])
+}
+
+/// What reached the terminal over a session under `config`, on a terminal
+/// whose environment says `said`, that sent two turns and quit.
+fn a_turn_ended_in(config: &str, said: &[(&str, &str)]) -> String {
     let repo = repo();
     put_stand_in(repo.path(), WRITES_DOWN_ITS_ARGUMENTS_CLAUDE);
     let home = user_config(config);
     let (terminal, slave) = Terminal::open();
     let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
-        .env("TERM_PROGRAM", "iTerm.app")
         .env("TERM", "xterm-256color")
+        .envs(said.iter().copied())
         .spawn()
         .expect("the niobe binary runs");
 
@@ -2894,6 +2904,90 @@ fn a_turn_that_ends_rings_the_bell_and_sends_the_terminal_s_notification() {
         .find("\x1b]2;\u{2713} ")
         .unwrap_or_else(|| panic!("the title never said the turn was done: {drawn:?}"));
     assert!(working < done, "{drawn:?}");
+    assert!(
+        !drawn.contains("\x1b]9;4"),
+        "an iTerm2 whose features list no progress would show it as a notification: {drawn:?}"
+    );
+}
+
+/// The progress Ghostty shows on its tab while a turn runs, and none once
+/// it has ended.
+const WORKING: &str = "\x1b]9;4;3\x1b\\";
+const WAITING: &str = "\x1b]9;4;4;100\x1b\\";
+const NO_PROGRESS: &str = "\x1b]9;4;0\x1b\\";
+const GHOSTTY: [(&str, &str); 2] = [
+    ("TERM_PROGRAM", "ghostty"),
+    ("TERM_PROGRAM_VERSION", "1.2.3"),
+];
+
+/// A terminal that shows progress on its tab is told a turn is running, and
+/// that it ended.
+#[test]
+fn a_turn_shows_progress_on_a_terminal_that_reads_it_until_it_ends() {
+    let drawn = a_turn_ended_in(
+        "default_profile = \"max\"\n\n[profiles.max]\nbackend = \"claude\"\n",
+        &GHOSTTY,
+    );
+    let working = drawn
+        .find(WORKING)
+        .unwrap_or_else(|| panic!("no progress while the turn ran: {drawn:?}"));
+    let cleared = drawn
+        .rfind(NO_PROGRESS)
+        .unwrap_or_else(|| panic!("the progress was never taken away: {drawn:?}"));
+    assert!(working < cleared, "{drawn:?}");
+    assert!(
+        !drawn[cleared..].contains(WORKING),
+        "progress was left after the turns ended: {drawn:?}"
+    );
+}
+
+/// Progress goes with the bell, so a config that turns the bell off turns
+/// it off too.
+#[test]
+fn a_config_that_turns_the_bell_off_shows_no_progress() {
+    let drawn = a_turn_ended_in(
+        "default_profile = \"max\"\n\n[notify]\nbell = false\n\n\
+         [profiles.max]\nbackend = \"claude\"\n",
+        &GHOSTTY,
+    );
+    assert!(!drawn.contains("\x1b]9;4"), "{drawn:?}");
+}
+
+/// A question waiting shows on the tab, and every way the terminal is
+/// handed back takes it away, after the title it had is put back.
+#[test]
+fn a_question_s_progress_is_taken_away_on_a_quit_and_on_a_sigterm() {
+    for sigterm in [false, true] {
+        let repo = repo();
+        let home = stand_in(repo.path(), ASKS_TO_RUN_CLAUDE);
+        let (terminal, slave) = Terminal::open();
+        let mut shell = shell_driving_the_stand_in(&slave, repo.path(), home.path())
+            .envs(GHOSTTY)
+            .spawn()
+            .expect("the niobe binary runs");
+
+        terminal.shows(OPENING_FRAME);
+        terminal.typed(b"go\r");
+        terminal.shows(WAITING);
+        match sigterm {
+            true => signal(&shell, Signal::TERM),
+            false => terminal.typed(CTRL_Q),
+        }
+        let (_, status) = ended(&mut shell);
+        let (drawn, cooked) = released(terminal, slave);
+        assert!(
+            status.success(),
+            "sigterm {sigterm}: ended with {status}: {drawn}"
+        );
+        assert_handed_back(&drawn, cooked, "a question's progress shown");
+        let restored = drawn
+            .rfind(RESTORED)
+            .unwrap_or_else(|| panic!("sigterm {sigterm}: never handed back: {drawn:?}"));
+        assert!(
+            drawn[restored..].contains(NO_PROGRESS),
+            "sigterm {sigterm}: the progress was left on the tab: {drawn:?}"
+        );
+    }
 }
 
 /// With both switches off nothing calls the operator back: not one bell

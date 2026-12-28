@@ -80,6 +80,11 @@ pub struct Alerts {
     /// the terminal had is put back as the shell hands the terminal back,
     /// whether or not this is on.
     pub title: bool,
+    /// Whether the terminal is told how the session stands as the progress
+    /// it shows on its tab or taskbar (`OSC 9;4`): only a terminal known to
+    /// read it, since one that reads `OSC 9` as a notification and not this
+    /// would show its numbers as one.
+    pub progress: bool,
 }
 
 impl Alerts {
@@ -151,6 +156,26 @@ impl Alerts {
     }
 }
 
+impl Alerts {
+    /// The progress the terminal shows for a session in `situation`:
+    /// indeterminate while it works, paused and full while a question waits
+    /// for the operator, and none otherwise — [`PROGRESS_CLEARED`]. `None`
+    /// where the terminal is not told.
+    pub fn progress(&self, situation: Situation) -> Option<&'static str> {
+        if !self.progress {
+            return None;
+        }
+        Some(match situation {
+            Situation::Working => "\x1b]9;4;3\x1b\\",
+            Situation::NeedsYou => "\x1b]9;4;4;100\x1b\\",
+            Situation::Done | Situation::Idle => PROGRESS_CLEARED,
+        })
+    }
+}
+
+/// The `OSC 9;4` that takes the progress a terminal shows away.
+pub const PROGRESS_CLEARED: &str = "\x1b]9;4;0\x1b\\";
+
 /// The most cells of the session's title the terminal's title holds.
 pub const SESSION_COLUMNS: usize = 40;
 
@@ -186,6 +211,7 @@ mod tests {
             bell: true,
             notification: None,
             title: false,
+            progress: false,
         };
         assert_eq!(bell.sequence(Alert::NeedsYou, "niobe"), "\x07");
         assert_eq!(bell.sequence(Alert::TurnEnded, "niobe"), "\x07");
@@ -197,6 +223,7 @@ mod tests {
             bell: false,
             notification: Some(Notification::Osc9),
             title: false,
+            progress: false,
         };
         assert_eq!(
             osc9.sequence(Alert::NeedsYou, "niobe"),
@@ -206,6 +233,7 @@ mod tests {
             bell: true,
             notification: Some(Notification::Osc777),
             title: false,
+            progress: false,
         };
         assert_eq!(
             osc777.sequence(Alert::TurnEnded, "shop"),
@@ -219,6 +247,7 @@ mod tests {
             bell: false,
             notification: Some(Notification::Osc777),
             title: false,
+            progress: false,
         };
         assert_eq!(
             osc777.sequence(Alert::NeedsYou, "a\x07b\x1b]0;x;c\u{9c}"),
@@ -238,6 +267,7 @@ mod tests {
             bell: false,
             notification: Some(Notification::Osc9),
             title: false,
+            progress: false,
         };
 
         assert_eq!(
@@ -246,6 +276,7 @@ mod tests {
                 bell: false,
                 notification: Some(Notification::Osc9),
                 title: false,
+                progress: false,
             }
             .sequence(Alert::NeedsYou, "shop")
         );
@@ -321,6 +352,22 @@ mod tests {
             "a wide character that would not fit is left out whole: {session:?}"
         );
         assert!(session.ends_with('\u{2026}'), "{session:?}");
+    }
+
+    #[test]
+    fn the_progress_says_working_waiting_on_the_operator_or_nothing() {
+        let told = Alerts {
+            progress: true,
+            ..Alerts::none()
+        };
+        assert_eq!(told.progress(Situation::Working), Some("\x1b]9;4;3\x1b\\"));
+        assert_eq!(
+            told.progress(Situation::NeedsYou),
+            Some("\x1b]9;4;4;100\x1b\\")
+        );
+        assert_eq!(told.progress(Situation::Done), Some(PROGRESS_CLEARED));
+        assert_eq!(told.progress(Situation::Idle), Some(PROGRESS_CLEARED));
+        assert_eq!(Alerts::none().progress(Situation::Working), None);
     }
 
     #[test]

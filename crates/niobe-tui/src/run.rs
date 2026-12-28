@@ -8,7 +8,7 @@
 //! a runtime in the binary and in the backtrace.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -432,6 +432,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
     // nothing writes none; forgotten whenever the terminal was handed back,
     // which put the title it had before back.
     let mut titled: Option<String> = None;
+    // The progress last told the terminal and when, so that it is told again
+    // only where it changed or is due again; forgotten as the title is, since
+    // handing the terminal back took it away.
+    let mut progressed: Option<Said> = None;
 
     // A closure, so that a loop that fails — the terminal it draws on closing
     // under it — is still followed by what ends a session: the commands it
@@ -503,6 +507,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 let area = terminal.size()?;
                 terminal.resize(area.into())?;
                 titled = None;
+                progressed = None;
             }
             draw_frame(terminal, app, machine.shape)?;
             // After the draw, so that the question the operator is called back
@@ -510,6 +515,9 @@ fn event_loop<B: Backend<Error = io::Error>>(
             ring_for(app, machine.ring)?;
             // After the call back, which is what marks a turn done.
             title_for(app, &mut titled, machine.ring)?;
+            if let Some(shown) = progress_for(app, &mut progressed, Instant::now(), machine.ring)? {
+                crate::terminal::progress_shown(shown);
+            }
 
             match machine.wait.input(wait_for(producing, app))? {
                 Input::Ready => {
@@ -571,6 +579,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 let area = terminal.size()?;
                 terminal.resize(area.into())?;
                 titled = None;
+                progressed = None;
             }
         }
         Ok(())
@@ -673,6 +682,41 @@ fn title_for(
     ring(&title)?;
     *titled = Some(title);
     Ok(())
+}
+
+/// A progress told the terminal, and when it was told.
+type Said = (&'static str, Instant);
+
+/// How long a progress the terminal shows goes before it is told again:
+/// Ghostty takes one it has not heard of for about fifteen seconds as left
+/// behind by a program that ended, and stops showing it.
+const PROGRESS_AGAIN: Duration = Duration::from_secs(5);
+
+/// Tells the terminal the progress that says how the session stands, where
+/// the shell was asked to and it is not what `progressed` says was last told
+/// — or is, but is still shown and due again by `now`. Hands back whether
+/// the terminal shows progress after what was written, `None` where nothing
+/// was; a terminal that was told nothing shows none, so none is cleared.
+fn progress_for(
+    app: &App,
+    progressed: &mut Option<Said>,
+    now: Instant,
+    ring: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<Option<bool>> {
+    let Some(progress) = app.alerts().progress(app.situation()) else {
+        return Ok(None);
+    };
+    let shown = progress != crate::alert::PROGRESS_CLEARED;
+    let told = match *progressed {
+        Some((said, at)) => said == progress && (!shown || now.duration_since(at) < PROGRESS_AGAIN),
+        None => !shown,
+    };
+    if told {
+        return Ok(None);
+    }
+    ring(progress)?;
+    *progressed = Some((progress, now));
+    Ok(Some(shown))
 }
 
 /// What ends a session, whether its loop ended or failed: a command still
@@ -1402,6 +1446,57 @@ mod tests {
             written,
             [idle, idle],
             "a title that did not change was written"
+        );
+    }
+
+    /// Ghostty stops showing a progress it has not heard of for about
+    /// fifteen seconds, so one still shown is told again; one taken away is
+    /// told once, and a terminal never told of any is not told it has none.
+    #[test]
+    fn progress_is_told_when_it_changes_again_while_it_is_shown_and_cleared_once() {
+        let mut app = App::new(Repo::default())
+            .attached()
+            .with_alerts(crate::alert::Alerts {
+                progress: true,
+                ..crate::alert::Alerts::none()
+            });
+        let mut written = Vec::new();
+        let mut shown = Vec::new();
+        let mut progressed = None;
+        let start = Instant::now();
+        let mut tell = |app: &App, progressed: &mut Option<Said>, after: u64| {
+            let mut ring = |bytes: &str| -> io::Result<()> {
+                written.push(bytes.to_owned());
+                Ok(())
+            };
+            let told = progress_for(
+                app,
+                progressed,
+                start + Duration::from_secs(after),
+                &mut ring,
+            )
+            .expect("the sink takes it");
+            shown.push(told);
+        };
+        tell(&app, &mut progressed, 0);
+        app.on_paste("go");
+        app.submit();
+        tell(&app, &mut progressed, 1);
+        tell(&app, &mut progressed, 2);
+        tell(&app, &mut progressed, 1 + PROGRESS_AGAIN.as_secs());
+        app.apply(&niobe_core::event::Event::TurnEnded);
+        tell(&app, &mut progressed, 20);
+        tell(&app, &mut progressed, 60);
+
+        let working = "\x1b]9;4;3\x1b\\";
+        assert_eq!(
+            written,
+            [working, working, crate::alert::PROGRESS_CLEARED],
+            "{shown:?}"
+        );
+        assert_eq!(
+            shown,
+            [None, Some(true), None, Some(true), Some(false), None]
         );
     }
 

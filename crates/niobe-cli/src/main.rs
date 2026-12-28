@@ -211,6 +211,15 @@ fn run(
             std::env::var("TMUX").ok().as_deref(),
             std::env::var("STY").ok().as_deref(),
         ),
+        progress: alerts::progress_for(alerts::Said {
+            program: std::env::var("TERM_PROGRAM").ok().as_deref(),
+            version: std::env::var("TERM_PROGRAM_VERSION").ok().as_deref(),
+            features: std::env::var("TERM_FEATURES").ok().as_deref(),
+            windows_terminal: std::env::var("WT_SESSION").ok().as_deref(),
+            term: std::env::var("TERM").ok().as_deref(),
+            tmux: std::env::var("TMUX").ok().as_deref(),
+            sty: std::env::var("STY").ok().as_deref(),
+        }),
     };
     let mut next = match command {
         Command::Shell => shell(profile, &asked, Opening::New)?,
@@ -443,6 +452,9 @@ struct Asked {
     /// The desktop notification the terminal shows, where it shows one. Read
     /// from the environment here for the same reason.
     notification: Option<niobe_tui::Notification>,
+    /// Whether the terminal shows the progress `OSC 9;4` sets. Read from the
+    /// environment here for the same reason.
+    progress: bool,
 }
 
 /// The palette a session opens in at `root`: see [`theme_in_force`].
@@ -675,7 +687,11 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
-                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
+                    .with_alerts(alerts::alerts(
+                        loaded.config.notify(),
+                        asked.notification,
+                        asked.progress,
+                    ))
                     .with_decisions_asked(loaded.config.decisions())
                     .with_commands_handed(loaded.config.hand_commands())
                     .with_edits_handed(loaded.config.hand_edits()),
@@ -1083,7 +1099,11 @@ fn resume(
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
-                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification)),
+                    .with_alerts(alerts::alerts(
+                        loaded.config.notify(),
+                        asked.notification,
+                        asked.progress,
+                    )),
             ),
         ),
         &loaded,
@@ -1480,7 +1500,11 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
-                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification)),
+                    .with_alerts(alerts::alerts(
+                        loaded.config.notify(),
+                        asked.notification,
+                        asked.progress,
+                    )),
             ),
         ),
         &loaded,
@@ -3912,6 +3936,7 @@ mod tests {
                 terse: None,
                 depth: Depth::Sixteen,
                 notification: None,
+                progress: false,
             },
             Path::new("/r"),
             None,
@@ -4034,6 +4059,7 @@ mod tests {
                     terse: None,
                     depth: Depth::Sixteen,
                     notification: None,
+                    progress: false,
                 },
                 Path::new("/r"),
                 None,
