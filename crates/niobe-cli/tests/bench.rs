@@ -181,10 +181,9 @@ fn each_task_is_judged_by_its_own_check_and_a_failure_keeps_its_copy() {
 }
 
 /// A `claude` that does what [`DOES_IT_CLAUDE`] does, and says fewer words
-/// where it was started with an appended system prompt, which is how
-/// Niobe's terse instruction reaches it.
+/// where its appended system prompt holds Niobe's terse instruction.
 const SHORTER_WHEN_TERSE: &str = r#"#!/bin/sh
-case "$*" in *--append-system-prompt*) out=3 ;; *) out=5 ;; esac
+case "$*" in *"Keep your replies to the user terse"*) out=3 ;; *) out=5 ;; esac
 usage="{\"input_tokens\":10,\"output_tokens\":$out,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}"
 read -r first
 read -r turn

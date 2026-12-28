@@ -173,8 +173,9 @@ const TITLE_LEAD: &str = "The prompts the operator sent in this session, oldest 
 ///
 /// The CLI hands it to the model as the refused call's result, where it is
 /// otherwise indistinguishable from a tool that broke, so it names who
-/// refused.
-const REFUSED: &str = "The operator denied this call in Niobe.";
+/// refused — in the operator's own voice, as every other word Niobe sends on
+/// their behalf is, so that the agent is not taught to speak of them.
+const REFUSED: &str = "I denied this call in Niobe.";
 
 /// What the CLI is waiting on an answer to: the tool call it asked about, and
 /// the id the answer is addressed to, with the arguments to approve.

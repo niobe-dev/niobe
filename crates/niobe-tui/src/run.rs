@@ -3868,8 +3868,7 @@ mod tests {
         assert_eq!(
             backend.said,
             [Some(
-                "The operator denied this call in Niobe and answered instead: open a PR instead"
-                    .to_owned()
+                "I denied this call in Niobe and answered instead: open a PR instead".to_owned()
             )]
         );
         assert_eq!(

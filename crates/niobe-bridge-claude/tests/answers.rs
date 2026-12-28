@@ -308,15 +308,23 @@ fn a_refusal_made_here_reads_as_denied_though_the_cli_never_announces_it() {
 
     // What the model is told is what the CLI put in the tool result, word for
     // word, so it has to say the call was refused rather than that it broke.
+    // The recording was made while the refusal still spoke of the operator in
+    // the third person; the CLI hands the words over as they are, so the
+    // result it carries is that refusal, and only the subject has changed.
     let refusal = &answers[1]["response"]["response"];
     assert_eq!(refusal["behavior"], "deny");
+    let message = refusal["message"].as_str().expect("a refusal says why");
+    let said = "denied this call in Niobe.";
+    assert!(message.ends_with(said), "{message}");
     let told = std::fs::read_to_string(recording())
         .expect("the recording is readable")
         .contains(&format!(
-            r#""content":{},"is_error":true"#,
-            refusal["message"]
+            r#""content":"The operator {said}","is_error":true"#
         ));
-    assert!(told, "the recording does not carry {refusal} as the result");
+    assert!(
+        told,
+        "the recording does not carry the refusal as the result"
+    );
 
     assert_eq!(outcome_of(&events, WRITE), ToolOutcome::Denied);
     let refusals = events

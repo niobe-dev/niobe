@@ -431,13 +431,11 @@ fn a_terse_turn_appends_the_prompt_to_the_clis_system_prompt_and_says_so() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(json(&output)["terse"], true);
     let argv = std::fs::read_to_string(setup.repo().join("argv.txt")).expect("the CLI ran");
-    let after = argv
-        .lines()
-        .skip_while(|arg| *arg != "--append-system-prompt")
-        .nth(1)
+    let (_, after) = argv
+        .split_once("--append-system-prompt\n")
         .expect("a system prompt is appended");
     assert!(
-        after.starts_with("Keep your replies to the user terse"),
+        after.contains("Keep your replies to the user terse"),
         "{argv}"
     );
 
@@ -445,7 +443,10 @@ fn a_terse_turn_appends_the_prompt_to_the_clis_system_prompt_and_says_so() {
     let output = plain.run(&["-p", "fix it", "--json"]);
     assert_eq!(json(&output)["terse"], false);
     let argv = std::fs::read_to_string(plain.repo().join("argv.txt")).expect("the CLI ran");
-    assert!(!argv.contains("--append-system-prompt"), "{argv}");
+    assert!(
+        !argv.contains("Keep your replies to the user terse"),
+        "{argv}"
+    );
 }
 
 /// A worktree the agent enters is checked out from the remote's default

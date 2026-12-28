@@ -278,6 +278,18 @@ impl Default for Gating {
     }
 }
 
+/// What every new conversation appends to the backend's system prompt: to
+/// speak to the operator rather than of them.
+///
+/// A repository's instructions and the notes the agent keeps for itself can
+/// name the operator in the third person, and the agent then writes of them
+/// as "he" or by their name in what it says to them — in its notes between
+/// calls above all. Niobe's own words to the agent speak as the operator,
+/// in the first person, so they do not teach it that voice too.
+pub const ADDRESSED: &str = "Address the person you are working with as \"you\". Do not refer \
+    to them in the third person or by name in anything you write to them, including your notes \
+    between steps, even where the project's files or your own notes do.";
+
 /// What a terse conversation appends to the backend's system prompt.
 ///
 /// Prose is what it shortens. Code, commands, paths, errors and security
@@ -957,12 +969,12 @@ fn resumed_into_worktree(dir: Option<&Path>, root: &Path, id: &str) -> Option<St
 /// text, so that what reaches the model does not turn on how the CLI treats
 /// the flag given twice.
 /// `None` for a conversation carried on, which keeps the prompt it began
-/// with, and for one asked for nothing.
+/// with; every new one is asked at least [`ADDRESSED`].
 fn appended(with: &Attach) -> Option<String> {
     if with.resume.is_some() {
         return None;
     }
-    let mut parts = Vec::new();
+    let mut parts = vec![ADDRESSED.to_owned()];
     if with.terse {
         parts.push(TERSE.to_owned());
     }
@@ -972,10 +984,7 @@ fn appended(with: &Attach) -> Option<String> {
     if with.measure.is_some() {
         parts.push(resources_asked());
     }
-    match parts.is_empty() {
-        true => None,
-        false => Some(parts.join("\n\n")),
-    }
+    Some(parts.join("\n\n"))
 }
 
 /// The name Logos' MCP server calls itself as it connects, and the file name
@@ -2767,7 +2776,13 @@ mod tests {
         assert_eq!(env("NIOBE_MEASURE"), Some("/tmp/r/commands"));
         assert_eq!(env("NIOBE_RESOURCES"), Some("/tmp/r/reading.json"));
         assert_eq!(env("NIOBE_SHELL_PREFIX_BEFORE"), Some("/opt/mine"));
-        assert_eq!(started.args, ["--append-system-prompt", &resources_asked()]);
+        assert_eq!(
+            started.args,
+            [
+                "--append-system-prompt",
+                &format!("{ADDRESSED}\n\n{}", resources_asked())
+            ]
+        );
 
         let audited = options("audited", &measured);
         assert_eq!(
@@ -2803,6 +2818,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_conversation_is_asked_to_address_the_operator_as_you_and_one_carried_on_is_not() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let options = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
+                .expect("the profile names no settings file to be missing")
+        };
+
+        let new = options(&Attach::default());
+        assert_eq!(new.args, ["--append-system-prompt", ADDRESSED]);
+        let carried_on = options(&Attach {
+            resume: Some("4c1a".to_owned()),
+            ..Attach::default()
+        });
+        assert!(
+            !carried_on
+                .args
+                .iter()
+                .any(|arg| arg == "--append-system-prompt"),
+            "{:?}",
+            carried_on.args
+        );
+        assert!(ADDRESSED.contains("\"you\""), "{ADDRESSED}");
+    }
+
+    #[test]
     fn with_logos_installed_the_decisions_are_asked_only_unless_its_server_connects() {
         let config = config("[profiles.max]\nbackend = \"claude\"\n");
         let selected = config
@@ -2824,7 +2868,7 @@ mod tests {
             without.args,
             [
                 "--append-system-prompt",
-                &format!("{TERSE}\n\n{}", decisions_asked())
+                &format!("{ADDRESSED}\n\n{TERSE}\n\n{}", decisions_asked())
             ],
             "no Logos: asked in the system prompt, as always"
         );
@@ -2836,7 +2880,7 @@ mod tests {
         });
         assert_eq!(
             with.args,
-            ["--append-system-prompt", TERSE],
+            ["--append-system-prompt", &format!("{ADDRESSED}\n\n{TERSE}")],
             "the system prompt carries no `DECISION:` request of its own"
         );
         let unless = with
@@ -2916,9 +2960,17 @@ mod tests {
         };
         assert_eq!(
             args(&terse),
-            ["--append-system-prompt", TERSE, "--add-dir", "/other"]
+            [
+                "--append-system-prompt",
+                &format!("{ADDRESSED}\n\n{TERSE}"),
+                "--add-dir",
+                "/other"
+            ]
         );
-        assert_eq!(args(&Attach::default()), ["--add-dir", "/other"]);
+        assert_eq!(
+            args(&Attach::default()),
+            ["--append-system-prompt", ADDRESSED, "--add-dir", "/other"]
+        );
         let both = Attach {
             decisions: true,
             ..terse.clone()
@@ -2927,7 +2979,7 @@ mod tests {
             args(&both),
             [
                 "--append-system-prompt",
-                &format!("{TERSE}\n\n{}", decisions_asked()),
+                &format!("{ADDRESSED}\n\n{TERSE}\n\n{}", decisions_asked()),
                 "--add-dir",
                 "/other"
             ],
@@ -3041,7 +3093,11 @@ mod tests {
             let (copy, _) = handed(&options);
             assert!(gated(&copy), "{given}: {copy}");
             assert_eq!(copy["model"], model, "{given}");
-            assert_eq!(options.args, ["--add-dir", "/other"], "{given}");
+            assert_eq!(
+                options.args,
+                ["--append-system-prompt", ADDRESSED, "--add-dir", "/other"],
+                "{given}"
+            );
         }
     }
 
@@ -3787,7 +3843,17 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("nothing relative names a repository file");
-        assert_eq!(options.args, ["--model", "opus", "--mcp-config", &absolute]);
+        assert_eq!(
+            options.args,
+            [
+                "--append-system-prompt",
+                ADDRESSED,
+                "--model",
+                "opus",
+                "--mcp-config",
+                &absolute
+            ]
+        );
 
         let config = Config::parse(
             "[profiles.max]\nbackend = \"claude\"\nargs = [\"--mcp-config\", \"mcp.json\"]\n",
@@ -3800,7 +3866,15 @@ mod tests {
             .expect("a profile was selected");
         let options = claude_options(&root, &selected, &Attach::default(), &NO_DIRS)
             .expect("the repository's own profile names its own file");
-        assert_eq!(options.args, ["--mcp-config", "mcp.json"]);
+        assert_eq!(
+            options.args,
+            [
+                "--append-system-prompt",
+                ADDRESSED,
+                "--mcp-config",
+                "mcp.json"
+            ]
+        );
     }
 
     #[test]
@@ -4087,7 +4161,11 @@ mod tests {
             .expect("nothing of the profile's is in force");
 
         assert!(options.env.is_empty(), "{:?}", options.env);
-        assert!(options.args.is_empty(), "{:?}", options.args);
+        assert_eq!(
+            options.args,
+            ["--append-system-prompt", ADDRESSED],
+            "nothing of the profile's, only Niobe's own words"
+        );
         let argv = options.argv().join(" ");
         assert!(!argv.contains("somewhere-else"), "{argv}");
         assert!(!argv.contains("--settings"), "{argv}");

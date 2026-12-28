@@ -1114,8 +1114,10 @@ reviewers that encode both, for an agent working in this tree.
   as written. Every declaration is one of the paths a config may name. A
   file such a script reads or runs in turn is not covered. `backend.rs` is the only module
   that names a bridge, so it is also where the `claude` CLI's own sessions are found and read in,
-  and where the words a terse conversation, one asked for its decisions, and one told it can read
-  what its work took from the machine append to the CLI's system prompt are written — the
+  and where the words every new conversation, a terse one, one asked for its decisions, and one
+  told it can read what its work took from the machine append to the CLI's system prompt are
+  written — every new one asked to address the operator as "you", never in the third person or
+  by name, whatever the project's files or its own notes call them — the
   decisions asked for only unless Logos' MCP server connects where `logos` is installed, since its
   own instructions ask for them — and the
   environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,

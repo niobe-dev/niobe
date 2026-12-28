@@ -24,7 +24,7 @@ pub type BridgeError = Box<dyn std::error::Error + Send + Sync>;
 /// of choosing an answer, as a backend hands the refusal to the agent: the
 /// words follow whole, so the model reads what was written and who wrote it,
 /// and nothing Niobe made up between them.
-const OPERATOR_REFUSED: &str = "The operator denied this call in Niobe and answered instead: ";
+const OPERATOR_REFUSED: &str = "I denied this call in Niobe and answered instead: ";
 
 /// The refusal the agent is handed for a call the operator refused by
 /// writing `said` at its question rather than choosing an answer.
