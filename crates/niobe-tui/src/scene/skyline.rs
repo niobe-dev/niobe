@@ -75,12 +75,14 @@ const NEAR: Row = Row {
 /// that two sessions seldom open on the same block.
 const STRETCH: u64 = 1 << 16;
 
-/// The words a roof's sign can carry.
+/// The words a roof's sign can carry: what a street's signs say, and the
+/// shell's own name twice as often as any other, none naming another
+/// product.
 const WORDS: [&str; 9] = [
     "BAR",
     "HOTEL",
     "24H",
-    "NOODLE",
+    "NIOBE",
     "ﾗｰﾒﾝ",
     "ﾎﾃﾙ",
     "OPEN",
@@ -972,6 +974,12 @@ mod tests {
             panic!("a deep terminal's sky is a shade between");
         };
         assert!(b >= r, "the horizon glows violet, not pink: {r} {g} {b}");
+    }
+
+    #[test]
+    fn the_roof_signs_carry_the_shells_name_and_no_other_products() {
+        assert_eq!(WORDS.iter().filter(|word| **word == "NIOBE").count(), 2);
+        assert!(!WORDS.contains(&"NOODLE"));
     }
 
     #[test]
