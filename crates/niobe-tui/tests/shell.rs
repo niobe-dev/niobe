@@ -9341,6 +9341,30 @@ fn a_recalled_prompt_is_labelled_on_the_rule_above_the_composer() {
     assert!(frame.contains("my draft"), "{frame}");
 }
 
+/// A recalled prompt sent leaves the composer empty for what comes next; the
+/// rule says the draft is kept, and Up brings it back.
+#[test]
+fn a_recalled_prompt_sent_says_on_the_rule_that_the_draft_is_kept() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let mut app = with_history().attached();
+    for c in "my draft".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+
+    let frame = screen(&mut app, 120, 30);
+    assert!(
+        frame.contains("─ your draft is kept · ↑ brings it back ─"),
+        "{frame}"
+    );
+    press(&mut app, KeyCode::Up);
+    let frame = screen(&mut app, 120, 30);
+    assert!(!frame.contains("your draft is kept"), "{frame}");
+    assert!(frame.contains("my draft"), "{frame}");
+}
+
 #[test]
 fn ctrl_r_lists_every_prompt_and_shows_the_chosen_one_whole() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

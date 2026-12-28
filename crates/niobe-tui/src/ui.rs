@@ -1463,7 +1463,9 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
 
     frame.render_widget(
         Paragraph::new(divider_line(
-            app.recall_label().or_else(|| app.held_label()),
+            app.recall_label()
+                .or_else(|| app.kept_label())
+                .or_else(|| app.held_label()),
             app.session().goal(),
             divider.width,
             theme,

@@ -16,10 +16,12 @@
 //!   and Down on its last row the one after, as a shell and Claude Code do.
 //!   Down past the newest gives back the draft that was being written.
 //!   Editing the prompt shown ends the walk, so the arrows move through the
-//!   edit rather than replacing it; a draft the walk set aside and did not
-//!   give back comes back to the composer, with its images, once a prompt is
-//!   sent. While the prompt shown is one the walk recalled, the composer
-//!   says so, with where it is in the history, and Esc gives the draft back.
+//!   edit rather than replacing it. A draft the walk set aside and did not
+//!   give back is kept, with its images, once a prompt is sent: the composer
+//!   is left empty for what comes next, the rule above it says the draft is
+//!   kept, and Up there brings it back before any earlier prompt. While the
+//!   prompt shown is one the walk recalled, the composer says so, with where
+//!   it is in the history, and Esc gives the draft back.
 //! * [`SEARCH_KEY`] opens the history dialog on its prompts: typed words
 //!   filter it, and Enter puts the chosen prompt in the composer unsent, as
 //!   a step of a walk that set the draft aside and goes on from it.

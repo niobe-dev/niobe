@@ -467,9 +467,9 @@ reviewers that encode both, for an agent working in this tree.
   it was attached in, where that still holds its placeholder — never with a recalled prompt that
   names its number — `history.rs` the one it asks for the repository's earlier
   sessions — and the walk Up and Down take through earlier prompts from the composer's first and
-  last row, the draft set aside and given back, by Down past the newest or after the prompt shown is
-  sent, or by Esc while the rule above the composer says the prompt in it is a recalled one, and an
-  edit that ends the walk — `browse.rs` draws the history dialog Ctrl+R
+  last row, the draft set aside and given back, by Down past the newest or by Esc while the rule
+  above the composer says the prompt in it is a recalled one, or, once the prompt shown is sent or
+  an edit ended the walk, kept for Up on the empty composer, which the rule says after the send — `browse.rs` draws the history dialog Ctrl+R
   and Session › Resume… open, its prompts or its sessions filtered by what is typed, with the
   row under the cursor in full below the list; Enter on a session ends this one and the loop
   hands the chosen one back for the binary to open — one another niobe has open is marked in

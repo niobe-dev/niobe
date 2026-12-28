@@ -2476,10 +2476,13 @@ pub struct App {
     recall_shown: String,
     /// The draft the walk on set aside, which its images belong to.
     walk_draft: DraftId,
-    /// Drafts a walk set aside and an edit ended it before giving them back,
-    /// newest last, each with what its images belong to: each comes back to
-    /// the composer after a prompt is sent.
+    /// Drafts set aside and not given back — by a walk a prompt it showed was
+    /// sent from, or one an edit ended — newest last, each with what its
+    /// images belong to: Up on the empty composer brings back the newest.
     drafts: Vec<(DraftId, String)>,
+    /// Whether the last prompt sent kept a draft for Up, which the rule above
+    /// the composer says until Up brings one back or another prompt is sent.
+    draft_kept: bool,
     /// The history dialog, while it is open.
     browser: Option<Browser>,
     /// The session the operator chose to open in place of this one, which
@@ -3197,6 +3200,7 @@ impl App {
             recall_shown: String::new(),
             walk_draft: DraftId::default(),
             drafts: Vec::new(),
+            draft_kept: false,
             browser: None,
             opening: None,
             leaving: None,
@@ -12611,8 +12615,23 @@ impl App {
             (true, false) => self.produce_prompt(text, images),
             (false, _) => self.produce_turn(Event::PromptNotSent { text, why: None }, images),
         }
-        self.give_back(&draft);
+        self.keep_for_up(draft);
         self.scroll_to_tail();
+    }
+
+    /// Keeps `draft`, set aside while the prompt just sent was shown, for Up
+    /// to bring back, rather than putting it in the composer in place of
+    /// what was sent, where it would appear unasked.
+    fn keep_for_up(&mut self, draft: (DraftId, String)) {
+        self.draft_kept = !draft.1.is_empty();
+        self.set_aside(draft);
+    }
+
+    /// What the rule above the composer says while it is empty after a
+    /// prompt was sent that kept a draft for Up.
+    pub fn kept_label(&self) -> Option<String> {
+        (self.draft_kept && !self.drafts.is_empty() && self.composed().is_empty())
+            .then(|| DRAFT_KEPT.to_owned())
     }
 
     /// Notes that the clear sent from here no longer waits on the backend:
@@ -12800,8 +12819,9 @@ impl App {
     }
 
     /// Ends a walk through earlier prompts, as sending what it shows does,
-    /// and takes the draft that is to come back after: the one it set aside,
-    /// or else the newest an edit left set aside.
+    /// and takes the draft that is to come back after, or be kept for Up
+    /// once a prompt is sent: the one it set aside, or else the newest an
+    /// edit left set aside.
     fn take_draft(&mut self) -> (DraftId, String) {
         let draft = self.end_walk();
         match draft.filter(|(_, draft)| !draft.is_empty()) {
@@ -13801,7 +13821,7 @@ impl App {
         }
     }
 
-    /// Keeps `draft` to come back after the next prompt is sent.
+    /// Keeps `draft` for Up on the empty composer to bring back.
     fn set_aside(&mut self, draft: (DraftId, String)) {
         if !draft.1.is_empty() {
             self.drafts.push(draft);
@@ -13834,6 +13854,14 @@ impl App {
     /// The prompt before the one shown, starting a walk on the newest with
     /// what was being written set aside.
     fn recall_older(&mut self) {
+        if self.recall.is_none()
+            && self.composed().is_empty()
+            && let Some((id, draft)) = self.drafts.pop()
+        {
+            self.draft_kept = false;
+            self.show_draft(id, &draft);
+            return;
+        }
         let shown = match self.recall.as_mut() {
             Some(recall) => recall.older().map(str::to_owned),
             None => {
@@ -13929,6 +13957,10 @@ fn kept_with<'a>(
         .map(|(id, text)| (*id, text.as_str()))
         .collect()
 }
+
+/// What the rule above the composer says once a prompt sent from a walk kept
+/// the draft it had set aside.
+const DRAFT_KEPT: &str = "your draft is kept \u{b7} \u{2191} brings it back";
 
 /// What opening another session says where there is no record to open one
 /// from: a log being read back.
@@ -29342,20 +29374,20 @@ mod tests {
         assert_eq!(app.composed(), "brand new");
     }
 
-    /// A walk begun from an empty composer set no draft aside: sending what
-    /// it showed gives back the draft an earlier edit left set aside, rather
-    /// than the empty one the walk began with.
+    /// A draft an edit left set aside is the newest thing Up reaches from
+    /// the empty composer, before any prompt sent: then the walk goes on into
+    /// the history with it set aside again, and Down brings it back.
     #[test]
-    fn a_walk_begun_from_nothing_gives_back_the_draft_an_edit_left_set_aside() {
+    fn up_on_the_empty_composer_brings_back_a_draft_set_aside_before_the_history() {
         let mut app = remembering(&[("earlier", "3")], &["3"]);
         app.drafts
             .push((app.walk_draft, "kept for later".to_owned()));
 
         app.on_key(key(KeyCode::Up));
+        assert_eq!(app.composed(), "kept for later");
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "earlier");
-        app.on_key(key(KeyCode::Enter));
-        app.take_produced();
-
+        app.on_key(key(KeyCode::Down));
         assert_eq!(app.composed(), "kept for later");
     }
 
@@ -29372,8 +29404,11 @@ mod tests {
         assert_eq!(app.composed(), "earlier edited");
     }
 
+    /// The prompt sent is what the operator asked for next: the draft the
+    /// walk set aside does not come back in its place unasked. It is kept,
+    /// the rule says so, and Up on the empty composer brings it back whole.
     #[test]
-    fn sending_a_recalled_prompt_gives_the_draft_back_with_its_image() {
+    fn sending_a_recalled_prompt_keeps_the_draft_for_up_with_its_image() {
         let mut app = remembering(&[("run the tests", "3")], &["3"]).attached();
         app.fetched(Fetched {
             source: Source::Clipboard,
@@ -29386,7 +29421,12 @@ mod tests {
         app.on_key(key(KeyCode::Enter));
         app.take_produced();
         assert!(app.take_turn_images().is_empty());
+        assert_eq!(app.composed(), "");
+        assert_eq!(app.kept_label().as_deref(), Some(DRAFT_KEPT));
+
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "[Image #1] what is this");
+        assert_eq!(app.kept_label(), None, "said once");
 
         app.on_key(key(KeyCode::Enter));
         assert_eq!(
@@ -29424,6 +29464,8 @@ mod tests {
             app.take_turn_images().is_empty(),
             "the draft's image went with a recalled prompt"
         );
+        assert_eq!(app.composed(), "", "the draft is kept, not shown");
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "look at[Image #1] ");
 
         app.on_key(key(KeyCode::Enter));
@@ -29447,6 +29489,8 @@ mod tests {
         app.on_key(key(KeyCode::Enter));
         app.take_produced();
         assert!(app.take_turn_images().is_empty());
+        assert_eq!(app.composed(), "", "the draft is kept, not shown");
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "look at[Image #1] ");
 
         app.on_key(key(KeyCode::Enter));
@@ -29475,6 +29519,8 @@ mod tests {
             }]
         );
         assert_eq!(app.take_turn_images(), [png(b"b")]);
+        assert_eq!(app.composed(), "", "the draft is kept, not shown");
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "draft");
     }
 
@@ -29526,7 +29572,7 @@ mod tests {
     }
 
     #[test]
-    fn sending_an_edited_recalled_prompt_gives_the_draft_back() {
+    fn sending_an_edited_recalled_prompt_keeps_the_draft_for_up() {
         let mut app = remembering(&[("earlier", "3")], &["3"]);
         typed(&mut app, "draft");
         app.on_key(key(KeyCode::Up));
@@ -29536,6 +29582,8 @@ mod tests {
         assert_eq!(app.composed(), "earlier edited");
 
         app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.composed(), "", "the draft is kept, not shown");
+        app.on_key(key(KeyCode::Up));
         assert_eq!(app.composed(), "draft");
     }
 
