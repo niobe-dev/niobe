@@ -109,6 +109,7 @@ fn one_of_each() -> Vec<Event> {
             command: Some(text("cargo test")),
             untrimmed: Some(text("the whole output")),
             decided: Some(text("Keep the reader apart.")),
+            images: Vec::new(),
         },
         Event::TurnEnded,
         Event::TurnFollows,

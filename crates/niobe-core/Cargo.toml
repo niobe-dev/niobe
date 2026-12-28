@@ -13,6 +13,8 @@ description = "The event model and session state every backend and every consume
 
 [dependencies]
 serde = { workspace = true }
+png = { workspace = true }
+zune-jpeg = { workspace = true }
 
 [dev-dependencies]
 # Only the tests parse a recorded log: the crate itself stays free of a wire

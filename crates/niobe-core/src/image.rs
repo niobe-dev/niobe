@@ -12,6 +12,8 @@
 //! screenshot saved as `.png` by a tool that wrote a JPEG is still a JPEG, and
 //! a backend told the wrong type refuses the turn.
 
+use crate::thumbnail::Thumbnail;
+
 /// The kinds of image a model accepts in a prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaType {
@@ -111,6 +113,8 @@ fn megabytes(bytes: usize) -> String {
 pub struct Image {
     media_type: MediaType,
     data: Vec<u8>,
+    /// What it is drawn as, once [`Image::thumbnailed`] decoded it.
+    thumbnail: Option<Thumbnail>,
 }
 
 impl Image {
@@ -125,7 +129,29 @@ impl Image {
         if encoded > MAX_ENCODED_BYTES {
             return Err(ImageError::TooLarge { encoded });
         }
-        Ok(Self { media_type, data })
+        Ok(Self {
+            media_type,
+            data,
+            thumbnail: None,
+        })
+    }
+
+    /// This image with the small picture it is drawn as, where its bytes
+    /// decode to one ([`Thumbnail::of`]).
+    ///
+    /// Decoding a large image takes long enough to be seen, so it is never
+    /// called where the screen is drawn: whatever fetched the bytes calls it
+    /// there and then.
+    #[must_use]
+    pub fn thumbnailed(mut self) -> Self {
+        self.thumbnail = Thumbnail::of(&self.data);
+        self
+    }
+
+    /// The small picture it is drawn as, where [`Image::thumbnailed`] made
+    /// one.
+    pub fn thumbnail(&self) -> Option<&Thumbnail> {
+        self.thumbnail.as_ref()
     }
 
     /// What kind of image it is.
@@ -389,5 +415,38 @@ mod tests {
         assert_eq!(dimensions(b"\xff\xd8\xff\xe0\xff\xff"), None);
         assert_eq!(dimensions(b"RIFF\0\0\0\0WEBPVP8 \0"), None);
         assert_eq!(dimensions(b"not an image at all"), None);
+    }
+
+    /// A PNG of one red pixel beside one blue, as an encoder writes it.
+    fn two_pixel_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("a header fits a Vec");
+        writer
+            .write_image_data(&[200, 30, 30, 255, 30, 30, 200, 255])
+            .expect("as many pixels as the sides say");
+        writer.finish().expect("an image written whole");
+        bytes
+    }
+
+    #[test]
+    fn an_image_has_no_thumbnail_until_it_is_decoded_for_one() {
+        let image = Image::from_bytes(two_pixel_png()).expect("a PNG signature");
+        assert_eq!(image.thumbnail(), None, "from_bytes decodes nothing");
+
+        let thumbnailed = image.thumbnailed();
+        let thumbnail = thumbnailed.thumbnail().expect("a whole PNG decodes");
+
+        assert_eq!((thumbnail.width(), thumbnail.height()), (2, 1));
+        assert_eq!(thumbnail.pixel(1, 0), [30, 30, 200, 255]);
+    }
+
+    #[test]
+    fn an_image_whose_bytes_do_not_decode_has_no_thumbnail() {
+        let image = Image::from_bytes(PNG.to_vec()).expect("a PNG signature");
+
+        assert_eq!(image.thumbnailed().thumbnail(), None);
     }
 }

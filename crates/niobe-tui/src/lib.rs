@@ -66,6 +66,7 @@ pub mod menu;
 mod meter;
 pub mod overview;
 mod pace;
+mod picture;
 pub mod preferences;
 pub mod prices;
 pub mod proposed;

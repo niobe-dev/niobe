@@ -472,6 +472,7 @@ pub(crate) fn says_interrupted(content: Option<&Content>) -> bool {
         Block::ToolUse { .. }
         | Block::ToolResult { .. }
         | Block::Thinking { .. }
+        | Block::Image { .. }
         | Block::Other => false,
     })
 }
@@ -506,6 +507,7 @@ impl Envelope {
             Block::ToolUse { .. }
             | Block::ToolResult { .. }
             | Block::Thinking { .. }
+            | Block::Image { .. }
             | Block::Other => None,
         })?;
         let named = self.api_error.as_deref() == Some("usage_limit_reached");
@@ -700,11 +702,37 @@ pub(crate) enum Block {
         #[serde(default)]
         thinking: String,
     },
-    /// Redacted thinking, images: blocks with no place in the transcript,
-    /// kept as a variant so that they parse rather than failing the message
-    /// they are in.
+    /// An image, as a tool's result carries a picture file the agent read:
+    /// its `source` is `{type: "base64", media_type, data}` as recorded from
+    /// 2.1.358. Kept as a value, so a source of another shape leaves the
+    /// image unread rather than failing the message it is in.
+    Image {
+        #[serde(default)]
+        source: Option<serde_json::Value>,
+    },
+    /// Redacted thinking and the rest: blocks with no place in the
+    /// transcript, kept as a variant so that they parse rather than failing
+    /// the message they are in.
     #[serde(other)]
     Other,
+}
+
+impl Block {
+    /// The bytes of the image this block is, where it is one carried as
+    /// base64 no longer than `most` characters.
+    pub(crate) fn image_bytes(&self, most: usize) -> Option<Vec<u8>> {
+        let Block::Image {
+            source: Some(source),
+        } = self
+        else {
+            return None;
+        };
+        if source.get("type").and_then(serde_json::Value::as_str) != Some("base64") {
+            return None;
+        }
+        let data = source.get("data").and_then(serde_json::Value::as_str)?;
+        crate::base64::decode(data, most)
+    }
 }
 
 /// A `stream_event` line.

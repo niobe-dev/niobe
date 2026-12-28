@@ -236,6 +236,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         };
         assert_eq!(Attention::of(&read), Attention::Routine);
         let notice = Event::Notice {

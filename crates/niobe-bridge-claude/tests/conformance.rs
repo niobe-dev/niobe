@@ -48,6 +48,9 @@ const SHAPES: &[&str] = &[
     "teleport",
     // The live stream.
     "assistant",
+    // A picture file the agent read, given back as base64; the call's end
+    // carries a thumbnail of it, and its output holds nothing of it.
+    "block/tool_result/image",
     // A tool's result given back as blocks rather than a string; its text is
     // what the call's output is read from.
     "block/tool_result/text",

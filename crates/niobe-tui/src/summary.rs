@@ -70,7 +70,9 @@ fn counts(entry: &Entry, whose: Option<&str>) -> bool {
 }
 
 /// Whether a call ran, or is running, without anything the operator has to
-/// read about it: one a summary line counts, and the others its rows.
+/// read about it: one a summary line counts, and the others its rows. A call
+/// that read a picture keeps its row, the picture drawn under it, since what
+/// the agent looked at is something to see rather than count.
 pub(crate) fn went_as_it_should(call: &Call) -> bool {
     let outcome = match call.outcome {
         None => !call.interrupted,
@@ -80,7 +82,11 @@ pub(crate) fn went_as_it_should(call: &Call) -> bool {
         Some(ToolOutcome::Denied) => call.talked_over,
         Some(ToolOutcome::Failed | ToolOutcome::Interrupted) => false,
     };
-    outcome && !call.asked && call.answer.is_none() && call.error.is_none()
+    outcome
+        && !call.asked
+        && call.answer.is_none()
+        && call.error.is_none()
+        && call.images.is_empty()
 }
 
 /// What one call is counted as on the line.
@@ -346,6 +352,7 @@ mod tests {
             calls,
             agent: None,
             attention: niobe_core::attention::Attention::Routine,
+            pictures: Vec::new(),
         }
     }
 

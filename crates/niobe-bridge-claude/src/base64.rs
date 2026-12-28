@@ -2,10 +2,11 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Standard base64 with padding, which is how the CLI's protocol carries the
-//! bytes of an image.
+//! bytes of an image, both ways: an image the operator attached, and one a
+//! tool returned.
 //!
-//! Written here rather than taken from a crate: it is one encoder of a dozen
-//! lines, and every crate in the tree is one the release has to carry and the
+//! Written here rather than taken from a crate: it is an encoder and a
+//! decoder of a dozen lines each, and every crate in the tree is one the release has to carry and the
 //! dependency check has to allow.
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -30,9 +31,81 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
     out
 }
 
+/// The bytes standard base64 `text` holds, or `None` where it is longer than
+/// `most` characters or is not base64: a character outside the alphabet, or
+/// a length padding cannot end. Line breaks are not base64 here: the
+/// protocol carries the string whole.
+pub(crate) fn decode(text: &str, most: usize) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if text.len() > most || !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let last = text.len() / 4;
+    for (at, quad) in text.as_chunks::<4>().0.iter().enumerate() {
+        let padding = quad.iter().rev().take_while(|&&c| c == b'=').count();
+        if padding > 2 || (padding > 0 && at + 1 != last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &quad[..4 - padding] {
+            n = (n << 6) | u32::from(sextet_of(c)?);
+        }
+        n <<= 6 * padding as u32;
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - padding]);
+    }
+    Some(out)
+}
+
+fn sextet_of(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rfc_4648_test_vectors_decode_as_the_rfc_gives_them() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(
+                decode(encoded, 64).as_deref(),
+                Some(plain.as_bytes()),
+                "{encoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_byte_value_reads_back_as_it_was_encoded() {
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode(&encode(&every), 1024), Some(every));
+    }
+
+    #[test]
+    fn what_is_not_base64_or_is_longer_than_allowed_decodes_to_nothing() {
+        for text in ["Zg=", "Z===", "Zg==Zm8=", "Zm9v\n", "Zm-v", "Zm9v YmFy"] {
+            assert_eq!(decode(text, 64), None, "{text:?}");
+        }
+        assert_eq!(decode("Zm9vYmFy", 7), None);
+        assert!(decode("Zm9vYmFy", 8).is_some());
+    }
 
     #[test]
     fn the_rfc_4648_test_vectors_encode_as_the_rfc_gives_them() {

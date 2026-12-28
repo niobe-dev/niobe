@@ -406,7 +406,8 @@ fn child(branch: &str, call: &Call, width: usize, detail: Detail, theme: &Theme)
 }
 
 /// What is drawn under a call's row: what its test run reported, why it
-/// failed, or the lines it changed, each line led by `lead`.
+/// failed, or the lines it changed, and then each picture it read, each line
+/// led by `lead`.
 ///
 /// A test run that is known to have failed says so in place of the reason
 /// the call failed, which is only the status the row already shows. One that
@@ -461,10 +462,15 @@ fn under(
         }
         (None, None, false, None) => Vec::new(),
     };
+    let pictures = call
+        .images
+        .iter()
+        .flat_map(|picture| crate::picture::lines(picture, room, theme));
     command
         .into_iter()
         .chain(progress)
         .chain(body)
+        .chain(pictures)
         .map(|line| {
             let mut spans = vec![Span::raw(lead.clone())];
             spans.extend(line.spans);
@@ -1336,6 +1342,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -1643,6 +1650,7 @@ mod tests {
                     command,
                     untrimmed: None,
                     decided: None,
+                    images: Vec::new(),
                 },
                 other => other,
             };
@@ -1937,6 +1945,7 @@ mod tests {
             command: Some(command.to_owned()),
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
     }
 
@@ -2247,6 +2256,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::TestRun {
             id: "t1".into(),
@@ -2418,6 +2428,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         let detail = Detail {
             diffs_open: true,
@@ -2638,6 +2649,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         drawn(&app)
     }
@@ -2716,6 +2728,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             },
             second(to),
         );

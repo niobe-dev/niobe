@@ -469,6 +469,34 @@ What it settles is how an auto-mode refusal reaches the session:
 mode's check refused it: Destructive or Unwanted Actions", and the four calls
 before it to end `Ok`.
 
+## `image-read.jsonl`
+
+One turn in which the agent read a picture file, recorded from Claude Code
+2.1.358 on 28 December 2026 with `claude -p --output-format stream-json
+--verbose --setting-sources project --model sonnet --allowedTools Read` in a
+scratch directory holding `checker.png`, an 80-byte PNG of 8 × 6 pixels in a
+checkerboard of red (200, 30, 30) and blue (30, 30, 200), red at the top left.
+The model was asked to read it and say what it shows. The lines are the CLI's
+own. The only edits: paths rewritten to `/repo`, `system`/`init` cut down to
+the keys that say what ran, and the `result`'s `subagent_stats` and
+`credential_expires_at` and the `commands_changed` and `thinking_tokens` lines
+left out.
+
+What it settles is how a picture the agent read reaches the session:
+
+- **The `Read`'s result is a list holding one image block**, `{type: "image",
+  source: {type: "base64", media_type: "image/png", data}}`, whose `data` is
+  the file's 80 bytes as 108 characters of base64. No text block is beside it,
+  so the call's output is empty.
+- **The report beside it**, `tool_use_result.file`, carries the same `base64`
+  and `type`, the file's `originalSize` (80) and `dimensions` —
+  `originalWidth`/`originalHeight` and the `displayWidth`/`displayHeight` the
+  model was shown, the same 8 × 6 here, since the CLI shrinks only a larger
+  picture.
+
+`tests/stream.rs` expects the call's end to carry one thumbnail of 8 × 6
+pixels, the first red and the second blue, as the file holds them.
+
 ## `commands-changed.jsonl`
 
 One turn that opens with the CLI's slash-command list, recorded from Claude

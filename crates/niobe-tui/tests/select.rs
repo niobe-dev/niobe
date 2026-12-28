@@ -480,6 +480,7 @@ fn searched(output: &str) -> App {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     });
     app
 }
@@ -541,6 +542,7 @@ fn call_events(id: &str, name: &str, input: &str, output: &str) -> (Event, Event
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         },
     )
 }
@@ -737,6 +739,7 @@ fn a_selection_stays_on_what_it_covered_when_an_entry_above_it_grows() {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     });
     let _ = screen(&mut app, WIDTH, HEIGHT);
     app.on_mouse(mouse(
@@ -909,4 +912,60 @@ fn a_drag_from_a_reply_into_the_prompt_under_it_copies_both_without_the_bubbles_
             "The config lives in niobe.toml.\n\nalpha one\nbravo".to_owned()
         )]
     );
+}
+
+/// A picture drawn under the call that read it is drawing, like a bubble's
+/// edges: a drag across it copies the words around it and none of its cells.
+#[test]
+fn a_drag_across_a_picture_copies_the_words_around_it_and_not_the_picture() {
+    let picture: niobe_core::thumbnail::Thumbnail =
+        serde_json::from_str(r#"{"width":1,"height":1,"rgba":"c81e1eff"}"#)
+            .expect("a 1x1 record of four bytes reads back");
+    let mut app = running_session()
+        .with_depth(niobe_tui::theme::Depth::TrueColour)
+        .with_theme(niobe_tui::theme::cyber());
+    app.apply(&Event::AssistantMessage {
+        text: "Looking at the screenshot.".to_owned(),
+        agent: None,
+    });
+    app.apply(&Event::ToolCallStart {
+        id: "toolu_shot".into(),
+        name: "Read".to_owned(),
+        input: r#"{"file_path":"/repo/shot.png"}"#.to_owned(),
+        summary: Some("/repo/shot.png".to_owned()),
+        agent: None,
+        touches: Vec::new(),
+    });
+    app.apply(&Event::ToolCallEnd {
+        id: "toolu_shot".into(),
+        name: "Read".to_owned(),
+        input: r#"{"file_path":"/repo/shot.png"}"#.to_owned(),
+        output: String::new(),
+        bytes: 70,
+        outcome: niobe_core::event::ToolOutcome::Ok,
+        summary: Some("/repo/shot.png".to_owned()),
+        exit_code: None,
+        error: None,
+        command: None,
+        untrimmed: None,
+        decided: None,
+        images: vec![picture],
+    });
+    app.apply(&Event::AssistantMessage {
+        text: "The button is red.".to_owned(),
+        agent: None,
+    });
+    let frame = screen(&mut app, WIDTH, HEIGHT);
+    let from = cell_of(&frame, "Looking at");
+    let to = cell_of(&frame, "The button is red.");
+
+    drag(&mut app, from, (to.0 + 17, to.1));
+
+    let handoffs = app.take_handoffs();
+    let [Handoff::Copy(copied)] = handoffs.as_slice() else {
+        panic!("one copy:\n{frame}");
+    };
+    assert!(copied.contains("shot.png"), "{copied}");
+    assert!(copied.ends_with("The button is red."), "{copied}");
+    assert!(!copied.contains('▀'), "{copied}");
 }

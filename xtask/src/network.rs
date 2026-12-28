@@ -45,6 +45,7 @@ pub(crate) const NETWORK_CRATES: &[&str] = &[
 /// nobody thought to write down, and a new dependency is a decision to be
 /// made on purpose, here, where it can be read.
 pub(crate) const ALLOWED_CRATES: &[&str] = &[
+    "adler2",
     "allocator-api2",
     "bitflags",
     "block-buffer",
@@ -55,6 +56,7 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "compact_str",
     "convert_case",
     "cpufeatures",
+    "crc32fast",
     "critical-section",
     "crossterm",
     "crossterm_winapi",
@@ -72,7 +74,9 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "errno",
     "fallible-iterator",
     "fallible-streaming-iterator",
+    "fdeflate",
     "find-msvc-tools",
+    "flate2",
     "fnv",
     "foldhash",
     "generic-array",
@@ -98,6 +102,7 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "log",
     "lru",
     "memchr",
+    "miniz_oxide",
     "mio",
     "nix",
     "num_threads",
@@ -105,6 +110,7 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "parking_lot",
     "parking_lot_core",
     "pkg-config",
+    "png",
     "portable-atomic",
     "portable-atomic-util",
     "powerfmt",
@@ -135,6 +141,7 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "signal-hook",
     "signal-hook-mio",
     "signal-hook-registry",
+    "simd-adler32",
     "smallvec",
     "static_assertions",
     "strsim",
@@ -164,6 +171,8 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "windows-sys",
     "winnow",
     "zmij",
+    "zune-core",
+    "zune-jpeg",
 ];
 
 /// The crates in `tree`, the output of `cargo tree --prefix none --format

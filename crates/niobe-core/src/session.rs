@@ -3927,6 +3927,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: decided.map(str::to_owned),
+            images: Vec::new(),
         };
         let recorded = ok("t1", "mcp__memory__decide", Some("Keep the reader apart."));
         state.apply(&recorded);
@@ -4052,6 +4053,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         state.apply(&Event::ToolCallEnd {
             id: "t9".into(),
@@ -4066,6 +4068,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
 
         let tools = state.tools();
@@ -4254,6 +4257,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -4509,6 +4513,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -4717,6 +4722,7 @@ mod tests {
             command,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -5120,6 +5126,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         assert!(state.in_flight_tools().is_empty());
         assert_eq!(state.tools().unmatched_ends, 0);
@@ -6217,6 +6224,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             },
             changed(path, Some(1), Some(1)),
         ]
@@ -8158,6 +8166,7 @@ mod tests {
                 command: command.map(str::to_owned),
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             },
         ]
     }

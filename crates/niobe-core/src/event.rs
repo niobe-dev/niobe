@@ -1158,6 +1158,13 @@ pub enum Event {
         /// carried it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decided: Option<String>,
+        /// A thumbnail of each image the tool returned, in the order it
+        /// returned them — a file the agent read that is a picture — where the
+        /// backend carried the image's bytes and they decode
+        /// ([`crate::thumbnail`]). Empty for every other call, and in a record
+        /// kept before calls carried them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<crate::thumbnail::Thumbnail>,
     },
 
     /// The backend finished answering the operator's last prompt: every call
@@ -2626,6 +2633,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         };
         let line = serde_json::to_string(&ended).expect("an event serializes");
         let read: Event = serde_json::from_str(&line).expect("what was written reads back");
@@ -2647,6 +2655,38 @@ mod tests {
             serde_json::to_string(&read).expect("an event serializes"),
             plain
         );
+    }
+
+    #[test]
+    fn a_calls_end_with_a_picture_reads_back_with_it() {
+        let picture: crate::thumbnail::Thumbnail =
+            serde_json::from_str(r#"{"width":2,"height":1,"rgba":"ff000080001122ff"}"#)
+                .expect("a thumbnail's record reads");
+        let ended = Event::ToolCallEnd {
+            id: ToolCallId::new("toolu_1"),
+            name: "Read".into(),
+            input: "{}".into(),
+            output: String::new(),
+            bytes: 0,
+            outcome: ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+            decided: None,
+            images: vec![picture.clone()],
+        };
+
+        let line = serde_json::to_string(&ended).expect("an event serializes");
+        let read: Event = serde_json::from_str(&line).expect("what was written reads back");
+
+        assert_eq!(read, ended, "{line}");
+        assert!(
+            line.contains(r#""images":[{"width":2,"height":1,"rgba":"ff000080001122ff"}]"#),
+            "{line}"
+        );
+        assert_eq!(picture.pixel(1, 0), [0x00, 0x11, 0x22, 0xff]);
     }
 
     #[test]

@@ -789,6 +789,7 @@ fn says_something(content: Option<&wire::Content>) -> bool {
             wire::Block::ToolUse { .. }
             | wire::Block::ToolResult { .. }
             | wire::Block::Thinking { .. }
+            | wire::Block::Image { .. }
             | wire::Block::Other => false,
         }),
         None => false,
@@ -2395,7 +2396,9 @@ fn said(content: &wire::Content) -> Option<String> {
             .filter_map(|block| match block {
                 wire::Block::Text { text } => Some(text.as_str()),
                 wire::Block::ToolUse { .. } | wire::Block::ToolResult { .. } => None,
-                wire::Block::Thinking { .. } | wire::Block::Other => None,
+                wire::Block::Thinking { .. } | wire::Block::Image { .. } | wire::Block::Other => {
+                    None
+                }
             })
             .collect::<Vec<_>>()
             .join("\n"),
@@ -2599,6 +2602,7 @@ impl User {
             wire::Block::Text { .. }
             | wire::Block::ToolUse { .. }
             | wire::Block::Thinking { .. }
+            | wire::Block::Image { .. }
             | wire::Block::Other => None,
         });
         match (results.next(), results.next()) {

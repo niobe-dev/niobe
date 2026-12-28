@@ -24,6 +24,7 @@ pub mod proposal;
 pub mod resources;
 pub mod session;
 pub mod test_run;
+pub mod thumbnail;
 pub mod trim;
 pub mod work;
 

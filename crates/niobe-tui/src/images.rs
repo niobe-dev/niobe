@@ -41,6 +41,7 @@
 use std::collections::VecDeque;
 
 use niobe_core::image::{Image, placeholder, placeholders_in};
+use niobe_core::thumbnail::Thumbnail;
 
 /// The key that attaches the image on the clipboard, as the help names it.
 pub const PASTE_KEY: &str = "Ctrl+V";
@@ -157,7 +158,15 @@ pub(crate) struct Attachments {
     /// The images of each turn produced and not yet handed to the backend,
     /// oldest first.
     turns: VecDeque<Vec<Image>>,
+    /// The picture each image attached is drawn as, by its number, oldest
+    /// first and no more than [`MOST_PICTURES`] of them.
+    pictures: VecDeque<(u32, Thumbnail)>,
 }
+
+/// The most pictures of attached images a session keeps to draw under the
+/// prompts they were sent with: each is at most a few kilobytes, and a
+/// prompt older than these is far up the transcript.
+const MOST_PICTURES: usize = 256;
 
 impl Attachments {
     /// Asks for an image from `source`.
@@ -197,8 +206,31 @@ impl Attachments {
     /// placeholder that stands for it there.
     pub(crate) fn attach(&mut self, image: Image) -> String {
         self.last = self.last.saturating_add(1);
+        if let Some(picture) = image.thumbnail() {
+            if self.pictures.len() == MOST_PICTURES {
+                self.pictures.pop_front();
+            }
+            self.pictures.push_back((self.last, picture.clone()));
+        }
         self.waiting.push((self.composing, self.last, image));
         placeholder(self.last)
+    }
+
+    /// The pictures of the images `text` names by their placeholders, in the
+    /// order it names them, each once: those attached here and still kept.
+    pub(crate) fn pictures_in(&self, text: &str) -> Vec<Thumbnail> {
+        let named = placeholders_in(text);
+        named
+            .iter()
+            .enumerate()
+            .filter(|(at, number)| !named[..*at].contains(number))
+            .filter_map(|(_, number)| {
+                self.pictures
+                    .iter()
+                    .find(|(kept, _)| kept == number)
+                    .map(|(_, picture)| picture.clone())
+            })
+            .collect()
     }
 
     /// The text the composer holds, which the images attached now belong to.
@@ -681,5 +713,44 @@ mod tests {
             "{fetched:?}"
         );
         assert!(images.drain().is_empty());
+    }
+
+    /// A whole PNG of one red pixel, as `zlib` and the PNG chunk layout
+    /// write it, fetched with its picture.
+    fn pictured() -> Image {
+        const RED_PIXEL_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x38\x21\x27\xf7\x1f\x00\x04\xba\x02\x04\x3e\x57\x1f\xc7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        Image::from_bytes(RED_PIXEL_PNG.to_vec())
+            .expect("a PNG signature")
+            .thumbnailed()
+    }
+
+    #[test]
+    fn a_prompt_has_the_picture_of_each_image_it_names_once() {
+        let mut attachments = Attachments::default();
+        attachments.attach(pictured());
+        attachments.attach(image(b"no picture"));
+        attachments.attach(pictured());
+
+        assert_eq!(
+            attachments.pictures_in("[Image #1] and [Image #1]").len(),
+            1
+        );
+        assert_eq!(attachments.pictures_in("[Image #2]").len(), 0);
+        assert_eq!(attachments.pictures_in("[Image #3] [Image #1]").len(), 2);
+        assert_eq!(attachments.pictures_in("[Image #4] no image").len(), 0);
+    }
+
+    #[test]
+    fn only_the_newest_pictures_are_kept() {
+        let mut attachments = Attachments::default();
+        for _ in 0..=MOST_PICTURES {
+            attachments.attach(pictured());
+        }
+
+        assert!(attachments.pictures_in("[Image #1]").is_empty());
+        assert_eq!(attachments.pictures_in("[Image #2]").len(), 1);
+        let newest = format!("[Image #{}]", MOST_PICTURES + 1);
+        assert_eq!(attachments.pictures_in(&newest).len(), 1);
+        assert_eq!(attachments.pictures.len(), MOST_PICTURES);
     }
 }

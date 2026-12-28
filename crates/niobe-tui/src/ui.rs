@@ -3234,8 +3234,8 @@ impl DrawnEntries {
     /// bottom in one walk, as a copy of them reads — `None` for a line a copy
     /// leaves out: the glyph in a reply's gutter read as the blank it stands
     /// in, so that the gutter the reply's lines share is
-    /// taken off them all; a bubble's top and bottom as no line at all, being
-    /// drawing and not words; and a bubble's rows as their words behind the
+    /// taken off them all; a bubble's top and bottom, and a picture's rows,
+    /// as no line at all, being drawing and not words; and a bubble's rows as their words behind the
     /// gutter a reply's are drawn behind, rather than behind the cells that
     /// set the bubble against the right edge — but for those `cut` says a
     /// copy takes only some cells of, which keep their cells so that a
@@ -3264,6 +3264,7 @@ impl DrawnEntries {
             .enumerate()
             .skip(start)
             .map(move |(number, (read, line))| match read {
+                Copied::AsShown if crate::picture::is_row(line) => None,
                 Copied::AsShown => Some(copied_row(line, false, theme)),
                 Copied::Marked => Some(copied_row(line, true, theme)),
                 Copied::InBubble if crate::bubble::is_end(line) => None,
@@ -3824,6 +3825,7 @@ fn drawn_from(entry: &Entry, width: usize, detail: Detail, colours: u64, named: 
         agent,
         attention: _,
         queued,
+        pictures: _,
     } = entry;
     (kind, head, meta, streaming, at, calls, agent, queued).hash(&mut hasher);
     match streaming {
@@ -5731,7 +5733,14 @@ fn entry_lines(
         }
         EntryKind::User => {
             let words = body_lines(entry, crate::bubble::room(width), detail, theme, commands);
-            return crate::bubble::lines(&entry.head, words, &entry.meta, width, theme);
+            return crate::bubble::lines(
+                &entry.head,
+                words,
+                &entry.meta,
+                &entry.pictures,
+                width,
+                theme,
+            );
         }
         EntryKind::Agent
         | EntryKind::Narration
@@ -13180,6 +13189,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         let written: String = (1..=lines).map(|n| format!("line {n}\n")).collect();
         app.apply(&Event::FileChange {
@@ -13224,6 +13234,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             });
         }
         edited(&mut app, "after", 2);
@@ -13283,6 +13294,7 @@ mod tests {
             calls,
             agent: agent.map(str::to_owned),
             attention: Attention::Routine,
+            pictures: Vec::new(),
         };
         let ok = |what: &str| {
             let mut call = Call::started(what.to_owned(), None);
@@ -13384,6 +13396,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             });
         };
         read(&mut app, "t1");
@@ -13743,6 +13756,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::FileChange {
             path: "a2.rs".to_owned(),
@@ -13928,6 +13942,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             });
             app.apply(&Event::FileChange {
                 path: note.to_owned(),

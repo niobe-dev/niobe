@@ -1603,6 +1603,7 @@ fn four_calls_between_two_replies() -> App {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
     }
     let reply: String = (1..=60).map(|n| format!("- reply line {n:02}\n")).collect();
@@ -2599,6 +2600,7 @@ fn questions_talked_over_are_drawn_as_the_operators_answer_live_and_read_back() 
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     };
     live.apply(&refused);
     let mut read_back = running_session();
@@ -3429,6 +3431,7 @@ fn session_that_updated_its_memory() -> App {
             exit_code: None,
             error: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::FileChange {
             path,
@@ -6514,6 +6517,7 @@ fn a_refused_call_is_marked_on_its_tools_row_as_on_its_kind_of_work() {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
     }
     let kinds = activity_pane(&mut app, 52, 40);
@@ -6569,6 +6573,7 @@ fn a_stopped_call_is_marked_in_the_tools_header_and_on_its_rows() {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
     }
     let kinds = activity_pane(&mut app, 52, 40);
@@ -10319,6 +10324,7 @@ fn a_call_left_running_above_many_replies() -> (App, Event) {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     };
     (app, end)
 }
@@ -10471,6 +10477,7 @@ fn a_running_shell_command_is_timed_and_measured_against_its_last_run() {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         },
         at(150),
     );
@@ -10527,6 +10534,7 @@ fn a_background_command_is_listed_as_still_running_after_its_turn() {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     });
     app.apply(&Event::BackgroundCommandStarted { id: "b1".into() });
     app.apply(&Event::TurnEnded);
@@ -10637,6 +10645,7 @@ fn what_the_agent_says_of_its_work_stands_between_the_calls_it_splits() {
             exit_code: None,
             error: None,
             decided: None,
+            images: Vec::new(),
         });
     };
     read(&mut app, "r1", "src/scene.rs");
@@ -10800,6 +10809,7 @@ fn an_entry_changed_where_it_stands_is_drawn_as_it_is_now() {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     });
     let ended = screen(&mut app, 120, 30);
 
@@ -11443,6 +11453,7 @@ fn shell_call(id: &str, command: &str, agent: Option<&str>, code: i32, said: &st
             command: Some(command.to_owned()),
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         },
     ]
 }
@@ -11670,4 +11681,142 @@ fn the_base_context_sits_under_the_context_as_the_cli_counted_it() {
     let narrow = screen(&mut app, 102, 30);
     assert!(narrow.contains("│ base      ~95k "), "{narrow}");
     assert!(!narrow.contains("counted by the CL"), "{narrow}");
+}
+
+/// A session in which the agent read a picture: a `Read` of a screenshot
+/// whose end carries a thumbnail, red and blue over green and white.
+fn session_that_read_a_picture(depth: Depth) -> niobe_tui::app::App {
+    let picture: niobe_core::thumbnail::Thumbnail =
+        serde_json::from_str(r#"{"width":2,"height":2,"rgba":"c81e1eff1e1ec8ff1ec81effffffffff"}"#)
+            .expect("a 2x2 record of sixteen bytes reads back");
+    let mut app = running_session().with_depth(depth).with_theme(cyber());
+    app.apply(&Event::ToolCallStart {
+        id: "toolu_shot".into(),
+        name: "Read".to_owned(),
+        input: r#"{"file_path":"/repo/shot.png"}"#.to_owned(),
+        summary: Some("/repo/shot.png".to_owned()),
+        agent: None,
+        touches: Vec::new(),
+    });
+    app.apply(&Event::ToolCallEnd {
+        id: "toolu_shot".into(),
+        name: "Read".to_owned(),
+        input: r#"{"file_path":"/repo/shot.png"}"#.to_owned(),
+        output: "[image]".to_owned(),
+        bytes: 663,
+        outcome: niobe_core::event::ToolOutcome::Ok,
+        summary: Some("/repo/shot.png".to_owned()),
+        exit_code: None,
+        error: None,
+        command: None,
+        untrimmed: None,
+        decided: None,
+        images: vec![picture],
+    });
+    app
+}
+
+/// Each colour a frame draws a cell's upper half in where it draws `▀`.
+fn upper_halves(app: &mut niobe_tui::app::App) -> Vec<Color> {
+    styles_at(app, 120, 30, "▀")
+        .into_iter()
+        .filter_map(|style| style.fg)
+        .collect()
+}
+
+#[test]
+fn a_picture_the_agent_read_is_drawn_under_its_call_in_24_bit_colour() {
+    let mut app = session_that_read_a_picture(Depth::TrueColour);
+    let frame = screen(&mut app, 120, 30);
+    let halves = upper_halves(&mut app);
+
+    assert!(
+        frame.contains("shot.png"),
+        "the call keeps its row:\n{frame}"
+    );
+    for colour in [Color::Rgb(200, 30, 30), Color::Rgb(30, 30, 200)] {
+        assert!(
+            halves.contains(&colour),
+            "no cell drawn in {colour:?}:\n{frame}"
+        );
+    }
+    let lower = styles_at(&mut app, 120, 30, "▀")
+        .into_iter()
+        .filter_map(|style| style.bg)
+        .collect::<Vec<_>>();
+    assert!(lower.contains(&Color::Rgb(30, 200, 30)), "{frame}");
+}
+
+/// The sixteen names hold no colour to draw a picture in, so none is drawn,
+/// and the call's row still says what was read.
+#[test]
+fn a_picture_is_not_drawn_where_the_theme_is_drawn_in_sixteen_colours() {
+    let mut app = session_that_read_a_picture(Depth::Sixteen);
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(frame.contains("shot.png"), "{frame}");
+    assert!(
+        !upper_halves(&mut app)
+            .iter()
+            .any(|colour| matches!(colour, Color::Rgb(..))),
+        "{frame}"
+    );
+}
+
+/// A whole PNG of one red pixel, as `zlib` and the PNG chunk layout write it.
+const RED_PIXEL_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x38\x21\x27\xf7\x1f\x00\x04\xba\x02\x04\x3e\x57\x1f\xc7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+/// A prompt sent with the image on the clipboard attached, the image fetched
+/// with its picture as the binary fetches it.
+fn session_that_sent_a_picture() -> App {
+    use niobe_tui::images::{Fetched, Source};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(Repo {
+        name: "example-app".to_owned(),
+        ..Repo::default()
+    })
+    .attached()
+    .with_depth(Depth::TrueColour)
+    .with_theme(cyber());
+    app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    assert_eq!(app.take_image_requests(), [Source::Clipboard]);
+    let image = niobe_core::image::Image::from_bytes(RED_PIXEL_PNG.to_vec())
+        .expect("a PNG signature")
+        .thumbnailed();
+    app.fetched(Fetched {
+        source: Source::Clipboard,
+        image: Ok(image),
+    });
+    for c in " what is wrong here?".chars() {
+        app.type_into_composer(ratatui_textarea::Input {
+            key: ratatui_textarea::Key::Char(c),
+            ..Default::default()
+        });
+    }
+    app.submit();
+    app
+}
+
+#[test]
+fn an_image_sent_with_a_prompt_is_drawn_under_its_bubble() {
+    let mut app = session_that_sent_a_picture();
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("[Image #1] what is wrong here?"), "{frame}");
+    assert!(
+        upper_halves(&mut app).contains(&Color::Rgb(200, 30, 30)),
+        "no cell drawn in the picture's red:\n{frame}"
+    );
+    let bubble = frame
+        .lines()
+        .position(|line| line.contains("what is wrong here?"))
+        .expect("the prompt is drawn");
+    let picture = frame
+        .lines()
+        .position(|line| line.contains("▀▀▀▀") && !line.contains("▀▀▀▀▀▀▀▀▀▀▀▀"))
+        .expect("the picture is drawn");
+    assert!(
+        picture > bubble,
+        "the picture is under the bubble:\n{frame}"
+    );
 }

@@ -1088,6 +1088,7 @@ mod tests {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             },
         ]
     }

@@ -450,6 +450,7 @@ fn record_a_call_across_a_clear(dir: &Path) -> SessionId {
         command: None,
         untrimmed: None,
         decided: None,
+        images: Vec::new(),
     };
     let events = [
         Event::UserMessage {

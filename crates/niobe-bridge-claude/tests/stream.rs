@@ -3405,3 +3405,35 @@ fn a_decision_recorded_through_logos_under_another_name_is_kept_as_the_agents_ow
         .collect();
     assert_eq!(kept, ["Keep area a plain product of its sides."]);
 }
+
+/// An image file the agent read, recorded from Claude Code 2.1.358: the
+/// `Read` returns the file as an image block of base64 PNG, which the call's
+/// end carries as a thumbnail of the picture (see `tests/fixtures/README.md`).
+mod image_read {
+    use super::*;
+
+    const IMAGE_READ: &str = include_str!("fixtures/image-read.jsonl");
+
+    #[test]
+    fn an_image_the_agent_read_ends_its_call_with_a_thumbnail_of_the_picture() {
+        let mut translator = Translator::new("max").in_dir("/repo");
+        let ends: Vec<(String, Vec<niobe_core::thumbnail::Thumbnail>)> = IMAGE_READ
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .flat_map(|line| translator.line(line))
+            .filter_map(|event| match event {
+                Event::ToolCallEnd { name, images, .. } => Some((name, images)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        let (name, images) = &ends[0];
+        assert_eq!(name, "Read");
+        assert_eq!(images.len(), 1, "{images:?}");
+        let picture = &images[0];
+        assert_eq!((picture.width(), picture.height()), (8, 6));
+        assert_eq!(picture.pixel(0, 0), [200, 30, 30, 255]);
+        assert_eq!(picture.pixel(1, 0), [30, 30, 200, 255]);
+    }
+}

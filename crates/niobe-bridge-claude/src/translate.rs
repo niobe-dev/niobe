@@ -133,6 +133,7 @@ use niobe_core::path::relative_to;
 use niobe_core::proposal::{Action, Choice, Proposal, Question};
 use niobe_core::session::TestRunRecord;
 use niobe_core::test_run;
+use niobe_core::thumbnail::Thumbnail;
 use niobe_core::work::{self, Deed};
 
 use crate::agents::{Agents, Spawned};
@@ -2905,7 +2906,8 @@ impl Translator {
                 }
                 // A tool result never rides on an assistant message, and
                 // redacted thinking has no words to show.
-                wire::Block::ToolResult { .. } | wire::Block::Other => {}
+                wire::Block::ToolResult { .. } | wire::Block::Image { .. } | wire::Block::Other => {
+                }
             }
         }
 
@@ -2982,6 +2984,7 @@ impl Translator {
                     wire::Block::ToolUse { .. }
                     | wire::Block::ToolResult { .. }
                     | wire::Block::Thinking { .. }
+                    | wire::Block::Image { .. }
                     | wire::Block::Other => None,
                 })
                 .collect(),
@@ -3086,6 +3089,7 @@ impl Translator {
             if main {
                 self.untaken_end = false;
             }
+            let images = thumbnails(content.as_ref());
             let output = content.map(render_content).unwrap_or_default();
             let bytes = output.len() as u64;
             let (name, input, summary, arguments) = match self.tool_calls.remove(&tool_use_id) {
@@ -3243,6 +3247,7 @@ impl Translator {
                 command,
                 untrimmed,
                 decided,
+                images,
             });
             out.extend(change);
             out.extend(tested);
@@ -6183,6 +6188,23 @@ fn said_by_another(at: usize, texts: &[Option<String>]) -> bool {
 
 /// The text of a tool result, which the CLI writes either as a string or as
 /// the content blocks a tool returned.
+/// The most base64 an image a tool returned may be to be drawn: the 5 MB a
+/// model takes once encoded, with room for a provider that takes more. A
+/// longer one is left undrawn rather than decoded.
+const MOST_IMAGE_BASE64: usize = 16 * 1024 * 1024;
+
+/// A thumbnail of each image a tool's result holds that decodes, in order.
+fn thumbnails(content: Option<&wire::Content>) -> Vec<Thumbnail> {
+    let Some(wire::Content::Blocks(blocks)) = content else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| block.image_bytes(MOST_IMAGE_BASE64))
+        .filter_map(|bytes| Thumbnail::of(&bytes))
+        .collect()
+}
+
 fn render_content(content: wire::Content) -> String {
     match content {
         wire::Content::Text(text) => text,
@@ -6193,6 +6215,7 @@ fn render_content(content: wire::Content) -> String {
                 wire::Block::ToolUse { .. }
                 | wire::Block::ToolResult { .. }
                 | wire::Block::Thinking { .. }
+                | wire::Block::Image { .. }
                 | wire::Block::Other => None,
             })
             .collect::<Vec<_>>()

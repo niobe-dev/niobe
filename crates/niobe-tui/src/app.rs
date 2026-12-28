@@ -1427,6 +1427,11 @@ pub struct Entry {
     /// see [`crate::tags`]. It is worked out again whenever an agent is
     /// spawned, because a new one can take an older one's word.
     pub agent: Option<String>,
+    /// The pictures of the images a prompt was sent with, as the shell
+    /// fetched them, drawn under its bubble in the order it names them.
+    /// Empty for every other entry, and for a prompt read back, whose images
+    /// no record keeps.
+    pub pictures: Vec<niobe_core::thumbnail::Thumbnail>,
     /// How much the entry asks of the operator: the highest of the events
     /// that built it, as [`Attention::of`] reads each, or what the shell
     /// says it is for an entry of its own. What the transcript hides, where
@@ -1520,6 +1525,9 @@ pub struct Call {
     /// changed. Drawn under the call as a diff; `None` for a call that is not
     /// such a call, and for one whose backend sent only counts.
     pub change: Option<Change>,
+    /// A thumbnail of each picture it returned — an image file the agent
+    /// read — drawn under the call. Empty for every other call.
+    pub images: Vec<niobe_core::thumbnail::Thumbnail>,
     /// The end of what it printed, for a command the operator ran with `!`,
     /// whose output is what they ran it to see. `None` for every call the
     /// agent made: the agent reads its calls' output, and the transcript
@@ -1595,6 +1603,7 @@ impl Call {
             lines: None,
             took: None,
             change: None,
+            images: Vec::new(),
             printed: None,
             tested: None,
             last_run: None,
@@ -3968,6 +3977,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         self.mark_next_turn_from_this_end(at);
     }
@@ -4053,7 +4063,9 @@ impl App {
     /// Puts a prompt the operator typed in the transcript.
     fn push_prompt(&mut self, text: &str) {
         self.images.seen(text);
+        let pictures = self.images.pictures_in(text);
         self.push(Entry {
+            pictures,
             queued: false,
             attention: Attention::Routine,
             kind: EntryKind::User,
@@ -4091,6 +4103,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -4111,6 +4124,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -4139,6 +4153,7 @@ impl App {
                 at: self.at,
                 calls: Vec::new(),
                 agent: None,
+                pictures: Vec::new(),
             }),
 
             // Told the agent with the prompt it rides on, which is the row.
@@ -4165,6 +4180,7 @@ impl App {
                 at: self.at,
                 calls: Vec::new(),
                 agent: None,
+                pictures: Vec::new(),
             }),
 
             // Shown as it was typed, with what became of it under it, read
@@ -4203,6 +4219,7 @@ impl App {
                         at: self.at,
                         calls: Vec::new(),
                         agent: None,
+                        pictures: Vec::new(),
                     });
                 }
             },
@@ -4223,6 +4240,7 @@ impl App {
                     at: self.at,
                     calls: Vec::new(),
                     agent: Some(self.sub_agent_tag(agent)),
+                    pictures: Vec::new(),
                 });
             }
 
@@ -4246,6 +4264,7 @@ impl App {
                         at: self.at,
                         calls: Vec::new(),
                         agent: None,
+                        pictures: Vec::new(),
                     });
                 }
             },
@@ -4296,6 +4315,7 @@ impl App {
                             at: self.at,
                             calls: vec![call],
                             agent,
+                            pictures: Vec::new(),
                         });
                         self.run = Some(at);
                     }
@@ -4315,6 +4335,7 @@ impl App {
                 command,
                 untrimmed: _,
                 decided: _,
+                images,
             } => {
                 let ending = Ending {
                     outcome: *outcome,
@@ -4351,6 +4372,7 @@ impl App {
                             at: self.at,
                             calls: vec![call],
                             agent: None,
+                            pictures: Vec::new(),
                         });
                         Some((self.entries.len().saturating_sub(1), 0))
                     }
@@ -4370,6 +4392,7 @@ impl App {
                         .and_then(|entry| entry.calls.get_mut(index))
                 }) {
                     call.gate = gate;
+                    call.images.clone_from(images);
                     if let Some(programs) =
                         programs_of(name, command.as_deref(), summary.as_deref())
                     {
@@ -4470,6 +4493,7 @@ impl App {
                     at: self.at,
                     calls: Vec::new(),
                     agent: None,
+                    pictures: Vec::new(),
                 });
             }
 
@@ -4494,6 +4518,7 @@ impl App {
                             at: self.at,
                             calls: Vec::new(),
                             agent: None,
+                            pictures: Vec::new(),
                         });
                     }
                 }
@@ -4516,6 +4541,7 @@ impl App {
                 at: self.at,
                 calls: Vec::new(),
                 agent: None,
+                pictures: Vec::new(),
             }),
 
             Event::Notice { message } | Event::LimitReached { message } => self.push(Entry {
@@ -4529,6 +4555,7 @@ impl App {
                 at: self.at,
                 calls: Vec::new(),
                 agent: None,
+                pictures: Vec::new(),
             }),
 
             Event::TurnTotalDiffers {
@@ -4558,6 +4585,7 @@ impl App {
                     at: self.at,
                     calls: Vec::new(),
                     agent: None,
+                    pictures: Vec::new(),
                 });
             }
 
@@ -4583,6 +4611,7 @@ impl App {
                     at: self.at,
                     calls: Vec::new(),
                     agent: None,
+                    pictures: Vec::new(),
                 });
             }
 
@@ -4741,6 +4770,7 @@ impl App {
                         at: self.at,
                         calls: Vec::new(),
                         agent: tag,
+                        pictures: Vec::new(),
                     });
                 }
                 if talked_over {
@@ -4791,6 +4821,7 @@ impl App {
                         at: self.at,
                         calls: Vec::new(),
                         agent: None,
+                        pictures: Vec::new(),
                     });
                 }
             }
@@ -4983,6 +5014,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: Some(tag),
+            pictures: Vec::new(),
         });
     }
 
@@ -5033,6 +5065,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: tag,
+            pictures: Vec::new(),
         });
     }
 
@@ -5505,6 +5538,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6015,6 +6049,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6091,6 +6126,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6113,6 +6149,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6136,6 +6173,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6156,6 +6194,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         self.scroll_to_tail();
     }
@@ -6194,6 +6233,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6215,6 +6255,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -6308,6 +6349,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         self.scroll_to_tail();
     }
@@ -6433,6 +6475,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         self.scroll_to_tail();
     }
@@ -9021,6 +9064,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         self
     }
@@ -10834,6 +10878,7 @@ impl App {
             command: Some(command),
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         if let Some(tested) = tested {
             self.produce(tested);
@@ -11239,6 +11284,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -13260,6 +13306,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -13702,6 +13749,7 @@ impl App {
             at: self.at,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
     }
 
@@ -16555,6 +16603,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
 
         assert_eq!(app.entries().len(), 1, "the end opened a second entry");
@@ -16593,6 +16642,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::ToolCallEnd {
             id: "t9".into(),
@@ -16607,6 +16657,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
 
         assert_eq!(app.entries()[0].kind, EntryKind::Failure);
@@ -18472,6 +18523,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         };
         live.apply(&refused);
         events.extend(produced.iter().cloned());
@@ -22108,6 +22160,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -23372,6 +23425,7 @@ mod tests {
             at: None,
             calls: Vec::new(),
             agent: None,
+            pictures: Vec::new(),
         });
         app.apply(&Event::AssistantDelta {
             text: "lo".to_owned(),
@@ -23736,6 +23790,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::FileChange {
             path: "a.rs".to_owned(),
@@ -23814,6 +23869,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::AssistantMessage {
             text: "and then".to_owned(),
@@ -23917,6 +23973,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         }
     }
 
@@ -24648,6 +24705,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::AssistantMessage {
             text: "then".to_owned(),
@@ -26355,6 +26413,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
     }
 
@@ -27749,6 +27808,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         assert!(
             app.take_file_refreshes().is_empty(),
@@ -27804,6 +27864,7 @@ mod tests {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         };
         let to = |app: &App| {
             app.entries()
@@ -27869,6 +27930,7 @@ mod tests {
                     command: None,
                     untrimmed: None,
                     decided: None,
+                    images: Vec::new(),
                 },
             ]
         };

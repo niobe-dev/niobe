@@ -932,6 +932,7 @@ fn a_session_opened_and_left_without_a_prompt_keeps_its_place_in_the_list() {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             },
             day(3),
         )
@@ -997,6 +998,7 @@ fn each_kind_of_use_dates_the_session() {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         },
     ];
     for event in uses {

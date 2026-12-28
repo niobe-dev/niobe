@@ -603,6 +603,7 @@ fn a_long_day(mut app: App) -> App {
                 command: Some((*command).to_owned()),
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             });
         }
         app.apply(&Event::AssistantMessage {
@@ -705,6 +706,7 @@ fn session_of_diffs() -> App {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         });
         app.apply(&Event::FileChange {
             path,
@@ -1232,6 +1234,7 @@ fn write_of(written: &str) -> Vec<Event> {
             command: None,
             untrimmed: None,
             decided: None,
+            images: Vec::new(),
         },
         Event::FileChange {
             path,
@@ -1541,6 +1544,7 @@ fn a_few_running_agents_among_thousands_redraw_inside_a_frame_budget() {
                 command: None,
                 untrimmed: None,
                 decided: None,
+                images: Vec::new(),
             });
         }
     }
@@ -2720,6 +2724,7 @@ fn calls_at_work_redraw_the_editor_inside_a_frame_budget(agents: usize) {
                     command: None,
                     untrimmed: None,
                     decided: None,
+                    images: Vec::new(),
                 },
             };
             let started = Instant::now();
@@ -2799,6 +2804,7 @@ fn a_call_naming_a_path_two_hundred_thousand_directories_deep_redraws_the_editor
                     command: None,
                     untrimmed: None,
                     decided: None,
+                    images: Vec::new(),
                 },
             };
             let started = Instant::now();
@@ -3517,5 +3523,67 @@ fn a_logos_level_too_large_to_draw_is_listed_inside_a_frame_budget() {
         median <= FRAME_BUDGET,
         "a Logos level of {LOGOS_LISTED} parts listed took {median:?} a frame, over the \
          {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// Pictures the agent read in a long session, each a thumbnail as large as
+/// one is kept.
+const PICTURES_READ: usize = 400;
+
+/// A session that read [`PICTURES_READ`] pictures, each drawn under its call
+/// in cells of its own colours, resized each frame so every picture is laid
+/// out again.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_session_of_pictures_resizes_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let side = usize::from(niobe_core::thumbnail::MAX_SIDE);
+    let rgba: String = (0..side * side)
+        .map(|at| format!("{:02x}{:02x}{:02x}ff", at % 251, at % 241, at % 239))
+        .collect();
+    let picture: niobe_core::thumbnail::Thumbnail = serde_json::from_str(&format!(
+        r#"{{"width":{side},"height":{side},"rgba":"{rgba}"}}"#
+    ))
+    .expect("a record of the largest thumbnail reads back");
+    let mut app = running_session()
+        .with_depth(Depth::TrueColour)
+        .with_theme(niobe_tui::theme::cyber());
+    for at in 0..PICTURES_READ {
+        let id = format!("toolu_shot{at}");
+        let input = format!(r#"{{"file_path":"/repo/shots/{at}.png"}}"#);
+        app.apply(&Event::ToolCallStart {
+            id: id.as_str().into(),
+            name: "Read".to_owned(),
+            input: input.clone(),
+            summary: None,
+            agent: None,
+            touches: Vec::new(),
+        });
+        app.apply(&Event::ToolCallEnd {
+            id: id.as_str().into(),
+            name: "Read".to_owned(),
+            input,
+            output: String::new(),
+            bytes: 9_216,
+            outcome: niobe_core::event::ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+            decided: None,
+            images: vec![picture.clone()],
+        });
+    }
+    let _ = screen(&mut app, 200, 60);
+
+    let median = median_frame(&mut app, &[(200, 60), (180, 60)]);
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median resized frame of {PICTURES_READ} pictures at 200x60 took {median:?}, over \
+         the {FRAME_BUDGET:?} budget"
     );
 }

@@ -282,7 +282,7 @@ impl Images for Clipboard {
         let ends = self.ends.clone();
         let source = source.clone();
         std::thread::spawn(move || {
-            let image = fetcher.fetch(&source);
+            let image = fetcher.fetch(&source).map(Image::thumbnailed);
             // The receiver goes only with the session, and then nobody is
             // waiting on the image.
             let _ = ends.send(Fetched { source, image });
@@ -1330,6 +1330,39 @@ mod tests {
             matches!(fetched.as_slice(), [Fetched { source: Source::File(path), image: Ok(_) }] if path == "shot.png"),
             "{fetched:?}"
         );
+    }
+
+    /// A whole PNG of one red pixel, as `zlib` and the PNG chunk layout
+    /// write it.
+    const RED_PIXEL_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x38\x21\x27\xf7\x1f\x00\x04\xba\x02\x04\x3e\x57\x1f\xc7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+    /// The picture an attached image is drawn as is decoded where it was
+    /// fetched, off the loop that draws the screen.
+    #[test]
+    fn a_fetched_image_arrives_with_the_picture_it_is_drawn_as() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        std::fs::write(dir.path().join("red.png"), RED_PIXEL_PNG).expect("the image is written");
+        let mut clipboard = Clipboard::with(fetcher(dir.path(), Vec::new()));
+
+        clipboard.fetch(&Source::File("red.png".to_owned()));
+
+        let started = Instant::now();
+        let mut fetched = Vec::new();
+        while fetched.is_empty() {
+            assert!(started.elapsed() < STAND_IN_PATIENCE, "it never came");
+            fetched = clipboard.drain();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let [
+            Fetched {
+                image: Ok(image), ..
+            },
+        ] = fetched.as_slice()
+        else {
+            panic!("{fetched:?}");
+        };
+        let thumbnail = image.thumbnail().expect("a whole PNG decodes");
+        assert_eq!(thumbnail.pixel(0, 0), [200, 30, 30, 255]);
     }
 
     /// Links planted in the temporary directory, removed when dropped.
