@@ -159,7 +159,8 @@ reviewers that encode both, for an agent working in this tree.
   waited for it, and the share of the machine's processors they kept busy between two readings,
   the memory they hold now and the most they were seen holding, beside the machine's physical
   memory that is a share of, and how much the repository grew —
-  and the agents at work in processes of their own (`AgentProcess`),
+  and the agents at work in processes of their own (`AgentProcess`), and the processes a shell
+  command left running once it ended (`LeftRunning`),
   as the binary last read it, never folded or recorded, each part `None` where it could not be
   read, and the CPU time marked a floor where it counts only what was seen running. Depends on
   no other
@@ -277,8 +278,9 @@ reviewers that encode both, for an agent working in this tree.
   between the menus and the model and drawn as a block in the menus' hot colour, cut or left
   off where the row has no room once the model and the session's state are drawn — the
   state, once no turn runs, counting the sub-agents and agent processes still at work, or
-  where none is, saying when a wakeup the agent scheduled brings it back (`◷ wakes 14:06`), an
-  idle session being one with neither — and
+  where none is, the processes a command left running (`● 2 processes running`), or where none
+  is either, saying when a wakeup the agent scheduled brings it back (`◷ wakes 14:06`), an
+  idle session being one with none of them — and
   leaving the routine entries out where `n` is pressed in a side pane, each run of them
   a row that counts them, beside the session a stack a third of the body wide, between 34 and
   52 columns, of the Usage pane and the Changes pane — the branch, the working tree, and the
@@ -295,7 +297,8 @@ reviewers that encode both, for an agent working in this tree.
   `still running` where only commands are, or `◷ wakes at 14:06` where only a wakeup the agent
   scheduled is to come, which is the last row otherwise, a branch for each thing at work: the shell
   commands running — the agent's calls the session waits on, the operator's `!` commands and the
-  backend's background ones, but not a call a running sub-agent has open — each opening with `$`
+  backend's background ones, and the processes a command left running once it ended, drawn as
+  a background one is, but not a call a running sub-agent has open — each opening with `$`
   or `&` in the command colour, with how long it has run and, where the same command ran to
   the end earlier, a bar of this run against that one marked as an estimate, a test run saying
   so — or, where the binary follows the run's output, what it has printed as done in place of
@@ -323,7 +326,7 @@ reviewers that encode both, for an agent working in this tree.
   machine's processors kept busy on a meter, and the share of its memory held now on one beside
   how much that is, and how much the repository grew, a part nobody could read a dash — and of
   the builds and test runs it follows what each has printed as done, which the foot's command rows
-  say — and
+  say, and the processes the agent's commands left running, which they list — and
   leaves out where nothing reads it, as it leaves out a block with no rows and the pane itself
   where none has any, a session nothing was billed for yet saying nothing of tokens, `watch.rs` the one it asks what the
   repository looks like now, and for a commit read whole and a working-tree file's change,
@@ -1046,7 +1049,12 @@ reviewers that encode both, for an agent working in this tree.
   two readings known by its record, with the prompt's first two kilobytes, the model where an
   option names one, and when it started, one under another left to that one's row — a guess, since
   `ps` does not say where an argument ends, that nothing but a row is made of, neither recorded nor
-  published; it follows, by `follow.rs`, each build or test run a start record names, reading what
+  published; it hands the shell, by `left_running.rs`, the processes still in a group a command
+  led once that group's leader — the wrapper, or the shell — is gone, which is a command over
+  that left work behind, each once two readings in a row found it so, a shell that put its
+  children in the background giving way to them, a bare `sleep` and an agent in a process of its
+  own left out and a process under one listed folded into it, by its program and arguments and
+  when it started, at most 64, read only from a whole listing; it follows, by `follow.rs`, each build or test run a start record names, reading what
   its output file gained since the last look — four mebibytes a look at most, only from a regular
   file opened without following a link, at most 64 runs at once — through `niobe-core`'s
   `progress.rs`, until the record of its end or a whole listing without its wrapper, and hands the

@@ -38,10 +38,11 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use niobe_core::resources::{AgentProcess, Cpu, Disk, Memory, Reading};
+use niobe_core::resources::{AgentProcess, Cpu, Disk, LeftRunning, Memory, Reading};
 
 use crate::agent_processes::AgentProcesses;
 use crate::follow::Follows;
+use crate::left_running::{LeftBehind, Member};
 use crate::measure::{Measured, Record};
 use niobe_core::progress::Followed;
 
@@ -158,6 +159,7 @@ fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub struct Sampler {
     readings: Receiver<Reading>,
     agents: Receiver<Vec<AgentProcess>>,
+    left: Receiver<Vec<LeftRunning>>,
     followed: Receiver<Vec<Followed>>,
     stop: Option<Sender<()>>,
     files: Option<Files>,
@@ -188,6 +190,7 @@ impl Sampler {
     ) -> Self {
         let (hand, readings) = channel();
         let (hand_agents, agents) = channel();
+        let (hand_left, left) = channel();
         let (hand_followed, followed) = channel();
         let (stop, stopped) = channel();
         let thread_files = files.clone();
@@ -206,6 +209,9 @@ impl Sampler {
                     agents: AgentProcesses::default(),
                     hand_agents,
                     last_agents: Vec::new(),
+                    left: LeftBehind::default(),
+                    hand_left,
+                    last_left: Vec::new(),
                     follows: Follows::default(),
                     hand_followed,
                     last_followed: Vec::new(),
@@ -215,6 +221,7 @@ impl Sampler {
         Self {
             readings,
             agents,
+            left,
             followed,
             // A thread that could not start reads nothing, and nothing waits
             // on it: the pane shows no rows.
@@ -229,6 +236,7 @@ impl Sampler {
         Self {
             readings: channel().1,
             agents: channel().1,
+            left: channel().1,
             followed: channel().1,
             stop: None,
             files,
@@ -243,6 +251,10 @@ impl niobe_tui::Resources for Sampler {
 
     fn agents(&mut self) -> Option<Vec<AgentProcess>> {
         self.agents.try_iter().last()
+    }
+
+    fn left_running(&mut self) -> Option<Vec<LeftRunning>> {
+        self.left.try_iter().last()
     }
 
     fn followed(&mut self) -> Option<Vec<Followed>> {
@@ -283,6 +295,11 @@ struct Reader {
     agents: AgentProcesses,
     hand_agents: Sender<Vec<AgentProcess>>,
     last_agents: Vec<AgentProcess>,
+    /// What the agent's commands left running once they ended, whom it is
+    /// handed to, and as it was last handed over.
+    left: LeftBehind,
+    hand_left: Sender<Vec<LeftRunning>>,
+    last_left: Vec<LeftRunning>,
     /// The builds and test runs whose output is followed, whom what they
     /// counted is handed to, and as it was last handed over.
     follows: Follows,
@@ -331,7 +348,7 @@ impl Reader {
         });
         let (cpu, memory) = self.account.read(listed, ended, now);
         if let Some(processes) = &processes {
-            self.look_for_agents(processes);
+            self.look_for_agents(processes, printed.as_deref().is_some_and(whole));
         }
         if let Some(listed) = listed.filter(|listed| listed.whole) {
             let running: HashSet<u32> =
@@ -384,10 +401,14 @@ impl Reader {
     }
 
     /// Hands the shell the agents among the processes `listed` that the
-    /// CLI's commands started, where they differ from the last it was
-    /// handed. Every such process is asked for its command line each time,
-    /// since one can become another program without becoming another process.
-    fn look_for_agents(&mut self, listed: &[Process]) {
+    /// CLI's commands started, and what the commands left running once they
+    /// ended, where either differs from the last it was handed. Every such
+    /// process is asked for its command line each time, since one can become
+    /// another program without becoming another process.
+    ///
+    /// What was left is read only off a `whole` listing: a group's leader
+    /// missing from one cut short is not a leader gone.
+    fn look_for_agents(&mut self, listed: &[Process], whole: bool) {
         let started = self.account.started_by_commands(listed);
         let printed = match started.is_empty() {
             true => Some(String::new()),
@@ -399,7 +420,27 @@ impl Reader {
             .iter()
             .map(|process| (process.pid, process.parent))
             .collect();
-        let agents = self.agents.read(&printed, &parents, SystemTime::now());
+        let now = SystemTime::now();
+        let agents = self.agents.read(&printed, &parents, now);
+        if whole {
+            let members: Vec<Member> = listed
+                .iter()
+                .filter(|process| started.contains(&process.pid))
+                .map(|process| Member {
+                    pid: process.pid,
+                    parent: process.parent,
+                    group: process.group,
+                })
+                .collect();
+            let pids: HashSet<u32> = listed.iter().map(|process| process.pid).collect();
+            let agent_pids: Vec<u32> = agents.iter().map(|agent| agent.pid).collect();
+            let left = self.left.read(&members, &pids, &printed, &agent_pids, now);
+            if left != self.last_left {
+                // Nobody left listening is no one to tell.
+                let _ = self.hand_left.send(left.clone());
+                self.last_left = left;
+            }
+        }
         if agents != self.last_agents {
             // Nobody left listening is no one to tell.
             let _ = self.hand_agents.send(agents.clone());
@@ -1436,6 +1477,9 @@ mod tests {
             agents: AgentProcesses::default(),
             hand_agents,
             last_agents: Vec::new(),
+            left: LeftBehind::default(),
+            hand_left: channel().0,
+            last_left: Vec::new(),
             follows: Follows::default(),
             hand_followed: channel().0,
             last_followed: Vec::new(),
@@ -1443,7 +1487,7 @@ mod tests {
         reader.account.groups.insert(agent.id());
         let look = |reader: &mut Reader| {
             let processes = listing(&ps().expect("the machine's processes are listed"));
-            reader.look_for_agents(&processes);
+            reader.look_for_agents(&processes, true);
         };
         look(&mut reader);
         look(&mut reader);
@@ -1461,6 +1505,75 @@ mod tests {
         assert_eq!(handed[0][0].program, "claude");
         assert_eq!(handed[0][0].task.as_deref(), Some("Play the whole game"));
         assert_eq!(agents.try_iter().collect::<Vec<_>>(), [Vec::new()]);
+    }
+
+    /// What a command put in the background inside `( … )` and left running
+    /// once its shell ended is handed to the shell from the second look that
+    /// finds it, read from the machine's own `ps`, and taken back once it is
+    /// gone.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_command_left_running_is_handed_to_the_shell_until_it_ends() {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/sh")
+            .args(["-c", "( tail -f /dev/null & tail -f /dev/null & )"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a shell starts");
+        let group_id = command.id();
+        command.wait().expect("the command's shell ends at once");
+        let (hand_left, left) = channel();
+        let mut reader = Reader {
+            root: PathBuf::new(),
+            leaders: channel().1,
+            led: None,
+            files: None,
+            account: Account::new(1, true, None),
+            records_read: RecordsRead::default(),
+            walk: Walk::default(),
+            last: None,
+            agents: AgentProcesses::default(),
+            hand_agents: channel().0,
+            last_agents: Vec::new(),
+            left: LeftBehind::default(),
+            hand_left,
+            last_left: Vec::new(),
+            follows: Follows::default(),
+            hand_followed: channel().0,
+            last_followed: Vec::new(),
+        };
+        reader.account.groups.insert(group_id);
+        let look = |reader: &mut Reader| {
+            let processes = listing(&ps().expect("the machine's processes are listed"));
+            reader.look_for_agents(&processes, true);
+        };
+        look(&mut reader);
+        let first: Vec<Vec<LeftRunning>> = left.try_iter().collect();
+        look(&mut reader);
+        let second: Vec<Vec<LeftRunning>> = left.try_iter().collect();
+
+        let group = rustix::process::Pid::from_raw(i32::try_from(group_id).expect("a pid"))
+            .expect("a pid is not nothing");
+        rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            .expect("the group is there to end");
+        let gone = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            look(&mut reader);
+            left.try_iter().last()
+        });
+
+        assert_eq!(
+            first,
+            Vec::<Vec<LeftRunning>>::new(),
+            "one look is not enough"
+        );
+        assert_eq!(second.len(), 1, "{second:?}");
+        let commands: Vec<&str> = second[0].iter().map(|left| left.command.as_str()).collect();
+        assert_eq!(commands, ["tail -f /dev/null", "tail -f /dev/null"]);
+        assert_eq!(gone, Some(Vec::new()));
     }
 
     #[test]
@@ -1827,6 +1940,9 @@ mod tests {
             agents: AgentProcesses::default(),
             hand_agents: channel().0,
             last_agents: Vec::new(),
+            left: LeftBehind::default(),
+            hand_left: channel().0,
+            last_left: Vec::new(),
             follows: Follows::default(),
             hand_followed,
             last_followed: Vec::new(),

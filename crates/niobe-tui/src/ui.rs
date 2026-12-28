@@ -1124,10 +1124,25 @@ fn state_label(app: &App) -> String {
     // which its row at the foot says.
     // A wakeup pending is the session coming back by itself, which an idle
     // one would deny.
-    match (app.agents_at_work(), app.wakes_at()) {
-        (0, None) => pulse_label(pulse),
-        (0, Some(when)) => format!("{WAKEUP_GLYPH} wakes {when}"),
-        (agents, _) => format!("\u{25cf} {}", at_work(agents)),
+    // Processes a command left running are work too, going on now, so they
+    // outrank a wakeup still to come.
+    match (
+        app.agents_at_work(),
+        app.processes_left_running(),
+        app.wakes_at(),
+    ) {
+        (0, 0, None) => pulse_label(pulse),
+        (0, 0, Some(when)) => format!("{WAKEUP_GLYPH} wakes {when}"),
+        (0, processes, _) => format!("\u{25cf} {}", left_running(processes)),
+        (agents, _, _) => format!("\u{25cf} {}", at_work(agents)),
+    }
+}
+
+/// `1 process running`, `3 processes running`.
+fn left_running(processes: usize) -> String {
+    match processes {
+        1 => "1 process running".to_owned(),
+        _ => format!("{processes} processes running"),
     }
 }
 

@@ -1095,6 +1095,103 @@ fn a_wakeup_pending_after_the_turn_says_when_the_agent_comes_back() {
     assert_eq!(foot(&frame), None, "{frame}");
 }
 
+/// A process a shell command left running once it ended — a server or a
+/// simulation started with `&` inside `( … )` — is still the agent's work:
+/// the foot lists it as a command in the background and the menu row does
+/// not call the session idle, until the process is gone.
+#[test]
+fn a_process_a_command_left_running_is_shown_at_work_until_it_ends() {
+    use niobe_core::event::AgentOutcome;
+    use niobe_core::resources::LeftRunning;
+    let mut app = session_with_two_agents_at_work().attached();
+    app.apply(&Event::TurnEnded);
+    for id in ["a1", "toolu_fetch", "toolu_cache"] {
+        app.apply(&Event::AgentExit {
+            id: AgentId::new(id),
+            outcome: AgentOutcome::Completed,
+        });
+    }
+    let since = app.stamp().expect("the session is drawn by a clock").at()
+        - std::time::Duration::from_secs(95);
+    let now = app
+        .stamp()
+        .expect("the session is drawn by a clock")
+        .at()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the session's clock is after the epoch")
+        .as_secs();
+    app.apply(&Event::Wakeup {
+        at: Some(now + 25 * 60),
+    });
+    let rows = |app: &mut App| screen(app, 120, 40);
+    let session_rows = |frame: &str| -> Vec<String> {
+        frame
+            .lines()
+            .map(in_session)
+            .map(str::trim)
+            .map(str::to_owned)
+            .collect()
+    };
+
+    app.set_left_running(vec![
+        LeftRunning {
+            pid: 4242,
+            command: "node tools/sim.ts --port 8080".to_owned(),
+            since,
+        },
+        LeftRunning {
+            pid: 4243,
+            command: "python3 -m http.server".to_owned(),
+            since,
+        },
+    ]);
+    let frame = rows(&mut app);
+    let menu = frame.lines().next().unwrap_or_default();
+    assert!(menu.contains("● 2 processes running"), "{menu}");
+    let session = session_rows(&frame);
+    assert!(session.iter().any(|row| row == "still running"), "{frame}");
+    for command in [
+        "& node tools/sim.ts --port 8080",
+        "& python3 -m http.server",
+    ] {
+        assert!(
+            session
+                .iter()
+                .any(|row| row.contains(command) && row.contains("1m 35s")),
+            "{command} in {frame}"
+        );
+    }
+    assert!(
+        session.iter().any(|row| row.contains("◷ wakes at 14:06")),
+        "the wakeup still comes after them: {frame}"
+    );
+
+    app.set_left_running(vec![LeftRunning {
+        pid: 4242,
+        command: "node tools/sim.ts --port 8080".to_owned(),
+        since,
+    }]);
+    let menu = rows(&mut app).lines().next().unwrap_or_default().to_owned();
+    assert!(menu.contains("● 1 process running"), "{menu}");
+
+    app.set_left_running(Vec::new());
+    let frame = rows(&mut app);
+    assert!(
+        frame
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("◷ wakes 14:06"),
+        "{frame}"
+    );
+    assert!(
+        !session_rows(&frame)
+            .iter()
+            .any(|row| row.contains("node tools/sim.ts")),
+        "{frame}"
+    );
+}
+
 /// Grouped by agent from a side pane, each agent's rows read top to bottom
 /// under a heading with its tag and task, and the bar says the key that
 /// ungroups them.

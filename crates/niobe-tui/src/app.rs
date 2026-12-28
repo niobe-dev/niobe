@@ -1466,6 +1466,20 @@ pub struct RunningShell {
     pub tally: Option<niobe_core::progress::Tally>,
 }
 
+/// A process a shell command left running, drawn as a command in the
+/// background is: no turn waits on it, and nothing says how long it will
+/// take, so no estimate is drawn against an earlier run.
+fn left_shell(left: &niobe_core::resources::LeftRunning) -> RunningShell {
+    RunningShell {
+        command: left.command.clone(),
+        since: Some(Stamp::new(left.since, None)),
+        last_run: None,
+        background: true,
+        agent: None,
+        tally: None,
+    }
+}
+
 /// One tool call as the transcript shows it: what it does, how it ended and
 /// what it cost.
 ///
@@ -2249,6 +2263,9 @@ pub struct App {
     resources: Option<niobe_core::resources::Reading>,
     /// The agents at work in processes of their own, as last seen.
     separate: Vec<crate::separate::Separate>,
+    /// The processes the agent's shell commands left running once they
+    /// ended, as the binary last listed them.
+    left_running: Vec<niobe_core::resources::LeftRunning>,
     /// The builds and test runs whose output the binary follows, with what
     /// each has printed as done so far, which their rows at the foot say.
     followed: Vec<niobe_core::progress::Followed>,
@@ -3195,6 +3212,7 @@ impl App {
             repo,
             resources: None,
             separate: Vec::new(),
+            left_running: Vec::new(),
             followed: Vec::new(),
             toggled: std::collections::BTreeSet::new(),
             changes: Scroller::default(),
@@ -9112,6 +9130,18 @@ impl App {
         self.uncounted.saw(agents);
     }
 
+    /// Takes in the processes the agent's shell commands left running, in
+    /// place of the ones before.
+    pub fn set_left_running(&mut self, left: Vec<niobe_core::resources::LeftRunning>) {
+        self.left_running = left;
+    }
+
+    /// How many processes the agent's shell commands left running are still
+    /// at it: work, though no command the backend knows of runs.
+    pub fn processes_left_running(&self) -> usize {
+        self.left_running.len()
+    }
+
     /// Takes in the builds and test runs followed, in place of the ones
     /// before.
     pub fn set_followed(&mut self, followed: Vec<niobe_core::progress::Followed>) {
@@ -9878,7 +9908,10 @@ impl App {
     pub fn situation(&self) -> Situation {
         if self.question_waits() {
             Situation::NeedsYou
-        } else if self.awaits_turn() || self.agents_at_work() > 0 {
+        } else if self.awaits_turn()
+            || self.agents_at_work() > 0
+            || self.processes_left_running() > 0
+        {
             Situation::Working
         } else if self.ended_untouched {
             Situation::Done
@@ -10046,7 +10079,12 @@ impl App {
                     self.made_by(id, self.running_shell(what, *began, true)),
                 )
             });
-        let mut shells: Vec<(usize, RunningShell)> = in_flight.chain(background).collect();
+        let left = self
+            .left_running
+            .iter()
+            .map(|left| (usize::MAX, left_shell(left)));
+        let mut shells: Vec<(usize, RunningShell)> =
+            in_flight.chain(background).chain(left).collect();
         shells.sort_by_key(|(order, shell)| (shell.since.map(|since| since.at()), *order));
         let mut shells: Vec<RunningShell> = shells.into_iter().map(|(_, shell)| shell).collect();
         self.count_followed(&mut shells);
@@ -10090,6 +10128,9 @@ impl App {
     }
 
     /// `shell` named by the sub-agent whose call `id` is, where one made it.
+    ///
+    /// (The processes a command left running are no call's, and are drawn
+    /// as a background command is: see [`left_shell`].)
     fn made_by(&self, id: &ToolCallId, shell: RunningShell) -> RunningShell {
         let agent = self
             .tool_entries

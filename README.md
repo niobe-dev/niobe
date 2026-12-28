@@ -98,7 +98,9 @@ calls it has made and how long it has run. An agent the session started as a pro
 `claude -p` in the background of a shell command, is listed with them by its prompt, read off the
 machine's process list; its calls are not known, and what it spends is not in the session's
 figures. A command the backend moved to the background stays listed,
-under `still running`, after the turn that started it ends.
+under `still running`, after the turn that started it ends, and so does a process a command left
+running once it came back — a server or a simulation started with `&` inside `( … )` — read off the
+same list, until it ends; the menu row says how many, rather than calling the session idle.
 
 `/btw <question>` asks the agent a side question while it works, without stopping or steering it:
 the CLI answers it from the conversation as it stands, in a request of its own the conversation

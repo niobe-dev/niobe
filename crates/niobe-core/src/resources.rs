@@ -49,6 +49,25 @@ pub struct AgentProcess {
     pub since: SystemTime,
 }
 
+/// A process one of the agent's shell commands left running after the
+/// command itself ended: `(node sim.ts &)` from a call that came back at
+/// once, a server started with `&`.
+///
+/// The backend counts the command over, and says nothing of what it left
+/// behind, so it is found among the processes as they are listed, by the
+/// group the command led still holding it once the command's own process is
+/// gone. Like a [`Reading`] it is never folded or recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftRunning {
+    /// Its process id.
+    pub pid: u32,
+    /// Its command line as the process list gives it, its program named
+    /// by its file's name alone: `node tools/sim.ts --runs 500`.
+    pub command: String,
+    /// When it started.
+    pub since: SystemTime,
+}
+
 /// The processor time the agent's processes used.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cpu {

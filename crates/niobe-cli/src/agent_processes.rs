@@ -212,14 +212,14 @@ fn model(words: &[&str]) -> Option<String> {
 
 /// `line` with the line breaks and tabs macOS's `ps` writes as octal a space
 /// each.
-fn unescaped(line: &str) -> String {
+pub(crate) fn unescaped(line: &str) -> String {
     ["\\012", "\\011", "\\015"]
         .iter()
         .fold(line.to_owned(), |line, escape| line.replace(escape, " "))
 }
 
 /// The first [`PROMPT_MOST`] bytes of `text`, cut at a character.
-fn bounded(text: &str) -> String {
+pub(crate) fn bounded(text: &str) -> String {
     let end = (0..=PROMPT_MOST.min(text.len()))
         .rev()
         .find(|&at| text.is_char_boundary(at))
@@ -229,7 +229,7 @@ fn bounded(text: &str) -> String {
 
 /// A line of `ps -o pid=,etime=,args=`: the process, how long it has run
 /// and its command line.
-fn described(line: &str) -> Option<(u32, Duration, &str)> {
+pub(crate) fn described(line: &str) -> Option<(u32, Duration, &str)> {
     let (pid, rest) = line.trim_start().split_once(' ')?;
     let (elapsed, args) = rest.trim_start().split_once(' ')?;
     Some((

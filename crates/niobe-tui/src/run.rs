@@ -465,6 +465,9 @@ fn event_loop<B: Backend<Error = io::Error>>(
             if let Some(agents) = resources.agents() {
                 app.set_agent_processes(&agents);
             }
+            if let Some(left) = resources.left_running() {
+                app.set_left_running(left);
+            }
             if let Some(followed) = resources.followed() {
                 app.set_followed(followed);
             }
