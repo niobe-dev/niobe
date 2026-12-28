@@ -382,9 +382,9 @@ pub fn typed_command(prompt: &str) -> Option<(Typed, Option<&str>)> {
     }
 }
 
-/// The commands in [`TYPED`] the shell answers itself, as the list under a
-/// `/` offers them beside the backend's, each described by what its action
-/// does.
+/// The commands in [`TYPED`] the shell answers itself, and `/btw`, which
+/// takes words no action does ([`crate::aside`]), as the list under a `/`
+/// offers them beside the backend's, each described by what it does.
 ///
 /// The `claude` CLI lists none of these to a session it is driven in, so
 /// without them `/mem` would open no list for Tab to complete. The backend's
@@ -392,7 +392,7 @@ pub fn typed_command(prompt: &str) -> Option<(Typed, Option<&str>)> {
 /// backend does not list would be completed only to be refused.
 pub(crate) fn own_commands() -> &'static [SlashCommand] {
     static OWN: std::sync::LazyLock<Vec<SlashCommand>> = std::sync::LazyLock::new(|| {
-        TYPED
+        let mut own: Vec<SlashCommand> = TYPED
             .iter()
             .filter(|typed| !typed.backend)
             .map(|typed| SlashCommand {
@@ -401,7 +401,10 @@ pub(crate) fn own_commands() -> &'static [SlashCommand] {
                 argument_hint: None,
                 mid_prompt: false,
             })
-            .collect()
+            .collect();
+        own.push(crate::aside::command());
+        own.sort_by(|a, b| a.name.cmp(&b.name));
+        own
     });
     &OWN
 }

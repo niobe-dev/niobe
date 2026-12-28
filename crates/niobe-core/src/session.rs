@@ -982,6 +982,7 @@ fn moves_touches(event: &Event) -> bool {
         | Event::ProcessEnded
         | Event::EditsHanded { .. }
         | Event::Titled { .. }
+        | Event::SideAnswered { .. }
         | Event::PromptSuggested { .. }
         | Event::AssistantDelta { .. }
         | Event::AssistantMessage { .. }
@@ -1147,6 +1148,9 @@ pub struct SessionState {
     user_messages: u64,
     /// The last title the backend gave the session.
     title: Option<String>,
+    /// The side questions the operator asked of this conversation and what
+    /// became of each, oldest first.
+    asides: Vec<(String, crate::event::SideAnswer)>,
     /// The prompt the backend last guessed the operator might send next,
     /// until a turn begins or the conversation is cleared.
     suggestion: Option<String>,
@@ -1483,6 +1487,9 @@ impl SessionState {
             Event::BaseContext(base) => self.base_context = Some(base.clone()),
 
             Event::Titled { title } => self.title = Some(title.clone()),
+            Event::SideAnswered { question, answer } => {
+                self.asides.push((question.clone(), answer.clone()));
+            }
 
             // Nothing was asked, so nothing is counted: no turn, no prompt
             // and no caption. `apply` passes it over before it reaches here,
@@ -2702,6 +2709,13 @@ impl SessionState {
     /// moved on.
     pub fn suggestion(&self) -> Option<&str> {
         self.suggestion.as_deref()
+    }
+
+    /// The side questions the operator asked of this conversation since it
+    /// began or was last cleared, oldest first, each with what became of it
+    /// ([`Event::SideAnswered`]). None of them is part of the conversation.
+    pub fn asides(&self) -> &[(String, crate::event::SideAnswer)] {
+        &self.asides
     }
 
     /// What the session is about, on one line: the last title the backend
@@ -6716,6 +6730,45 @@ mod tests {
         let mut cleared = cleared;
         cleared.apply(&Event::Cleared);
         assert_eq!(cleared.suggestion(), None);
+    }
+
+    /// A side question's answer is kept beside the conversation, never in
+    /// it: it opens no turn, counts no prompt and captions nothing, and a
+    /// clear leaves the conversation after it with none.
+    #[test]
+    fn a_side_answer_is_kept_beside_the_conversation_until_a_clear() {
+        use crate::event::SideAnswer;
+        let aside = |question: &str, answer: SideAnswer| Event::SideAnswered {
+            question: question.to_owned(),
+            answer,
+        };
+        let mut state = SessionState::replay(&[
+            said("fix the bug"),
+            aside("which file?", SideAnswer::Said("src/lib.rs".to_owned())),
+            Event::TurnEnded,
+            aside("why?", SideAnswer::Unanswered("No answer.".to_owned())),
+        ]);
+        assert_eq!(
+            state.asides(),
+            [
+                (
+                    "which file?".to_owned(),
+                    SideAnswer::Said("src/lib.rs".to_owned())
+                ),
+                (
+                    "why?".to_owned(),
+                    SideAnswer::Unanswered("No answer.".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(state.turns().len(), 1, "the asides opened no turn");
+        assert_eq!(state.caption(), Some("fix the bug".to_owned()));
+        assert!(
+            !state.turn_running(),
+            "an answer after the turn starts none"
+        );
+        state.apply(&Event::Cleared);
+        assert!(state.asides().is_empty());
     }
 
     #[test]

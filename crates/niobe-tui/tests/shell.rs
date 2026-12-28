@@ -7909,8 +7909,12 @@ fn a_slash_offers_the_backends_commands_and_enter_picks_one_to_send() {
         "a command is offered with what it takes and what it does: {offered:?}"
     );
     assert!(
-        offered[4].starts_with("/bug ") && offered[4].contains("copy the diagnostics"),
-        "the shell's own commands follow the backend's, with what they do: {offered:?}"
+        offered[4].starts_with("/btw <question>") && offered[4].contains("side question"),
+        "the shell's own commands follow the backend's, with what they take: {offered:?}"
+    );
+    assert!(
+        offered[5].starts_with("/bug ") && offered[5].contains("copy the diagnostics"),
+        "and with what they do: {offered:?}"
     );
 
     type_keys(&mut app, "comp");
@@ -8091,7 +8095,7 @@ fn a_slash_mid_prompt_offers_the_skills_and_not_the_commands_that_only_open_one(
     type_keys(&mut app, "/");
     let offered = command_list(&screen(&mut app, 120, 30));
     assert!(
-        ["/compact ", "/review ", "/reveal ", "/bug "]
+        ["/compact ", "/review ", "/reveal ", "/btw ", "/bug "]
             .iter()
             .zip(&offered)
             .all(|(name, row)| row.starts_with(name)),

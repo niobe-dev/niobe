@@ -1738,11 +1738,18 @@ impl Drop for Starting {
 /// to be made of that CLI once it is there.
 #[derive(Debug)]
 enum Held {
-    Send { prompt: String, images: Vec<Image> },
+    Send {
+        prompt: String,
+        images: Vec<Image>,
+    },
     Mode(Mode),
     Model(String),
     Reconnect(String),
     Rewind(usize),
+    Aside {
+        question: String,
+        history: Vec<(String, String)>,
+    },
 }
 
 impl Held {
@@ -1754,6 +1761,7 @@ impl Held {
             Held::Model(model) => session.set_model(&model),
             Held::Reconnect(server) => session.reconnect_mcp(&server),
             Held::Rewind(prompt) => session.rewind(prompt),
+            Held::Aside { question, history } => session.side_question(&question, &history),
         }
     }
 }
@@ -1864,6 +1872,17 @@ impl Bridge for Claude {
 
     fn rewind(&mut self, prompt: usize) -> Result<(), BridgeError> {
         self.request(Held::Rewind(prompt))
+    }
+
+    fn ask_aside(
+        &mut self,
+        question: &str,
+        history: &[(String, String)],
+    ) -> Result<(), BridgeError> {
+        self.request(Held::Aside {
+            question: question.to_owned(),
+            history: history.to_vec(),
+        })
     }
 
     fn drain(&mut self) -> Vec<Event> {

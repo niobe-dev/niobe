@@ -1036,6 +1036,7 @@ fn send_produced(
             | SessionEvent::Looked
             | SessionEvent::Goal { .. }
             | SessionEvent::Titled { .. }
+            | SessionEvent::SideAnswered { .. }
             | SessionEvent::PromptSuggested { .. }
             | SessionEvent::AssistantDelta { .. }
             | SessionEvent::AssistantMessage { .. }
@@ -1106,6 +1107,14 @@ fn send_produced(
     for prompt in app.take_rewinds() {
         if let Err(error) = backend.rewind(prompt) {
             app.not_rewound(&error.to_string());
+        }
+    }
+
+    // Asked with `/btw`, while a turn runs or not, and never a turn of its
+    // own: the answer arrives through the drain.
+    for (question, history) in app.take_asides() {
+        if let Err(error) = backend.ask_aside(&question, &history) {
+            app.not_asked(&error.to_string());
         }
     }
 
@@ -1455,6 +1464,8 @@ mod tests {
         settles: Vec<Result<(), String>>,
         /// The prompts the files were asked to be put back before.
         rewinds: Vec<usize>,
+        /// The side questions asked, each with the answers before it.
+        asides: Vec<(String, Vec<(String, String)>)>,
     }
 
     impl Bridge for Attached {
@@ -1530,6 +1541,18 @@ mod tests {
                 return Err("the subprocess has gone".into());
             }
             self.rewinds.push(prompt);
+            Ok(())
+        }
+
+        fn ask_aside(
+            &mut self,
+            question: &str,
+            history: &[(String, String)],
+        ) -> Result<(), BridgeError> {
+            if self.refuse {
+                return Err("the subprocess has gone".into());
+            }
+            self.asides.push((question.to_owned(), history.to_vec()));
             Ok(())
         }
 
@@ -3095,6 +3118,86 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// A side question asked while a turn runs is put to the backend beside
+    /// it — no turn sent, nothing stopped — and its answer, read in a dialog,
+    /// reaches the prompt only by `p`, and is sent only by the operator.
+    #[test]
+    fn a_side_question_asked_mid_turn_is_answered_beside_it_and_sends_nothing() {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached::default();
+        typed(&mut app, "one");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        typed(&mut app, "/btw where is the fold?");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert_eq!(backend.sent, ["one"], "a side question is no turn");
+        assert_eq!(backend.interrupts, 0, "nor does it stop the turn running");
+        assert_eq!(
+            backend.asides,
+            [("where is the fold?".to_owned(), Vec::new())]
+        );
+        assert_eq!(app.detail().map(|d| d.title()), Some(crate::aside::TITLE));
+
+        backend.produces = vec![SessionEvent::SideAnswered {
+            question: "where is the fold?".to_owned(),
+            answer: niobe_core::event::SideAnswer::Said("In session.rs.".to_owned()),
+        }];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        typed(&mut app, "/btw and the draw?");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+        assert_eq!(
+            backend.asides[1].1,
+            [("where is the fold?".to_owned(), "In session.rs.".to_owned())],
+            "the next side question follows on from the answered one"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(
+            app.composer().is_empty(),
+            "p on a question still waited on puts nothing in the prompt"
+        );
+
+        backend.produces = vec![SessionEvent::SideAnswered {
+            question: "and the draw?".to_owned(),
+            answer: niobe_core::event::SideAnswer::Said("In ui.rs.".to_owned()),
+        }];
+        fold_backend(&mut app, &mut journal, &mut backend, &mut Unwatched);
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert!(app.detail().is_none(), "p closes the dialog");
+        assert_eq!(
+            app.composer().lines().join("\n"),
+            "Side question: and the draw?\nAnswer: In ui.rs.\n\n"
+        );
+        assert_eq!(
+            backend.sent,
+            ["one"],
+            "nothing is sent until the operator sends it"
+        );
+    }
+
+    /// A side question the backend could not take is said on the bar and
+    /// waited on no longer.
+    #[test]
+    fn a_side_question_the_backend_refuses_is_said_not_asked() {
+        let mut app = App::new(Repo::default()).attached();
+        let mut journal = Kept::default();
+        let mut backend = Attached {
+            refuse: true,
+            ..Attached::default()
+        };
+        typed(&mut app, "/btw why?");
+        send_produced(&mut app, &mut journal, &mut backend, &mut Forgotten);
+
+        assert!(app.detail().is_none());
+        assert_eq!(
+            app.hint(),
+            Some("the side question was not asked: the subprocess has gone")
+        );
     }
 
     /// Sends `one` and lets its turn end, so that what follows is sent

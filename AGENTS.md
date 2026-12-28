@@ -59,7 +59,10 @@ reviewers that encode both, for an agent working in this tree.
   and a `BaseContext` what every request of a fresh conversation carries — its total, each part
   and each memory file with its tokens, as the backend counted them before any turn — which the
   fold keeps through a clear (`base_context`), and a background command's end says, where the backend read it, which command it was, how it
-  ended and with what exit code (`CommandEnded`), notable only where it failed, and an
+  ended and with what exit code (`CommandEnded`), notable only where it failed, and a
+  `SideAnswered` the answer to a side question the operator asked beside the conversation —
+  what the backend's model said, or why there was none (`SideAnswer`) — never part of the
+  conversation, and an
   `Addressed` says which sub-agent a call the session made sends a message to, by the id it was
   spawned with, where the backend could tell;
   `path.rs` is a path as the operator reads it,
@@ -80,7 +83,8 @@ reviewers that encode both, for an agent working in this tree.
   and the prompt the backend last guessed the operator sends next (`suggestion`, from a
   `PromptSuggested` that came while no turn ran), until a turn begins or the conversation is
   cleared, and when a wakeup the agent scheduled starts its next turn (`wakeup`), until it
-  fires or is cancelled or the process that held it ends, a clear leaving it; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  fires or is cancelled or the process that held it ends, a clear leaving it, and the side
+  questions asked and what became of each (`asides`), until a clear; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
@@ -313,8 +317,8 @@ reviewers that encode both, for an agent working in this tree.
   operator's events to and `rules.rs` the one it hands their standing answers to, `preferences.rs`
   the one it hands the theme, model and effort they pick to, kept for the next session, `bridge.rs`
   the one it sends turns to — told by a backend that holds one which it handed on, and folded
-  in and kept, or said as never sent, only then, Esc asking it to drop what it holds — and takes
-  events from, `resources.rs` the one it asks what the agent's work has taken from the machine,
+  in and kept, or said as never sent, only then, Esc asking it to drop what it holds — and puts
+  side questions to, beside the conversation and never as a turn, and takes events from, `resources.rs` the one it asks what the agent's work has taken from the machine,
   which the Usage pane draws under the context behind a rule of its own — the share of the
   machine's processors kept busy on a meter, and the share of its memory held now on one beside
   how much that is, and how much the repository grew, a part nobody could read a dash — and of
@@ -686,7 +690,10 @@ reviewers that encode both, for an agent working in this tree.
   `● shop (Niobe)`, an `OSC 2` ended by the string terminator, never a bell, its glyph saying
   whether the agent works, a question waits for the operator (`?`), a turn sent from here ended
   and the operator has touched nothing since (`✓`) or the session is idle (`○`), written after
-  that, only when it changes and again once the terminal was handed back. `goal.rs` words the goal the operator set: where it stands on
+  that, only when it changes and again once the terminal was handed back. `aside.rs` is `/btw <question>`, offered beside the shell's own commands: a side question
+  put to the backend beside the conversation, while a turn runs or not, its answer read in a dialog
+  of its own, which `p` puts in the prompt with the question, sent only by the operator, and `/btw`
+  alone opening the last again. `goal.rs` words the goal the operator set: where it stands on
   the rule above the composer — the condition until a check runs, the last check's reason while it
   is not met, and how it ended until the next prompt — and the row the transcript keeps once a
   check found it met. `detail.rs` is a page read whole in a dialog — the project overview,
@@ -880,6 +887,10 @@ reviewers that encode both, for an agent working in this tree.
   for a finished agent sent another message is the call that sent it, joined to the agent by the
   CLI's own task id (`task_started`, or the call's report in a transcript), so that the agent is
   listed as running again, under the id it was spawned with, until that run ends;
+  `driver.rs` puts a side question to the CLI as `side_question`, with the ones answered before
+  it as its `history`, and `translate.rs` reads the answer as `SideAnswered` — text the CLI
+  marks `synthetic`, an error or nothing read as no answer — and the request as one the CLI bills
+  into its running totals, owed for until the next `result`, as a guessed prompt is;
   `goal.rs` reads the goal the operator set with `/goal` — set and cleared from the CLI's own reply
   to the command, each check that found it not met from the stop hook's feedback the CLI continues
   the turn with, and a check that found it met, which the stream never carries, from the last

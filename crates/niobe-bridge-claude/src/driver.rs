@@ -216,6 +216,11 @@ type ModeRequests = Arc<Mutex<Vec<(String, Mode)>>>;
 /// only the request it answers.
 type TitleRequests = Arc<Mutex<Vec<String>>>;
 
+/// The side questions the thread reading the CLI has not been told about
+/// yet, by `request_id`, each with its question, for the reason
+/// [`ModelRequests`] has.
+type AsideRequests = Arc<Mutex<Vec<(String, String)>>>;
+
 /// The requests about MCP servers the thread reading the CLI has not been told
 /// about yet, for the reason [`ModelRequests`] has.
 type McpRequests = Arc<Mutex<Vec<McpRequest>>>;
@@ -1005,6 +1010,7 @@ pub struct Session {
     model_requests: ModelRequests,
     mode_requests: ModeRequests,
     title_requests: TitleRequests,
+    aside_requests: AsideRequests,
     mcp_requests: McpRequests,
     usage_requests: UsageRequests,
     rewind_requests: RewindRequests,
@@ -1233,6 +1239,8 @@ impl Session {
         let asked_for_mode = Arc::clone(&mode_requests);
         let title_requests: TitleRequests = Arc::new(Mutex::new(Vec::new()));
         let asked_for_title = Arc::clone(&title_requests);
+        let aside_requests: AsideRequests = Arc::new(Mutex::new(Vec::new()));
+        let asked_aside = Arc::clone(&aside_requests);
         let mcp_requests: McpRequests = Arc::new(Mutex::new(Vec::new()));
         let asked_about_mcp = Arc::clone(&mcp_requests);
         let usage_requests: UsageRequests = Arc::new(Mutex::new(Vec::new()));
@@ -1292,6 +1300,11 @@ impl Session {
                 if let Ok(mut asked) = asked_for_title.lock() {
                     for request_id in asked.drain(..) {
                         translator.asked_for_title(&request_id);
+                    }
+                }
+                if let Ok(mut asked) = asked_aside.lock() {
+                    for (request_id, question) in asked.drain(..) {
+                        translator.asked_aside(&request_id, &question);
                     }
                 }
                 if let Ok(mut asked) = asked_about_mcp.lock() {
@@ -1420,6 +1433,7 @@ impl Session {
             model_requests,
             mode_requests,
             title_requests,
+            aside_requests,
             mcp_requests,
             usage_requests,
             rewind_requests,
@@ -1835,6 +1849,38 @@ impl Session {
         self.ask(&control_request(
             &id,
             serde_json::json!({ "subtype": "mcp_reconnect", "serverName": server }),
+        ))
+    }
+
+    /// Puts `question` to the CLI as a side question (`side_question`): its
+    /// model answers it from the conversation as it stands, with no tool,
+    /// while a turn runs or not, and neither the question nor the answer
+    /// becomes part of the conversation. `history` is the side questions
+    /// asked before it and their answers, oldest first, which it may follow
+    /// on from.
+    ///
+    /// Returns once the request is queued; the answer arrives through
+    /// [`Self::drain`] as [`Event::SideAnswered`].
+    pub fn side_question(
+        &mut self,
+        question: &str,
+        history: &[(String, String)],
+    ) -> std::io::Result<()> {
+        let id = self.next_request_id();
+        if let Ok(mut asked) = self.aside_requests.lock() {
+            asked.push((id.clone(), question.to_owned()));
+        }
+        let history: Vec<serde_json::Value> = history
+            .iter()
+            .map(|(question, response)| serde_json::json!({ "question": question, "response": response }))
+            .collect();
+        self.ask(&control_request(
+            &id,
+            serde_json::json!({
+                "subtype": "side_question",
+                "question": question,
+                "history": history,
+            }),
         ))
     }
 
@@ -5976,6 +6022,80 @@ read -r rest
             assert_eq!(line(at)["request"]["user_message_id"], prompt);
             assert_eq!(line(at)["request"]["dry_run"], dry_run);
         }
+    }
+
+    /// A stand-in that answers a side question as Claude Code 2.1.358 was
+    /// recorded answering one against a stand-in API: a progress line, then
+    /// the answer, which is the operator's question and the model's words and
+    /// nothing of the conversation, and owes for its request until a bill.
+    #[cfg(unix)]
+    #[test]
+    fn a_side_question_is_asked_with_its_history_and_answered_beside_the_conversation() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let seen = scratch.path().join("seen");
+        let (mut session, _dir) = started(&format!(
+            r#"read -r init
+read -r asked
+printf '%s\n' "$asked" > '{seen}'
+id=$(printf '%s' "$asked" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+printf '%s\n' '{{"type":"system","subtype":"control_request_progress","request_id":"'"$id"'","status":"started"}}'
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"'"$id"'","response":{{"response":"It is in src/lib.rs.","synthetic":false}}}}}}'
+read -r again
+id=$(printf '%s' "$again" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"'"$id"'","response":{{"response":"(No answer available for this side question.)","synthetic":true}}}}}}'
+read -r rest
+"#,
+            seen = seen.display()
+        ));
+        let history = [("Which crate?".to_owned(), "niobe-core.".to_owned())];
+        session
+            .side_question("Where is the fold?", &history)
+            .expect("the stand-in is reading");
+        let events = drained_until(&mut session, |event| {
+            matches!(event, Event::SideAnswered { .. })
+        });
+        let answered: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::SideAnswered { .. }))
+            .collect();
+        assert_eq!(
+            answered,
+            [&Event::SideAnswered {
+                question: "Where is the fold?".to_owned(),
+                answer: niobe_core::event::SideAnswer::Said("It is in src/lib.rs.".to_owned()),
+            }]
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Usage(usage) if usage.cost_usd.is_none())),
+            "the request is owed for until a bill holds it: {events:?}"
+        );
+        let asked: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(&seen)
+                .expect("the stand-in kept what it read")
+                .trim(),
+        )
+        .expect("a line of the protocol");
+        assert_eq!(asked["request"]["subtype"], "side_question");
+        assert_eq!(asked["request"]["question"], "Where is the fold?");
+        assert_eq!(
+            asked["request"]["history"],
+            serde_json::json!([{ "question": "Which crate?", "response": "niobe-core." }])
+        );
+
+        session
+            .side_question("And why?", &[])
+            .expect("the stand-in is reading");
+        let events = drained_until(&mut session, |event| {
+            matches!(event, Event::SideAnswered { .. })
+        });
+        assert!(events.contains(&Event::SideAnswered {
+            question: "And why?".to_owned(),
+            answer: niobe_core::event::SideAnswer::Unanswered(
+                "(No answer available for this side question.)".to_owned()
+            ),
+        }));
     }
 
     /// A stand-in that answers a stop as Claude Code 2.1.333 was recorded

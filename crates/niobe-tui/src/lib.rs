@@ -26,6 +26,7 @@
 pub mod alert;
 pub mod app;
 mod arguments;
+mod aside;
 mod base;
 pub mod bridge;
 mod browse;

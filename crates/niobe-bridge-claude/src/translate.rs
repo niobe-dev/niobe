@@ -680,6 +680,10 @@ pub struct Translator {
     /// newer title replaced: the CLI answers them as its model finishes, not
     /// in the order they were asked (Claude Code 2.1.322).
     unwanted_title_requests: BTreeSet<String>,
+    /// The side questions Niobe asked that the CLI has not answered yet, by
+    /// `request_id`, each with the question as the operator asked it: the
+    /// answer names the request and nothing else.
+    aside_requests: Vec<(String, String)>,
     /// Whether the CLI has refused to title the session, which is said once:
     /// it is asked again after every prompt.
     title_refused: bool,
@@ -968,6 +972,7 @@ impl Translator {
             model_answers: Vec::new(),
             title_requests: Vec::new(),
             unwanted_title_requests: BTreeSet::new(),
+            aside_requests: Vec::new(),
             title_refused: false,
             mcp_status_requests: BTreeSet::new(),
             reconnects: BTreeMap::new(),
@@ -1343,6 +1348,49 @@ impl Translator {
         self.title_requests.push(request_id.to_owned());
     }
 
+    /// Records that the control request `request_id` puts `question` to the
+    /// CLI as a side question (`side_question`).
+    pub fn asked_aside(&mut self, request_id: &str, question: &str) {
+        self.aside_requests
+            .push((request_id.to_owned(), question.to_owned()));
+    }
+
+    /// The answer `outcome` gives a side question Niobe asked, where it
+    /// answers one, which it stops waiting on; `None` where it answers
+    /// something else.
+    ///
+    /// One the CLI took was a request of its own, billed into the running
+    /// totals only the next `result` reports — a side question asked while a
+    /// turn runs is answered whenever its request finishes, before or after
+    /// the turn's `result` — so it is owed for from here, as a title is.
+    fn answered_aside(
+        &mut self,
+        outcome: &wire::ControlOutcome,
+        out: &mut Vec<Event>,
+    ) -> Option<Event> {
+        let id = outcome.request_id.as_deref()?;
+        let at = self
+            .aside_requests
+            .iter()
+            .position(|(asked, _)| asked == id)?;
+        let (_, question) = self.aside_requests.remove(at);
+        let took = outcome.subtype.as_deref() == Some("success");
+        if took {
+            self.owe_request(out);
+        }
+        let answer = match took {
+            true => side_answer(outcome.response.as_ref()),
+            false => niobe_core::event::SideAnswer::Unanswered(
+                outcome
+                    .error
+                    .clone()
+                    .filter(|error| !error.trim().is_empty())
+                    .unwrap_or_else(|| NO_SIDE_ANSWER.to_owned()),
+            ),
+        };
+        Some(Event::SideAnswered { question, answer })
+    }
+
     /// Whether `request_id` names a title request still wanted, which it
     /// stops waiting on, along with every title asked before it: those were
     /// made from fewer of the session's prompts, and their answers are
@@ -1688,7 +1736,7 @@ impl Translator {
             wire::Message::ControlRequest(request) => self.control(request, &mut out),
             wire::Message::ControlCancelRequest(cancel) => self.withdrawn(cancel, &mut out),
             wire::Message::Result(outcome) => self.result(outcome, &mut out),
-            wire::Message::ControlResponse(response) => self.answered(response, &mut out),
+            wire::Message::ControlResponse(response) => self.answered(*response, &mut out),
             wire::Message::RateLimitEvent(event) => rate_limit(event, &mut out),
             wire::Message::ConversationReset(_) => self.reset(&mut out),
             // Passed over: see `wire::Progress` for what it carries and why
@@ -1770,6 +1818,10 @@ impl Translator {
         let Some(outcome) = response.response else {
             return;
         };
+        if let Some(event) = self.answered_aside(&outcome, out) {
+            out.push(event);
+            return;
+        }
         if self.answered_of_mcp(&outcome, out) {
             return;
         }
@@ -5118,6 +5170,27 @@ fn suggested(suggestion: wire::Suggestion) -> Option<Event> {
     fits.then(|| Event::PromptSuggested {
         text: text.to_owned(),
     })
+}
+
+/// What a side question is said to have come to where the CLI answered it
+/// with nothing to read, or refused it without a reason.
+const NO_SIDE_ANSWER: &str = "no answer came back for this side question";
+
+/// What the CLI's answer to a side question it took says: its model's words,
+/// or, where the CLI wrote the answer itself or wrote none, that there is
+/// no answer, in the CLI's words where it had any.
+fn side_answer(answer: Option<&wire::ControlAnswer>) -> niobe_core::event::SideAnswer {
+    use niobe_core::event::SideAnswer;
+    let text = answer
+        .and_then(|answer| answer.response.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let synthetic = answer.and_then(|answer| answer.synthetic) == Some(true);
+    match (text, synthetic) {
+        (Some(text), false) => SideAnswer::Said(text.to_owned()),
+        (Some(text), true) => SideAnswer::Unanswered(text.to_owned()),
+        (None, _) => SideAnswer::Unanswered(NO_SIDE_ANSWER.to_owned()),
+    }
 }
 
 /// What the CLI's answer to a request for the session's title says, where
@@ -11594,6 +11667,51 @@ mod tests {
             .into_iter()
             .filter(|event| !matches!(event, Event::Usage(_)))
             .collect()
+    }
+
+    /// A side question the CLI refused is said as unanswered, in its words,
+    /// and owes nothing, since no request was made; one it took and answered
+    /// with nothing to read is unanswered too, but owes for its request. An
+    /// answer to a request nobody asked as a side question is none.
+    #[test]
+    fn a_side_question_refused_or_answered_empty_is_said_as_unanswered() {
+        use niobe_core::event::SideAnswer;
+        let mut translator = translator();
+        translator.asked_aside("niobe-2", "why?");
+        translator.asked_aside("niobe-3", "how?");
+        let refused = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"niobe-2","error":"side_question_busy"}}"#,
+        );
+        assert_eq!(
+            refused,
+            [Event::SideAnswered {
+                question: "why?".to_owned(),
+                answer: SideAnswer::Unanswered("side_question_busy".to_owned()),
+            }]
+        );
+        let empty = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-3","response":{"response":"  ","synthetic":false}}}"#,
+        );
+        assert_eq!(
+            without_usage(empty.clone()),
+            [Event::SideAnswered {
+                question: "how?".to_owned(),
+                answer: SideAnswer::Unanswered(NO_SIDE_ANSWER.to_owned()),
+            }]
+        );
+        assert!(
+            empty.iter().any(|event| matches!(event, Event::Usage(_))),
+            "owed for"
+        );
+        let again = translator.line(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"niobe-3","response":{"response":"late"}}}"#,
+        );
+        assert!(
+            !again
+                .iter()
+                .any(|event| matches!(event, Event::SideAnswered { .. })),
+            "answered once: {again:?}"
+        );
     }
 
     /// A title made is billed into running totals only the next `result`

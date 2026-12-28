@@ -171,6 +171,25 @@ pub trait Bridge: std::fmt::Debug {
         Err("this backend keeps no files to put back as they were before a prompt".into())
     }
 
+    /// Puts `question` to the backend as a side question: answered from the
+    /// conversation as it stands, while a turn runs or not, without stopping
+    /// or changing it, and never made part of it. `history` is the side
+    /// questions asked of the conversation before it and their answers,
+    /// oldest first.
+    ///
+    /// Returns once the backend has the question; the answer arrives through
+    /// [`Bridge::drain`] as [`Event::SideAnswered`]. The default refuses, for
+    /// the reason [`Bridge::answer`] does: a question nobody took must be
+    /// said, or the operator would wait on an answer that never comes.
+    fn ask_aside(
+        &mut self,
+        question: &str,
+        history: &[(String, String)],
+    ) -> Result<(), BridgeError> {
+        let _ = (question, history);
+        Err("this backend cannot answer a side question".into())
+    }
+
     /// Everything the backend has produced since the last call, oldest first.
     /// Never blocks; an empty answer means nothing has arrived yet, never that
     /// the session is over.

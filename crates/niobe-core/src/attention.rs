@@ -64,6 +64,8 @@ impl Attention {
                 true => Self::Notable,
                 false => Self::Routine,
             },
+            // The operator asked it, and waits on the answer.
+            Event::SideAnswered { .. } => Self::Notable,
             // A goal reached is what the turns it kept going were for; a
             // check that found it not met yet is the backend's own workings.
             Event::Goal { report } => match report {

@@ -102,6 +102,13 @@ machine's process list; its calls are not known, and what it spends is not in th
 figures. A command the backend moved to the background stays listed,
 under `still running`, after the turn that started it ends.
 
+`/btw <question>` asks the agent a side question while it works, without stopping or steering it:
+the CLI answers it from the conversation as it stands, in a request of its own the conversation
+never takes in, and the answer opens in a dialog. `p` there puts the question and the answer in the
+prompt, for you to say what the agent is to do with them and send; nothing reaches the agent until
+you do. `/btw` alone opens the last answer again. The CLI reports no figure for a side question of
+its own: what it cost is in the session's figures from the CLI's next report, and owed until then.
+
 F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, in a tree beside
 the file open, highlighted in its language — a Markdown file's fenced code in the language each
 fence names. Enter in the tree opens a directory or a file, Ctrl+P

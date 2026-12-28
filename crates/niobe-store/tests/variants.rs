@@ -14,8 +14,8 @@ use niobe_core::diff::{Hunk, Line};
 use niobe_core::event::{
     AgentId, AgentOutcome, Backend, BaseContext, Billing, ChangeScope, CompactTrigger, Context,
     ContextFile, ContextPart, Event, McpServer, McpStatus, Mode, ModelOption, Overage,
-    OverageRefusal, PermissionDecision, SessionMeta, SlashCommand, TokenCounts, ToolCallId,
-    ToolOutcome, Touch, TouchKind, Usage, UsageWindow, UsageWindows,
+    OverageRefusal, PermissionDecision, SessionMeta, SideAnswer, SlashCommand, TokenCounts,
+    ToolCallId, ToolOutcome, Touch, TouchKind, Usage, UsageWindow, UsageWindows,
 };
 use niobe_core::proposal::{Action, Proposal};
 use niobe_core::test_run::{FailedTests, TestCounts};
@@ -68,6 +68,10 @@ fn one_of_each() -> Vec<Event> {
         },
         Event::Titled {
             title: text("A title"),
+        },
+        Event::SideAnswered {
+            question: text("which file?"),
+            answer: SideAnswer::Said(text("src/lib.rs")),
         },
         Event::PromptSuggested {
             text: text("run the tests"),
@@ -360,6 +364,7 @@ fn every_variant_is_listed() {
             Event::PromptNotSent { .. } => "prompt_not_sent",
             Event::PromptUndelivered { .. } => "prompt_undelivered",
             Event::Titled { .. } => "titled",
+            Event::SideAnswered { .. } => "side_answered",
             Event::PromptSuggested { .. } => "prompt_suggested",
             Event::AssistantDelta { .. } => "assistant_delta",
             Event::AssistantMessage { .. } => "assistant_message",
@@ -416,7 +421,7 @@ fn every_variant_is_listed() {
         assert!(!seen.contains(&name), "{name} is listed twice");
         seen.push(name);
     }
-    assert_eq!(seen.len(), 58, "every variant has one value: {seen:?}");
+    assert_eq!(seen.len(), 59, "every variant has one value: {seen:?}");
 }
 
 #[test]

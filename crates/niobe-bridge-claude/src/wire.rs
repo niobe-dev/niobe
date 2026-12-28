@@ -36,8 +36,10 @@ pub(crate) enum Message {
     StreamEvent(StreamEvent),
     /// The CLI asking Niobe something over the stdio control channel.
     ControlRequest(ControlRequest),
-    /// The CLI answering something Niobe asked it.
-    ControlResponse(ControlResponse),
+    /// The CLI answering something Niobe asked it. Boxed because an answer
+    /// holds a field for every request answered, which makes it the largest
+    /// message.
+    ControlResponse(Box<ControlResponse>),
     /// The CLI withdrawing a question it asked, as it does when the turn
     /// waiting on the answer is interrupted.
     ControlCancelRequest(CancelRequest),
@@ -1106,6 +1108,16 @@ pub(crate) struct ControlAnswer {
     /// `mcp_status`, recorded from Claude Code 2.1.292.
     #[serde(rename = "mcpServers")]
     pub(crate) mcp_servers: Option<Vec<McpServerStatus>>,
+    /// The answer to a `side_question`. Recorded from Claude Code 2.1.358
+    /// against a stand-in API: `{"response":"…","synthetic":false}`, after a
+    /// `control_request_progress` line saying it `started`; asked while a
+    /// turn ran, it is answered whenever its own request finishes, the turn
+    /// going on beside it.
+    pub(crate) response: Option<String>,
+    /// Whether the CLI wrote the side question's answer itself rather than
+    /// its model — `(No answer available for this side question. …)` —
+    /// which is no answer.
+    pub(crate) synthetic: Option<bool>,
     /// The title `generate_session_title` made, or `null` where it made none.
     /// Recorded from Claude Code 2.1.288: `{"title":"Static file handler etag
     /// support"}` for a prompt about etags.

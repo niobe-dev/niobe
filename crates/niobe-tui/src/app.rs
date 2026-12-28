@@ -2736,6 +2736,11 @@ pub struct App {
     /// The prompts the operator asked to have the files put back to before,
     /// that the loop has not handed to the backend yet, oldest first.
     rewinds: Vec<usize>,
+    /// The side questions asked here that are still to be handed to the
+    /// backend, each with the answered ones before it to follow on from.
+    side_asked: Vec<(String, Vec<(String, String)>)>,
+    /// The side question last asked here whose answer has not come yet.
+    aside_waiting: Option<String>,
     /// The hint said while a rewind is waiting on the backend's answer, which
     /// the answer replaces where no key has already.
     rewinding: Option<String>,
@@ -3328,6 +3333,8 @@ impl App {
             waited_on_turn: false,
             after_clear: Vec::new(),
             rewinds: Vec::new(),
+            side_asked: Vec::new(),
+            aside_waiting: None,
             rewinding: None,
             unlisted_held: None,
             reconnecting: None,
@@ -3485,6 +3492,7 @@ impl App {
             .resize(self.session.decisions().len(), self.at);
         self.reconnect_answered(event);
         self.rewind_answered(event);
+        self.aside_answered(event);
         // Only a report that measured a window dates the levels: one that
         // names none leaves them standing in the fold, and they are still the
         // reading they were, from when that was taken and by whom.
@@ -3677,6 +3685,7 @@ impl App {
             | Event::PromptNotSent { .. }
             | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
+            | Event::SideAnswered { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { agent: Some(_), .. }
@@ -4711,6 +4720,7 @@ impl App {
             // it is running as, and the title is the session pane's caption.
             Event::SessionMeta(_)
             | Event::Titled { .. }
+            | Event::SideAnswered { .. }
             | Event::PromptSuggested { .. }
             | Event::Usage(_)
             | Event::ModeSelected { .. }
@@ -7558,6 +7568,122 @@ impl App {
         std::mem::take(&mut self.rewinds)
     }
 
+    /// Takes the side questions asked since the last call, each with the
+    /// answered ones before it, for the loop to put to the backend.
+    pub fn take_asides(&mut self) -> Vec<(String, Vec<(String, String)>)> {
+        std::mem::take(&mut self.side_asked)
+    }
+
+    /// Says on the bar that the backend did not take the side question it
+    /// was handed, for `error`, and stops waiting on its answer.
+    pub fn not_asked(&mut self, error: &str) {
+        self.aside_waiting = None;
+        self.hint = Some(format!("the side question was not asked: {error}"));
+        if self.side_page_open() {
+            self.detail = None;
+        }
+    }
+
+    /// Asks `question` beside the conversation, opening the dialog its
+    /// answer is read in; `/btw` with no question opens the last answer
+    /// again, or says how to ask one.
+    fn ask_aside(&mut self, question: String) {
+        if question.is_empty() {
+            self.show_last_aside();
+            return;
+        }
+        if !self.attached {
+            self.hint = Some(crate::aside::DETACHED.to_owned());
+            return;
+        }
+        let history = crate::aside::history(self.session.asides());
+        self.side_asked.push((question.clone(), history));
+        self.detail = Some(crate::detail::Detail::styled(
+            crate::aside::TITLE,
+            crate::aside::lines(&question, None),
+        ));
+        self.aside_waiting = Some(question);
+    }
+
+    /// Opens the side question asked last with what became of it, the one
+    /// still waiting on its answer first; or says how to ask one where none
+    /// was asked of this conversation.
+    fn show_last_aside(&mut self) {
+        let lines = match (&self.aside_waiting, self.session.asides().last()) {
+            (Some(question), _) => crate::aside::lines(question, None),
+            (None, Some((question, answer))) => crate::aside::lines(question, Some(answer)),
+            (None, None) => {
+                self.hint = Some(crate::aside::USAGE.to_owned());
+                return;
+            }
+        };
+        self.detail = Some(crate::detail::Detail::styled(crate::aside::TITLE, lines));
+    }
+
+    /// Whether the page open is a side question's.
+    fn side_page_open(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|detail| detail.title() == crate::aside::TITLE)
+    }
+
+    /// Shows the answer `event` brings to the side question waited on: in
+    /// its dialog where that is open, and otherwise says on the bar that it
+    /// came. An answer read back, or to a question asked before this shell
+    /// opened, is kept by the fold and shown by `/btw` alone.
+    fn aside_answered(&mut self, event: &Event) {
+        let Event::SideAnswered { question, answer } = event else {
+            return;
+        };
+        if self.aside_waiting.as_deref() != Some(question.as_str()) {
+            return;
+        }
+        self.aside_waiting = None;
+        match self.side_page_open() {
+            true => {
+                self.detail = Some(crate::detail::Detail::styled(
+                    crate::aside::TITLE,
+                    crate::aside::lines(question, Some(answer)),
+                ));
+            }
+            false => self.hint = Some(crate::aside::ANSWERED.to_owned()),
+        }
+    }
+
+    /// Puts the side question last answered and its answer in the prompt,
+    /// for the operator to say what the agent is to do with them and send —
+    /// never while one is still waited on, whose page is the one open:
+    /// in an empty prompt, or after what it holds on a line of its own, and
+    /// refused whole where the two would take the prompt past its cap.
+    fn aside_into_prompt(&mut self) {
+        if self.aside_waiting.is_some() {
+            return;
+        }
+        let Some((question, niobe_core::event::SideAnswer::Said(said))) =
+            self.session.asides().last().cloned()
+        else {
+            return;
+        };
+        let text = crate::aside::prompt(&question, &said);
+        let added = match self.composer.is_empty() {
+            true => text.len(),
+            false => text.len().saturating_add(1),
+        };
+        if !self.composer_has_room_for(added) {
+            self.hint = Some(WITHDRAWN_TOO_LONG_HINT.to_owned());
+            return;
+        }
+        if !self.composer.is_empty() {
+            self.composer
+                .move_cursor(ratatui_textarea::CursorMove::Bottom);
+            self.composer.move_cursor(ratatui_textarea::CursorMove::End);
+            self.composer.insert_newline();
+        }
+        self.composer.insert_str(text);
+        self.detail = None;
+        self.focus = Focus::Session;
+    }
+
     /// Takes the "putting back" hint down once the backend has said what it
     /// put back, or why it put nothing back, which the transcript shows.
     fn rewind_answered(&mut self, event: &Event) {
@@ -9654,6 +9780,7 @@ impl App {
             | Event::PromptNotSent { .. }
             | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
+            | Event::SideAnswered { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { .. }
@@ -11944,6 +12071,10 @@ impl App {
             self.on_mcp_key(key);
             return;
         }
+        if self.side_page_open() && key.code == KeyCode::Char('p') {
+            self.aside_into_prompt();
+            return;
+        }
         if let Some(detail) = self.detail.as_mut() {
             if detail.on_key(key) == crate::detail::Outcome::Close {
                 self.detail = None;
@@ -12850,6 +12981,13 @@ impl App {
         }
         if self.images.fetching() {
             self.hint = Some(IMAGE_STILL_READING_HINT.to_owned());
+            return;
+        }
+        if let Some(question) = crate::aside::asked(&text) {
+            let question = question.to_owned();
+            let draft = self.take_composer_for_the_shell();
+            self.ask_aside(question);
+            self.give_back(&draft);
             return;
         }
         if let Some((typed, argument)) = crate::menu::typed_command(&text) {
@@ -16765,6 +16903,51 @@ mod tests {
         assert_eq!(app.session().user_messages(), 0, "nothing was asked");
         assert_eq!(app.entries()[0].kind, EntryKind::User);
         assert_eq!(app.entries()[1].kind, EntryKind::Notice);
+    }
+
+    /// `/btw` with no backend asks nothing and says why; alone, with none
+    /// asked yet, it says how to ask one; neither is sent nor kept.
+    #[test]
+    fn a_side_question_with_no_backend_or_no_words_asks_nothing_and_says_why() {
+        let mut detached = App::new(Repo::default());
+        typed_then_enter(&mut detached, "/btw why?", KeyModifiers::NONE);
+        assert_eq!(detached.hint(), Some(crate::aside::DETACHED));
+        assert!(detached.take_asides().is_empty());
+        assert!(detached.detail().is_none());
+
+        let mut bare = App::new(Repo::default()).attached();
+        typed_then_enter(&mut bare, "/btw", KeyModifiers::NONE);
+        assert_eq!(bare.hint(), Some(crate::aside::USAGE));
+        assert!(bare.take_asides().is_empty());
+        assert_eq!(bare.session().user_messages(), 0, "no turn is sent");
+        assert!(bare.composer().is_empty());
+    }
+
+    /// An answer that comes with its dialog closed is said on the bar, and
+    /// `/btw` alone opens it again.
+    #[test]
+    fn a_side_answer_that_comes_with_its_dialog_closed_is_said_and_btw_reopens_it() {
+        let mut app = App::new(Repo::default()).attached();
+        typed_then_enter(&mut app, "/btw where?", KeyModifiers::NONE);
+        assert_eq!(app.take_asides().len(), 1);
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Esc,
+            KeyModifiers::NONE,
+        ));
+        assert!(app.detail().is_none());
+        app.apply(&Event::SideAnswered {
+            question: "where?".to_owned(),
+            answer: niobe_core::event::SideAnswer::Said("Here.".to_owned()),
+        });
+        assert_eq!(app.hint(), Some(crate::aside::ANSWERED));
+
+        typed_then_enter(&mut app, "/btw", KeyModifiers::NONE);
+        let page = app.detail().map(|detail| detail.text().to_owned());
+        assert!(
+            page.as_deref().is_some_and(|text| text.contains("Here.")),
+            "{page:?}"
+        );
+        assert!(app.take_asides().is_empty(), "reopening asks nothing");
     }
 
     /// `app` with `text` typed into its composer, then `enter` with `modifiers`.

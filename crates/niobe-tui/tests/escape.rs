@@ -723,6 +723,29 @@ fn base_context_page(p: &str) -> App {
     app
 }
 
+/// A side question's answer, opened again with `/btw`: the question is the
+/// operator's and the answer the CLI's, in whatever bytes.
+fn side_answer(p: &str) -> App {
+    let mut app = with(vec![Event::SideAnswered {
+        question: format!("why{p}"),
+        answer: niobe_core::event::SideAnswer::Said(format!("because{p}\nand{p}")),
+    }]);
+    typed(&mut app, "/btw");
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
+/// A side question the CLI had no answer for, in the words it said why.
+fn side_unanswered(p: &str) -> App {
+    let mut app = with(vec![Event::SideAnswered {
+        question: format!("why{p}"),
+        answer: niobe_core::event::SideAnswer::Unanswered(format!("busy{p}")),
+    }]);
+    typed(&mut app, "/btw");
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
 fn overview_page(p: &str) -> App {
     let mut app = running_session();
     app.perform(niobe_tui::menu::Action::Overview);
@@ -1119,6 +1142,8 @@ const SITES: &[Site] = &[
     ("proposed-write-open", write_open, "line"),
     ("proposed-command-open", command_open, "echo"),
     ("overview", overview_page, "built"),
+    ("side-answer", side_answer, "because"),
+    ("side-unanswered", side_unanswered, "busy"),
     ("commit-detail", commit_dialog, "shipped"),
     ("change-detail", change_dialog, "+came"),
     ("activity-at-work", at_work, "& tail "),

@@ -358,6 +358,17 @@ pub struct BaseContext {
     pub files: Vec<ContextFile>,
 }
 
+/// What became of a side question ([`Event::SideAnswered`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "text")]
+pub enum SideAnswer {
+    /// The backend's model answered it, in these words.
+    Said(String),
+    /// It was not answered: the backend refused it, gave it up or said in
+    /// its own words that it had no answer, which this holds.
+    Unanswered(String),
+}
+
 /// One part of a [`BaseContext`]: the system prompt, the tools, the memory
 /// files taken together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -978,6 +989,21 @@ pub enum Event {
         text: String,
         /// Why it reached no backend, in the words the bridge said it with.
         why: String,
+    },
+
+    /// What the backend answered a side question the operator asked beside
+    /// the conversation, while a turn ran or not.
+    ///
+    /// Never part of the conversation: the agent is not told of it, no turn
+    /// is started, stopped or changed by it, and it captions nothing. The
+    /// backend answers it from the conversation as it stands, with no tool,
+    /// and bills it into its running totals as a request of its own, which
+    /// no usage record of its own measures.
+    SideAnswered {
+        /// The question, as the operator asked it.
+        question: String,
+        /// The answer, or why there is none.
+        answer: SideAnswer,
     },
 
     /// What the session is about, in a few words the backend had for it.
@@ -1791,6 +1817,7 @@ impl Event {
             | Event::PromptNotSent { .. }
             | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
+            | Event::SideAnswered { .. }
             | Event::PromptSuggested { .. }
             | Event::AssistantDelta { .. }
             | Event::AssistantMessage { .. }
@@ -1860,6 +1887,7 @@ impl Event {
             | Event::PromptNotSent { .. }
             | Event::PromptUndelivered { .. }
             | Event::Titled { .. }
+            | Event::SideAnswered { .. }
             | Event::PromptSuggested { .. }
             | Event::ToolCallEnd { .. }
             | Event::TurnEnded
@@ -2014,6 +2042,24 @@ mod tests {
         );
     }
     use super::*;
+
+    /// A side answer keeps which kind it is and its words through the store's
+    /// encoding, so an answer read back is not read as one never given.
+    #[test]
+    fn a_side_answer_reads_back_as_it_was_written() {
+        for answer in [
+            SideAnswer::Said("In src/lib.rs.".to_owned()),
+            SideAnswer::Unanswered("no answer came back".to_owned()),
+        ] {
+            let event = Event::SideAnswered {
+                question: "Where?".to_owned(),
+                answer,
+            };
+            let json = serde_json::to_string(&event).expect("an event encodes");
+            let back: Event = serde_json::from_str(&json).expect("it decodes");
+            assert_eq!(back, event, "{json}");
+        }
+    }
 
     /// A configured model stored before its effort was read reads back with
     /// no effort, and one stored with an effort keeps it.
