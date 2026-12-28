@@ -13,6 +13,7 @@
 //! directory is shown beyond `~`, and no value of a profile's environment, a
 //! token or an account name is read, so none can be printed.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ use std::process::{Child, ChildStdout, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use niobe_core::session::SessionState;
+use niobe_ledger::{Date, PriceTable};
 use serde_json::{Value, json};
 
 use crate::reaping::{end_and_reap, has_ended, own_group};
@@ -183,6 +186,9 @@ pub struct Facts {
     /// How many errors the newest recorded session reported, where there is
     /// one and it could be read.
     pub newest_session_errors: Option<u64>,
+    /// The models the newest recorded session named, and what the price
+    /// table knows of each.
+    pub models: Models,
 }
 
 /// What one config file sets: the keys, never the values.
@@ -274,6 +280,7 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
     rows.extend(codex_rows(facts));
     rows.push(logos_row(facts));
     rows.extend(config_rows(facts));
+    rows.push(models_row(facts));
     rows.push(terminal_row(facts));
     rows
 }
@@ -460,6 +467,118 @@ fn state_is(facts: &Facts, path: &Path, state: &ShapeState) -> bool {
         .shapes
         .iter()
         .any(|shape| shape.path == path && shape.state == *state)
+}
+
+/// A model the newest recorded session named, and what the price table holds
+/// of it on the day the report is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelKnown {
+    /// The id as the backend reported it.
+    pub id: String,
+    /// Whether the table prices it.
+    pub priced: bool,
+    /// Whether the table gives its context window.
+    pub windowed: bool,
+}
+
+/// What the report knows of the models the backend runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Models {
+    /// No session is recorded here to read them from.
+    Unrecorded,
+    /// The price table did not read, for the reason given.
+    TableUnread(String),
+    /// The models the newest session named, sorted, and where the operator's
+    /// price file is looked for, if anywhere.
+    Named {
+        /// What the table holds of each.
+        models: Vec<ModelKnown>,
+        /// The operator's price file, laid over the bundled table.
+        file: Option<PathBuf>,
+    },
+}
+
+/// The exact models `state` says the backend ran or would run: each that
+/// spent a token and each release an offered alias resolves to. An alias
+/// with no release named is passed over, since no table lists an alias.
+fn named_models(state: &SessionState) -> BTreeSet<String> {
+    state
+        .totals()
+        .models_spent()
+        .map(|(model, _)| model.to_owned())
+        .chain(
+            state
+                .models()
+                .iter()
+                .filter_map(|offered| offered.resolves_to.clone()),
+        )
+        .filter(|model| !model.is_empty())
+        .collect()
+}
+
+/// What `table` holds on `today` of each of `models`.
+fn known(models: BTreeSet<String>, table: &PriceTable, today: Date) -> Vec<ModelKnown> {
+    models
+        .into_iter()
+        .map(|id| ModelKnown {
+            priced: table.price(&id, today).is_some(),
+            windowed: table.context_window(&id, today).is_some(),
+            id,
+        })
+        .collect()
+}
+
+/// Whether the price table knows each model the newest session named. Never
+/// a failure: a session runs on a model the table does not know, its cost
+/// unpriced and its window the backend's own.
+fn models_row(facts: &Facts) -> Row {
+    match &facts.models {
+        Models::Unrecorded => Row::ok("models", "no session recorded here names one yet"),
+        Models::TableUnread(why) => Row::problem(
+            "models",
+            Status::Warn,
+            format!("the price table did not read: {why}"),
+            "fix the price file where that says; `niobe prices` reads it the same way",
+        ),
+        Models::Named { models, file } => {
+            let unknown: Vec<String> = models.iter().filter_map(gap).collect();
+            if unknown.is_empty() {
+                let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+                return Row::ok(
+                    "models",
+                    match ids.is_empty() {
+                        true => "the newest session named none".to_owned(),
+                        false => format!("the price table knows {}", ids.join(", ")),
+                    },
+                );
+            }
+            let file = file.as_ref().map_or_else(
+                || "a price file".to_owned(),
+                |path| shown_path(path, &facts.homes),
+            );
+            Row::problem(
+                "models",
+                Status::Warn,
+                format!("not in the price table: {}", unknown.join(", ")),
+                format!(
+                    "a metered cost of it reads unpriced and the context meter waits on the \
+                     backend's window; add it to {file} with the provider's published rates, \
+                     window and the day they took effect (`niobe prices` lists the table)"
+                ),
+            )
+        }
+    }
+}
+
+/// What the table lacks of `model`, where it lacks anything.
+fn gap(model: &ModelKnown) -> Option<String> {
+    let lacks = match (model.priced, model.windowed) {
+        (true, true) => return None,
+        (false, false) => "no price, no window",
+        (false, true) => "no price",
+        (true, false) => "no window",
+    };
+    Some(format!("{} ({lacks})", model.id))
 }
 
 fn terminal_row(facts: &Facts) -> Row {
@@ -786,6 +905,8 @@ pub fn gather(
     recorded: impl Fn(&str) -> bool,
     stopped: &dyn Fn() -> bool,
 ) -> Facts {
+    let newest = newest_session(root);
+    let today = Date::of(std::time::SystemTime::now());
     let searched = match config {
         Some(loaded) => loaded.searched.clone(),
         None => crate::config::searched(root),
@@ -853,7 +974,8 @@ pub fn gather(
                 state: shape_at(path, root),
             })
             .collect(),
-        newest_session_errors: newest_session_errors(root),
+        newest_session_errors: newest.as_ref().map(SessionState::errors),
+        models: models_of(newest.as_ref(), crate::prices::load(), today),
     }
 }
 
@@ -873,15 +995,34 @@ fn shape_at(path: &Path, root: &Path) -> ShapeState {
     }
 }
 
-/// How many errors the newest session recorded in the repository at `root`
-/// reported, where there is a store and a session in it.
-fn newest_session_errors(root: &Path) -> Option<u64> {
+/// The newest session recorded in the repository at `root`, folded, where
+/// there is a store and a session in it.
+fn newest_session(root: &Path) -> Option<SessionState> {
     let store = crate::repo::read_existing_store(root).ok().flatten()?;
     let newest = store.sessions().ok()?.into_iter().next()?;
     let events = store.events(newest.id).ok()?;
-    let state =
-        niobe_core::session::SessionState::replay(events.iter().map(|stored| &stored.event));
-    Some(state.errors())
+    Some(SessionState::replay(
+        events.iter().map(|stored| &stored.event),
+    ))
+}
+
+/// What the price table `loaded` knows on `today` of the models `newest`
+/// named.
+fn models_of(
+    newest: Option<&SessionState>,
+    loaded: Result<crate::prices::Loaded, String>,
+    today: Date,
+) -> Models {
+    let Some(state) = newest else {
+        return Models::Unrecorded;
+    };
+    match loaded {
+        Ok(loaded) => Models::Named {
+            models: known(named_models(state), &loaded.table, today),
+            file: loaded.user_file,
+        },
+        Err(why) => Models::TableUnread(why),
+    }
 }
 
 /// The report as a block to paste into an issue, gathered now for the
@@ -945,6 +1086,7 @@ mod tests {
             target: "aarch64-macos".to_owned(),
             shapes: Vec::new(),
             newest_session_errors: None,
+            models: Models::Unrecorded,
         }
     }
 
@@ -1611,6 +1753,120 @@ mod tests {
         assert_eq!(
             find_on_path("claude", Some(&path)),
             Some(absolute.path().join("claude"))
+        );
+    }
+
+    fn model(id: &str, priced: bool, windowed: bool) -> ModelKnown {
+        ModelKnown {
+            id: id.to_owned(),
+            priced,
+            windowed,
+        }
+    }
+
+    fn with_models(models: Models) -> Facts {
+        Facts { models, ..facts() }
+    }
+
+    #[test]
+    fn a_model_the_price_table_does_not_know_is_a_warning_that_names_it_and_where_to_add_it() {
+        let rows = rows(&with_models(Models::Named {
+            models: vec![
+                model("claude-opus-5-6", true, true),
+                model("claude-opus-9-9", false, false),
+                model("claude-sonnet-9-9", true, false),
+            ],
+            file: Some(PathBuf::from("/home/me/.config/niobe/prices.toml")),
+        }));
+        let row = named(&rows, "models");
+        assert_eq!(row.status, Status::Warn);
+        assert_eq!(
+            row.detail,
+            "not in the price table: claude-opus-9-9 (no price, no window), \
+             claude-sonnet-9-9 (no window)"
+        );
+        let fix = row.fix.as_deref().expect("a warning carries its fix");
+        assert!(fix.contains("~/.config/niobe/prices.toml"), "{fix}");
+        assert!(!failed(&rows), "a model the table lacks stops no session");
+    }
+
+    #[test]
+    fn models_the_price_table_knows_are_named_in_an_ok_row() {
+        let rows = rows(&with_models(Models::Named {
+            models: vec![model("claude-opus-5-6", true, true)],
+            file: None,
+        }));
+        let row = named(&rows, "models");
+        assert_eq!(row.status, Status::Ok);
+        assert_eq!(row.detail, "the price table knows claude-opus-5-6");
+    }
+
+    #[test]
+    fn a_price_table_that_does_not_read_is_a_warning_with_its_reason() {
+        let rows = rows(&with_models(Models::TableUnread(
+            "prices.toml:3: `input` is not a number".to_owned(),
+        )));
+        let row = named(&rows, "models");
+        assert_eq!(row.status, Status::Warn);
+        assert!(row.detail.contains("prices.toml:3"), "{}", row.detail);
+    }
+
+    #[test]
+    fn with_no_session_recorded_the_models_row_says_so_and_is_ok() {
+        let row = rows(&with_models(Models::Unrecorded))
+            .into_iter()
+            .find(|row| row.name == "models")
+            .expect("the models row is there");
+        assert_eq!(row.status, Status::Ok);
+        assert_eq!(row.detail, "no session recorded here names one yet");
+    }
+
+    #[test]
+    fn the_models_named_are_those_that_spent_and_the_releases_offered_aliases_run_on() {
+        let events: Vec<niobe_core::event::Event> = [
+            r#"{"type":"models","models":[{"id":"opus","resolves_to":"claude-opus-5-6"},{"id":"default"}]}"#,
+            r#"{"type":"usage","input":3,"output":5,"cache_read":0,"cache_write":0,"reasoning":0,"model":"claude-haiku-9-9","cost_usd":null}"#,
+        ]
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("the event parses"))
+        .collect();
+        let state = SessionState::replay(&events);
+        let named: Vec<String> = named_models(&state).into_iter().collect();
+        assert_eq!(named, ["claude-haiku-9-9", "claude-opus-5-6"]);
+    }
+
+    #[test]
+    fn a_model_is_known_by_its_price_and_its_window_on_the_day_asked() {
+        let table = PriceTable::parse(
+            r#"
+[[model]]
+ids = ["future-model"]
+
+[[model.price]]
+from = 2027-01-01
+input = 1
+output = 2
+cache_read = 0.1
+cache_write = 1.25
+"#,
+            niobe_ledger::Origin::Bundled,
+        )
+        .expect("the table parses");
+        let day = |year, month, day| Date::new(year, month, day).expect("a real date");
+        let models: BTreeSet<String> = ["future-model".to_owned(), "other".to_owned()].into();
+        assert_eq!(
+            known(models.clone(), &table, day(2026, 12, 28)),
+            [
+                model("future-model", false, false),
+                model("other", false, false)
+            ]
+        );
+        assert_eq!(
+            known(models, &table, day(2027, 1, 2)),
+            [
+                model("future-model", true, false),
+                model("other", false, false)
+            ]
         );
     }
 }

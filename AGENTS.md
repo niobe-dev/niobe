@@ -1318,7 +1318,7 @@ reviewers that encode both, for an agent working in this tree.
   the CLIs found on `PATH`, its empty and relative entries passed over as the session's are, whether each is signed in (asked of the CLI's own status command, run
   from the filesystem's root so that a clone's settings cannot answer for the operator's
   sign-in, never read from its files), `logos` with the release its `--version` names — never a
-  failure, since only the Logos view and its records need it — the config files and whether the repository's is trusted, and the terminal,
+  failure, since only the Logos view and its records need it — the config files and whether the repository's is trusted, the models the newest recorded session ran or was offered that the price table, the operator's price file laid over it, neither prices nor gives a window for on the day — a warning, never a failure — and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home
   directory beyond `~`; `summary.rs` is what `niobe replay` and
   `--resume` print where standard output is not a terminal, a cost left a floor by a session

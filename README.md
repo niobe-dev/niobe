@@ -182,7 +182,13 @@ backend = "claude"
 ```
 
 `niobe doctor` checks that the `claude` CLI is installed and signed in, which `logos` is
-installed, the config and the terminal, and says how to fix what is not; `niobe doctor --json` prints the same for an issue.
+installed, the config, the models the newest session ran that the price table does not know, and the
+terminal, and says how to fix what is not; `niobe doctor --json` prints the same for an issue.
+`niobe prices` lists the bundled price table, each rate with the day it took effect. A model
+released after your niobe was built reads "unpriced" until it is listed: put its published rates
+and context window, in the same shape as the bundled `prices.toml`, in
+`~/.config/niobe/prices.toml`, which is laid over the bundled table and named beside each row it
+sets.
 `niobe profiles` lists the profiles in force and, where none is written, the three lines that
 make the implied one explicit.
 

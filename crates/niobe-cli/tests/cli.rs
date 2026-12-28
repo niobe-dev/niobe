@@ -1393,6 +1393,65 @@ fn doctor_without_claude_on_path_fails_with_the_fix_and_the_json_says_the_same()
     assert_eq!(claude["status"], serde_json::json!("fail"));
 }
 
+/// `niobe doctor` names a model the newest recorded session ran that the
+/// price table does not know, and stops naming it once the operator's own
+/// price file prices it and gives its window.
+#[test]
+fn doctor_names_a_model_the_price_table_does_not_know_until_the_price_file_adds_it() {
+    let setup = Configured::new("", "");
+    std::fs::create_dir(setup.repo.path().join(".niobe")).expect("a .niobe directory");
+    let store = Store::open(&setup.repo.path().join(".niobe").join("sessions.db"))
+        .expect("a store opens in a temporary directory");
+    let session = store.create_session().expect("a session is created");
+    let log = concat!(
+        r#"{"type":"models","models":[{"id":"opus","resolves_to":"claude-opus-5-6"}]}"#,
+        "\n",
+        r#"{"type":"usage","input":3,"output":5,"cache_read":0,"cache_write":0,"reasoning":0,"model":"claude-opus-9-9","cost_usd":null}"#,
+    );
+    for event in read_log(log).expect("the log parses") {
+        store
+            .append_at(session, &event, recorded_on())
+            .expect("an append succeeds");
+    }
+    drop(store);
+    let doctor = || {
+        let output = niobe_command(
+            setup.repo.path(),
+            setup.user.path(),
+            &setup.repo.path().join("c"),
+            &["doctor"],
+        )
+        .env("PATH", setup.repo.path().join("nothing-here"))
+        .output()
+        .expect("the niobe binary runs");
+        stdout(&output)
+    };
+
+    let said = doctor();
+    assert!(
+        said.contains(
+            "warn  models    not in the price table: claude-opus-9-9 (no price, no window)"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("claude-opus-5-6 ("), "{said}");
+
+    std::fs::create_dir_all(setup.user.path().join("niobe")).expect("a niobe config directory");
+    std::fs::write(
+        setup.user.path().join("niobe").join("prices.toml"),
+        "[[model]]\nids = [\"claude-opus-9-9\"]\n\n[[model.price]]\nfrom = 2026-12-01\n\
+         input = 4\noutput = 20\ncache_read = 0.2\ncache_write = 5\n\n\
+         [[context]]\nids = [\"claude-opus-9-9\"]\n\n[[context.window]]\nfrom = 2026-12-01\n\
+         tokens = 1_000_000\n",
+    )
+    .expect("the price file is written");
+    let said = doctor();
+    assert!(
+        said.contains("ok    models    the price table knows claude-opus-5-6, claude-opus-9-9"),
+        "{said}"
+    );
+}
+
 /// `niobe doctor` says which `logos` a session would start and its version,
 /// found as the session finds it: by an absolute `PATH` entry, never by a
 /// relative one, which in a repository finds what the clone commits.
