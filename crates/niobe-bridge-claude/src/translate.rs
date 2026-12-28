@@ -2662,9 +2662,17 @@ impl Translator {
         let target = call.and_then(|call| call.target.clone());
         let agent = call.and_then(|call| call.agent.clone());
 
-        let reason = system
-            .decision_reason
-            .filter(|said| !said.trim().is_empty());
+        let by = system
+            .decision_reason_type
+            .as_deref()
+            .and_then(wire::RefusedBy::of_reason_type);
+        let reason = refusal_reason(
+            by,
+            system
+                .decision_reason
+                .as_deref()
+                .filter(|said| !said.trim().is_empty()),
+        );
         self.denied.insert(id.clone(), reason.clone());
         let id = ToolCallId::new(id);
         out.push(Event::PermissionRequest {
@@ -3035,11 +3043,15 @@ impl Translator {
             .filter_map(|meta| meta.id.clone())
             .filter(|id| envelope.interrupted(id))
             .collect();
-        let refused: Vec<String> = envelope
+        let refused: BTreeMap<String, Option<wire::RefusedBy>> = envelope
             .tool_result_meta
             .iter()
             .filter_map(|meta| meta.id.clone())
             .filter(|id| envelope.refused(id))
+            .map(|id| {
+                let by = envelope.refused_by(&id);
+                (id, by)
+            })
             .collect();
         let agent_at_work = envelope.agent_at_work().map(str::to_owned);
         let reported = envelope.tool_use_result;
@@ -3105,7 +3117,7 @@ impl Translator {
             // result is what says it was their stop.
             let outcome = match (
                 is_error.unwrap_or(false),
-                self.denied.contains_key(&tool_use_id) || refused.contains(&tool_use_id),
+                self.denied.contains_key(&tool_use_id) || refused.contains_key(&tool_use_id),
                 interrupted.contains(&tool_use_id),
             ) {
                 (_, true, _) => ToolOutcome::Denied,
@@ -3152,12 +3164,18 @@ impl Translator {
                 ToolOutcome::Failed => failure_reason(&output, exit_code),
                 // The CLI's own reason for the refusal says more than the
                 // result that carries it back to the model.
-                ToolOutcome::Denied => self
-                    .denied
-                    .get(&tool_use_id)
-                    .cloned()
-                    .flatten()
-                    .or_else(|| failure_reason(&output, exit_code)),
+                ToolOutcome::Denied => {
+                    self.denied
+                        .get(&tool_use_id)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| {
+                            refusal_reason(
+                                refused.get(&tool_use_id).copied().flatten(),
+                                failure_reason(&output, exit_code).as_deref(),
+                            )
+                        })
+                }
                 ToolOutcome::Interrupted => Some(STOPPED.to_owned()),
             };
 
@@ -5796,6 +5814,65 @@ fn reported_status(output: &str) -> Option<i32> {
 /// Why a call did not succeed, as the CLI told the model, without the
 /// `<tool_use_error>` markup it wraps its own refusals in and without the
 /// status line that [`exit_code`] has already taken.
+/// A refused call's reason, saying who refused it, from what the CLI said
+/// of the refusal (`said`): the auto-mode check's category, a hook's own
+/// words, the operator's.
+///
+/// A rule's refusal is said by the CLI as `Permission to use Bash with
+/// command … has been denied.`, which says nothing the call's row does not,
+/// so it is left out for the rule's name. What the CLI hands the model for an
+/// auto-mode refusal is a page of advice to it around the category, which is
+/// all the operator is told of it.
+fn refusal_reason(by: Option<wire::RefusedBy>, said: Option<&str>) -> Option<String> {
+    let said = said.map(str::trim).filter(|said| !said.is_empty());
+    Some(match by {
+        Some(wire::RefusedBy::AutoMode) => match said.and_then(auto_mode_category) {
+            Some(category) => format!("auto mode's check refused it: {category}"),
+            None => "auto mode's check refused it and gave no reason".to_owned(),
+        },
+        Some(wire::RefusedBy::Rule) => {
+            "a permission rule the CLI was started with refused it".to_owned()
+        }
+        Some(wire::RefusedBy::Hook) => match said.map(hook_words) {
+            Some((Some(hook), words)) => format!("the hook {hook} refused it: {words}"),
+            Some((None, words)) => format!("a hook refused it: {words}"),
+            None => "a hook refused it and gave no reason".to_owned(),
+        },
+        Some(wire::RefusedBy::Operator) | None => said?.to_owned(),
+    })
+}
+
+/// The category the CLI's auto-mode check gave a refusal, from its
+/// `decision_reason` (`[Destructive or Unwanted Actions]`) or from the words
+/// it hands the model, which give it after `Reason: `, bracketed or not.
+fn auto_mode_category(said: &str) -> Option<&str> {
+    let after = said
+        .split_once("Reason:")
+        .map_or(said, |(_, rest)| rest)
+        .trim_start();
+    let (after, ends) = match after.strip_prefix('[') {
+        Some(inside) => (inside, [']', '\n']),
+        None => (after, ['.', '\n']),
+    };
+    let end = after.find(ends).unwrap_or(after.len());
+    let category = after[..end].trim();
+    (!category.is_empty()).then_some(category)
+}
+
+/// A hook's refusal, which the CLI says as `PreToolUse:Bash hook error:
+/// [<command>]: <what it printed>`: the hook's command, where that framing
+/// names it, and the first line of what it printed.
+fn hook_words(said: &str) -> (Option<&str>, &str) {
+    let first = said.lines().next().unwrap_or(said).trim();
+    let Some((_, framed)) = first.split_once("hook error: [") else {
+        return (None, first);
+    };
+    match framed.split_once("]: ") {
+        Some((hook, words)) if !words.trim().is_empty() => (Some(hook), words.trim()),
+        _ => (None, first),
+    }
+}
+
 fn failure_reason(output: &str, exit_code: Option<i32>) -> Option<String> {
     let text = output.trim();
     let text = text
@@ -16426,5 +16503,60 @@ error: could not compile `demo` (lib test) due to 1 previous error";
                 .any(|event| matches!(event, Event::ToolCallEnd { id, .. } if id.as_str() == "t1")),
             "{ended:?}"
         );
+    }
+
+    #[test]
+    fn an_auto_mode_refusal_gives_its_category_bracketed_or_not_and_says_where_it_gave_none() {
+        let auto = Some(wire::RefusedBy::AutoMode);
+        assert_eq!(
+            refusal_reason(auto, Some("[Destructive or Unwanted Actions]")).as_deref(),
+            Some("auto mode's check refused it: Destructive or Unwanted Actions")
+        );
+        assert_eq!(
+            refusal_reason(
+                auto,
+                Some("… classifier. Reason: Undermining Oversight. If you…")
+            )
+            .as_deref(),
+            Some("auto mode's check refused it: Undermining Oversight")
+        );
+        for nothing in [None, Some(""), Some("[]"), Some("Reason: ")] {
+            assert_eq!(
+                refusal_reason(auto, nothing).as_deref(),
+                Some("auto mode's check refused it and gave no reason"),
+                "{nothing:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hooks_refusal_names_the_hook_where_the_cli_framed_it_and_keeps_its_words_otherwise() {
+        let hook = Some(wire::RefusedBy::Hook);
+        assert_eq!(
+            refusal_reason(
+                hook,
+                Some("PreToolUse:Bash hook error: [./gate.sh]: no pushes\nmore")
+            )
+            .as_deref(),
+            Some("the hook ./gate.sh refused it: no pushes")
+        );
+        assert_eq!(
+            refusal_reason(hook, Some("blocked by policy")).as_deref(),
+            Some("a hook refused it: blocked by policy")
+        );
+        assert_eq!(
+            refusal_reason(hook, None).as_deref(),
+            Some("a hook refused it and gave no reason")
+        );
+    }
+
+    #[test]
+    fn a_refusal_nobody_is_named_for_keeps_the_clis_words_or_says_nothing() {
+        assert_eq!(
+            refusal_reason(None, Some("This command requires approval")).as_deref(),
+            Some("This command requires approval")
+        );
+        assert_eq!(refusal_reason(None, Some("  ")), None);
+        assert_eq!(refusal_reason(Some(wire::RefusedBy::Operator), None), None);
     }
 }

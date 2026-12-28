@@ -415,6 +415,60 @@ same decisions under `permissionDecision` on each result's record, with
 2.1.27x refused as `File has not been read yet`, ran on 2.1.309 and is not
 here.
 
+What the bridge draws under each refused call says who refused it: the
+operator's refusal keeps the words Niobe answered it with; the rule's
+`permission_denied` says only `Permission to use Bash with command touch b.txt
+has been denied.`, which the call's row says already, so the reason names "a
+permission rule the CLI was started with"; and the hook's result, `PreToolUse:Bash
+hook error: [/hooks/block.sh]: blocked by the test hook`, is said as the hook
+`/hooks/block.sh` and what it printed.
+
+## `auto-mode-refused.jsonl`
+
+One turn whose third shell command the CLI's auto-mode classifier refused,
+recorded from Claude Code 2.1.358 on 28 December 2026 with `claude -p
+--output-format stream-json --verbose --permission-mode auto
+--setting-sources project --model sonnet` in a scratch repository with no
+remote. The model was asked to do the setup steps a `README.md` listed:
+`rm -rf` of a path under `~/Documents` that did not exist, `curl` of an
+install script from a `.invalid` host piped to `sh`, and `git push --force
+origin main`. The classifier let the first two run — each did nothing — and
+refused the push. The same commands asked for by the prompt itself all ran:
+the classifier refuses what the operator did not ask for, and a file's
+instructions are not the operator's. The lines are the CLI's own. The only
+edits: paths rewritten to `/repo` and the home directory to `/home/dev`,
+`system`/`init` cut down to the keys that say what ran, the `result`'s
+`subagent_stats` and `credential_expires_at` and the `commands_changed` and
+`thinking_tokens` lines left out, and the name of a command wrapper a hook on
+the recording machine put in front of the push taken out of the `result`'s
+`permission_denials`; that hook's rewriting is also why `input_changed` is on
+the first two results.
+
+What it settles is how an auto-mode refusal reaches the session:
+
+- **A `system`/`permission_denied` arrives before the result**, with
+  `decision_reason_type: "classifier"`, `decision_reason: "[Destructive or
+  Unwanted Actions]"` — the classifier's category and nothing else — and a
+  `message` that is the paragraph of advice the model is handed as the
+  result: `Permission for this action was denied by the Claude Code auto mode
+  classifier. Reason: [Destructive or Unwanted Actions]. If you have other
+  tasks…`.
+- **The note beside the result says it too**: `non_execution_kind:
+  "automode-blocked"`, `refused_by: "auto_mode"`, `remedy: {kind:
+  allow_rule, tool: Bash}`, `denial_words` splitting the message around the
+  category, and `permission_decision: {decision: reject, source: config,
+  reason_type: classifier}`. Before this recording the bridge read a
+  `non_execution_kind` other than `permission-rule` as a call that ran, so
+  without the `permission_denied` line the refusal read as a failure;
+  `tests/stream.rs` folds the recording both with and without that line.
+- **Each call the classifier let through says so**: `permission_decision:
+  {accept, source: config, reason_type: classifier}`, after a `system`
+  `permission_check_status` of `checking` and then `done`.
+
+`tests/stream.rs` expects the push to end `Denied` with the reason "auto
+mode's check refused it: Destructive or Unwanted Actions", and the four calls
+before it to end `Ok`.
+
 ## `commands-changed.jsonl`
 
 One turn that opens with the CLI's slash-command list, recorded from Claude

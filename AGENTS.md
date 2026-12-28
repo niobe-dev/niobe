@@ -776,7 +776,10 @@ reviewers that encode both, for an agent working in this tree.
   selected or the provider's spelling (`us.anthropic.claude-opus-5-5` over `claude-opus-5-5`,
   `niobe-core`'s `model::bills`), so the bill covers its tokens once — and reads the CLI's
   own mark of a call it did not run for want of permission, beside the result live and as the
-  transcript's `permissionDecision`, as refused, whoever refused it — and reads an `Edit`,
+  transcript's `permissionDecision`, as refused, whoever refused it — its auto-mode
+  classifier's `automode-blocked` among them — and words its reason by who refused it: the
+  auto-mode check and the category it gave, a rule the CLI was started with, a hook by its
+  command and what it printed, the operator's own words — and reads an `Edit`,
   `Write`, `Bash` or `ExitPlanMode` permission prompt's arguments as what the call would do, and
   an `AskUserQuestion` prompt's as the questions it puts to the operator, and a `Skill`
   prompt's as the skill it would use, beside the `description` the CLI gives it, with the

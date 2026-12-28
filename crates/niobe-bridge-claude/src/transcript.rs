@@ -2606,6 +2606,7 @@ impl User {
                 id: Some(id),
                 non_execution_kind: None,
                 permission_decision: Some(settled.clone()),
+                refused_by: None,
             }],
             _ => Vec::new(),
         }
@@ -3567,6 +3568,35 @@ mod tests {
                 "{decision}"
             );
         }
+    }
+
+    /// A transcript keeps no `permission_denied` line: what says the
+    /// auto-mode check refused the call is the decision beside its result,
+    /// and its category is in the words the model was handed.
+    #[test]
+    fn a_read_back_call_auto_mode_refused_says_its_check_refused_it_and_why() {
+        let result = shell_result(
+            "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Undermining Oversight]. If you have other tasks that don't depend on this action, continue working on those.",
+            r#"{"decision":"reject","source":"config","reasonType":"classifier"}"#,
+        );
+
+        let reasons: Vec<Option<String>> = folded(&[SHELL_CALL, &result])
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::ToolCallEnd { outcome, error, .. } => Some((outcome, error)),
+                _ => None,
+            })
+            .map(|(outcome, error)| {
+                assert_eq!(outcome, niobe_core::event::ToolOutcome::Denied);
+                error
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [Some(
+                "auto mode's check refused it: Undermining Oversight".to_owned()
+            )]
+        );
     }
 
     #[test]

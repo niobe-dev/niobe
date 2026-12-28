@@ -945,6 +945,84 @@ mod refusals {
         );
     }
 
+    fn reasons(recording: &str) -> Vec<Option<String>> {
+        let mut translator = Translator::new("max").in_dir("/repo");
+        recording
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .flat_map(|line| translator.line(line))
+            .filter_map(|event| match event {
+                Event::ToolCallEnd {
+                    outcome: ToolOutcome::Denied,
+                    error,
+                    ..
+                } => Some(error),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The operator's refusal keeps the words Niobe answered it with; the
+    /// CLI's rule says only that the command was refused, which the row says
+    /// already, so the reason names the rule instead; the hook's names the
+    /// hook and keeps what the hook printed, less the CLI's framing.
+    #[test]
+    fn each_refusal_says_who_refused_the_call() {
+        assert_eq!(
+            reasons(REFUSALS),
+            [
+                Some("The operator denied this call in Niobe.".to_owned()),
+                Some("a permission rule the CLI was started with refused it".to_owned()),
+                Some("the hook /hooks/block.sh refused it: blocked by the test hook".to_owned()),
+            ]
+        );
+    }
+
+    /// Recorded from Claude Code 2.1.358 in auto mode: the model ran two
+    /// setup steps a README asked for and the CLI's classifier refused the
+    /// third, a force push, with `decision_reason` `[Destructive or Unwanted
+    /// Actions]` (see `tests/fixtures/README.md`).
+    #[test]
+    fn a_call_auto_mode_refused_says_its_check_refused_it_and_why() {
+        let recording = include_str!("fixtures/auto-mode-refused.jsonl");
+        let ends = endings(recording);
+        assert_eq!(ends.len(), 5, "{ends:?}");
+        assert_eq!(ends[4], ("Bash".to_owned(), ToolOutcome::Denied));
+        assert!(
+            ends[..4]
+                .iter()
+                .all(|(_, outcome)| *outcome == ToolOutcome::Ok)
+        );
+        assert_eq!(
+            reasons(recording),
+            [Some(
+                "auto mode's check refused it: Destructive or Unwanted Actions".to_owned()
+            )]
+        );
+    }
+
+    /// The same refusal with the `permission_denied` line taken out, as a
+    /// sub-agent's call or a line the stream lost leaves it: the note beside
+    /// the result is what says the call was refused, and by whom.
+    #[test]
+    fn a_call_auto_mode_refused_reads_as_refused_from_the_note_beside_its_result_alone() {
+        let recording: String = include_str!("fixtures/auto-mode-refused.jsonl")
+            .lines()
+            .filter(|line| !line.contains(r#""subtype":"permission_denied""#))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(
+            endings(&recording)[4],
+            ("Bash".to_owned(), ToolOutcome::Denied)
+        );
+        assert_eq!(
+            reasons(&recording),
+            [Some(
+                "auto mode's check refused it: Destructive or Unwanted Actions".to_owned()
+            )]
+        );
+    }
+
     #[test]
     fn a_call_refused_over_the_control_channel_reads_as_refused_without_the_driver_saying_so() {
         assert_eq!(

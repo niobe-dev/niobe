@@ -101,6 +101,9 @@ pub(crate) struct System {
     pub(crate) subagent_type: Option<String>,
     /// On `permission_denied`: why the call was refused, in the CLI's words.
     pub(crate) decision_reason: Option<String>,
+    /// On `permission_denied`: who refused it — `classifier` for the
+    /// auto-mode check, `rule`, `hook`, or `other`.
+    pub(crate) decision_reason_type: Option<String>,
     /// On `task_notification`: how the task stopped — `completed`, `failed` or
     /// `stopped` in the CLI's own schema. On `status`, the CLI's request state,
     /// which is read only for whether it is `compacting`.
@@ -359,6 +362,10 @@ pub(crate) struct ResultMeta {
     /// `accept` or `reject`, beside who settled it.
     #[serde(default)]
     pub(crate) permission_decision: Option<PermissionDecision>,
+    /// Who refused the call, where the CLI names it: `auto_mode` for its
+    /// auto-mode classifier, as recorded from 2.1.358.
+    #[serde(default)]
+    pub(crate) refused_by: Option<String>,
 }
 
 /// How the CLI settled whether a call may run, as it says beside the call's
@@ -368,6 +375,43 @@ pub(crate) struct PermissionDecision {
     /// `accept` or `reject`.
     #[serde(default)]
     pub(crate) decision: Option<String>,
+    /// Who settled it: `user_reject` or `user_temporary` for the operator,
+    /// `config` for the CLI's own settings and checks, `hook` for a hook.
+    #[serde(default)]
+    pub(crate) source: Option<String>,
+    /// What in `source` settled it — `rule`, `classifier`, `hook`, `mode` —
+    /// spelled `reasonType` in a transcript.
+    #[serde(default, alias = "reasonType")]
+    pub(crate) reason_type: Option<String>,
+}
+
+/// Who refused a call the CLI did not run, as the CLI says beside the
+/// refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedBy {
+    /// The CLI's auto-mode classifier.
+    AutoMode,
+    /// A permission rule the CLI was started with: its settings, or an
+    /// argument such as `--disallowedTools`.
+    Rule,
+    /// A `PreToolUse` hook.
+    Hook,
+    /// The operator, over the control channel.
+    Operator,
+}
+
+impl RefusedBy {
+    /// Who a `permission_denied`'s `decision_reason_type`, or a decision's
+    /// `reason_type`, names; nobody where it is one this reading does not
+    /// know, such as `other`.
+    pub(crate) fn of_reason_type(kind: &str) -> Option<Self> {
+        match kind {
+            "classifier" => Some(Self::AutoMode),
+            "rule" => Some(Self::Rule),
+            "hook" => Some(Self::Hook),
+            _ => None,
+        }
+    }
 }
 
 impl ResultMeta {
@@ -380,9 +424,30 @@ impl ResultMeta {
             .and_then(|settled| settled.decision.as_deref())
             == Some("reject");
         match self.non_execution_kind.as_deref() {
-            Some("permission-rule") => true,
+            Some("permission-rule" | "automode-blocked") => true,
             Some(_) => false,
             None => rejected,
+        }
+    }
+
+    /// Who refused the call, where this says it was refused and by whom.
+    pub(crate) fn refused_by(&self) -> Option<RefusedBy> {
+        if !self.refused() {
+            return None;
+        }
+        if self.refused_by.as_deref() == Some("auto_mode")
+            || self.non_execution_kind.as_deref() == Some("automode-blocked")
+        {
+            return Some(RefusedBy::AutoMode);
+        }
+        let settled = self.permission_decision.as_ref()?;
+        match settled.source.as_deref() {
+            Some("user_reject") => Some(RefusedBy::Operator),
+            Some("hook") => Some(RefusedBy::Hook),
+            _ => settled
+                .reason_type
+                .as_deref()
+                .and_then(RefusedBy::of_reason_type),
         }
     }
 }
@@ -463,6 +528,14 @@ impl Envelope {
         self.tool_result_meta
             .iter()
             .any(|meta| meta.id.as_deref() == Some(id) && meta.refused())
+    }
+
+    /// Who this line says refused call `id`, where it says.
+    pub(crate) fn refused_by(&self, id: &str) -> Option<RefusedBy> {
+        self.tool_result_meta
+            .iter()
+            .filter(|meta| meta.id.as_deref() == Some(id))
+            .find_map(ResultMeta::refused_by)
     }
 
     /// Whether the tool this line answers started work that carries on after
