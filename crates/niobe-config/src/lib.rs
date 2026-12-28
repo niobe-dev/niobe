@@ -116,13 +116,15 @@
 //! ```
 //!
 //! and whether the shell rings the bell and sends a desktop notification
-//! when the agent waits on the operator or a turn ends, each on unless a file
+//! when the agent waits on the operator or a turn ends, and keeps the
+//! terminal's title saying how the session stands, each on unless a file
 //! turns it off:
 //!
 //! ```toml
 //! [notify]
 //! bell = false
 //! notification = false
+//! title = false
 //! ```
 //!
 //! and whether the Changes pane lists the checked-out branch's pull
@@ -465,17 +467,21 @@ impl Titles {
 
 /// Whether the shell calls the operator back when the agent waits on them or
 /// a turn they sent ends: the terminal's bell, and a desktop notification
-/// where the terminal shows one. Each is on unless a config turns it off.
+/// where the terminal shows one; and whether it keeps the terminal's title
+/// saying whether the agent works, waits on them, is done or is idle. Each is
+/// on unless a config turns it off.
 ///
 /// ```toml
 /// [notify]
 /// bell = false
 /// notification = false
+/// title = false
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Notify {
     bell: Option<bool>,
     notification: Option<bool>,
+    title: Option<bool>,
 }
 
 impl Notify {
@@ -489,12 +495,18 @@ impl Notify {
         self.notification.unwrap_or(true)
     }
 
+    /// Whether the terminal's title says how the session stands.
+    pub fn title(&self) -> bool {
+        self.title.unwrap_or(true)
+    }
+
     /// `over`'s switches where it sets them, and these elsewhere: a file that
     /// says nothing of the bell leaves it as the file before it said.
     fn overlay(self, over: Self) -> Self {
         Self {
             bell: over.bell.or(self.bell),
             notification: over.notification.or(self.notification),
+            title: over.title.or(self.title),
         }
     }
 }
@@ -2029,6 +2041,28 @@ backend = "codex"
     }
 
     #[test]
+    fn the_terminal_title_is_set_until_a_config_turns_it_off_and_the_later_file_wins() {
+        assert!(parsed("").notify().title());
+        let off = parsed("[notify]\ntitle = false\n");
+        assert!(!off.notify().title());
+        assert!(
+            off.notify().bell(),
+            "turning the title off left the bell alone"
+        );
+        let on = Config::parse("[notify]\ntitle = true\n", &path("repo"))
+            .expect("the config is valid")
+            .untrusted();
+        assert!(off.clone().overlay(on).notify().title());
+        let silent = Config::parse("[notify]\nbell = false\n", &path("repo"))
+            .expect("the config is valid")
+            .untrusted();
+        assert!(
+            !off.overlay(silent).notify().title(),
+            "a file silent on the title turned it on"
+        );
+    }
+
+    #[test]
     fn a_notify_switch_that_is_not_a_boolean_or_not_a_switch_is_refused_at_its_line() {
         assert_eq!(
             invalid("[notify]\nbell = \"off\"\n"),
@@ -2036,8 +2070,8 @@ backend = "codex"
         );
         assert_eq!(
             invalid("[notify]\n\nsound = false\n"),
-            "/configs/user/config.toml:3: notify.sound: unknown key; expected `bell` or \
-             `notification`"
+            "/configs/user/config.toml:3: notify.sound: unknown key; expected `bell`, \
+             `notification` or `title`"
         );
     }
 
@@ -2281,8 +2315,14 @@ backend = "codex"
         ("trim", "trim = false\n"),
         ("permissions", "[permissions]\nallow = [\"Edit\"]\n"),
         ("keys", "[keys]\nmcp = \"F11\"\n"),
-        ("notify", "[notify]\nbell = true\nnotification = true\n"),
-        ("notify", "[notify]\nbell = false\nnotification = false\n"),
+        (
+            "notify",
+            "[notify]\nbell = true\nnotification = true\ntitle = true\n",
+        ),
+        (
+            "notify",
+            "[notify]\nbell = false\nnotification = false\ntitle = false\n",
+        ),
         ("changes", "[changes]\npull_requests = true\n"),
         ("changes", "[changes]\npull_requests = false\n"),
         ("claude", "[claude]\nscheduled_tasks = true\n"),

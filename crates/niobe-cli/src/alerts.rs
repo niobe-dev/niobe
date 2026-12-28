@@ -44,12 +44,15 @@ pub fn notification_for(
     }
 }
 
-/// What the shell sends to call the operator back: what `notify` leaves on,
-/// of what the terminal shows.
+/// What the shell sends to call the operator back, and whether it keeps the
+/// terminal's title: what `notify` leaves on, of what the terminal shows.
+/// The title is an `OSC 2` every terminal and tmux takes, so it is asked of
+/// every one.
 pub fn alerts(notify: Notify, shown: Option<Notification>) -> Alerts {
     Alerts {
         bell: notify.bell(),
         notification: shown.filter(|_| notify.notification()),
+        title: notify.title(),
     }
 }
 
@@ -152,18 +155,20 @@ mod tests {
             alerts(on, Some(Notification::Osc9)),
             Alerts {
                 bell: true,
-                notification: Some(Notification::Osc9)
+                notification: Some(Notification::Osc9),
+                title: true,
             }
         );
         assert_eq!(
             alerts(on, None),
             Alerts {
                 bell: true,
-                notification: None
+                notification: None,
+                title: true,
             }
         );
         let off = niobe_config::Config::parse(
-            "[notify]\nbell = false\nnotification = false\n",
+            "[notify]\nbell = false\nnotification = false\ntitle = false\n",
             std::path::Path::new("/config.toml"),
         )
         .expect("the config is valid")

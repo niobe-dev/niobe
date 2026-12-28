@@ -31,7 +31,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use ratatui::style::Style;
 
-use crate::alert::{Alert, Alerts};
+use crate::alert::{Alert, Alerts, Situation};
 use crate::clock::{Clock, LocalTime, Stamp};
 use crate::history::{Browser, Listed, Newer, PromptRow, Recall, SessionRow, Target, View};
 use crate::images::{Attachments, DraftId, Fetched, Source, image_path};
@@ -2293,6 +2293,10 @@ pub struct App {
     /// Whether a turn sent from here ended while another view was on screen,
     /// and the Session view has not been on screen since.
     ended_unseen: bool,
+    /// Whether a turn sent from here ended, not stopped, and the operator has
+    /// not pressed a key, clicked, scrolled or pasted since: what the
+    /// terminal's title calls done.
+    ended_untouched: bool,
     /// The working tree's files as the directories they are in, built once
     /// for each read that changed them rather than on every frame.
     tree: std::sync::Arc<crate::tree::Tree>,
@@ -3173,6 +3177,7 @@ impl App {
             listing: 1,
             worked: 1,
             ended_unseen: false,
+            ended_untouched: false,
             tree: std::sync::Arc::new(crate::tree::Tree::of(&repo.working)),
             worked_index: std::sync::Arc::new(Worked::of(&repo.working)),
             repo,
@@ -8682,6 +8687,7 @@ impl App {
             (true, _) => Some(Alert::NeedsYou),
             (false, true) => {
                 self.ended_unseen |= self.screen != crate::screen::Screen::Session;
+                self.ended_untouched = true;
                 Some(Alert::TurnEnded)
             }
             (false, false) => None,
@@ -9720,6 +9726,30 @@ impl App {
     pub fn session_wants_eyes(&self) -> bool {
         self.screen != crate::screen::Screen::Session
             && (self.asking().is_some() || self.ended_unseen)
+    }
+
+    /// How the session stands, for the terminal's title: a question waiting
+    /// outranks the turn it holds up, work under way outranks a turn done,
+    /// and a turn done is done until the operator touches the shell.
+    ///
+    /// Read once [`App::take_alert`] has taken this pass's end of a turn,
+    /// which is what marks it done.
+    pub fn situation(&self) -> Situation {
+        if self.question_waits() {
+            Situation::NeedsYou
+        } else if self.awaits_turn() || self.agents_at_work() > 0 {
+            Situation::Working
+        } else if self.ended_untouched {
+            Situation::Done
+        } else {
+            Situation::Idle
+        }
+    }
+
+    /// The operator touched the shell: a turn that ended is no longer one
+    /// they have not seen end.
+    fn touched(&mut self) {
+        self.ended_untouched = false;
     }
 
     /// The Editor view's state, up to date with the repository, for drawing
@@ -11030,6 +11060,7 @@ impl App {
     /// itself, so the shell does. Nothing else the mouse does means anything
     /// to the shell yet.
     pub fn on_mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) {
+        self.touched();
         let covered = self.overlay().is_some();
         self.on_mouse_under(mouse);
         self.after_uncovering(covered);
@@ -11363,6 +11394,9 @@ impl App {
     /// edit, so a paste the terminal did not bracket, taken a key at a time,
     /// would cost the length of the line once for every character in it.
     pub fn on_keys_read(&mut self, keys: &[ratatui::crossterm::event::KeyEvent], arrival: Arrival) {
+        if !keys.is_empty() {
+            self.touched();
+        }
         let mut rest = keys;
         while let Some((&key, after)) = rest.split_first() {
             rest = after;
@@ -11500,6 +11534,7 @@ impl App {
     /// [`ASK_QUIET`]). A paste that opens with `!` where a typed one would
     /// open a command opens it, and runs nothing until Enter.
     pub fn on_paste(&mut self, pasted: &str) {
+        self.touched();
         self.hint = None;
         self.escaped = false;
         // A paste is text. A control character in it — an escape sequence
@@ -11745,6 +11780,7 @@ impl App {
     /// to the composer, so typing an `f` is typing an `f` even though `F1` is a
     /// menu.
     pub fn on_key(&mut self, key: ratatui::crossterm::event::KeyEvent) {
+        self.touched();
         let covered = self.overlay().is_some();
         self.on_key_under(key);
         self.after_uncovering(covered);
@@ -19599,6 +19635,77 @@ mod tests {
         app.apply(&Event::TurnEnded);
         assert_eq!(app.take_alert(), None, "the operator stopped it");
         assert_eq!(app.session().turns().len(), 2);
+    }
+
+    #[test]
+    fn the_title_says_working_while_a_turn_runs_then_done_until_the_operator_touches_the_shell() {
+        use crate::alert::Situation;
+        use ratatui::crossterm::event::KeyCode;
+        let mut app = sent(app().attached(), "go");
+        app.take_produced();
+        app.take_alert();
+        assert_eq!(app.situation(), Situation::Working);
+
+        app.apply(&Event::TurnEnded);
+        app.take_alert();
+        assert_eq!(app.situation(), Situation::Done);
+        assert_eq!(app.situation(), Situation::Done, "done is not read once");
+
+        app.on_key(key(KeyCode::Right));
+        assert_eq!(
+            app.situation(),
+            Situation::Idle,
+            "a key is the operator back"
+        );
+    }
+
+    #[test]
+    fn a_click_or_a_paste_is_the_operator_back_too() {
+        use crate::alert::Situation;
+        for touch in [
+            |app: &mut App| app.on_paste("x"),
+            |app: &mut App| {
+                app.on_mouse(ratatui::crossterm::event::MouseEvent {
+                    kind: ratatui::crossterm::event::MouseEventKind::ScrollDown,
+                    column: 1,
+                    row: 1,
+                    modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+                });
+            },
+        ] {
+            let mut app = sent(app().attached(), "go");
+            app.take_produced();
+            app.take_alert();
+            app.apply(&Event::TurnEnded);
+            app.take_alert();
+            assert_eq!(app.situation(), Situation::Done);
+            touch(&mut app);
+            assert_eq!(app.situation(), Situation::Idle);
+        }
+    }
+
+    #[test]
+    fn the_title_says_a_question_waits_over_the_turn_it_holds_up() {
+        use crate::alert::Situation;
+        let mut app = sent(app().attached(), "go");
+        app.take_produced();
+        app.apply(&prompt(Some("rm -rf build")));
+        app.take_alert();
+        assert_eq!(app.situation(), Situation::NeedsYou);
+    }
+
+    #[test]
+    fn a_turn_the_operator_stopped_leaves_the_title_idle_not_done() {
+        use crate::alert::Situation;
+        use ratatui::crossterm::event::KeyCode;
+        assert_eq!(app().attached().situation(), Situation::Idle);
+        let mut app = sent(app().attached(), "go");
+        app.take_produced();
+        app.take_alert();
+        app.on_key(key(KeyCode::Esc));
+        app.apply(&Event::TurnEnded);
+        app.take_alert();
+        assert_eq!(app.situation(), Situation::Idle);
     }
 
     #[test]

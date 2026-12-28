@@ -248,11 +248,12 @@ impl File<'_> {
             match key.get_ref().as_ref() {
                 "bell" => notify.bell = Some(self.boolean(value, &at)?),
                 "notification" => notify.notification = Some(self.boolean(value, &at)?),
+                "title" => notify.title = Some(self.boolean(value, &at)?),
                 _ => {
                     return Err(self.invalid(
                         &key.span(),
                         &at,
-                        "unknown key; expected `bell` or `notification`",
+                        "unknown key; expected `bell`, `notification` or `title`",
                     ));
                 }
             }

@@ -130,8 +130,8 @@ const ENTER_ALTERNATE_SCREEN: &str = "\x1b[?1049h";
 const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 
 /// The terminal handed back: the mouse no longer reported, a paste no longer
-/// bracketed, the keyboard enhancement popped, off the alternate screen and
-/// the cursor visible, in that order. The shell writes them from one place, so
+/// bracketed, the keyboard enhancement popped, off the alternate screen, the
+/// cursor visible and the title the terminal had put back, in that order. The shell writes them from one place, so
 /// they arrive as one run of bytes, and a restoration that stopped in the
 /// middle — a prompt that prints escape sequences at every click or around
 /// every paste, reads Enter as `CSI 13 u`, or has no cursor on it — is not
@@ -139,12 +139,17 @@ const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
 ///
 /// The terminals these tests open answer as one that reports keys does, so
 /// this is what every way out has to leave behind.
-const RESTORED: &str = "\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[<1u\x1b[?1049l\x1b[?25h";
+const RESTORED: &str = "\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[<1u\x1b[?1049l\x1b[?25h\x1b[23;0t";
 
 /// The same, on a terminal that cannot report keys: it was never pushed the
 /// enhancement, so it is never asked to pop it, and the modifyOtherKeys it was
 /// asked for instead goes back to what the terminal had.
-const RESTORED_LEGACY: &str = "\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[>4m\x1b[?1049l\x1b[?25h";
+const RESTORED_LEGACY: &str =
+    "\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[>4m\x1b[?1049l\x1b[?25h\x1b[23;0t";
+
+/// The shell saving the terminal's title on its title stack as it takes the
+/// terminal, which [`RESTORED`] pops.
+const TITLE_SAVED: &str = "\x1b[22;0t";
 
 /// What the shell asks a terminal on the way in: which keyboard enhancements
 /// it has on, then its primary device attributes.
@@ -722,6 +727,15 @@ fn assert_handed_back_times(drawn: &str, cooked: bool, path: &str, keys: Keys, t
         times,
         "on {path} what the keyboard was asked for was not taken back exactly {times} \
          time(s): {drawn:?}"
+    );
+    assert_eq!(
+        drawn.matches(TITLE_SAVED).count(),
+        times,
+        "on {path} the terminal's title was not saved exactly {times} time(s): {drawn:?}"
+    );
+    assert!(
+        drawn.find(TITLE_SAVED) < drawn.find(ENTER_ALTERNATE_SCREEN),
+        "on {path} the title was saved after the alternate screen was entered: {drawn:?}"
     );
 }
 
@@ -1840,6 +1854,18 @@ fn a_clean_quit_hands_the_terminal_back() {
 
     assert!(status.success(), "a clean quit ended with {status}");
     assert_handed_back(&drawn, cooked, "a clean quit");
+    let name = repo
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a temporary directory has a name");
+    let titled = drawn
+        .find(&format!("\x1b]2;\u{25cb} {name} (Niobe)\x1b\\"))
+        .unwrap_or_else(|| panic!("the idle shell never titled the terminal: {drawn:?}"));
+    assert!(
+        drawn.find(RESTORED) > Some(titled),
+        "the title the terminal had was not put back after the shell's: {drawn:?}"
+    );
 }
 
 /// F3, Esc 3 and Ctrl+L each reach the shell from a real terminal as the key
@@ -2861,6 +2887,13 @@ fn a_turn_that_ends_rings_the_bell_and_sends_the_terminal_s_notification() {
         drawn.contains(": turn ended\x07\x07") && drawn.contains("\x1b]9;niobe · "),
         "{drawn:?}"
     );
+    let working = drawn
+        .find("\x1b]2;\u{25cf} ")
+        .unwrap_or_else(|| panic!("the title never said the turn was working: {drawn:?}"));
+    let done = drawn
+        .find("\x1b]2;\u{2713} ")
+        .unwrap_or_else(|| panic!("the title never said the turn was done: {drawn:?}"));
+    assert!(working < done, "{drawn:?}");
 }
 
 /// With both switches off nothing calls the operator back: not one bell
@@ -2872,6 +2905,21 @@ fn a_config_that_turns_the_bell_and_the_notification_off_sends_neither() {
          [profiles.max]\nbackend = \"claude\"\n",
     );
     assert!(!drawn.contains('\x07'), "{drawn:?}");
+    assert!(
+        drawn.contains("\x1b]2;"),
+        "the title went with the bell: {drawn:?}"
+    );
+}
+
+/// With the title off the terminal keeps the title it had: none is written,
+/// and the one saved is put back as it was.
+#[test]
+fn a_config_that_turns_the_title_off_writes_none() {
+    let drawn = a_turn_ended_in_iterm(
+        "default_profile = \"max\"\n\n[notify]\ntitle = false\n\n\
+         [profiles.max]\nbackend = \"claude\"\n",
+    );
+    assert!(!drawn.contains("\x1b]2;"), "{drawn:?}");
 }
 
 /// A `claude` that answers a turn by asking whether it may run `cargo test`,

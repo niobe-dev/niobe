@@ -145,6 +145,16 @@ const PASTE_ON: &[u8] = b"\x1b[?2004h";
 /// into the shell the operator returns to in escape sequences.
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
+/// Pushes the terminal's window and icon titles onto its title stack
+/// (xterm's `CSI 22 ; 0 t`), so that the title the shell keeps while it runs
+/// gives way to the one the operator had once it hands the terminal back. A
+/// terminal without the stack ignores it, and keeps the shell's last title
+/// until the operator's shell sets its own.
+const TITLE_SAVE: &[u8] = b"\x1b[22;0t";
+
+/// Pops what [`TITLE_SAVE`] pushed (`CSI 23 ; 0 t`), putting that title back.
+const TITLE_RESTORE: &[u8] = b"\x1b[23;0t";
+
 /// Asks which keyboard enhancements the terminal has on, then for its primary
 /// device attributes.
 ///
@@ -335,7 +345,17 @@ fn reports_keys(_out: &mut impl Write) -> (Answer, Vec<u8>) {
     (Answer::Waiting, Vec::new())
 }
 
-/// Writes the sequences that put a terminal into the drawing mode.
+/// Saves the terminal's title and puts it into the drawing mode: what the
+/// shell does on the way in and on taking the terminal back after a stop,
+/// each matched by the one [`leave`] that puts the title back.
+fn take_screen(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(TITLE_SAVE)?;
+    enter_screen(out)
+}
+
+/// Writes the sequences that put a terminal into the drawing mode. Saves no
+/// title, so that asking for the modes again where they may have been lost
+/// pushes nothing [`leave`] would not pop.
 fn enter_screen(out: &mut impl Write) -> io::Result<()> {
     execute!(out, EnterAlternateScreen, Hide)?;
     out.write_all(MOUSE_ON)?;
@@ -351,7 +371,8 @@ fn enter_screen(out: &mut impl Write) -> io::Result<()> {
 /// back first: a terminal left reporting them would print escape sequences
 /// into the shell the operator returns to at every click and every paste. The keyboard is popped before the
 /// alternate screen is left, because the protocol keeps one stack per screen
-/// and the push was made on this one.
+/// and the push was made on this one. The title goes back last, on the screen
+/// the operator returns to.
 fn leave(out: &mut impl Write, keyboard: Asked) -> io::Result<()> {
     out.write_all(MOUSE_OFF)?;
     out.write_all(PASTE_OFF)?;
@@ -360,7 +381,9 @@ fn leave(out: &mut impl Write, keyboard: Asked) -> io::Result<()> {
         Asked::Enhancement => out.write_all(KEYBOARD_OFF)?,
         Asked::OtherKeys => out.write_all(OTHER_KEYS_OFF)?,
     }
-    execute!(out, LeaveAlternateScreen, Show)
+    execute!(out, LeaveAlternateScreen, Show)?;
+    out.write_all(TITLE_RESTORE)?;
+    out.flush()
 }
 
 /// Holds the terminal in the mode the shell draws in, and takes it back out
@@ -462,7 +485,7 @@ impl<W: Write> TerminalGuard<W> {
         // `restore` checks, and a failure on the next line has to undo raw
         // mode rather than decide there was nothing to undo.
         entered();
-        enter_screen(&mut guard.out)?;
+        take_screen(&mut guard.out)?;
         // On the alternate screen, where the push is made: the protocol keeps
         // a stack per screen. modifyOtherKeys is asked for only where an
         // answer came, which is where standard input is a terminal `poll(2)`
@@ -519,7 +542,7 @@ impl<W: Write> TerminalGuard<W> {
     /// raw mode. Tests use this; the shell does not.
     #[cfg(test)]
     fn enter_screen_only(mut out: W) -> io::Result<Self> {
-        enter_screen(&mut out)?;
+        take_screen(&mut out)?;
         Ok(Self {
             out,
             raw_mode: false,
@@ -587,7 +610,7 @@ impl<W: Write> TerminalGuard<W> {
         // nothing to undo, and a restore that followed would write a
         // hand-back the terminal already had.
         self.suspended = false;
-        enter_screen(&mut self.out)?;
+        take_screen(&mut self.out)?;
         self.ask_keyboard(self.keyboard)
     }
 
@@ -1196,6 +1219,54 @@ mod tests {
             "{after:?}"
         );
         assert_eq!(after.matches("\x1b[<1u").count(), 1, "{after:?}");
+    }
+
+    const TITLE_SAVE: &str = "\x1b[22;0t";
+    const TITLE_RESTORE: &str = "\x1b[23;0t";
+
+    #[test]
+    fn the_title_the_terminal_had_is_saved_before_the_screen_and_put_back_after_it() {
+        let mut sink = Vec::new();
+        {
+            let _guard =
+                TerminalGuard::enter_screen_only(&mut sink).expect("a Vec sink cannot fail");
+        }
+
+        let out = written(&sink);
+        assert_eq!(out.matches(TITLE_SAVE).count(), 1, "{out:?}");
+        assert_eq!(out.matches(TITLE_RESTORE).count(), 1, "{out:?}");
+        assert!(
+            out.find(TITLE_SAVE) < out.find(ENTER_ALTERNATE_SCREEN),
+            "the title was saved after the screen was taken: {out:?}"
+        );
+        assert!(
+            out.find(LEAVE_ALTERNATE_SCREEN) < out.find(TITLE_RESTORE),
+            "the title was put back before the screen was left: {out:?}"
+        );
+    }
+
+    /// The operator's shell has its own title while the shell is stopped, and
+    /// a stack that a reassert pushed onto again would leave the shell's last
+    /// title in place at the quit.
+    #[test]
+    fn each_title_saved_is_put_back_once_across_a_stop_and_a_reassert() {
+        let mut sink = Vec::new();
+        let resumed_at;
+        {
+            let mut guard =
+                TerminalGuard::enter_screen_only(&mut sink).expect("a Vec sink cannot fail");
+            guard.suspend().expect("a Vec sink cannot fail");
+            resumed_at = guard.out.len();
+            guard.resume().expect("a Vec sink cannot fail");
+            guard.reassert().expect("a Vec sink cannot fail");
+        }
+
+        let (before, after) = sink.split_at(resumed_at);
+        let (before, after) = (written(before), written(after));
+        assert_eq!(before.matches(TITLE_SAVE).count(), 1, "{before:?}");
+        assert_eq!(before.matches(TITLE_RESTORE).count(), 1, "{before:?}");
+        assert_eq!(after.matches(TITLE_SAVE).count(), 1, "{after:?}");
+        assert_eq!(after.matches(TITLE_RESTORE).count(), 1, "{after:?}");
     }
 
     #[test]

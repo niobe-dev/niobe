@@ -3,7 +3,8 @@
 
 //! How the shell gets the operator back when they have looked away: the
 //! terminal's bell, and a desktop notification where the terminal shows one,
-//! when the agent is waiting on them and when a turn they sent has ended.
+//! when the agent is waiting on them and when a turn they sent has ended; and
+//! the terminal's title, which says the whole time how the session stands.
 //!
 //! Which notification a terminal answers to is the binary's to work out from
 //! the environment it was started in; the shell is handed the answer, and a
@@ -36,9 +37,38 @@ pub enum Notification {
     Osc777,
 }
 
-/// What the shell sends when it calls the operator back. [`Alerts::none`],
-/// where a shell is built, sends nothing; the binary hands in what the config
-/// leaves on.
+/// How the session stands, as the terminal's title says it, so that the
+/// operator sees from a row of tabs which session wants them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Situation {
+    /// A turn is under way, or agents are at work.
+    Working,
+    /// A question waits that only the operator can answer.
+    NeedsYou,
+    /// A turn sent from here ended, and the operator has not touched the
+    /// shell since.
+    Done,
+    /// Nothing is under way and nothing waits.
+    Idle,
+}
+
+impl Situation {
+    /// The glyph that opens the title: the menu row's filled and hollow
+    /// circles for working and idle, a question mark for a question, a tick
+    /// for a turn done.
+    fn glyph(self) -> &'static str {
+        match self {
+            Self::Working => "\u{25cf}",
+            Self::NeedsYou => "?",
+            Self::Done => "\u{2713}",
+            Self::Idle => "\u{25cb}",
+        }
+    }
+}
+
+/// What the shell sends when it calls the operator back, and whether it keeps
+/// the terminal's title. [`Alerts::none`], where a shell is built, sends
+/// nothing; the binary hands in what the config leaves on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Alerts {
     /// Whether the bell rings.
@@ -46,6 +76,10 @@ pub struct Alerts {
     /// The notification the terminal shows, where it shows one and the config
     /// has not turned it off.
     pub notification: Option<Notification>,
+    /// Whether the terminal's title says how the session stands. The title
+    /// the terminal had is put back as the shell hands the terminal back,
+    /// whether or not this is on.
+    pub title: bool,
 }
 
 impl Alerts {
@@ -86,6 +120,32 @@ impl Alerts {
     }
 }
 
+impl Alerts {
+    /// The `OSC 2` sequence that titles the terminal `<glyph> <repo> (Niobe)`
+    /// for a session in `situation` in the repository called `repo`;
+    /// `None` where the shell was asked for no title.
+    ///
+    /// Ended with the string terminator rather than the bell a notification
+    /// ends with, so that a title is never read as the bell a config turned
+    /// off. The repository's name is kept to the characters that draw, as in
+    /// a notification, so whoever named the clone cannot end the sequence or
+    /// turn the title around.
+    pub fn title(&self, situation: Situation, repo: &str) -> Option<String> {
+        if !self.title {
+            return None;
+        }
+        let repo: String = repo
+            .chars()
+            .filter(|&c| !c.is_control() && !crate::ui::is_direction_mark(c))
+            .collect();
+        let glyph = situation.glyph();
+        Some(match repo.is_empty() {
+            true => format!("\x1b]2;{glyph} Niobe\x1b\\"),
+            false => format!("\x1b]2;{glyph} {repo} (Niobe)\x1b\\"),
+        })
+    }
+}
+
 /// `text` without the characters that would act on the terminal rather than
 /// show, end an `OSC 777` field early, or turn the text after them around.
 fn printable(text: &str) -> String {
@@ -109,6 +169,7 @@ mod tests {
         let bell = Alerts {
             bell: true,
             notification: None,
+            title: false,
         };
         assert_eq!(bell.sequence(Alert::NeedsYou, "niobe"), "\x07");
         assert_eq!(bell.sequence(Alert::TurnEnded, "niobe"), "\x07");
@@ -119,6 +180,7 @@ mod tests {
         let osc9 = Alerts {
             bell: false,
             notification: Some(Notification::Osc9),
+            title: false,
         };
         assert_eq!(
             osc9.sequence(Alert::NeedsYou, "niobe"),
@@ -127,6 +189,7 @@ mod tests {
         let osc777 = Alerts {
             bell: true,
             notification: Some(Notification::Osc777),
+            title: false,
         };
         assert_eq!(
             osc777.sequence(Alert::TurnEnded, "shop"),
@@ -139,6 +202,7 @@ mod tests {
         let osc777 = Alerts {
             bell: false,
             notification: Some(Notification::Osc777),
+            title: false,
         };
         assert_eq!(
             osc777.sequence(Alert::NeedsYou, "a\x07b\x1b]0;x;c\u{9c}"),
@@ -157,6 +221,7 @@ mod tests {
         let osc9 = Alerts {
             bell: false,
             notification: Some(Notification::Osc9),
+            title: false,
         };
 
         assert_eq!(
@@ -164,8 +229,58 @@ mod tests {
             Alerts {
                 bell: false,
                 notification: Some(Notification::Osc9),
+                title: false,
             }
             .sequence(Alert::NeedsYou, "shop")
+        );
+    }
+
+    fn titled() -> Alerts {
+        Alerts {
+            title: true,
+            ..Alerts::none()
+        }
+    }
+
+    #[test]
+    fn the_title_says_how_the_session_stands_then_the_project_then_niobe() {
+        assert_eq!(
+            titled().title(Situation::Working, "shop"),
+            Some("\x1b]2;\u{25cf} shop (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::NeedsYou, "shop"),
+            Some("\x1b]2;? shop (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::Done, "shop"),
+            Some("\x1b]2;\u{2713} shop (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::Idle, "shop"),
+            Some("\x1b]2;\u{25cb} shop (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::Idle, ""),
+            Some("\x1b]2;\u{25cb} Niobe\x1b\\".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_shell_asked_for_no_title_writes_none() {
+        assert_eq!(Alerts::none().title(Situation::Working, "shop"), None);
+    }
+
+    #[test]
+    fn a_project_name_cannot_end_the_title_act_on_the_terminal_or_turn_it_around() {
+        let title = titled()
+            .title(Situation::Working, "a\x07b\x1b]0;x\u{9c}c\u{202e};d")
+            .expect("a title is written");
+        assert_eq!(title, "\x1b]2;\u{25cf} ab]0;xc;d (Niobe)\x1b\\");
+        let inner = &title["\x1b]2;".len()..title.len() - 2];
+        assert!(
+            !inner.chars().any(char::is_control),
+            "a control reached the title: {inner:?}"
         );
     }
 }

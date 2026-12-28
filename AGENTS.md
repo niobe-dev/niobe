@@ -184,7 +184,8 @@ reviewers that encode both, for an agent working in this tree.
   composer offers (`suggestions`, on the same terms, since each guess is a request the account
   pays for), and
   whether the shell rings the bell and sends a
-  desktop notification when it calls the operator back (`[notify]`), and whether the Changes
+  desktop notification when it calls the operator back, and keeps the terminal's title saying
+  how the session stands (`[notify]`), and whether the Changes
   pane lists the branch's pull requests (`[changes] pull_requests`), off unless the user's
   own file turns it on — a file laid over it may turn it off and never on, trusted or not,
   since it is a network call — and whether the `claude` CLI may run its scheduler
@@ -419,7 +420,7 @@ reviewers that encode both, for an agent working in this tree.
   through, which sends the terminal nothing for a frame that changed nothing — no colours reset, no
   cursor shown or placed again where it already is — since a terminal repaints for those bytes as
   for any, and forgets what it knew of the cursor whenever the screen is cleared, and reads the terminal's size off standard output, since crossterm opens `/dev/tty` for it at every draw and an endpoint-security agent can hold that open for a second — and the shape of its cell from the pixels the same window size names, read before every frame, since a font zoomed resizes the window with no event where the shell reads the terminal itself, which a scene with something round in it is drawn for — `terminal.rs`
-  enters and restores the terminal — and hands it back for a stop and takes it again after — the mouse it takes for the wheel, clicks and drags, the bracketing it
+  enters and restores the terminal — and hands it back for a stop and takes it again after — the title it had, saved on the terminal's title stack each time it takes it and put back each time it hands it back, a panic included, the mouse it takes for the wheel, clicks and drags, the bracketing it
   asks pastes to arrive in, and the keyboard
   enhancement it pushes where the terminal says it can tell Shift+Enter from Enter — or the
   modifyOtherKeys it asks for where the terminal answers only its attributes, as tmux does —
@@ -670,7 +671,11 @@ reviewers that encode both, for an agent working in this tree.
   the shell calls the operator back — the bell, and the `OSC 9` or `OSC 777` notification the
   binary says the terminal shows — when a question no standing rule answers comes up or a turn
   sent from this shell ends without being stopped, which the app works out after the rules have
-  answered and the loop writes after the frame that shows it. `goal.rs` words the goal the operator set: where it stands on
+  answered and the loop writes after the frame that shows it — and the terminal's title,
+  `● shop (Niobe)`, an `OSC 2` ended by the string terminator, never a bell, its glyph saying
+  whether the agent works, a question waits for the operator (`?`), a turn sent from here ended
+  and the operator has touched nothing since (`✓`) or the session is idle (`○`), written after
+  that, only when it changes and again once the terminal was handed back. `goal.rs` words the goal the operator set: where it stands on
   the rule above the composer — the condition until a check runs, the last check's reason while it
   is not met, and how it ended until the next prompt — and the row the transcript keeps once a
   check found it met. `detail.rs` is a page read whole in a dialog — the project overview,

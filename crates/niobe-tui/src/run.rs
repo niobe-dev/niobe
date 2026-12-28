@@ -428,6 +428,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
     // Whether a program that ran on the terminal since the last draw left
     // the screen as it drew it.
     let mut owed_frame = false;
+    // The title last written to the terminal, so that a pass that changed
+    // nothing writes none; forgotten whenever the terminal was handed back,
+    // which put the title it had before back.
+    let mut titled: Option<String> = None;
 
     // A closure, so that a loop that fails — the terminal it draws on closing
     // under it — is still followed by what ends a session: the commands it
@@ -492,11 +496,14 @@ fn event_loop<B: Backend<Error = io::Error>>(
             if whole_frame_owed(lent, &mut owed_frame) {
                 let area = terminal.size()?;
                 terminal.resize(area.into())?;
+                titled = None;
             }
             draw_frame(terminal, app, machine.shape)?;
             // After the draw, so that the question the operator is called back
             // for is on screen by the time the bell reaches them.
             ring_for(app, machine.ring)?;
+            // After the call back, which is what marks a turn done.
+            title_for(app, &mut titled, machine.ring)?;
 
             match machine.wait.input(wait_for(producing, app))? {
                 Input::Ready => {
@@ -557,6 +564,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 }
                 let area = terminal.size()?;
                 terminal.resize(area.into())?;
+                titled = None;
             }
         }
         Ok(())
@@ -637,6 +645,25 @@ fn ring_for(app: &mut App, ring: &mut dyn FnMut(&str) -> io::Result<()>) -> io::
         true => Ok(()),
         false => ring(&bytes),
     }
+}
+
+/// Titles the terminal for how the session stands, where the shell was asked
+/// to and the title is not the one `titled` says was last written; written
+/// beside the frames, as a bell is, since a title is no cell of the screen.
+fn title_for(
+    app: &App,
+    titled: &mut Option<String>,
+    ring: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(title) = app.alerts().title(app.situation(), &app.repo().name) else {
+        return Ok(());
+    };
+    if titled.as_deref() == Some(title.as_str()) {
+        return Ok(());
+    }
+    ring(&title)?;
+    *titled = Some(title);
+    Ok(())
 }
 
 /// What ends a session, whether its loop ended or failed: a command still
@@ -1329,6 +1356,49 @@ mod tests {
     use niobe_core::permission::Rule;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::VecDeque;
+
+    #[test]
+    fn the_title_is_written_when_it_changes_and_again_once_the_terminal_was_handed_back() {
+        let mut app = App::new(Repo {
+            name: "shop".to_owned(),
+            ..Repo::default()
+        })
+        .with_alerts(crate::alert::Alerts {
+            title: true,
+            ..crate::alert::Alerts::none()
+        });
+        let mut written = Vec::new();
+        let mut titled = None;
+        let mut ring = |bytes: &str| -> io::Result<()> {
+            written.push(bytes.to_owned());
+            Ok(())
+        };
+        title_for(&app, &mut titled, &mut ring).expect("the sink takes it");
+        title_for(&app, &mut titled, &mut ring).expect("the sink takes it");
+        app.on_paste("x");
+        title_for(&app, &mut titled, &mut ring).expect("the sink takes it");
+        titled = None;
+        title_for(&app, &mut titled, &mut ring).expect("the sink takes it");
+        let idle = "\x1b]2;\u{25cb} shop (Niobe)\x1b\\";
+        assert_eq!(
+            written,
+            [idle, idle],
+            "a title that did not change was written"
+        );
+    }
+
+    #[test]
+    fn a_shell_asked_for_no_title_writes_none() {
+        let app = App::new(Repo::default());
+        let mut titled = None;
+        let mut written = 0;
+        let mut ring = |_: &str| -> io::Result<()> {
+            written += 1;
+            Ok(())
+        };
+        title_for(&app, &mut titled, &mut ring).expect("the sink takes it");
+        assert_eq!(written, 0);
+    }
 
     /// Keeps everything, or refuses everything, and says so at once unless
     /// it is told to hold its answers back.
