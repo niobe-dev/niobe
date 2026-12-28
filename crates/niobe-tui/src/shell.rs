@@ -119,6 +119,21 @@ pub struct Ran {
     pub error: Option<String>,
 }
 
+/// What a command still running has printed so far, as [`Shell::printing`]
+/// says it: the end of it, as far as the shell keeps it, and how much it
+/// printed in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printing {
+    /// The call it was recorded as, which [`Shell::run`] was handed.
+    pub id: ToolCallId,
+    /// The end of what it printed so far, standard error with standard
+    /// output in the order it was written.
+    pub output: String,
+    /// How many bytes it printed so far, all of them: more than `output`
+    /// holds where it printed more than is kept.
+    pub bytes: u64,
+}
+
 /// What became of a command handed to a [`Shell`], as [`Shell::drain`] says
 /// it: it ran to an end, or it never started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +251,14 @@ pub trait Shell: std::fmt::Debug {
     /// What became of every command that ended, or could not be started,
     /// since the last call, in that order. Never blocks.
     fn drain(&mut self) -> Vec<Fate>;
+
+    /// What each command still running has printed so far, for those that
+    /// printed more since the last call — so that a sign-in's address, or a
+    /// build's last line, is read while it runs rather than once it ends.
+    /// Never blocks. A command that has ended may still be among them, since
+    /// its end and this cross; its end, through [`Shell::drain`], is what
+    /// counts.
+    fn printing(&mut self) -> Vec<Printing>;
 }
 
 /// No shell: a recorded log being looked at rather than continued, where
@@ -255,6 +278,10 @@ impl Shell for NoShell {
     fn stop(&mut self, _id: &ToolCallId) {}
 
     fn drain(&mut self) -> Vec<Fate> {
+        Vec::new()
+    }
+
+    fn printing(&mut self) -> Vec<Printing> {
         Vec::new()
     }
 }

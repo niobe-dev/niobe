@@ -546,6 +546,20 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
         });
         app
     }));
+    all.extend(check("bang-printing", |p| {
+        let mut app = running_session().runs_commands();
+        typed(&mut app, "!claude auth login");
+        app.on_key(key(KeyCode::Enter));
+        let cmds = app.take_commands();
+        let (id, _) = cmds.first().expect("a command was queued").clone();
+        let output = format!("Visit {p}\rspin {p}\nhttps://x.test/{p}\n");
+        app.printing(niobe_tui::shell::Printing {
+            id,
+            bytes: output.len() as u64,
+            output,
+        });
+        app
+    }));
     all.extend(check("meta", |p| {
         with(vec![Event::SessionMeta(niobe_core::event::SessionMeta {
             backend: niobe_core::event::Backend::Claude,

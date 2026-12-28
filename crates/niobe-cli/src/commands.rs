@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use niobe_core::event::ToolCallId;
-use niobe_tui::shell::{Fate, Ran, Shell, ShellError};
+use niobe_tui::shell::{Fate, Printing, Ran, Shell, ShellError};
 
 use crate::reaper::Reaper;
 
@@ -120,6 +120,13 @@ pub struct Commands {
     /// a test standing in for a security agent that holds each program
     /// started until it has looked at it.
     start_lag: Duration,
+    /// What each command still running has printed so far, by the call it
+    /// is recorded as, from its start until its end is sent: read by
+    /// [`Shell::printing`], each held only to copy its end.
+    printing: Printed,
+    /// How much each command had printed when [`Shell::printing`] last told
+    /// of it, so that one that printed nothing since is not told again.
+    told: BTreeMap<ToolCallId, u64>,
     /// What looks at the groups for having emptied, from the first drain on.
     lookout: Option<Lookout>,
     /// What starts and stops the commands, from the first one asked for.
@@ -302,6 +309,7 @@ struct Hands {
     cwd: PathBuf,
     ends: Sender<Fate>,
     groups: Arc<Mutex<Vec<Group>>>,
+    printing: Printed,
     reaper: Option<Reaper>,
     occupied: fn(u32) -> bool,
     lag: Duration,
@@ -365,6 +373,8 @@ impl Commands {
             occupied,
             lag: Duration::ZERO,
             start_lag: Duration::ZERO,
+            printing: Arc::default(),
+            told: BTreeMap::new(),
             lookout: None,
             worker: None,
             sign_in: None,
@@ -439,12 +449,41 @@ impl Commands {
             cwd: self.cwd.clone(),
             ends: self.ends.clone(),
             groups: Arc::clone(&self.groups),
+            printing: Arc::clone(&self.printing),
             reaper: self.reaper.clone(),
             occupied: self.occupied,
             lag: self.lag,
             start_lag: self.start_lag,
         }
     }
+}
+
+/// What each command still running has printed so far: see
+/// [`Commands::printing`]. The map's lock is held only to add, take off or
+/// list a command, each tail's only to add what was read or copy its end.
+type Printed = Arc<Mutex<BTreeMap<ToolCallId, Arc<Mutex<Tail>>>>>;
+
+/// How much of the end of what a running command has printed
+/// [`Shell::printing`] hands the shell: more than the few lines the shell
+/// draws of it, a kibibyte apiece at most, and little enough to copy under
+/// the tail's lock every tick.
+const PRINTING: usize = 4 * 1024;
+
+/// The end of `kept`, of which `cut` says whether bytes before it were left
+/// out: from the line after the first break where they were, so that the
+/// first line handed over is one whole, or else from the first character
+/// that starts in it, so that half of one is never read as another.
+fn printing_of(kept: &[u8], cut: bool) -> String {
+    let from = match cut {
+        false => 0,
+        true => kept
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|at| at + 1)
+            .or_else(|| kept.iter().position(|&byte| byte & 0xC0 != 0x80))
+            .unwrap_or(kept.len()),
+    };
+    String::from_utf8_lossy(kept.get(from..).unwrap_or_default()).into_owned()
 }
 
 /// Adds to `backend` each group the backend has started since the last
@@ -516,6 +555,40 @@ impl Shell for Commands {
         self.look_out();
         self.ended.try_iter().collect()
     }
+
+    /// Copies, under each tail's own lock and never a process's, the end of
+    /// what each command printed since it was last told of, at most
+    /// [`PRINTING`] bytes of it.
+    fn printing(&mut self) -> Vec<Printing> {
+        let running: Vec<(ToolCallId, Arc<Mutex<Tail>>)> = self
+            .printing
+            .lock()
+            .map(|printing| {
+                printing
+                    .iter()
+                    .map(|(id, tail)| (id.clone(), Arc::clone(tail)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.told
+            .retain(|id, _| running.iter().any(|(running, _)| running == id));
+        running
+            .into_iter()
+            .filter_map(|(id, tail)| {
+                let (kept, bytes) = tail.lock().ok().map(|tail| tail.last(PRINTING))?;
+                if bytes == 0 || self.told.get(&id) == Some(&bytes) {
+                    return None;
+                }
+                self.told.insert(id.clone(), bytes);
+                let cut = u64::try_from(kept.len()).map_or(true, |kept| kept < bytes);
+                Some(Printing {
+                    id,
+                    output: printing_of(&kept, cut),
+                    bytes,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Hands {
@@ -573,6 +646,11 @@ impl Hands {
             reaper.watch_command(leader);
         }
 
+        let tail = Arc::new(Mutex::new(Tail::default()));
+        if let Ok(mut printing) = self.printing.lock() {
+            printing.insert(id.clone(), Arc::clone(&tail));
+        }
+        let printing = Arc::clone(&self.printing);
         let id = id.clone();
         let ends = self.ends.clone();
         let groups = Arc::clone(&self.groups);
@@ -596,7 +674,19 @@ impl Hands {
                     occupied,
                 );
             };
-            let ran = wait(id, &mut child, printed, lag, shell_ending, shell_reaped);
+            let ran = wait(
+                id,
+                &mut child,
+                (printed, tail),
+                lag,
+                shell_ending,
+                shell_reaped,
+            );
+            // Before the end is sent, so that what the command printed is
+            // never told of again once its end has been.
+            if let Ok(mut printing) = printing.lock() {
+                printing.remove(&ran.id);
+            }
             if let Ok(mut state) = group.state.lock() {
                 state.ended = true;
             }
@@ -1019,12 +1109,11 @@ fn detached(sh: &mut Command) {
 fn wait(
     id: ToolCallId,
     child: &mut Child,
-    printed: Option<ChildStdout>,
+    (printed, tail): (Option<ChildStdout>, Arc<Mutex<Tail>>),
     lag: Duration,
     ending: impl FnOnce(),
     reaped: impl FnOnce(),
 ) -> Ran {
-    let tail = Arc::new(Mutex::new(Tail::default()));
     let ended = Arc::new(OnceLock::new());
     let (read, all_read) = channel::<bool>();
     match printed {
@@ -1125,7 +1214,12 @@ impl Tail {
 
     /// The last [`KEPT`] bytes, and how many were printed in all.
     fn end(&self) -> (Vec<u8>, u64) {
-        let from = self.kept.len().saturating_sub(KEPT);
+        self.last(KEPT)
+    }
+
+    /// The last `most` bytes, and how many were printed in all.
+    fn last(&self, most: usize) -> (Vec<u8>, u64) {
+        let from = self.kept.len().saturating_sub(most);
         let kept = self.kept.get(from..).unwrap_or_default().to_vec();
         (kept, self.bytes)
     }
@@ -2696,6 +2790,72 @@ mod tests {
             took < Duration::from_secs(5),
             "a run and a stop waited {took:?} on the lookout's look"
         );
+    }
+
+    /// What a command prints reaches the shell while it runs, once for each
+    /// time it printed more, and no more once it has ended.
+    #[test]
+    fn what_a_running_command_printed_is_told_while_it_runs() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let more = dir.path().join("more");
+        let mut commands = Commands::at(dir.path());
+        let id = ToolCallId::new("t");
+        commands
+            .run(
+                &id,
+                &format!(
+                    "echo 'Visit https://x.test/a'; until [ -e {more} ]; do sleep 0.05; done; echo next; sleep 300",
+                    more = more.display()
+                ),
+            )
+            .expect("sh starts");
+        let told = |commands: &mut Commands, what: &str| {
+            let until = Instant::now() + PATIENCE;
+            loop {
+                let told = commands
+                    .printing()
+                    .into_iter()
+                    .find(|printing| printing.id == id && printing.output.contains(what));
+                if let Some(printing) = told {
+                    return printing;
+                }
+                assert!(Instant::now() < until, "{what:?} was never told");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        let first = told(&mut commands, "Visit https://x.test/a");
+        assert_eq!(first.output, "Visit https://x.test/a\n");
+        assert_eq!(first.bytes, 23);
+        assert!(commands.drain().is_empty(), "it is still running");
+        assert!(commands.printing().is_empty(), "nothing new to tell");
+
+        std::fs::write(&more, "").expect("the marker can be written");
+        let second = told(&mut commands, "next");
+        assert_eq!(second.output, "Visit https://x.test/a\nnext\n");
+
+        commands.stop(&id);
+        ended(&mut commands, PATIENCE).expect("the command ends");
+        assert!(
+            commands.printing().is_empty(),
+            "an ended command is not told of"
+        );
+    }
+
+    /// The end handed over of a long output starts with a whole line, or,
+    /// where no line ends in it, with a whole character.
+    #[test]
+    fn the_end_of_a_long_output_starts_at_a_whole_line_or_character() {
+        assert_eq!(printing_of(b"tail of a line\nwhole\n", true), "whole\n");
+        assert_eq!(
+            printing_of(b"tail of a line\nwhole\n", false),
+            "tail of a line\nwhole\n"
+        );
+        assert_eq!(
+            printing_of("\u{e9}t\u{e9}".as_bytes().get(1..).expect("in range"), true),
+            "t\u{e9}"
+        );
+        assert_eq!(printing_of(&[0x80, 0x80], true), "");
     }
 
     /// Runs `command` on `commands` and waits for it to end.

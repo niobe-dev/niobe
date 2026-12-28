@@ -1562,6 +1562,59 @@ fn a_few_running_agents_among_thousands_redraw_inside_a_frame_budget() {
     );
 }
 
+/// How many of the operator's commands
+/// [`commands_printing_as_they_run_redraw_inside_a_frame_budget`] runs at once.
+const PRINTING_COMMANDS: usize = 4;
+
+/// What a running command printed is folded in each tick and drawn under
+/// its row in the foot: four kibibytes of its end, as the binary hands it
+/// over, of lines a kibibyte of wide characters long, which are cut to the
+/// pane by cells on every frame. A fresh end is folded in for every command
+/// before each frame, as a build printing steadily hands one.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn commands_printing_as_they_run_redraw_inside_a_frame_budget() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = running_session().runs_commands();
+    let mut ids = Vec::new();
+    for n in 0..PRINTING_COMMANDS {
+        for c in format!("!make build-{n}").chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        ids.extend(app.take_commands().into_iter().map(|(id, _)| id));
+    }
+    assert_eq!(ids.len(), PRINTING_COMMANDS);
+    let line = "界".repeat(1024 / 3);
+    let printing = |app: &mut App, frame: usize| {
+        for id in &ids {
+            let output = format!("{frame}{line}\n{line}\n{line}\n{frame}{line}\n");
+            app.printing(niobe_tui::shell::Printing {
+                id: id.clone(),
+                bytes: 1024 * 1024,
+                output,
+            });
+        }
+    };
+    printing(&mut app, 0);
+    let frame = screen(&mut app, 200, 60);
+    assert!(frame.contains("│   0界 界"), "{frame}");
+
+    let mut frames = timed_frames(&mut app, printing);
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median frame with {PRINTING_COMMANDS} commands printing as they run, a fresh end \
+         of each folded in before it, at 200x60 took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
 /// How many sub-agents the shorter run of
 /// [`sub_agents_spawned_live_fold_in_time_linear_in_their_number`] spawns;
 /// the longer spawns four times as many.

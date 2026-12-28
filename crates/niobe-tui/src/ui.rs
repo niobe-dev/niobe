@@ -4063,7 +4063,7 @@ fn live_rows(app: &App, width: usize, theme: &Theme) -> Option<Live> {
         .filter(|agent| agent.is_running())
         .map(|agent| &agent.id)
         .collect();
-    let mut items: Vec<Line<'static>> = app
+    let mut items: Vec<Item> = app
         .running_shells()
         .iter()
         .filter(|shell| {
@@ -4078,10 +4078,17 @@ fn live_rows(app: &App, width: usize, theme: &Theme) -> Option<Live> {
                 .since
                 .zip(app.stamp())
                 .and_then(|(since, now)| now.since(since));
-            live_shell_row(shell, ran, room, theme)
+            Item {
+                row: live_shell_row(shell, ran, room, theme),
+                under: printed_under(&shell.printed, room, theme),
+            }
         })
         .collect();
-    items.extend(running_agent_rows(app, room, theme));
+    items.extend(
+        running_agent_rows(app, room, theme)
+            .into_iter()
+            .map(Item::from),
+    );
     let wakes_at = app.wakes_at();
     let head = match (app.activity(), app.agents_at_work()) {
         (Some(activity), _) => working_line(&activity, width, theme),
@@ -4096,8 +4103,23 @@ fn live_rows(app: &App, width: usize, theme: &Theme) -> Option<Live> {
         (None, 0) => Line::from(Span::styled(STILL_RUNNING, Style::new().fg(theme.dim))),
         (None, agents) => agents_line(agents, app.pulse().since, width, theme),
     };
-    items.extend(wakes_at.map(|when| wakeup_line(&when, room, theme)));
+    items.extend(wakes_at.map(|when| Item::from(wakeup_line(&when, room, theme))));
     Some(Live { head, items })
+}
+
+/// The last lines a command the operator runs has printed so far, each cut
+/// to `width` and drawn dim under its row, behind [`LIVE_UNDER`].
+fn printed_under(printed: &[String], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(text::width(LIVE_UNDER));
+    printed
+        .iter()
+        .map(|line| {
+            Line::from(vec![
+                Span::raw(LIVE_UNDER),
+                Span::styled(text::truncate(line, room), Style::new().fg(theme.dim)),
+            ])
+        })
+        .collect()
 }
 
 /// `◷ wakes at 14:06`: when a wakeup the agent scheduled starts its next
@@ -4117,16 +4139,39 @@ fn wakeup_line(when: &str, width: usize, theme: &Theme) -> Line<'static> {
 struct Live {
     /// The row the rest hang from.
     head: Line<'static>,
-    /// Each thing at work, a row apiece.
-    items: Vec<Line<'static>>,
+    /// Each thing at work, a row apiece and what hangs under it.
+    items: Vec<Item>,
 }
 
 impl Live {
     /// How many rows it holds.
     fn rows(&self) -> usize {
-        1 + self.items.len()
+        self.items
+            .iter()
+            .fold(1, |rows, item| rows + 1 + item.under.len())
     }
 }
+
+/// One thing at work: its row, and the rows under it — the last lines a
+/// command the operator runs has printed — which give way first where the
+/// foot is short of rows.
+struct Item {
+    row: Line<'static>,
+    under: Vec<Line<'static>>,
+}
+
+impl From<Line<'static>> for Item {
+    fn from(row: Line<'static>) -> Self {
+        Self {
+            row,
+            under: Vec::new(),
+        }
+    }
+}
+
+/// What stands before a line hung under a thing at work, past the branch
+/// it hangs from, so that it reads as that thing's and not as one of its own.
+const LIVE_UNDER: &str = "  ";
 
 /// What heads the things at work where no turn is running: a background
 /// command, or the operator's own, outlives the turn that started it.
@@ -4153,12 +4198,16 @@ fn live_height(held: usize, height: u16) -> u16 {
 /// how many more are at work.
 fn fit_live(live: Live, rows: usize, theme: &Theme) -> Vec<Line<'static>> {
     let total = live.items.len();
+    // What hangs under a thing at work is drawn only where everything fits:
+    // short of rows, a row for each thing at work says more than the end of
+    // what one printed.
+    let under = live.rows() <= rows;
     // A row is kept for the count of the rest wherever not all fit.
-    let room = match live.rows() <= rows {
+    let room = match under || total < rows {
         true => total,
         false => rows.saturating_sub(2),
     };
-    let shown: Vec<Line<'static>> = live.items.into_iter().take(room).collect();
+    let shown: Vec<Item> = live.items.into_iter().take(room).collect();
     let more = total - shown.len();
     let branch = Style::new().fg(theme.dim);
     let hung = |branch_text: &'static str, line: Line<'static>| {
@@ -4168,9 +4217,13 @@ fn fit_live(live: Live, rows: usize, theme: &Theme) -> Vec<Line<'static>> {
     };
     let count = shown.len();
     let mut lines = vec![live.head];
-    for (at, line) in shown.into_iter().enumerate() {
+    for (at, item) in shown.into_iter().enumerate() {
         let last = at + 1 == count && more == 0;
-        lines.push(hung(if last { LIVE_LAST } else { LIVE_BRANCH }, line));
+        lines.push(hung(if last { LIVE_LAST } else { LIVE_BRANCH }, item.row));
+        if under {
+            let through = if last { "  " } else { "│ " };
+            lines.extend(item.under.into_iter().map(|line| hung(through, line)));
+        }
     }
     if more > 0 && rows > 1 {
         lines.push(hung(
@@ -10895,6 +10948,60 @@ mod tests {
         }
     }
 
+    /// The address a sign-in prints is on screen while it runs, under its
+    /// row in the foot of the transcript, and gone with its end.
+    #[test]
+    fn what_a_running_command_printed_is_drawn_under_it_in_the_foot() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new(crate::app::Repo::default()).runs_commands();
+        for c in "!claude auth login".chars() {
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let (id, _) = app
+            .take_commands()
+            .first()
+            .cloned()
+            .expect("the command was queued");
+        let output = "Opening browser\nVisit https://x.test/sign-in\n".to_owned();
+        app.printing(crate::shell::Printing {
+            id: id.clone(),
+            bytes: output.len() as u64,
+            output,
+        });
+        let screen = |app: &mut App| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))
+                .expect("a test terminal");
+            terminal
+                .draw(|frame| draw(frame, app))
+                .expect("drawing never fails on a test backend");
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| as_a_terminal_shows(&buffer, y).concat())
+                .collect::<Vec<String>>()
+        };
+        let rows = screen(&mut app);
+        let at = |rows: &[String], what: &str| rows.iter().position(|row| row.contains(what));
+        let command = at(&rows, "claude auth login").expect("the command's row is drawn");
+        let address = at(&rows, "Visit https://x.test/sign-in");
+        assert!(
+            address.is_some_and(|address| address > command),
+            "{rows:#?}"
+        );
+
+        app.ran(crate::shell::Ran {
+            id,
+            output: "signed in\n".to_owned(),
+            bytes: 10,
+            whole: true,
+            exit_code: Some(0),
+            error: None,
+        });
+        let rows = screen(&mut app);
+        assert_eq!(at(&rows, "Visit https://x.test/sign-in"), None, "{rows:#?}");
+    }
+
     /// A command for the operator's shell reads apart from a prompt before a
     /// word of it is read: the badge, the marker and the rule above the
     /// composer change colour, not only the marker's glyph.
@@ -14245,9 +14352,45 @@ mod tests {
             head: Line::from(head.to_owned()),
             items: items
                 .iter()
-                .map(|row| Line::from((*row).to_owned()))
+                .map(|row| Item::from(Line::from((*row).to_owned())))
                 .collect(),
         }
+    }
+
+    /// What a command the operator runs has printed hangs under its row,
+    /// carried on the branch where another thing at work follows it; short
+    /// of rows, it gives way before any thing at work does.
+    #[test]
+    fn what_a_running_command_printed_hangs_under_its_row_where_there_is_room() {
+        let theme = crate::theme::stellar();
+        let live = || {
+            let mut live = live_of("head", &["$ claude auth login", "& dev"]);
+            if let Some(first) = live.items.first_mut() {
+                first.under = printed_under(
+                    &[
+                        "Open this address:".to_owned(),
+                        "https://x.test/a".to_owned(),
+                    ],
+                    40,
+                    &theme,
+                );
+            }
+            live
+        };
+        assert_eq!(live().rows(), 5);
+        let rows: Vec<String> = fit_live(live(), 10, &theme).iter().map(line_text).collect();
+        assert_eq!(
+            rows,
+            [
+                "head",
+                "  ├ $ claude auth login",
+                "  │   Open this address:",
+                "  │   https://x.test/a",
+                "  └ & dev"
+            ]
+        );
+        let rows: Vec<String> = fit_live(live(), 4, &theme).iter().map(line_text).collect();
+        assert_eq!(rows, ["head", "  ├ $ claude auth login", "  └ & dev"]);
     }
 
     /// Every thing at work hangs from a branch under the head, the last from
@@ -14285,6 +14428,7 @@ mod tests {
             background: false,
             agent: None,
             tally: None,
+            printed: Vec::new(),
         }
     }
 

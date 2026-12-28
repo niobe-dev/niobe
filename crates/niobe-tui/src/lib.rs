@@ -115,7 +115,7 @@ pub use prices::Prices;
 pub use resources::{Resources, Unmeasured};
 pub use rules::{Forgotten, Rules, RulesError};
 pub use run::{Around, Ended, ask_trust, run};
-pub use shell::{NoShell, OPERATOR_SHELL, Ran, Shell, ShellError};
+pub use shell::{NoShell, OPERATOR_SHELL, Printing, Ran, Shell, ShellError};
 pub use terminal::{Shutdown, Stop, TerminalGuard, install_panic_hook};
 pub use text::{controls_shown, width};
 pub use theme::{Theme, classic, cyber, neo, nexus, stellar};

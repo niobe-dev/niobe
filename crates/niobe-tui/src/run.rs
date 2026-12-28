@@ -1327,6 +1327,11 @@ fn fold_commands(app: &mut App, shell: &mut dyn Shell, watch: &mut dyn Watch) {
             Fate::NotRun { id, why } => app.not_run(&id, &why),
         }
     }
+    // After the ends, so that what a command printed is never folded in as
+    // printing once its end has been.
+    for printing in shell.printing() {
+        app.printing(printing);
+    }
 }
 
 /// Folds in everything the backend has produced and keeps it, and says whether
@@ -1791,6 +1796,7 @@ mod tests {
         signing_in: Vec<ToolCallId>,
         unstarted: Vec<(ToolCallId, String)>,
         ends: Vec<crate::shell::Ran>,
+        printing: Vec<crate::shell::Printing>,
         stopped: Vec<ToolCallId>,
         refuse: bool,
     }
@@ -1823,6 +1829,10 @@ mod tests {
                 .map(|(id, why)| Fate::NotRun { id, why });
             let ran = self.ends.drain(..).map(Fate::Ran);
             unstarted.chain(ran).collect()
+        }
+
+        fn printing(&mut self) -> Vec<crate::shell::Printing> {
+            std::mem::take(&mut self.printing)
         }
     }
 
@@ -2066,6 +2076,63 @@ mod tests {
         send_produced(&mut app, &mut kept, &mut Detached, &mut Forgotten);
 
         assert_eq!(ended_calls(&kept), [(ToolOutcome::Ok, None)]);
+    }
+
+    /// What a running command printed is drawn under it within the tick it
+    /// reaches the loop, kept nowhere, and forgotten with the command's end
+    /// even where the two arrive together.
+    #[test]
+    fn what_a_running_command_printed_is_shown_until_it_ends_and_never_kept() {
+        let mut app = app_that_ran("claude auth login");
+        let mut kept = Kept::default();
+        let mut shell = Running::default();
+        run_commands(&mut app, &mut shell);
+        send_produced(&mut app, &mut kept, &mut Detached, &mut Forgotten);
+        let (id, _) = shell.started.last().cloned().expect("the command started");
+        let printing = |output: &str| crate::shell::Printing {
+            id: id.clone(),
+            output: output.to_owned(),
+            bytes: output.len() as u64,
+        };
+
+        shell
+            .printing
+            .push(printing("Opening browser…\nVisit https://x.test/a\n\n"));
+        fold_commands(&mut app, &mut shell, &mut Unwatched);
+        send_produced(&mut app, &mut kept, &mut Detached, &mut Forgotten);
+        let printed: Vec<Vec<String>> = app
+            .running_shells()
+            .into_iter()
+            .map(|shell| shell.printed)
+            .collect();
+        assert_eq!(
+            printed,
+            [vec![
+                "Opening browser…".to_owned(),
+                "Visit https://x.test/a".to_owned()
+            ]]
+        );
+        assert_eq!(
+            kept.events.len(),
+            1,
+            "only the start is kept: {:?}",
+            kept.events
+        );
+
+        shell.ends.push(crate::shell::Ran {
+            id: id.clone(),
+            output: "signed in\n".to_owned(),
+            bytes: 10,
+            whole: true,
+            exit_code: Some(0),
+            error: None,
+        });
+        shell.printing.push(printing("late\n"));
+        fold_commands(&mut app, &mut shell, &mut Unwatched);
+        assert!(app.running_shells().is_empty());
+        shell.printing.push(printing("later still\n"));
+        fold_commands(&mut app, &mut shell, &mut Unwatched);
+        assert!(app.running_shells().is_empty());
     }
 
     /// The loop can fail on its terminal with a command running, and the

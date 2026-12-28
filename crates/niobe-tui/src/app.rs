@@ -1464,6 +1464,11 @@ pub struct RunningShell {
     /// crates compiled — where the binary follows it; `None` where nothing
     /// follows it or it has printed nothing that counts.
     pub tally: Option<niobe_core::progress::Tally>,
+    /// The last lines an operator's command has printed so far, as a
+    /// finished command's are kept ([`Printed`]), oldest first; empty for a
+    /// command that has printed none and for every other command, whose
+    /// output reaches the shell only with its end.
+    pub printed: Vec<String>,
 }
 
 /// A process a shell command left running, drawn as a command in the
@@ -1477,6 +1482,7 @@ fn left_shell(left: &niobe_core::resources::LeftRunning) -> RunningShell {
         background: true,
         agent: None,
         tally: None,
+        printed: Vec::new(),
     }
 }
 
@@ -1697,6 +1703,12 @@ impl Printed {
         Self { above, cut, tail }
     }
 }
+
+/// How many of the last lines a command the operator runs has printed the
+/// foot of the transcript draws under its row while it runs: enough for a
+/// sign-in's address and the line around it, few enough that the words
+/// above keep the pane.
+pub const LIVE_PRINTED: usize = 3;
 
 /// The last `most` characters of `line`, behind an ellipsis that says the
 /// rest was left out, or the whole of it where it is no longer.
@@ -2567,6 +2579,9 @@ pub struct App {
     /// recorded as, so its end can repeat what it ran; oldest first, which is
     /// what decides the one [`crate::shell::STOP_KEY`] stops.
     running_commands: Vec<(ToolCallId, String)>,
+    /// The last lines each of those has printed so far, where it has printed
+    /// any: see [`App::printing`].
+    printing: BTreeMap<ToolCallId, Vec<String>>,
     /// Commands that ended and are yet to be handed to the agent, each as
     /// typed beside how it ended, oldest first: see [`App::take_handed`].
     handing: Vec<(String, crate::shell::Ran)>,
@@ -3296,6 +3311,7 @@ impl App {
             shell_mode: false,
             commands: Vec::new(),
             running_commands: Vec::new(),
+            printing: BTreeMap::new(),
             handing: Vec::new(),
             hands_commands: true,
             hands_edits: true,
@@ -10066,7 +10082,8 @@ impl App {
                 Some(call) => self.running_shell(&call.what, call.began(), false),
                 None => self.running_shell(what, *began, false),
             };
-            Some((*order, self.made_by(id, shell)))
+            let printed = self.printing.get(id).cloned().unwrap_or_default();
+            Some((*order, self.made_by(id, RunningShell { printed, ..shell })))
         });
         let background = self
             .session
@@ -10124,6 +10141,7 @@ impl App {
             background,
             agent: None,
             tally: None,
+            printed: Vec::new(),
         }
     }
 
@@ -10695,6 +10713,31 @@ impl App {
         self.command_ended(ran, CommandEnding::Ran);
     }
 
+    /// Folds in what a command the operator ran has printed so far, so that
+    /// the foot of the transcript draws its last lines under its row while
+    /// it runs — the address a sign-in prints to sign in at, where no
+    /// browser opens, among them. Kept as a finished command's output is
+    /// ([`Printed`]), to its last [`LIVE_PRINTED`] lines, blank ones at its
+    /// end left out; passed over for a command that is not running, whose
+    /// end has been folded in already.
+    pub fn printing(&mut self, printing: crate::shell::Printing) {
+        if !self
+            .running_commands
+            .iter()
+            .any(|(id, _)| *id == printing.id)
+        {
+            return;
+        }
+        let printed = Printed::of(&printing.output, printing.bytes);
+        let mut lines = printed.tail;
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        let from = lines.len().saturating_sub(LIVE_PRINTED);
+        lines.drain(..from);
+        self.printing.insert(printing.id, lines);
+    }
+
     /// Records the end of a command the session ending stopped: as
     /// interrupted, as [`App::ran`] records one the operator stopped, since
     /// the operator's quit — or the end of the process that ran it — is what
@@ -10729,7 +10772,10 @@ impl App {
             .iter()
             .position(|(id, _)| *id == ran.id)
         {
-            Some(at) => self.running_commands.remove(at).1,
+            Some(at) => {
+                self.printing.remove(&ran.id);
+                self.running_commands.remove(at).1
+            }
             None => self
                 .session
                 .in_flight_tools()
