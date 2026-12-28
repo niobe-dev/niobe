@@ -17,7 +17,6 @@
 //! that a terminal could not draw.
 
 mod blackhole;
-mod earthrise;
 mod flipbook;
 mod rain;
 mod rubik;
@@ -66,7 +65,6 @@ pub(crate) fn draw(
         Scene::Rubik => rubik::draw(buffer, area, millis, seed, theme, over, pixel),
         Scene::BlackHole => blackhole::draw(buffer, area, millis, seed, theme, pixel),
         Scene::Sprawl => sprawl::draw(buffer, area, millis, seed, theme),
-        Scene::Earthrise => earthrise::draw(buffer, area, millis, seed, theme),
         Scene::None => {}
         Scene::Flipbook(book) => flipbook::draw(buffer, area, millis, theme, book),
     }
@@ -97,9 +95,7 @@ fn pixel_shape(aspect: Option<f32>) -> f32 {
 /// jumps, so it draws twenty.
 pub(crate) fn frame(scene: Scene) -> Duration {
     match scene {
-        Scene::Skyline | Scene::BlackHole | Scene::Sprawl | Scene::Earthrise => {
-            Duration::from_millis(100)
-        }
+        Scene::Skyline | Scene::BlackHole | Scene::Sprawl => Duration::from_millis(100),
         Scene::Rubik => Duration::from_millis(50),
         Scene::Rain => Duration::from_millis(33),
         // Nothing moves, and a frame that changed nothing sends the terminal
@@ -285,7 +281,6 @@ mod tests {
             Scene::Rubik,
             Scene::BlackHole,
             Scene::Sprawl,
-            Scene::Earthrise,
         ] {
             assert_eq!(
                 scenes.iter().filter(|drawn| **drawn == scene).count(),

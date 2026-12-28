@@ -23,7 +23,7 @@
 //!
 //! Every theme also carries 24-bit values, and a terminal at
 //! [`Depth::TrueColour`] draws those instead, overriding the user's scheme.
-//! The designed themes — `neo`, `cyber`, `stellar`, `nexus`, `hal` — carry
+//! The designed themes — `neo`, `cyber`, `stellar`, `nexus` — carry
 //! their design's own: their greens and magentas are specific ones, and the
 //! sixteen-colour reduction is a different palette rather than the same one
 //! approximated.
@@ -127,10 +127,6 @@ pub enum Scene {
     /// an advertising airship drifting over with its searchlights, flying
     /// cars and patrol cars crossing, and rain.
     Sprawl,
-    /// The Earth rising over the Moon's horizon into black space, half of
-    /// it in daylight, its clouds drifting as it turns, over grey ground
-    /// pitted with craters, under still stars.
-    Earthrise,
     /// Nothing: the pane's own colour, under the greeting.
     None,
     /// Frames of text a theme file holds, shown in turn and centred: a
@@ -141,13 +137,12 @@ pub enum Scene {
 
 impl Scene {
     /// The scenes a theme file names by a word, by that word.
-    pub const NAMED: [(&'static str, Scene); 7] = [
+    pub const NAMED: [(&'static str, Scene); 6] = [
         ("rain", Scene::Rain),
         ("skyline", Scene::Skyline),
         ("rubik", Scene::Rubik),
         ("blackhole", Scene::BlackHole),
         ("sprawl", Scene::Sprawl),
-        ("earthrise", Scene::Earthrise),
         ("none", Scene::None),
     ];
 
@@ -429,9 +424,37 @@ const fn hex(rgb: u32) -> Color {
 /// hole for its scene.
 const FORMER_NAMES: [(&str, &str); 1] = [("modern", "stellar")];
 
+/// The built-in theme the shell had and no longer has, and the scene word
+/// only it used: `hal`, and its Earth rising over the Moon, taken out as not
+/// earning their place among the others. A config, a remembered pick or a
+/// theme file written while they were here is told they are gone rather
+/// than that it misspelled something.
+const REMOVED: (&str, &str) = ("hal", "earthrise");
+
+/// Whether `name` is the built-in theme the shell no longer has, in any
+/// case, as a config or `--theme` would spell it.
+pub fn removed(name: &str) -> bool {
+    REMOVED.0.eq_ignore_ascii_case(name)
+}
+
+/// Whether `word` is the scene word only the removed theme used.
+pub(crate) fn removed_scene(word: &str) -> bool {
+    REMOVED.1 == word
+}
+
+/// What is said where the removed theme was asked for and `instead` opens
+/// in its place.
+pub fn removed_notice(instead: &str) -> String {
+    format!(
+        "the `{}` theme was removed from Niobe; the shell opens in `{}`",
+        REMOVED.0,
+        instead.to_lowercase()
+    )
+}
+
 impl Theme {
     /// The theme `name` selects — a built-in one, `cyber`, `classic`, `neo`,
-    /// `stellar`, `nexus`, `hal`, or one of the user's — as its
+    /// `stellar`, `nexus`, or one of the user's — as its
     /// sixteen-colour table, or `None` where no theme is called that.
     ///
     /// Case is ignored: the name is written in a config file and on a command
@@ -541,11 +564,6 @@ pub fn stellar() -> Theme {
 /// `nexus`: tech-noir, sodium amber and steel teal on smoke black.
 pub fn nexus() -> Theme {
     bundled("nexus")
-}
-
-/// `hal`: the space age's white and black with an indicator's red.
-pub fn hal() -> Theme {
-    bundled("hal")
 }
 
 /// The theme names as a config file and `--theme` spell them, in a sentence
@@ -1246,7 +1264,6 @@ mod tests {
             (neo(), neo().deep()),
             (stellar(), stellar().deep()),
             (nexus(), nexus().deep()),
-            (hal(), hal().deep()),
         ];
         assert_eq!(file::BUNDLED.len(), pairs.len());
         for (text, (sixteen, deep)) in file::BUNDLED.iter().zip(pairs) {
@@ -1335,7 +1352,7 @@ mod tests {
     /// what it said.
     #[test]
     fn every_truecolor_palette_draws_a_tool_darker_than_a_reply() {
-        for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
+        for theme in [cyber(), neo(), stellar(), nexus()] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 contrast(t.tool, t.pane_bg) < contrast(t.fg, t.pane_bg),
@@ -1713,7 +1730,7 @@ mod tests {
     /// palette choosing near-neighbours, not a certification.
     #[test]
     fn every_truecolor_palette_draws_its_text_legibly() {
-        for theme in [cyber(), neo(), stellar(), nexus(), hal()] {
+        for theme in [cyber(), neo(), stellar(), nexus()] {
             let t = theme.at(Depth::TrueColour);
             assert!(
                 t.illegible().is_empty(),
@@ -1789,7 +1806,7 @@ mod tests {
                 (BorderType::Plain, BorderType::Double)
             );
         }
-        for t in [cyber(), stellar(), hal()] {
+        for t in [cyber(), stellar()] {
             assert_eq!(
                 (t.border, t.border_focus),
                 (BorderType::Plain, BorderType::Thick)
@@ -1797,36 +1814,11 @@ mod tests {
         }
     }
 
-    /// `hal` is black and white with one red: the indicator's, on everything
-    /// the operator acts on and on the agent's mark, at both depths, and an
-    /// error in another red, so a failure never reads as the accent.
-    #[test]
-    fn hal_marks_what_the_operator_acts_on_and_the_agent_in_one_red() {
-        let deep = hal().at(Depth::TrueColour);
-        assert_eq!(deep.name, "HAL");
-        assert_eq!(deep.scene, Scene::Earthrise);
-        for (t, red) in [(deep, hex(0xff3d1f)), (hal(), Color::LightRed)] {
-            for (drawn, what) in [
-                (t.hot, "the accent"),
-                (t.frame_focus, "the focused pane"),
-                (t.keybar_fg, "the keys"),
-                (t.cursor_bg, "a dialog's cursor"),
-                (t.menu_cursor_bg, "a menu's cursor"),
-                (t.agent, "the agent's mark"),
-            ] {
-                assert_eq!(drawn, red, "{}: {what}", t.name);
-            }
-            assert_ne!(t.del, red, "{}: an error reads as the accent", t.name);
-        }
-        assert_eq!(deep.at(Depth::Sixteen), hal());
-    }
-
     #[test]
     fn cycling_from_a_truecolor_palette_moves_to_the_next_theme() {
         assert_eq!(cyber().at(Depth::TrueColour).next(), classic());
         assert_eq!(stellar().at(Depth::TrueColour).next(), nexus());
-        assert_eq!(nexus().at(Depth::TrueColour).next(), hal());
-        assert_eq!(hal().at(Depth::TrueColour).next(), cyber());
+        assert_eq!(nexus().at(Depth::TrueColour).next(), cyber());
     }
 
     #[test]
@@ -1847,8 +1839,11 @@ mod tests {
         assert_eq!(Theme::by_name("neo"), Some(neo()));
         assert_eq!(Theme::by_name("nexus"), Some(nexus()));
         assert_eq!(Theme::by_name("Nexus"), Some(nexus()));
-        assert_eq!(Theme::by_name("hal"), Some(hal()));
-        assert_eq!(Theme::by_name("HAL"), Some(hal()));
+        assert_eq!(
+            Theme::by_name("hal"),
+            None,
+            "the removed theme opens nothing"
+        );
         assert_eq!(Theme::by_name("NEO"), Some(neo()));
         assert_eq!(Theme::by_name("Neo"), Some(neo()));
         assert_eq!(Theme::by_name("matrix"), None);
@@ -1917,11 +1912,20 @@ mod tests {
     }
 
     #[test]
-    fn the_names_are_listed_the_way_a_sentence_lists_them() {
+    fn the_removed_theme_is_known_as_removed_in_any_case_and_no_other_is() {
+        assert!(removed("hal"));
+        assert!(removed("HAL"));
+        assert!(!removed("cyber"));
+        assert!(!removed("halo"));
         assert_eq!(
-            listed(),
-            "`cyber`, `classic`, `neo`, `stellar`, `nexus` or `hal`"
+            removed_notice("CYBER"),
+            "the `hal` theme was removed from Niobe; the shell opens in `cyber`"
         );
+    }
+
+    #[test]
+    fn the_names_are_listed_the_way_a_sentence_lists_them() {
+        assert_eq!(listed(), "`cyber`, `classic`, `neo`, `stellar` or `nexus`");
     }
 
     #[test]

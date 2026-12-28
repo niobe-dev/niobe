@@ -5,8 +5,8 @@ Copyright (c) Viacheslav Shynkarenko
 
 # Themes
 
-Every theme Niobe draws in is a TOML file. The six it ships with — `cyber`, `classic`, `neo`,
-`stellar`, `nexus` and `hal` — are written in the same format as the ones you write. They are
+Every theme Niobe draws in is a TOML file. The five it ships with — `cyber`, `classic`, `neo`,
+`stellar` and `nexus` — are written in the same format as the ones you write. They are
 bundled into the binary, and you can print any of them to start from. This page describes the
 format completely, so that you, or an agent you ask, can write a theme without reading Niobe's
 source.
@@ -95,8 +95,9 @@ Every key is optional. An empty file is `cyber` under the file's name. A file pr
   (U+200E, U+200F, U+061C, U+202A–U+202E, U+2066–U+2069) and no mark that draws nothing, such
   as a zero-width space: either would let it read as another name. Names are matched without
   regard to case.
-- **`base`** — one of `cyber`, `classic`, `neo`, `stellar`, `nexus` or `hal`. Only built-in
-  themes can be a base.
+- **`base`** — one of `cyber`, `classic`, `neo`, `stellar` or `nexus`. Only built-in themes
+  can be a base. `hal`, a built-in theme Niobe no longer ships, is refused at its line, saying
+  so.
 - **`scene`** — see [The scene](#the-scene).
 - **`[borders]`** — the lines panes are drawn in: `plain`, `rounded`, `double` or `thick`.
   - `border`: every pane except the one with the keyboard.
@@ -235,8 +236,9 @@ The scene is what the session pane shows before anything has happened in it. `sc
 
 - **one of the built-in animations**, drawn in your theme's colours: `rain` (glyphs falling, as
   in `neo`), `skyline` (a night city at street level, `cyber`), `rubik` (a cube that solves itself,
-  `classic`), `blackhole` (a black hole and its disk, `stellar`), `sprawl` (a city from high above,
-  `nexus`) or `earthrise` (the Earth over the Moon, `hal`). Any theme can use any of them;
+  `classic`), `blackhole` (a black hole and its disk, `stellar`) or `sprawl` (a city from high
+  above, `nexus`). Any theme can use any of them. `earthrise`, the scene of the `hal` theme Niobe
+  no longer ships, is refused at its line, saying so;
 - **`none`**: the pane's own colour, under the greeting;
 - **a table of frames**, a flipbook of text you draw yourself.
 

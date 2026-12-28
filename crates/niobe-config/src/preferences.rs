@@ -903,7 +903,7 @@ mod tests {
             return;
         }
 
-        let refused = keep(&path, theme("hal"));
+        let refused = keep(&path, theme("nexus"));
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .expect("its permissions can be changed back");
@@ -955,7 +955,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
             plant(&path);
 
-            let refused = keep(&path, theme("hal")).expect_err(what).to_string();
+            let refused = keep(&path, theme("nexus")).expect_err(what).to_string();
 
             assert!(refused.contains(wrong), "{what}: {refused}");
             assert!(refused.contains("remov"), "{what}: {refused}");
@@ -963,8 +963,8 @@ mod tests {
                 Ok(true) => std::fs::remove_dir(&path).expect("removed"),
                 _ => std::fs::remove_file(&path).expect("removed"),
             }
-            keep(&path, theme("hal")).expect("kept once it is removed");
-            assert_eq!(Saved::read(&path).last_theme(), Some("hal"), "{what}");
+            keep(&path, theme("nexus")).expect("kept once it is removed");
+            assert_eq!(Saved::read(&path).last_theme(), Some("nexus"), "{what}");
         }
     }
 }

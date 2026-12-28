@@ -128,7 +128,7 @@ pub struct Invocation {
     pub budget: Option<f64>,
     /// The palette `--theme` named, if it was given. It beats the one a config
     /// names, and `F9` beats both for the rest of the session.
-    pub theme: Option<Theme>,
+    pub theme: Option<ThemeAsked>,
     /// What `--terse on` or `--terse off` asked, beating the config's
     /// `terse`; `None` where it was not given.
     pub terse: Option<bool>,
@@ -302,14 +302,35 @@ fn take_every<'a>(
     Ok((found, rest))
 }
 
+/// What `--theme` asked for.
+// Made once per run from the command line and never kept in numbers, so
+// the size of the theme a variant holds costs nothing a box would save.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ThemeAsked {
+    /// A theme the shell has.
+    Named(Theme),
+    /// The theme the shell no longer has, which opens the theme in force
+    /// without it, saying so, rather than refusing the session: a shell alias
+    /// written while it was here should not stop niobe starting.
+    Removed,
+}
+
 /// The palette `--theme` named.
 ///
 /// A name no theme answers to is refused here rather than falling back to the
 /// default: an operator who asked for a palette and got the usual one would
-/// read it as the theme not having landed.
-fn named_theme(name: &str) -> Result<Theme, String> {
-    Theme::by_name(name)
-        .ok_or_else(|| format!("`{name}` is not a theme; expected {}", theme::listed()))
+/// read it as the theme not having landed. The theme the shell no longer has
+/// is the exception, said to be gone once the shell opens.
+fn named_theme(name: &str) -> Result<ThemeAsked, String> {
+    match Theme::by_name(name) {
+        Some(found) => Ok(ThemeAsked::Named(found)),
+        None if theme::removed(name) => Ok(ThemeAsked::Removed),
+        None => Err(format!(
+            "`{name}` is not a theme; expected {}",
+            theme::listed()
+        )),
+    }
 }
 
 /// The amount `--budget` was given, as a ceiling on what a session may spend.
@@ -1270,19 +1291,26 @@ mod tests {
     fn the_theme_flag_names_a_palette_either_way_round_and_ignores_its_case() {
         use niobe_tui::neo;
 
-        assert_eq!(
-            invocation(&["--theme", "neo"]).map(|i| i.theme),
-            Ok(Some(neo()))
-        );
-        assert_eq!(
-            invocation(&["--theme=NEO"]).map(|i| i.theme),
-            Ok(Some(neo()))
-        );
+        let neo = Some(ThemeAsked::Named(neo()));
+        assert_eq!(invocation(&["--theme", "neo"]).map(|i| i.theme), Ok(neo));
+        assert_eq!(invocation(&["--theme=NEO"]).map(|i| i.theme), Ok(neo));
         assert_eq!(
             invocation(&["--resume", "3", "--theme", "neo"]).map(|i| i.theme),
-            Ok(Some(neo()))
+            Ok(neo)
         );
         assert_eq!(invocation(&[]).map(|i| i.theme), Ok(None));
+    }
+
+    #[test]
+    fn a_theme_flag_naming_the_removed_theme_is_taken_to_be_said_gone_not_refused() {
+        assert_eq!(
+            invocation(&["--theme", "hal"]).map(|i| i.theme),
+            Ok(Some(ThemeAsked::Removed))
+        );
+        assert_eq!(
+            invocation(&["--theme=HAL"]).map(|i| i.theme),
+            Ok(Some(ThemeAsked::Removed))
+        );
     }
 
     #[test]

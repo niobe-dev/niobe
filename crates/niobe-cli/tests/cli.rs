@@ -1312,6 +1312,51 @@ fn names_an_f_key(line: &str) -> bool {
             .any(|(at, _)| line[at + 4..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// The theme the shell no longer has is listed nowhere, and a theme file
+/// built on it is refused at its line saying it was removed.
+#[test]
+fn the_removed_theme_is_not_listed_and_a_file_based_on_it_is_refused_at_its_line() {
+    let setup = Configured::new("", "");
+    let listed = stdout(&setup.run(&["themes"]));
+    let built_in: Vec<&str> = listed
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    assert_eq!(built_in.len(), 5, "{listed}");
+    assert!(!listed.to_lowercase().contains("hal "), "{listed}");
+
+    let file = setup.repo.path().join("space.toml");
+    std::fs::write(&file, "name = \"space\"\nbase = \"hal\"\n").expect("written");
+    let refused = setup.run(&["themes", "check", &file.display().to_string()]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("space.toml:2: base: the `hal` theme was removed from Niobe"),
+        "{}",
+        stderr(&refused)
+    );
+    let shown = setup.run(&["themes", "show", "hal"]);
+    assert!(!shown.status.success());
+}
+
+/// A config naming the theme the shell no longer has opens a session rather
+/// than refusing to, where one naming no theme at all is refused.
+#[test]
+fn a_config_naming_the_removed_theme_opens_a_session_and_one_naming_nothing_is_refused() {
+    let removed = Configured::new("theme = \"hal\"\n", "");
+    let output = removed.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let unknown = Configured::new("theme = \"matrix\"\n", "");
+    let output = unknown.run(&[]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("`matrix` is not a theme"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn a_theme_that_does_not_exist_is_refused_before_anything_is_started() {
     let setup = Configured::new("", "");

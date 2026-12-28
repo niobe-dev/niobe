@@ -18625,7 +18625,7 @@ mod tests {
 
     #[test]
     fn a_shell_on_a_deep_terminal_draws_every_theme_at_that_depth() {
-        use crate::theme::{Depth, classic, cyber, hal, neo, nexus, stellar};
+        use crate::theme::{Depth, classic, cyber, neo, nexus, stellar};
 
         // In either order: the depth is the terminal's, the theme the
         // operator's, and neither is allowed to undo the other.
@@ -18641,7 +18641,6 @@ mod tests {
         for (name, drawn) in [
             (stellar().deep().name, stellar().deep()),
             (nexus().deep().name, nexus().deep()),
-            (hal().deep().name, hal().deep()),
             (cyber().deep().name, cyber().deep()),
             (classic().deep().name, classic().deep()),
         ] {
@@ -31202,7 +31201,6 @@ mod tests {
             crate::theme::cyber(),
             crate::theme::stellar(),
             crate::theme::nexus(),
-            crate::theme::hal(),
         ] {
             assert_eq!(
                 frame(theme),

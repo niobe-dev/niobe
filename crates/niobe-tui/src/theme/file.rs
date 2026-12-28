@@ -64,13 +64,12 @@ use super::{Flipbook, Palettes, Scene, Theme, Track};
 
 /// The shell's own themes, as the files they are written in, in the order
 /// the theme list offers them: the first is the default.
-pub(crate) const BUNDLED: [&str; 6] = [
+pub(crate) const BUNDLED: [&str; 5] = [
     include_str!("../../themes/cyber.toml"),
     include_str!("../../themes/classic.toml"),
     include_str!("../../themes/neo.toml"),
     include_str!("../../themes/stellar.toml"),
     include_str!("../../themes/nexus.toml"),
-    include_str!("../../themes/hal.toml"),
 ];
 
 /// How long a flipbook's frame is shown where its file does not say.
@@ -282,6 +281,15 @@ fn spell(text: &str) -> Result<Spelled, Refusal> {
 
 /// Both tables of the built-in theme a file's `base` names, at line `at`.
 fn base_called(wanted: &str, at: usize) -> Result<Palettes, Refusal> {
+    if super::removed(wanted) {
+        return Err(said(
+            at,
+            &format!(
+                "base: the `{wanted}` theme was removed from Niobe; expected {}",
+                builtin_names()
+            ),
+        ));
+    }
     Theme::builtin(wanted)
         .and_then(|theme| {
             super::builtin_palettes()
@@ -437,10 +445,14 @@ fn scene(value: &toml::Spanned<DeValue<'_>>, text: &str) -> Result<Scene, Refusa
             .find(|(named, _)| named.eq_ignore_ascii_case(word.trim()))
             .map(|(_, scene)| *scene)
             .ok_or_else(|| {
+                let why = match super::removed_scene(word.trim()) {
+                    true => format!("`{word}` was removed from Niobe with the `hal` theme"),
+                    false => format!("`{word}` is not a scene"),
+                };
                 said(
                     at,
                     &format!(
-                        "scene: `{word}` is not a scene; expected {} or a [scene] table of frames",
+                        "scene: {why}; expected {} or a [scene] table of frames",
                         words()
                     ),
                 )
@@ -724,7 +736,31 @@ mod tests {
             said.message().contains("`aquarium` is not a scene"),
             "{said}"
         );
-        assert!(said.message().contains("`earthrise`"), "{said}");
+        assert!(said.message().contains("`sprawl`"), "{said}");
+
+        let gone = refused("\n\nscene = \"earthrise\"\n");
+        assert_eq!(gone.line(), Some(3));
+        assert!(
+            gone.message()
+                .contains("`earthrise` was removed from Niobe with the `hal` theme"),
+            "{gone}"
+        );
+    }
+
+    #[test]
+    fn a_base_naming_the_removed_theme_is_refused_at_its_line_saying_it_was_removed() {
+        let said = refused("name = \"dusk\"\nbase = \"hal\"\n");
+        assert_eq!(said.line(), Some(2));
+        assert!(
+            said.message()
+                .starts_with("base: the `hal` theme was removed from Niobe; expected `cyber`"),
+            "{said}"
+        );
+        let other = refused("base = \"matrix\"\n");
+        assert!(
+            other.message().contains("`matrix` is not a built-in theme"),
+            "{other}"
+        );
     }
 
     #[test]

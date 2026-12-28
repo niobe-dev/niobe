@@ -430,8 +430,8 @@ fn run_other(command: Command, profile: Option<&str>, asked: &Asked) -> Result<(
 struct Asked {
     /// The most the session may spend, in USD.
     budget: Option<f64>,
-    /// The palette the shell opens in.
-    theme: Option<Theme>,
+    /// The palette `--theme` asked the shell to open in.
+    theme: Option<args::ThemeAsked>,
     /// Whether a new conversation asks for terse replies, where `--terse`
     /// said; `None` leaves it to the config.
     terse: Option<bool>,
@@ -450,47 +450,111 @@ struct Asked {
 /// rather than passed over, whatever is in force: an operator who wrote a
 /// theme into their config and got another would read it as the file not
 /// being loaded.
-fn chosen_theme(asked: &Asked, loaded: &config::Loaded, root: &Path) -> Result<Theme, String> {
+///
+/// The theme the shell no longer has, named by any of them, is no error:
+/// the next in line opens instead, and the shell says so.
+fn chosen_theme(asked: &Asked, loaded: &config::Loaded, root: &Path) -> Result<Chosen, String> {
     if let Some(problem) = themes::problem() {
         return Err(problem.to_owned());
     }
     let configured = match loaded.config.theme() {
         None => None,
-        Some(named) => Some(Theme::by_name(named.name()).ok_or_else(|| {
-            named
-                .invalid(&format!(
-                    "`{}` is not a theme; expected {}",
-                    named.name(),
-                    theme::listed()
-                ))
-                .to_string()
-        })?),
+        Some(named) if theme::removed(named.name()) => Some(Pick::Removed),
+        Some(named) => Some(Pick::Theme(Theme::by_name(named.name()).ok_or_else(
+            || {
+                named
+                    .invalid(&format!(
+                        "`{}` is not a theme; expected {}",
+                        named.name(),
+                        theme::listed()
+                    ))
+                    .to_string()
+            },
+        )?)),
     };
     let saved = preferences::saved();
-    Ok(theme_in_force(
-        asked.theme,
-        saved.project_theme(root),
-        saved.last_theme(),
+    let asked = asked.theme.map(|asked| match asked {
+        args::ThemeAsked::Named(found) => Pick::Theme(found),
+        args::ThemeAsked::Removed => Pick::Removed,
+    });
+    Ok(theme_in_force([
+        asked,
+        saved.project_theme(root).map(Pick::of),
+        saved.last_theme().map(Pick::of),
         configured,
-    ))
+    ]))
 }
 
-/// What `--theme` asked for; or the theme last chosen in the shell in this
-/// project, or else in any, where a theme still answers to its name — View ›
-/// Theme… is the operator saying what they want now, which the config they
-/// wrote before does not undo — or what the config names; or the default,
-/// `cyber`.
-fn theme_in_force(
-    asked: Option<Theme>,
-    project: Option<&str>,
-    last: Option<&str>,
-    configured: Option<Theme>,
-) -> Theme {
-    asked
-        .or_else(|| project.and_then(Theme::by_name))
-        .or_else(|| last.and_then(Theme::by_name))
-        .or(configured)
-        .unwrap_or_default()
+/// What one place a theme can be named in names.
+// Four are made as a session opens and none is kept, so the size of the
+// theme a variant holds costs nothing a box would save.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    /// A theme the shell has.
+    Theme(Theme),
+    /// The theme the shell no longer has.
+    Removed,
+    /// A name nothing answers to any more, as a theme file since deleted
+    /// leaves in the remembered picks: passed over without a word.
+    Gone,
+}
+
+impl Pick {
+    /// What a remembered pick, `name`, names now.
+    fn of(name: &str) -> Self {
+        match Theme::by_name(name) {
+            Some(found) => Self::Theme(found),
+            None if theme::removed(name) => Self::Removed,
+            None => Self::Gone,
+        }
+    }
+}
+
+/// The theme a session opens in, and whether the theme the shell no longer
+/// has was named ahead of it, which the shell says once it opens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Chosen {
+    theme: Theme,
+    stepped_over_removed: bool,
+}
+
+impl Chosen {
+    /// `app` drawn in the theme chosen, with a notice saying the removed
+    /// theme was asked for where it was.
+    fn onto(self, app: App) -> App {
+        let app = app.with_theme(self.theme);
+        match self.stepped_over_removed {
+            true => app.with_notice("theme removed", "", &theme::removed_notice(self.theme.name)),
+            false => app,
+        }
+    }
+}
+
+/// The first of `picks` that is a theme the shell has, in the order they
+/// are handed in — what `--theme` asked for; or the theme last chosen in the
+/// shell in this project, or else in any — View › Theme… is the operator
+/// saying what they want now, which the config they wrote before does not
+/// undo — or what the config names — or else the default, `cyber`; and
+/// whether the removed theme was named ahead of it.
+fn theme_in_force(picks: [Option<Pick>; 4]) -> Chosen {
+    let mut stepped_over_removed = false;
+    for pick in picks.into_iter().flatten() {
+        match pick {
+            Pick::Theme(theme) => {
+                return Chosen {
+                    theme,
+                    stepped_over_removed,
+                };
+            }
+            Pick::Removed => stepped_over_removed = true,
+            Pick::Gone => {}
+        }
+    }
+    Chosen {
+        theme: Theme::default(),
+        stepped_over_removed,
+    }
 }
 
 /// The model and effort last chosen in the shell under `selected`, which a
@@ -600,19 +664,21 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let selected = loaded.select(profile)?;
     budget_fits(asked, selected.as_ref())?;
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
+    let chosen = chosen_theme(asked, &loaded, &root)?;
     let app = say_untrusted(
         say_prices(
             Spent::on(today()),
-            App::new(repo::describe(&root))
-                .with_rules(loaded.config.allowed().clone())
-                .with_places(places(&loaded))
-                .with_depth(asked.depth)
-                .with_keymap(loaded.config.keys().clone())
-                .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
-                .with_decisions_asked(loaded.config.decisions())
-                .with_commands_handed(loaded.config.hand_commands())
-                .with_edits_handed(loaded.config.hand_edits())
-                .with_theme(chosen_theme(asked, &loaded, &root)?),
+            chosen.onto(
+                App::new(repo::describe(&root))
+                    .with_rules(loaded.config.allowed().clone())
+                    .with_places(places(&loaded))
+                    .with_depth(asked.depth)
+                    .with_keymap(loaded.config.keys().clone())
+                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
+                    .with_decisions_asked(loaded.config.decisions())
+                    .with_commands_handed(loaded.config.hand_commands())
+                    .with_edits_handed(loaded.config.hand_edits()),
+            ),
         ),
         &loaded,
         refused.as_deref(),
@@ -957,7 +1023,7 @@ fn resume(
     let selected = loaded.select(profile)?;
     budget_fits(asked, selected.as_ref())?;
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
-    let theme = chosen_theme(asked, &loaded, &root)?;
+    let chosen = chosen_theme(asked, &loaded, &root)?;
 
     let started = Instant::now();
     // Without a terminal the session is only read and printed, so the store
@@ -1010,13 +1076,14 @@ fn resume(
     let mut app = say_untrusted(
         say_prices(
             spent,
-            App::new(repo::describe(&root))
-                .with_rules(loaded.config.allowed().clone())
-                .with_places(places(&loaded))
-                .with_depth(asked.depth)
-                .with_keymap(loaded.config.keys().clone())
-                .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
-                .with_theme(theme),
+            chosen.onto(
+                App::new(repo::describe(&root))
+                    .with_rules(loaded.config.allowed().clone())
+                    .with_places(places(&loaded))
+                    .with_depth(asked.depth)
+                    .with_keymap(loaded.config.keys().clone())
+                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification)),
+            ),
         ),
         &loaded,
         refused.as_deref(),
@@ -1374,7 +1441,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let selected = loaded.select(profile)?;
     budget_fits(asked, selected.as_ref())?;
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
-    let theme = chosen_theme(asked, &loaded, &root)?;
+    let chosen = chosen_theme(asked, &loaded, &root)?;
 
     let started = Instant::now();
     let events = backend::history(
@@ -1406,13 +1473,14 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let mut app = say_untrusted(
         say_prices(
             spent,
-            App::new(repo::describe(&root))
-                .with_rules(loaded.config.allowed().clone())
-                .with_places(places(&loaded))
-                .with_depth(asked.depth)
-                .with_keymap(loaded.config.keys().clone())
-                .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification))
-                .with_theme(theme),
+            chosen.onto(
+                App::new(repo::describe(&root))
+                    .with_rules(loaded.config.allowed().clone())
+                    .with_places(places(&loaded))
+                    .with_depth(asked.depth)
+                    .with_keymap(loaded.config.keys().clone())
+                    .with_alerts(alerts::alerts(loaded.config.notify(), asked.notification)),
+            ),
         ),
         &loaded,
         refused.as_deref(),
@@ -2368,7 +2436,7 @@ fn consented(
     while let Some(untrusted) = &loaded.untrusted {
         let behind = App::new(repo::describe(root))
             .with_depth(asked.depth)
-            .with_theme(chosen_theme(asked, &loaded, root)?);
+            .with_theme(chosen_theme(asked, &loaded, root)?.theme);
         let answer = niobe_tui::ask_trust(behind, consent::question(untrusted))
             .map_err(|e| e.to_string())?;
         match answer {
@@ -2651,7 +2719,10 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
         App::new(repo::describe(&cwd()?)).with_depth(asked.depth),
     );
     let mut app = match asked.theme {
-        Some(theme) => app.with_theme(theme),
+        Some(args::ThemeAsked::Named(theme)) => app.with_theme(theme),
+        Some(args::ThemeAsked::Removed) => {
+            theme_in_force([Some(Pick::Removed), None, None, None]).onto(app)
+        }
         None => app,
     };
     let clock = niobe_tui::clock::Clock::system();
@@ -2916,7 +2987,7 @@ OPTIONS:
     --budget <amount>      Stop the session once it has cost this many dollars
                            (refused on a profile billed as a plan)
     --theme <name>         Draw the shell in this palette: cyber, classic, neo,
-                           stellar, nexus or hal
+                           stellar or nexus
     --terse <on|off>       Ask a new conversation for terse replies, or not, beating the
                            config's terse
     --allow <rule>         For -p and bench: answer the calls this rule covers, as a
@@ -2969,8 +3040,8 @@ THEMES:
 
         name = \"dusk\"
         base = \"nexus\"        # where the rest comes from; cyber where left out
-        scene = \"rain\"        # rain, skyline, rubik, blackhole, sprawl,
-                                # earthrise or none; the base's where left out
+        scene = \"rain\"        # rain, skyline, rubik, blackhole, sprawl or
+                                # none; the base's where left out
         [colors]
         hot = \"#ff8800\"       # 24-bit, drawn on a terminal that says it can
         fg = \"light-cyan\"     # one of the sixteen names, drawn everywhere
@@ -3405,8 +3476,8 @@ MODE AND MODEL:
 THEME:
     cyber is green and magenta on black, classic is DOS blue, neo is green on
     black, stellar is VS Code's dark grey with a black hole's gold, and
-    still answers to modern, its former name, nexus is tech-noir: amber and
-    neon in smoke, and hal is the space age's black and white with one red. --theme <name> opens the shell
+    still answers to modern, its former name, and nexus is tech-noir: amber
+    and neon in smoke. --theme <name> opens the shell
     in one, theme = \"neo\" at the top of a config makes it the one every
     session opens in, and View › Theme… picks another, which the next session
     in the same repository opens in, over the config's, until another is
@@ -3566,8 +3637,20 @@ mod tests {
             theme("stellar"),
             theme("neo"),
         );
-        let in_force = |asked, project, last, configured: Option<Theme>| {
-            theme_in_force(asked, project, last, configured).name
+        let in_force = |asked: Option<Theme>,
+                        project: Option<&str>,
+                        last: Option<&str>,
+                        configured: Option<Theme>| {
+            theme_in_force([
+                asked.map(Pick::Theme),
+                project.map(Pick::of),
+                last.map(Pick::of),
+                configured.map(Pick::Theme),
+            ])
+        };
+        let opened = |theme: Theme| Chosen {
+            theme,
+            stepped_over_removed: false,
         };
 
         assert_eq!(
@@ -3577,29 +3660,74 @@ mod tests {
                 Some(last.name),
                 Some(configured)
             ),
-            asked.name
+            opened(asked)
         );
         assert_eq!(
             in_force(None, Some(project.name), Some(last.name), Some(configured)),
-            project.name
+            opened(project)
         );
         assert_eq!(
             in_force(None, None, Some(last.name), Some(configured)),
-            last.name
+            opened(last)
         );
         assert_eq!(
             in_force(None, Some("a theme since deleted"), Some(last.name), None),
-            last.name
+            opened(last)
         );
         assert_eq!(
             in_force(None, None, Some("a theme since deleted"), Some(configured)),
-            configured.name
+            opened(configured)
         );
+        assert_eq!(in_force(None, None, None, None), opened(Theme::default()));
+    }
+
+    /// The theme the shell no longer has, wherever it is named, opens the
+    /// next in line, and is said to be gone once however often it was named.
+    #[test]
+    fn the_removed_theme_named_anywhere_opens_the_next_in_line_and_is_said_gone() {
+        let neo = Theme::by_name("neo").expect("a bundled theme");
+        let stepped = |theme: Theme| Chosen {
+            theme,
+            stepped_over_removed: true,
+        };
+        assert_eq!(
+            theme_in_force([Some(Pick::Removed), None, None, Some(Pick::Theme(neo))]),
+            stepped(neo),
+            "--theme hal"
+        );
+        assert_eq!(
+            theme_in_force([None, Some(Pick::of("hal")), Some(Pick::of("HAL")), None]),
+            stepped(Theme::default()),
+            "remembered picks"
+        );
+        assert_eq!(
+            theme_in_force([None, None, None, Some(Pick::Removed)]),
+            stepped(Theme::default()),
+            "the config's"
+        );
+        assert_eq!(
+            theme_in_force([Some(Pick::Theme(neo)), None, None, Some(Pick::Removed)]),
+            Chosen {
+                theme: neo,
+                stepped_over_removed: false,
+            },
+            "a name behind the one in force is never read, so nothing is said"
+        );
+
+        let notices = |app: &App| {
+            app.entries()
+                .iter()
+                .filter(|entry| entry.body.contains("was removed"))
+                .count()
+        };
+        let app = stepped(Theme::default()).onto(App::new(niobe_tui::app::Repo::default()));
+        assert_eq!(notices(&app), 1);
+        assert_eq!(app.theme().name, Theme::default().name);
     }
 
     #[test]
     fn with_nothing_chosen_or_configured_a_session_opens_in_cyber() {
-        assert_eq!(theme_in_force(None, None, None, None).name, "CYBER");
+        assert_eq!(theme_in_force([None, None, None, None]).theme.name, "CYBER");
     }
 
     #[test]

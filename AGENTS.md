@@ -457,12 +457,13 @@ reviewers that encode both, for an agent working in this tree.
   `classic`'s being CGA's own values of the sixteen names; a theme's
   scrollbar runs along its `Track`, the border's own line or, in `classic`, Turbo Pascal's shaded
   band with an arrow at either end; every theme is a theme file, read by `theme/file.rs` — the
-  six built-in ones the files in the crate's `themes/`, bundled with `include_str!`, read once
+  five built-in ones the files in the crate's `themes/`, bundled with `include_str!`, read once
   the first time one is asked for and held to setting every colour, line and scene themselves,
   their design notes in their comments, and a user's handed in as text by the binary, laid over
   a built-in base, `cyber` where it names none, `[colors]` setting both tables with a name and
   the 24-bit one with `#rrggbb` and `[sixteen]` the sixteen alone, each refused at its line
-  where a key or value is not one, or where a table draws something on its own colour or, in
+  where a key or value is not one — a `base` of `hal` or the scene `earthrise`, which Niobe no
+  longer ships, said to be gone — or where a table draws something on its own colour or, in
   24-bit, at under 3 to 1 — `text.rs` wraps, truncates, pads to a column by cells and expands tabs, `find.rs` finds a query in the transcript as it is drawn and marks
   where, `select.rs` is a drag's selection of the transcript as drawn, the text it copies — a
   code block's line the pane cut into rows copied as the one line, without its gutter — and
@@ -664,17 +665,13 @@ reviewers that encode both, for an agent working in this tree.
   their tail lights streaking and patrol cars with them strobing red and blue under a
   searchlight of their own, and rain near and far over all of it — each pixel worked out as what
   it shows and the light on it, what is finer than a pixel drawn by how much of it it covers,
-  mixed into a value in 24-bit colour and given the one name that dominates it in the sixteen; `scene/earthrise.rs` `hal`'s Earth rising over the Moon's horizon into black
-  space, a turning sphere in half-block pixels lit from the left — ocean, land, cloud and ice,
-  a bright rim of air and the lights of cities on the night side — clouds drifting faster than
-  the land, rising over three minutes and setting again over as many, over grey ground whose
-  craters grow as they come nearer, under stars that keep their places, a few twinkling — each
+  mixed into a value in 24-bit colour and given the one name that dominates it in the sixteen — each
   worked out from a seed and the
   wall clock the loop last read, so two draws
   at one moment draw one frame, drawn in the theme's values or its sixteen names with no shade a
   terminal could not draw, and drawn by the loop while it shows at the frame `scene::frame` gives
-  it — 100 ms for the skyline, the black hole, the sprawl and the Earth rising,
-  whose lights, slow disk, drifting airship and turning Earth read the same at ten frames
+  it — 100 ms for the skyline, the black hole and the sprawl,
+  whose lights, slow disk and drifting airship read the same at ten frames
   a second, 50 ms for the cube, whose quarter turns would jump at ten, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
   those repaints — and `uncounted.rs` keeps the agents the
@@ -1292,7 +1289,8 @@ reviewers that encode both, for an agent working in this tree.
   `preferences.rs` keeps the shell's picks in the user's `choices.toml`, under the session's
   profile, and reads them back so that a new shell opens on the theme last picked in its
   repository, or else the one last picked anywhere — over the config's, under `--theme`, and
-  `cyber` where nothing names one — and starts its backend with the model and effort last picked under
+  `cyber` where nothing names one — `hal`, a theme Niobe no longer ships, named by any of them,
+  passed over for the next in line with one notice rather than refused — and starts its backend with the model and effort last picked under
   its profile, over the profile's own flags — no effort where `/effort auto` was the last word,
   so the profile's flags decide it — and a new conversation in the mode last taken in its
   repository, `ask` or `auto`, over the profile's `--permission-mode`, or else in `auto` under it;
