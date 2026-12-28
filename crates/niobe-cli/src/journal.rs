@@ -855,8 +855,14 @@ mod tests {
         assert_eq!(finished.unsaved, 3);
         let error = finished.error.expect("the refusal says why");
         assert!(error.contains("locked"), "{error}");
+        // Each event that waits out the lock takes the store's five-second
+        // busy timeout at the least, since SQLite gives up once the sleeps it
+        // asked for add up to it and a starved machine only oversleeps them:
+        // once per event is fifteen seconds or more however fast the machine,
+        // while the one wait the quit owes has been seen to take ten on a
+        // hosted runner.
         assert!(
-            took < Duration::from_secs(10),
+            took < Duration::from_secs(15),
             "the quit waited {took:?}, out the lock once per event"
         );
         let session = finished.session.expect("the first event opened a session");
