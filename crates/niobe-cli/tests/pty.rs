@@ -2931,7 +2931,7 @@ const ASKS_TO_RUN_CLAUDE: &str = "#!/bin/sh\n\
     while read -r line; do :; done\n";
 
 /// A question only the operator can answer calls them back, with the
-/// notification that says so and the bell.
+/// notification that says so, the bell and the terminal's title.
 #[test]
 fn a_permission_question_rings_the_bell_and_says_it_is_waiting_on_you() {
     let repo = repo();
@@ -2950,6 +2950,13 @@ fn a_permission_question_rings_the_bell_and_says_it_is_waiting_on_you() {
     let (drawn, cooked) = released(terminal, slave);
     assert!(status.success(), "ended with {status}: {drawn}");
     assert_handed_back(&drawn, cooked, "a quit with a question waiting");
+    let waiting = drawn
+        .find("\x1b]2;? ")
+        .unwrap_or_else(|| panic!("the title never said a question waits: {drawn:?}"));
+    assert!(
+        drawn.rfind(RESTORED) > Some(waiting),
+        "the title the terminal had was not put back after the question's: {drawn:?}"
+    );
 }
 
 /// Continuing a session hands the CLI the conversation it recorded and the

@@ -122,28 +122,44 @@ impl Alerts {
 
 impl Alerts {
     /// The `OSC 2` sequence that titles the terminal `<glyph> <repo> (Niobe)`
-    /// for a session in `situation` in the repository called `repo`;
-    /// `None` where the shell was asked for no title.
+    /// for a session in `situation` in the repository called `repo`, which
+    /// the backend titled `session` where it titled it; `None` where the
+    /// shell was asked for no title.
     ///
     /// Ended with the string terminator rather than the bell a notification
     /// ends with, so that a title is never read as the bell a config turned
-    /// off. The repository's name is kept to the characters that draw, as in
-    /// a notification, so whoever named the clone cannot end the sequence or
-    /// turn the title around.
-    pub fn title(&self, situation: Situation, repo: &str) -> Option<String> {
+    /// off. The repository's name and the session's title are kept to the
+    /// characters that draw, as in a notification, so whoever named the
+    /// clone, or the model that titled the session, cannot end the sequence
+    /// or turn the title around; the session's title is cut to
+    /// [`SESSION_COLUMNS`] cells, so a tab still shows the rest.
+    pub fn title(&self, situation: Situation, repo: &str, session: Option<&str>) -> Option<String> {
         if !self.title {
             return None;
         }
-        let repo: String = repo
-            .chars()
-            .filter(|&c| !c.is_control() && !crate::ui::is_direction_mark(c))
+        let repo = drawn(repo);
+        let session = crate::text::truncate(&drawn(session.unwrap_or_default()), SESSION_COLUMNS);
+        let named: Vec<&str> = [repo.as_str(), session.trim()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
             .collect();
         let glyph = situation.glyph();
-        Some(match repo.is_empty() {
+        Some(match named.is_empty() {
             true => format!("\x1b]2;{glyph} Niobe\x1b\\"),
-            false => format!("\x1b]2;{glyph} {repo} (Niobe)\x1b\\"),
+            false => format!("\x1b]2;{glyph} {} (Niobe)\x1b\\", named.join(" \u{b7} ")),
         })
     }
+}
+
+/// The most cells of the session's title the terminal's title holds.
+pub const SESSION_COLUMNS: usize = 40;
+
+/// `text` kept to the characters that draw in a title: no control, and no
+/// mark that would turn the text after it around.
+fn drawn(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() && !crate::ui::is_direction_mark(c))
+        .collect()
 }
 
 /// `text` without the characters that would act on the terminal rather than
@@ -245,36 +261,80 @@ mod tests {
     #[test]
     fn the_title_says_how_the_session_stands_then_the_project_then_niobe() {
         assert_eq!(
-            titled().title(Situation::Working, "shop"),
+            titled().title(Situation::Working, "shop", None),
             Some("\x1b]2;\u{25cf} shop (Niobe)\x1b\\".to_owned())
         );
         assert_eq!(
-            titled().title(Situation::NeedsYou, "shop"),
+            titled().title(Situation::NeedsYou, "shop", None),
             Some("\x1b]2;? shop (Niobe)\x1b\\".to_owned())
         );
         assert_eq!(
-            titled().title(Situation::Done, "shop"),
+            titled().title(Situation::Done, "shop", None),
             Some("\x1b]2;\u{2713} shop (Niobe)\x1b\\".to_owned())
         );
         assert_eq!(
-            titled().title(Situation::Idle, "shop"),
+            titled().title(Situation::Idle, "shop", None),
             Some("\x1b]2;\u{25cb} shop (Niobe)\x1b\\".to_owned())
         );
         assert_eq!(
-            titled().title(Situation::Idle, ""),
+            titled().title(Situation::Idle, "", None),
             Some("\x1b]2;\u{25cb} Niobe\x1b\\".to_owned())
         );
     }
 
+    /// Two sessions in one repository read alike by the project alone; the
+    /// title the backend gave each tells their tabs apart.
+    #[test]
+    fn the_title_names_the_session_where_the_backend_titled_it() {
+        assert_eq!(
+            titled().title(Situation::NeedsYou, "shop", Some("Etag support")),
+            Some("\x1b]2;? shop \u{b7} Etag support (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::Idle, "", Some("Etag support")),
+            Some("\x1b]2;\u{25cb} Etag support (Niobe)\x1b\\".to_owned())
+        );
+        assert_eq!(
+            titled().title(Situation::Idle, "shop", Some("\u{202e}\x07")),
+            Some("\x1b]2;\u{25cb} shop (Niobe)\x1b\\".to_owned()),
+            "a title of nothing that draws names no session"
+        );
+    }
+
+    /// The backend's model writes the title: it is cut by cells, so a tab
+    /// still shows the project and the state, and holds nothing that acts.
+    #[test]
+    fn a_session_title_is_cut_by_cells_and_cannot_act_on_the_terminal() {
+        let long = format!("\x1b]0;x\x07{}", "界".repeat(60));
+        let title = titled()
+            .title(Situation::Working, "shop", Some(&long))
+            .expect("a title is written");
+        let inner = &title["\x1b]2;".len()..title.len() - 2];
+        assert!(!inner.chars().any(char::is_control), "{inner:?}");
+        let session = inner
+            .strip_prefix("\u{25cf} shop \u{b7} ")
+            .and_then(|rest| rest.strip_suffix(" (Niobe)"))
+            .expect("the session's title sits between the project and Niobe");
+        let cells = crate::text::width(session);
+        assert!(
+            (SESSION_COLUMNS - 1..=SESSION_COLUMNS).contains(&cells),
+            "a wide character that would not fit is left out whole: {session:?}"
+        );
+        assert!(session.ends_with('\u{2026}'), "{session:?}");
+    }
+
     #[test]
     fn a_shell_asked_for_no_title_writes_none() {
-        assert_eq!(Alerts::none().title(Situation::Working, "shop"), None);
+        assert_eq!(
+            Alerts::none().title(Situation::Working, "shop", Some("Etag support")),
+            None
+        );
     }
 
     #[test]
     fn a_project_name_cannot_end_the_title_act_on_the_terminal_or_turn_it_around() {
         let title = titled()
-            .title(Situation::Working, "a\x07b\x1b]0;x\u{9c}c\u{202e};d")
+            .title(Situation::Working, "a\x07b\x1b]0;x\u{9c}c\u{202e};d", None)
             .expect("a title is written");
         assert_eq!(title, "\x1b]2;\u{25cf} ab]0;xc;d (Niobe)\x1b\\");
         let inner = &title["\x1b]2;".len()..title.len() - 2];

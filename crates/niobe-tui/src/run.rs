@@ -661,7 +661,10 @@ fn title_for(
     titled: &mut Option<String>,
     ring: &mut dyn FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Some(title) = app.alerts().title(app.situation(), &app.repo().name) else {
+    let Some(title) = app
+        .alerts()
+        .title(app.situation(), &app.repo().name, app.session().title())
+    else {
         return Ok(());
     };
     if titled.as_deref() == Some(title.as_str()) {

@@ -687,7 +687,10 @@ reviewers that encode both, for an agent working in this tree.
   binary says the terminal shows — when a question no standing rule answers comes up or a turn
   sent from this shell ends without being stopped, which the app works out after the rules have
   answered and the loop writes after the frame that shows it — and the terminal's title,
-  `● shop (Niobe)`, an `OSC 2` ended by the string terminator, never a bell, its glyph saying
+  `● shop · Etag support (Niobe)` — the project, then the title the backend gave the session,
+  cut at 40 cells, each kept to what draws — an `OSC 2` ended by the string terminator, never a
+  bell, which tmux takes as its pane's title and shows outside only as its own `set-titles` says,
+  its glyph saying
   whether the agent works, a question waits for the operator (`?`), a turn sent from here ended
   and the operator has touched nothing since (`✓`) or the session is idle (`○`), written after
   that, only when it changes and again once the terminal was handed back. `aside.rs` is `/btw <question>`, offered beside the shell's own commands: a side question
