@@ -6,7 +6,7 @@
  ┃ · doc › failed: Write docs/etags.md · 0s                                  ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ ✗ Notion·update… {}                                                failed ┃ │ ──────────────────────────────────── │
  ┃   └ 404 object_not_found — the page is not shared with the integration    ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                                                                           █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃                                                                           █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ │ not counted: agent processes         │
  ┃                                                                           █ │   claude ×1                          │
  ┃   Edited 1 file +6 −2                                                     █ │   claude · opus ×1                   │

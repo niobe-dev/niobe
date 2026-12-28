@@ -6,7 +6,7 @@
  ┃ ◆ Rewriting the 304 test around the cached body.                          ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃                                                                           ┃ │ ──────────────────────────────────── │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃ ✗ Bash           npm test                                   exit 1 · 0.4s ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ └──────────────────────────────────────┘

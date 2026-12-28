@@ -6,7 +6,7 @@
  ┃   Edited 1 file +6 −2                                       ┃ │    in 4d 1h · ~6.1%/d · lasts  │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
- ┃                                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃                                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░       │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ ────────────────────────────── │
  ┃   call shape.                                               ┃ │ context  13% ▓░░░░░ 25k / 200k │
  ┃                                                             █ └────────────────────────────────┘

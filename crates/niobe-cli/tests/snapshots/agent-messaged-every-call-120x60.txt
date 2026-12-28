@@ -2,7 +2,7 @@
  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐ 
  ┃ ⚙ Agent                  Echo one                                   984 B ┃ │ sonnet-5-5  65% ▓▓▓▓▓▓▓▓░░░░  263k   │ 
  ┃ ⚙ Bash           general echo                                         3 B ┃ │ haiku-5-5   35% ▓▓▓▓░░░░░░░░  142k   │ 
- ┃                                                                           ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░  317k   │ 
+ ┃                                                                           ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░         │ 
  ┃ ◆ I started the echoer agent in the background and I'm waiting for its    ┃ │ +263k reported by the CLI, not per … │ 
  ┃   completion notification. The Agent tool here has no name parameter, so  ┃ └──────────────────────────────────────┘ 
  ┃   I couldn't set that name; I'll address the agent by its ID instead.     ┃ ┌────────────── Changes ───────────────┐ 

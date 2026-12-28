@@ -1,7 +1,7 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃   test file.                                                              ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   Read 3 files, used Notion 2 times                                       ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ └──────────────────────────────────────┘

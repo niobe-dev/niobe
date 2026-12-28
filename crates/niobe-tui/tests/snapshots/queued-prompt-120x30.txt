@@ -6,7 +6,7 @@
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   Edited 1 file +6 −2                                                     ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃   Edited 1 file +6 −2                                                     ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃                                                                           █ │ ──────────────────────────────────── │
  ┃ ◆ Rewriting the 304 test around the cached body.                          █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃                                                                           █ └──────────────────────────────────────┘

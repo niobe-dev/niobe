@@ -6,7 +6,7 @@
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃   304 path asserts a body that is no longer sent.                         ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   ┌─ ? claude asks ────────────────────────────────────── blocks turn 1 ┐ ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃   ┌─ ? claude asks ────────────────────────────────────── blocks turn 1 ┐ ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   │ to run Write                                                        │ ┃ │ ──────────────────────────────────── │
  ┃   │ /repo/docs/caching.md                                               │ ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   │ replaces the whole file · what it held is not in the call           │ ┃ └──────────────────────────────────────┘

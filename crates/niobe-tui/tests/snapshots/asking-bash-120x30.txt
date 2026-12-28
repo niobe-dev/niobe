@@ -6,7 +6,7 @@
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ ✗ Bash           npm test                                   exit 1 · 0.4s ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   304 path asserts a body that is no longer sent.                         ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   ┌─ ? claude asks ────────────────────────────────────── blocks turn 1 ┐ ┃ └──────────────────────────────────────┘

@@ -6,7 +6,7 @@
  ┃ ▾ Agent ×2             deep-reasoner: Review fetch.py, deep-reaso…  240 B ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃   ├ deep-reasoner: Review fetch.py                                  120 B ┃ │ ──────────────────────────────────── │
  ┃   └ deep-reasoner: Review cache.py                                  120 B ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃ ⚙ Read           deep1 catalog/fetch.py                            4.0 kB ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ⚙ Read           deep1 catalog/fetch.py                            4.0 kB ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃                                                                           ┃ │ ──────────────────────────────────── │
  ┃ ↳ deep2  deep-reasoner: Review cache.py                                   ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   Let me check how eviction is triggered.                                 ┃ └──────────────────────────────────────┘

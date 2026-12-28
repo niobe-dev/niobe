@@ -2,7 +2,7 @@
  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐ 
  ┃   Used ToolSearch, sent 1 message to an agent                             ┃ │ sonnet-5-5  65% ▓▓▓▓▓▓▓▓░░░░  263k   │ 
  ┃                                                                           ┃ │ haiku-5-5   35% ▓▓▓▓░░░░░░░░  142k   │ 
- ┃ ◆ I sent the second instruction, and the agent has resumed. I'm waiting   ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░  317k   │ 
+ ┃ ◆ I sent the second instruction, and the agent has resumed. I'm waiting   ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░         │ 
  ┃   for its second completion notification.                                 ┃ │ +263k reported by the CLI, not per … │ 
  ┃                                                                           ┃ └──────────────────────────────────────┘ 
  ┃ · The CLI counted 142667 tokens for this turn beyond what its messages    ┃ ┌────────────── Changes ───────────────┐ 

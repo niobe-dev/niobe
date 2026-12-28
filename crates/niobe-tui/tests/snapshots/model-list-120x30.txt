@@ -6,7 +6,7 @@
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ │ ──────────────────────────────────── │
  ┃ · doc › failed: Write docs/etags.md · 0s                                  █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃ ✗ Notion·update… {}                                                failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ✗ Notion·update… {}                                                failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ ──────────────────────────────────── │
  ┃                                                                           █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃ ◆ Caching the etag beside the body ┏━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━┓────────────────────────────────────┘

@@ -6,7 +6,7 @@
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ │    in 4d 1h · ~6.1%/d · lasts  │
  ┃   still red — the 304 path asserts a body that is no longer ┃ │ ────────────────────────────── │
  ┃   sent.                                                     ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
- ┃                                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃                                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░       │
  ┃   ┌─ ? claude asks ──────────────────────── blocks turn 1 ┐ ┃ │ ────────────────────────────── │
  ┃   │ to run Bash                                           │ ┃ │ context  13% ▓░░░░░ 25k / 200k │
  ┃   │ asked because: Newline followed by # inside a quoted  │ ┃ └────────────────────────────────┘

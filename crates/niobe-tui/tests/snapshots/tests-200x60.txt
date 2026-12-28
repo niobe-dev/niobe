@@ -6,7 +6,7 @@
  ┃                                                                                                                                               ┃ │    in 4d 1h · ~6.1%/d · lasts                    │
  ┃ ◆ Reading catalog/fetch.ts and its callers first. Two call sites, one test file.                                                              ┃ │ ──────────────────────────────────────────────── │
  ┃                                                                                                                                               ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
- ┃ ▾ Read ×3        catalog/fetch.ts, catalog/cache.ts, tests/fetch.test.ts                                                       15.3 kB · 2.0s ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
+ ┃ ▾ Read ×3        catalog/fetch.ts, catalog/cache.ts, tests/fetch.test.ts                                                       15.3 kB · 2.0s ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░                      │
  ┃   ├ catalog/fetch.ts                                                                                                            7.2 kB · 1.2s ┃ │ ──────────────────────────────────────────────── │
  ┃   ├ catalog/cache.ts                                                                                                            3.1 kB · 1.2s ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
  ┃   └ tests/fetch.test.ts                                                                                                         4.9 kB · 1.2s ┃ └──────────────────────────────────────────────────┘

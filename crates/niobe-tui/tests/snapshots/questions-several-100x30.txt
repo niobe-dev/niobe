@@ -4,7 +4,7 @@
  ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ 7d          —                  │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
- ┃   call shape.                                               ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░   40k │
+ ┃   call shape.                                               ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░       │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ context    13% ▓░░░ 25k / 200k │
  ┃                                                             ┃ └────────────────────────────────┘

@@ -6,7 +6,7 @@
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ │ ──────────────────────────────────── │
  ┃ · doc › failed:┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓▓▓▓▓▓▓   49k    │
- ┃ ✗ Notion·update┃                                                                                  ┃▓▓▓▓░░   40k    │
+ ┃ ✗ Notion·update┃                                                                                  ┃▓▓▓▓░░          │
  ┃   └ 404 object_┃  › Default (recommended)  default            Sonnet 5.5 · Efficient for routin…  ┃─────────────── │
  ┃                ┃    Opus 5.5               opus               For complex work and everyday tas…  ┃░░░░ 25k / 200k │
  ┃ ◆ Caching the e┃    Fable 5.1              fable              For your toughest challenges        ┃────────────────┘

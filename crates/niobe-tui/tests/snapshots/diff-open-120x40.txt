@@ -6,7 +6,7 @@
  ┃    4 + export const etag04 = "W/\"0004\"";                                ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃    5 + export const etag05 = "W/\"0005\"";                                ┃ │ ──────────────────────────────────── │
  ┃    6 + export const etag06 = "W/\"0006\"";                                ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃    7 + export const etag07 = "W/\"0007\"";                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃    7 + export const etag07 = "W/\"0007\"";                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃    8 + export const etag08 = "W/\"0008\"";                                ┃ │ ──────────────────────────────────── │
  ┃    9 + export const etag09 = "W/\"0009\"";                                ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   10 + export const etag10 = "W/\"0010\"";                                ┃ └──────────────────────────────────────┘

@@ -8,7 +8,7 @@
  ┃ · doc › failed: Write docs/etags.md · 0s                                  █ │ opus-5     79% ▓▓▓▓▓▓▓▓▓▓░░   49k    │
  ┃ ✗ Notion·update… {}                                                failed █ │ sonnet-5   17% ▓▓░░░░░░░░░░   10k    │
  ┃   └ 404 object_not_found — the page is not shared with the integration    █ │ haiku-4-5   4% ▓░░░░░░░░░░░  2490    │
- ┃                                                                           █ │ cache hit  87% ▓▓▓▓▓▓▓▓▓▓░░   51k    │
+ ┃                                                                           █ │ cache hit  87% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU. █ │ ──────────────────────────────────── │
  ┃                                                                           █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   Edited 1 file +6 −2                                                     █ └──────────────────────────────────────┘

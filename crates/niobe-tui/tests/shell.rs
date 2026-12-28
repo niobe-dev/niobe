@@ -5240,8 +5240,9 @@ fn the_cache_row_is_a_hit_rate_and_says_so() {
     // and 40,400 of reads: 40,400 of 46,800 is 86.3%.
     assert!(frame.contains("cache hit"), "{frame}");
     assert!(frame.contains(" 86%"), "{frame}");
-    // And the reads themselves, so the rate is readable as what it came from.
-    assert!(frame.contains("40k"), "{frame}");
+    // The rate alone: the tokens read from the cache are a count nobody acts
+    // on beside it.
+    assert!(!frame.contains("40k"), "{frame}");
     // The row is not one of the model rows: it does not answer the question
     // they do, and it must not be counted with them.
     assert!(model_row_share("cache hit  86%").is_none());

@@ -6,7 +6,7 @@
  ┃                              │ Diff                 F5  Ctrl+T │          ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ · reviewer › finished: Review│ Group by agent                a │          █ │ ──────────────────────────────────── │
  ┃ · doc › failed: Write docs/et│ Notable only                  n │          █ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃ ✗ Notion·update… {}          │ Just one agent…               s │   failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃ ✗ Notion·update… {}          │ Just one agent…               s │   failed █ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   └ 404 object_not_found — th│ Project overview…             o │ration    █ │ ──────────────────────────────────── │
  ┃                              │ Usage pane                shown │          █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃ ◆ Caching the etag beside the│ Changes pane              shown │ the LRU. █ └──────────────────────────────────────┘

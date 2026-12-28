@@ -6,7 +6,7 @@
  │                                                                           │ │    in 4d 1h · ~6.1%/d · lasts        │
  │ ▾ deep1                Review fetch.py                            2 calls │ │ ──────────────────────────────────── │
  │ ⚙ Read                 catalog/fetch.py                            4.0 kB │ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- │                                                                           │ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ │                                                                           │ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  │ ↳ deep1                                                                   │ │ ──────────────────────────────────── │
  │   The etag is stored but never compared on the 304 path.                  │ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  │                                                                           │ └──────────────────────────────────────┘

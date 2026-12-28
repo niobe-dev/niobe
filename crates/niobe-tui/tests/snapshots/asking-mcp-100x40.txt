@@ -6,7 +6,7 @@
  ┃   └ 404 object_not_found — the page is not shared with the… ┃ │    in 4d 1h · ~6.1%/d · lasts  │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
- ┃   from the LRU.                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃   from the LRU.                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░       │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃   Edited 1 file +6 −2                                       █ │ context  13% ▓░░░░░ 25k / 200k │
  ┃                                                             █ └────────────────────────────────┘

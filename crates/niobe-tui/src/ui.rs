@@ -6713,9 +6713,10 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         })
         .collect();
 
-    // The reads are beside the rate so that it can be read as what it came
-    // from, and an em dash stands where nothing has been eligible for a cache
-    // yet: a `0%` there would say the cache was offered the work and missed.
+    // The share alone: the tokens read from the cache are a count beside the
+    // models' that says nothing a reader can act on. An em dash stands where
+    // nothing has been eligible for a cache yet: a `0%` there would say the
+    // cache was offered the work and missed.
     let hit = usage::cache_hit_rate(totals);
     lines.push(row(
         CACHE_LABEL,
@@ -6724,10 +6725,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
             None => format!("{:>4}", "—"),
         },
         hit.unwrap_or(0.0),
-        match hit {
-            Some(_) => compact(totals.cache_read),
-            None => String::new(),
-        },
+        String::new(),
         None,
         Style::new().fg(theme.add),
     ));
@@ -9557,55 +9555,63 @@ fn value_unsettled(totals: &Totals, prices: Option<&dyn Prices>) -> Valued {
     }
 }
 
+/// The units a token count is written in past a million: millions,
+/// billions, trillions and quadrillions, as a count of things is read — the
+/// giga and tera of bytes read as no number of tokens.
+const COUNT_UNITS: [(u64, &str); 4] = [
+    (1_000_000, "M"),
+    (1_000_000_000, "B"),
+    (1_000_000_000_000, "T"),
+    (1_000_000_000_000_000, "Q"),
+];
+
+/// The largest of [`COUNT_UNITS`], which a count past a thousand of it is
+/// written in whole: `18447Q` is the most a `u64` holds.
+const LARGEST_UNIT: (u64, &str) = COUNT_UNITS[COUNT_UNITS.len() - 1];
+
+/// `n` as [`compact`] writes it, but rounded down rather than to the
+/// nearest, for a figure that is a floor: `10,763` is `10k`, not `11k`.
+pub(crate) fn compact_floor(n: u64) -> String {
+    match n {
+        0..=9_999 => n.to_string(),
+        10_000..=999_999 => format!("{}k", n / 1_000),
+        _ => {
+            let (size, unit) = COUNT_UNITS
+                .iter()
+                .rev()
+                .find(|&&(size, _)| n >= size)
+                .copied()
+                .unwrap_or(COUNT_UNITS[0]);
+            let tenths = n / (size / 10);
+            match tenths / 10 {
+                1_000.. => format!("{}{unit}", tenths / 10),
+                whole => format!("{whole}.{}{unit}", tenths % 10),
+            }
+        }
+    }
+}
+
 /// Token counts, short enough for a column of them: thousands above ten
 /// thousand, millions from the count that would round to a thousand
 /// thousands — `1000k` is a million drawn in the wrong unit — and each larger
 /// unit from the count that would round to a thousand of the one below, so
 /// no count a `u64` holds takes more than six columns.
-/// `n` as [`compact`] writes it, but rounded down rather than to the
-/// nearest, for a figure that is a floor: `10,763` is `10k`, not `11k`.
-pub(crate) fn compact_floor(n: u64) -> String {
-    const LARGE: [(u64, &str); 5] = [
-        (1_000_000, "M"),
-        (1_000_000_000, "G"),
-        (1_000_000_000_000, "T"),
-        (1_000_000_000_000_000, "P"),
-        (1_000_000_000_000_000_000, "E"),
-    ];
-    match n {
-        0..=9_999 => n.to_string(),
-        10_000..=999_999 => format!("{}k", n / 1_000),
-        _ => {
-            let (size, unit) = LARGE
-                .iter()
-                .rev()
-                .find(|&&(size, _)| n >= size)
-                .copied()
-                .unwrap_or((1_000_000, "M"));
-            let tenths = n / (size / 10);
-            format!("{}.{}{unit}", tenths / 10, tenths % 10)
-        }
-    }
-}
-
 pub(crate) fn compact(n: u64) -> String {
-    const LARGE: [(f64, &str); 5] = [
-        (1e6, "M"),
-        (1e9, "G"),
-        (1e12, "T"),
-        (1e15, "P"),
-        (1e18, "E"),
-    ];
     match n {
         0..=9_999 => n.to_string(),
         10_000..=999_499 => format!("{:.0}k", n as f64 / 1_000.0),
         _ => {
-            let (scaled, unit) = LARGE
+            let scaled = COUNT_UNITS
                 .iter()
-                .map(|&(size, unit)| (n as f64 / size, unit))
-                .find(|&(scaled, _)| scaled < 999.95)
-                .unwrap_or((n as f64 / 1e18, "E"));
-            format!("{scaled:.1}{unit}")
+                .map(|&(size, unit)| (n as f64 / size as f64, unit))
+                .find(|&(scaled, _)| scaled < 999.95);
+            match scaled {
+                Some((scaled, unit)) => format!("{scaled:.1}{unit}"),
+                None => {
+                    let (size, unit) = LARGEST_UNIT;
+                    format!("{:.0}{unit}", n as f64 / size as f64)
+                }
+            }
         }
     }
 }
@@ -11077,13 +11083,20 @@ mod tests {
     }
 
     /// Past a thousand millions the figure moves up a unit rather than
-    /// growing digits, so any count a backend can report fits the column.
+    /// growing digits, so any count a backend can report fits the column, in
+    /// the units a count of things is read in — billions and trillions, not
+    /// the giga and tera of bytes — and in whole quadrillions past a thousand
+    /// of them, where no unit after it reads as one.
     #[test]
     fn a_count_past_any_real_size_still_fits_in_six_columns() {
         assert_eq!(compact(999_949_999), "999.9M");
-        assert_eq!(compact(999_950_000), "1.0G");
+        assert_eq!(compact(999_950_000), "1.0B");
+        assert_eq!(compact(1_830_000_000), "1.8B");
         assert_eq!(compact(1_500_000_000_000), "1.5T");
-        assert_eq!(compact(u64::MAX), "18.4E");
+        assert_eq!(compact(2_500_000_000_000_000), "2.5Q");
+        assert_eq!(compact(999_900_000_000_000_000), "999.9Q");
+        assert_eq!(compact(999_950_000_000_000_000), "1000Q");
+        assert_eq!(compact(u64::MAX), "18447Q");
         for n in [999_999_999, 999_999_999_999, 999_999_999_999_999, u64::MAX] {
             assert!(compact(n).len() <= 6, "{n}: {}", compact(n));
         }
@@ -12685,7 +12698,9 @@ mod tests {
             (10_763, "10k"),
             (999_999, "999k"),
             (1_049_999, "1.0M"),
-            (u64::MAX, "18.4E"),
+            (1_899_999_999, "1.8B"),
+            (999_999_999_999_999_999, "999.9Q"),
+            (u64::MAX, "18446Q"),
         ] {
             assert_eq!(compact_floor(tokens), written, "{tokens}");
         }
@@ -12739,7 +12754,7 @@ mod tests {
         sent(&mut app, u64::MAX, "opus-5", Some(1));
         assert_eq!(
             context_of(&app, 39),
-            ["context 999% ▓▓▓▓▓▓▓▓▓▓▓▓ 18.4E / 1"]
+            ["context 999% ▓▓▓▓▓▓▓▓▓▓▓▓ 18447Q / 1"]
         );
     }
 
@@ -14195,7 +14210,7 @@ mod tests {
                 "──────────────────────────────────────",
                 "…-opus-5-20251001  66%    10k   $12.34",
                 "…-opus-5-20260101  34%   5100    $3.21",
-                "cache hit           0%      0",
+                "cache hit           0%       ",
                 "──────────────────────────────────────",
                 "context             6% ▓░░░ 12k / 200k",
             ]
@@ -14203,7 +14218,7 @@ mod tests {
     }
 
     /// A Bedrock inference profile's id is longer than the pane is wide; the
-    /// cache and the context keep their shares and their figures at 120
+    /// cache keeps its share and the context its share and its figures at 120
     /// columns and at 160.
     #[test]
     fn an_inference_profile_id_leaves_the_cache_and_the_context_their_figures() {
@@ -14227,6 +14242,10 @@ mod tests {
                 .find(|row| row.starts_with("cache hit"))
                 .unwrap_or_else(|| panic!("no cache row at {width}: {rows:?}"));
             assert!(cache.contains("  0%"), "{rows:?}");
+            assert!(
+                cache.trim_end().ends_with('%'),
+                "the cache is its share alone, no count of tokens beside it: {rows:?}"
+            );
             let context = rows.last().expect("the context row is the last");
             assert!(context.starts_with("context"), "{rows:?}");
             assert!(context.contains("  6%"), "{rows:?}");

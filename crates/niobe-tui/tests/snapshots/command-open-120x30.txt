@@ -6,7 +6,7 @@
  ┃    47 +   if (res.status === 304 && cached) return cached.body;           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃    48     return res;                                                     ┃ │ ──────────────────────────────────── │
  ┃       …                                                                   ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
- ┃   115     cache.set(url, {                                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
+ ┃   115     cache.set(url, {                                                ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   116 +     etag: res.headers.get("ETag"),                                ┃ │ ──────────────────────────────────── │
  ┃   117       body,                                                         ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   └ allowed by you                                                        ┃ └──────────────────────────────────────┘

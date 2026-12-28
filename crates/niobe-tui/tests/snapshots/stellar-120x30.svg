@@ -218,7 +218,7 @@
 <rect x="864" y="144" width="90" height="18" fill="#1f1f1f"/>
 <text x="864" y="157" textLength="90" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2ea043">▓▓▓▓▓▓▓▓▓▓</text>
 <rect x="954" y="144" width="72" height="18" fill="#1f1f1f"/>
-<text x="954" y="157" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9d9d9d">░░   40k</text>
+<text x="954" y="157" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9d9d9d">░░      </text>
 <rect x="1026" y="144" width="36" height="18" fill="#1f1f1f"/>
 <rect x="1062" y="144" width="9" height="18" fill="#1f1f1f"/>
 <text x="1062" y="157" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2b2b2b">│</text>

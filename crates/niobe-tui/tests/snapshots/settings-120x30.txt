@@ -6,7 +6,7 @@
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
  ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ │ ──────────────────────────────────── │
  ┃ · doc › failed: W┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓▓▓▓▓▓▓▓▓   49k    │
- ┃ ✗ Notion·update… ┃                                                                              ┃▓▓▓▓▓▓░░   40k    │
+ ┃ ✗ Notion·update… ┃                                                                              ┃▓▓▓▓▓▓░░          │
  ┃   └ 404 object_no┃  Profile   claude · default                                                  ┃───────────────── │
  ┃                  ┃  Model     opus-5                                                            ┃░░░░░░ 25k / 200k │
  ┃ ◆ Caching the eta┃  Effort    —                                                                 ┃──────────────────┘

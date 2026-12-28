@@ -4,7 +4,7 @@
  ┃                                                                           ┃ │ ──────────────────────────────────── │
  ┃   Read 3 files, used Notion 2 times                                       ┃ │ opus-5     94% ▓▓▓▓▓░   49k   ~$0.07 │
  ┃                                                                           ┃ │ haiku-4-5   6% ▓░░░░░  3200        — │
- ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ │ cache hit  81% ▓▓▓▓▓░   40k          │
+ ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s             █ │ cache hit  81% ▓▓▓▓▓░                │
  ┃ · doc › failed: Write docs/etags.md · 0s                                  █ │ ──────────────────────────────────── │
  ┃ ✗ Notion·update… {}                                                failed █ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   └ 404 object_not_found — the page is not shared with the integration    █ └──────────────────────────────────────┘

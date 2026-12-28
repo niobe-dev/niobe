@@ -4,7 +4,7 @@
  ┃                                    what does the fetcher do with a 304?   ┃ │    in 2h 59m · ~7.7%/h · lasts       │
  ┃                                   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   28k    │
- ┃ ◆ It treats it as an error and downloads the manifest again.              ┃ │ cache hit  85% ▓▓▓▓▓▓▓▓▓▓░░   23k    │
+ ┃ ◆ It treats it as an error and downloads the manifest again.              ┃ │ cache hit  85% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃                                                                           ┃ └──────────────────────────────────────┘
  ┃                                  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  ┃ ┌────────────── Changes ───────────────┐
  ┃                                   keep the cached copy on a 304 instead   ┃ │ ⎇ main ↑3                            █
