@@ -827,6 +827,110 @@ pub fn session_with_two_agents_at_work() -> App {
     app
 }
 
+/// Four reviewers set to work at once by one prompt, on a clock that does
+/// not move: each reads a file, `cache` finishes after 2m 10s and `etag`
+/// fails after 1m 5s, and the other two are still at work when the pane is
+/// read, 3m after they were spawned.
+pub fn session_with_four_agents() -> App {
+    let clock = Clock::fixed(0).expect("UTC is an offset");
+    let mut app = App::new(read_repository()).with_clock(clock.clone());
+    let moment = |seconds| clock.at(UNIX_EPOCH + Duration::from_secs(seconds));
+    let began = READ_AT - 3 * 60;
+    let call = |id: &str, name: &str, what: &str, by: Option<AgentId>| Event::ToolCallStart {
+        id: id.into(),
+        name: name.to_owned(),
+        input: what.to_owned(),
+        summary: Some(what.to_owned()),
+        agent: by,
+        touches: Vec::new(),
+    };
+    let done = |id: &str, name: &str, what: &str| Event::ToolCallEnd {
+        id: id.into(),
+        name: name.to_owned(),
+        input: what.to_owned(),
+        output: String::new(),
+        bytes: 1_000,
+        outcome: ToolOutcome::Ok,
+        summary: Some(what.to_owned()),
+        exit_code: None,
+        error: None,
+        command: None,
+        untrimmed: None,
+        decided: None,
+    };
+    let reviewers = [
+        ("fetch", "Review fetch.py"),
+        ("cache", "Review cache.py"),
+        ("etag", "Review etag.py"),
+        ("store", "Review store.py"),
+    ];
+    let mut events = vec![
+        (
+            0,
+            Event::SessionMeta(SessionMeta {
+                backend: Backend::Claude,
+                profile: "default".to_owned(),
+                model: Some("opus-5".to_owned()),
+                backend_session: None,
+            }),
+        ),
+        (
+            0,
+            Event::UserMessage {
+                text: "Review the four catalog modules in parallel.".to_owned(),
+            },
+        ),
+    ];
+    for (id, task) in reviewers {
+        let label = format!("reviewer: {task}");
+        events.push((
+            1,
+            Event::AgentSpawn {
+                id: AgentId::new(id),
+                parent: None,
+                kind: Some("reviewer".to_owned()),
+                label: label.clone(),
+            },
+        ));
+        events.push((1, call(id, "Agent", &label, None)));
+        events.push((1, done(id, "Agent", &label)));
+    }
+    for (id, _) in reviewers {
+        let file = format!("catalog/{id}.py");
+        let read = format!("read-{id}");
+        events.push((10, call(&read, "Read", &file, Some(AgentId::new(id)))));
+        events.push((11, done(&read, "Read", &file)));
+    }
+    events.extend([
+        (
+            12,
+            Event::AssistantMessage {
+                text: "All four reviewers are working.".to_owned(),
+                agent: None,
+            },
+        ),
+        (
+            66,
+            Event::AgentExit {
+                id: AgentId::new("etag"),
+                outcome: AgentOutcome::Failed,
+            },
+        ),
+        (
+            131,
+            Event::AgentExit {
+                id: AgentId::new("cache"),
+                outcome: AgentOutcome::Completed,
+            },
+        ),
+    ]);
+    for (after, event) in &events {
+        app.apply_at(event, moment(began + after));
+    }
+    app.tick(Instant::now(), Some(moment(READ_AT)));
+    app
+}
+
 /// Two turns that have both ended, on a plan whose five-hour window each of
 /// them reported: the first spent 1 200 + 300 + 4 900 = 6 400 tokens in 22
 /// seconds, the second 2 100 + 180 + 18 400 + 900 = 21 580 in 38, and moved

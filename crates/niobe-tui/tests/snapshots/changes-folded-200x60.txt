@@ -8,11 +8,13 @@
  ┃                                                                                                                                               ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  ┃   Read 3 files, used Notion 2 times                                                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
  ┃                                                                                                                                               ┃ │ ──────────────────────────────────────────────── │
- ┃ ✗ Notion·update… {}                                                                                                                    failed ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
- ┃   └ 404 object_not_found — the page is not shared with the integration                                                                        ┃ └──────────────────────────────────────────────────┘
- ┃                                                                                                                                               ┃ ┌──────────────────── Changes ─────────────────────┐
- ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ │ ⎇ main ↑3                                        │
+ ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s                                                                                 ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
+ ┃ · doc › failed: Write docs/etags.md · 0s                                                                                                      ┃ └──────────────────────────────────────────────────┘
+ ┃ ✗ Notion·update… {}                                                                                                                    failed ┃ ┌──────────────────── Changes ─────────────────────┐
+ ┃   └ 404 object_not_found — the page is not shared with the integration                                                                        ┃ │ ⎇ main ↑3                                        │
  ┃                                                                                                                                               ┃ │ ▸ Working tree  23 files  +≥977 −≥259            │
+ ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ │                                                  │
+ ┃                                                                                                                                               ┃ │                                                  │
  ┃   Edited 1 file +6 −2                                                                                                                         ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
  ┃ ◆ Rewriting the 304 test around the cached body.                                                                                              ┃ │                                                  │
@@ -22,8 +24,6 @@
  ┃ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │                                                  │
- ┃                                                                                                                                               ┃ │                                                  │
- ┃                                                                                                                                               ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │

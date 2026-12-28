@@ -8,22 +8,22 @@
  ┃                                                                                                                                               ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  ┃   Read 3 files, used Notion 2 times                                                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
  ┃                                                                                                                                               ┃ │ ──────────────────────────────────────────────── │
- ┃ … 1 routine entry hidden                                                                                                                      ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
- ┃                                                                                                                                               ┃ └──────────────────────────────────────────────────┘
- ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ ┌──────────────────── Changes ─────────────────────┐
- ┃                                                                                                                                               ┃ │ ⎇ main ↑3                                        │
- ┃   Edited 1 file +6 −2                                                                                                                         ┃ │ ▾ Working tree  23 files  +≥977 −≥259            │
- ┃                                                                                                                                               ┃ │   ▾ catalog/                                     │
- ┃ ◆ Rewriting the 304 test around the cached body.                                                                                              ┃ │     ▾ cache/                                     │
- ┃                                                                                                                                               ┃ │       lru.ts                             +31  −9 │
- ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │       index.ts                           +12  −0 │
- ┃                                                                                                                                               ┃ │     fetch.ts                            +149 −12 │
- ┃ … 1 routine entry hidden                                                                                                                      ┃ │     etag.ts                              +88 −41 │
- ┃                                                                                                                                               ┃ │   ▾ docs/                                        │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │     ▾ adr/                                       │
- ┃                                                                                                                                               ┃ │       0004-etags.md                      +34  −1 │
+ ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s                                                                                 ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
+ ┃ · doc › failed: Write docs/etags.md · 0s                                                                                                      ┃ └──────────────────────────────────────────────────┘
+ ┃                                                                                                                                               ┃ ┌──────────────────── Changes ─────────────────────┐
+ ┃ … 1 routine entry hidden                                                                                                                      ┃ │ ⎇ main ↑3                                        │
+ ┃                                                                                                                                               ┃ │ ▾ Working tree  23 files  +≥977 −≥259            │
+ ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ │   ▾ catalog/                                     │
+ ┃                                                                                                                                               ┃ │     ▾ cache/                                     │
+ ┃   Edited 1 file +6 −2                                                                                                                         ┃ │       lru.ts                             +31  −9 │
+ ┃                                                                                                                                               ┃ │       index.ts                           +12  −0 │
+ ┃ ◆ Rewriting the 304 test around the cached body.                                                                                              ┃ │     fetch.ts                            +149 −12 │
+ ┃                                                                                                                                               ┃ │     etag.ts                              +88 −41 │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │   ▾ docs/                                        │
+ ┃                                                                                                                                               ┃ │     ▾ adr/                                       │
+ ┃ … 1 routine entry hidden                                                                                                                      ┃ │       0004-etags.md                      +34  −1 │
  ┃                                                                                                                                               ┃ │     ▾ diagrams/                                  │
- ┃                                                                                                                                               ┃ │       cache.png                            —   — │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │       cache.png                            —   — │
  ┃                                                                                                                                               ┃ │     caching.md                           +64 −22 │
  ┃                                                                                                                                               ┃ │   ▾ server/                                      │
  ┃                                                                                                                                               ┃ │     ▾ handlers/                                  │

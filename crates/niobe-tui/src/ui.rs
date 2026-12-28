@@ -3355,6 +3355,7 @@ fn said_in(entry: &Entry) -> Vec<String> {
         | EntryKind::Failure
         | EntryKind::Notice
         | EntryKind::Background
+        | EntryKind::AgentEnded
         | EntryKind::Turn(_)
         | EntryKind::Compacted(_) => {}
     }
@@ -3440,13 +3441,19 @@ pub(crate) fn order(
 /// What a sub-agent did is not the session's to say: its words are its
 /// conversation with the session, which the session's own reply reads for
 /// the operator, and its hand-off is counted with the session's calls, the
-/// agent itself listed at the foot while it runs. A run goes on
-/// across the sub-agents' entries it leaves out, since agents working side
-/// by side interleave with the session's calls without interrupting them.
+/// agent itself listed at the foot while it runs and its end one row once
+/// it stops. A run goes on across the sub-agents' entries it leaves out, and
+/// across their ends, which are drawn after its line and before whatever
+/// ended it, since agents working side by side interleave with the session's
+/// calls without interrupting them.
 fn compacted(entries: &[Entry], order: Vec<Slot>, only: Option<&str>) -> Vec<Slot> {
     let mut shown: Vec<Slot> = Vec::with_capacity(order.len());
+    // The ends of agents that came while a run was being summed, drawn once
+    // the run is: only ever held while `shown` ends with that run's line.
+    let mut held: Vec<Slot> = Vec::new();
     for slot in order {
         let Slot::Entry(at) = slot else {
+            shown.append(&mut held);
             shown.push(slot);
             continue;
         };
@@ -3461,8 +3468,14 @@ fn compacted(entries: &[Entry], order: Vec<Slot>, only: Option<&str>) -> Vec<Slo
         if entry.kind == EntryKind::Background && entry.attention < Attention::Notable {
             continue;
         }
+        if entry.kind == EntryKind::AgentEnded && matches!(shown.last(), Some(Slot::Summary { .. }))
+        {
+            held.push(slot);
+            continue;
+        }
         let summed = crate::summary::summed(entry, only);
-        if summed || crate::summary::partly_summed(entry, only) {
+        let partly = !summed && crate::summary::partly_summed(entry, only);
+        if summed || partly {
             match shown.last_mut() {
                 Some(Slot::Summary { last, .. }) => *last = at,
                 _ => shown.push(Slot::Summary {
@@ -3471,18 +3484,25 @@ fn compacted(entries: &[Entry], order: Vec<Slot>, only: Option<&str>) -> Vec<Slo
                 }),
             }
         }
-        if !summed {
+        if partly {
+            shown.push(slot);
+            shown.append(&mut held);
+        } else if !summed {
+            shown.append(&mut held);
             shown.push(slot);
         }
     }
+    shown.append(&mut held);
     shown
 }
 
 /// Whether a sub-agent's entry stays a row where the transcript sums the
-/// calls up: one that needs the operator, and a failure — a call refused or
-/// one that failed, which the agent's hand-off does not say went wrong.
+/// calls up: one that needs the operator, a failure — a call refused or
+/// one that failed, which the agent's hand-off does not say went wrong — and
+/// the agent's end, the one place the turn names it once the foot no longer
+/// lists it.
 fn asks_to_be_read(entry: &Entry) -> bool {
-    entry.kind == EntryKind::Failure
+    matches!(entry.kind, EntryKind::Failure | EntryKind::AgentEnded)
         || entry.attention >= Attention::NeedsYou
         || entry.calls.iter().any(crate::app::Call::failed)
 }
@@ -3721,9 +3741,12 @@ pub(crate) struct Anchor {
 /// read. Two such entries in a row are drawn on consecutive lines, so a
 /// session's calls read as one table rather than a list with a gap after
 /// every line; a diff or what a command printed keeps the blank line after
-/// it, and so does everything else the transcript shows.
+/// it, and so does everything else the transcript shows. A background
+/// command's end and a sub-agent's are one line with nothing under it, and
+/// are rows of the table too.
 fn is_row(entry: &Entry) -> bool {
     match entry.kind {
+        EntryKind::Background | EntryKind::AgentEnded => true,
         EntryKind::User
         | EntryKind::SubAgent
         | EntryKind::Agent
@@ -3731,7 +3754,6 @@ fn is_row(entry: &Entry) -> bool {
         | EntryKind::Tool
         | EntryKind::Failure
         | EntryKind::Notice
-        | EntryKind::Background
         | EntryKind::Turn(_)
         | EntryKind::Compacted(_) => {
             !entry.calls.is_empty()
@@ -5569,7 +5591,9 @@ fn entry_lines(
         EntryKind::Turn(_) => return Vec::new(),
         EntryKind::Compacted(row) => return crate::compaction::compacted(row, width, theme),
         EntryKind::SubAgent => return crate::calls::said(entry, width, detail, theme),
-        EntryKind::Background => return background_lines(&entry.body, width, theme),
+        EntryKind::Background | EntryKind::AgentEnded => {
+            return quiet_lines(entry, width, detail, theme);
+        }
         EntryKind::User => {
             let words = body_lines(entry, crate::bubble::room(width), detail, theme, commands);
             return crate::bubble::lines(&entry.head, words, &entry.meta, width, theme);
@@ -5781,9 +5805,11 @@ fn body_lines(
                 .collect()
         }
         EntryKind::Narration => narration_lines(entry, width, detail, theme),
-        EntryKind::Tool | EntryKind::Failure | EntryKind::Notice | EntryKind::Background => {
-            plain_lines(&entry.body, width, theme.fg)
-        }
+        EntryKind::Tool
+        | EntryKind::Failure
+        | EntryKind::Notice
+        | EntryKind::Background
+        | EntryKind::AgentEnded => plain_lines(&entry.body, width, theme.fg),
     }
 }
 
@@ -5837,29 +5863,48 @@ fn thinking_opening(row: &str, tag: &str, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Text shown as typed, wrapped to `width`, in `colour`.
-///
-/// The colour is on each span rather than on the line, because the entry's
-/// lines are rebuilt behind a gutter from their spans alone.
-/// A background command's end as the rows of one dim line, under the
-/// gutter's mark: news the foot already gave by no longer listing the
-/// command, so it is drawn as quietly as the transcript draws anything, and
-/// never in the voice the agent's words are drawn in.
-fn background_lines(said: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// A background command's end, or a sub-agent's, as the rows of one dim line
+/// under the gutter's mark: news the foot already gave by no longer listing
+/// the command or the agent, so it is drawn as quietly as the transcript
+/// draws anything, and never in the voice the agent's words are drawn in. A
+/// sub-agent's opens with its tag, in the colour its calls' tags are drawn
+/// in, but where the rows are grouped under its heading.
+fn quiet_lines(entry: &Entry, width: usize, detail: Detail, theme: &Theme) -> Vec<Line<'static>> {
     let style = Style::new().fg(theme.dim);
-    text::wrap(said.trim_end(), width.saturating_sub(GUTTER))
+    let said = entry.body.trim_end();
+    let room = width.saturating_sub(GUTTER);
+    let tag = entry
+        .agent
+        .as_deref()
+        .filter(|_| !detail.grouped)
+        .map(|agent| crate::calls::agent_tag(agent, said, room))
+        .unwrap_or_default();
+    text::wrap(&format!("{tag}{said}"), room)
         .into_iter()
         .enumerate()
         .map(|(row, piece)| {
             let lead = match row {
-                0 => format!("{} ", EntryKind::Background.glyph()),
+                0 => format!("{} ", entry.kind.glyph()),
                 _ => " ".repeat(GUTTER),
             };
-            Line::from(vec![Span::styled(lead, style), Span::styled(piece, style)])
+            let mut spans = vec![Span::styled(lead, style)];
+            match piece.strip_prefix(tag.as_str()) {
+                Some(rest) if row == 0 && !tag.is_empty() => {
+                    spans.push(Span::styled(tag.clone(), Style::new().fg(theme.agent)));
+                    spans.push(Span::styled(rest.to_owned(), style));
+                }
+                _ => spans.push(Span::styled(piece, style)),
+            }
+            Line::from(spans)
         })
+        .chain(std::iter::once(Line::from("")))
         .collect()
 }
 
+/// Text shown as typed, wrapped to `width`, in `colour`.
+///
+/// The colour is on each span rather than on the line, because the entry's
+/// lines are rebuilt behind a gutter from their spans alone.
 fn plain_lines(body: &str, width: usize, colour: Color) -> Vec<Line<'static>> {
     text::wrap(body.trim_end(), width)
         .into_iter()

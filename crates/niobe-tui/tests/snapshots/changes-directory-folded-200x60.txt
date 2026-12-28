@@ -8,22 +8,22 @@
  │                                                                                                                                               │ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  │   Read 3 files, used Notion 2 times                                                                                                           │ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
  │                                                                                                                                               │ │ ──────────────────────────────────────────────── │
- │ ✗ Notion·update… {}                                                                                                                    failed │ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
- │   └ 404 object_not_found — the page is not shared with the integration                                                                        │ └──────────────────────────────────────────────────┘
- │                                                                                                                                               │ ┏━━━━━━━━━━━━━━━━━━━━ Changes ━━━━━━━━━━━━━━━━━━━━━┓
- │ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     │ ┃ ⎇ main ↑3                                        ┃
+ │ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s                                                                                 │ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
+ │ · doc › failed: Write docs/etags.md · 0s                                                                                                      │ └──────────────────────────────────────────────────┘
+ │ ✗ Notion·update… {}                                                                                                                    failed │ ┏━━━━━━━━━━━━━━━━━━━━ Changes ━━━━━━━━━━━━━━━━━━━━━┓
+ │   └ 404 object_not_found — the page is not shared with the integration                                                                        │ ┃ ⎇ main ↑3                                        ┃
  │                                                                                                                                               │ ┃ ▾ Working tree  23 files  +≥977 −≥259            ┃
- │   Edited 1 file +6 −2                                                                                                                         │ ┃   ▾ catalog/                                     ┃
+ │ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     │ ┃   ▾ catalog/                                     ┃
  │                                                                                                                                               │ ┃     ▸ cache/  2 files                    +43  −9 ┃
- │ ◆ Rewriting the 304 test around the cached body.                                                                                              │ ┃     fetch.ts                            +149 −12 ┃
+ │   Edited 1 file +6 −2                                                                                                                         │ ┃     fetch.ts                            +149 −12 ┃
  │                                                                                                                                               │ ┃     etag.ts                              +88 −41 ┃
- │ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        │ ┃   ▾ docs/                                        ┃
+ │ ◆ Rewriting the 304 test around the cached body.                                                                                              │ ┃   ▾ docs/                                        ┃
  │                                                                                                                                               │ ┃     ▾ adr/                                       ┃
- │ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s │ ┃       0004-etags.md                      +34  −1 ┃
+ │ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        │ ┃       0004-etags.md                      +34  −1 ┃
  │                                                                                                                                               │ ┃     ▾ diagrams/                                  ┃
- │ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       │ ┃       cache.png                            —   — ┃
+ │ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s │ ┃       cache.png                            —   — ┃
  │                                                                                                                                               │ ┃     caching.md                           +64 −22 ┃
- │                                                                                                                                               │ ┃   ▾ server/                                      ┃
+ │ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       │ ┃   ▾ server/                                      ┃
  │                                                                                                                                               │ ┃     ▾ handlers/                                  ┃
  │                                                                                                                                               │ ┃       manifest.ts                        +97  −4 ┃
  │                                                                                                                                               │ ┃       health.ts                           +3 −19 ┃

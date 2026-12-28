@@ -10,7 +10,7 @@
  ┃                                                             ┃ └────────────────────────────────┘
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ ┌─────────── Changes ────────────┐
  ┃   still red — the 304 path asserts a body that is no longer ┃ │ ⎇ main ↑3                      █
- ┃   sent.                                                     █ │ ▾ Working tree  +≥977 −≥259    █
+ ┃   sent.                                                     ┃ │ ▾ Working tree  +≥977 −≥259    █
  ┃                                                             █ │   ▾ catalog/                   █
  ┃   ┌─ Build · question 2 of 2 ─────────────────────────────┐ █ │     ▾ cache/                   █
  ┃   │ Which platforms?                                      │ █ │       lru.ts           +31  −9 █

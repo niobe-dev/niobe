@@ -1213,6 +1213,10 @@ pub enum EntryKind {
     /// A shell command the backend ran in the background ending, which says
     /// how. Routine but where it failed, and drawn as one dim row.
     Background,
+    /// A sub-agent ending, under its tag: how, what it was set to do, its
+    /// calls and how long it ran. The foot listed it while it ran, so its
+    /// end is the one place the turn names it, drawn as one dim row.
+    AgentEnded,
     /// Where a turn ended, with what the turn did and spent. Drawn as
     /// nothing: the next prompt's bubble is where the next turn is seen to
     /// start, and what a turn spent is the Usage pane's to show. It is kept
@@ -1288,7 +1292,7 @@ impl EntryKind {
             Self::Narration => "∴",
             Self::Tool => "⚙",
             Self::Failure => "!",
-            Self::Notice | Self::Background => "·",
+            Self::Notice | Self::Background | Self::AgentEnded => "·",
             Self::Turn(_) => "─",
             Self::Compacted(_) => "⇣",
         }
@@ -1304,6 +1308,7 @@ impl EntryKind {
             Self::Narration
             | Self::Notice
             | Self::Background
+            | Self::AgentEnded
             | Self::Turn(_)
             | Self::Compacted(_) => theme.dim,
         }
@@ -4776,6 +4781,14 @@ impl App {
             // A call the agent still had running reports no end now that it
             // has gone, and the fold has cut it.
             Event::AgentExit { id, outcome } => {
+                // An end said twice is one end, said once.
+                let first = self
+                    .agents
+                    .get(id)
+                    .is_some_and(|agent| agent.outcome.is_none());
+                if first {
+                    self.push_agent_ended(id, *outcome);
+                }
                 if let Some(agent) = self.agents.get_mut(id) {
                     agent.outcome = Some(*outcome);
                 }
@@ -4834,6 +4847,50 @@ impl App {
 
     fn push(&mut self, entry: Entry) {
         self.entries.push(entry);
+    }
+
+    /// The row a sub-agent's end leaves in the turn, under its tag: how it
+    /// ended, its task, the calls it made since it was last set to work and
+    /// how long it ran by the clocks its spawn and its end were stamped with,
+    /// each left out where it is not known.
+    fn push_agent_ended(&mut self, id: &AgentId, outcome: AgentOutcome) {
+        let Some(agent) = self.agents.get(id) else {
+            return;
+        };
+        let how = match outcome {
+            AgentOutcome::Completed => "finished",
+            AgentOutcome::Failed => "failed",
+            AgentOutcome::Cancelled => "was stopped",
+        };
+        let mut said = format!("{how}: {}", agent.task());
+        if let Some(calls) = self.agent_calls(id) {
+            let noun = if calls == 1 { "call" } else { "calls" };
+            said.push_str(&format!(" · {calls} {noun}"));
+        }
+        let ran = agent
+            .at
+            .zip(self.at)
+            .and_then(|(began, ended)| ended.since(began));
+        if let Some(ran) = ran {
+            said.push_str(&format!(" · {}", crate::clock::spent(ran)));
+        }
+        let tag = self.sub_agent_tag(id);
+        self.agent_entries.insert(self.entries.len(), id.clone());
+        self.push(Entry {
+            queued: false,
+            attention: Attention::of(&Event::AgentExit {
+                id: id.clone(),
+                outcome,
+            }),
+            kind: EntryKind::AgentEnded,
+            head: String::new(),
+            meta: String::new(),
+            body: said,
+            streaming: false,
+            at: self.at,
+            calls: Vec::new(),
+            agent: Some(tag),
+        });
     }
 
     /// Puts in the transcript a line of the shell's own, which leaves a reply
@@ -27283,6 +27340,95 @@ mod tests {
             "held until it was shown"
         );
         assert!(app.take_file_refreshes().is_empty());
+    }
+
+    /// While a sub-agent runs the foot lists it and the turn says only that
+    /// it was started. Once it ends, the turn says so once, in a row of its
+    /// own: how it ended, what it was set to do, its calls and how long it
+    /// ran — the same live and read back, and under its own tag.
+    #[test]
+    fn an_agent_that_ended_is_one_row_in_the_turn_saying_how_with_its_calls_and_time() {
+        use std::time::{Duration, SystemTime};
+        let at = |s: u64| Stamp::new(SystemTime::UNIX_EPOCH + Duration::from_secs(s), None);
+        let call = |id: &str| {
+            [
+                Event::ToolCallStart {
+                    id: id.into(),
+                    name: "Read".to_owned(),
+                    input: "{}".to_owned(),
+                    summary: Some("fetch.py".to_owned()),
+                    agent: Some("a1".into()),
+                    touches: Vec::new(),
+                },
+                Event::ToolCallEnd {
+                    id: id.into(),
+                    name: "Read".to_owned(),
+                    input: "{}".to_owned(),
+                    output: "x".to_owned(),
+                    bytes: 1,
+                    outcome: ToolOutcome::Ok,
+                    summary: Some("fetch.py".to_owned()),
+                    exit_code: None,
+                    error: None,
+                    command: None,
+                    untrimmed: None,
+                    decided: None,
+                },
+            ]
+        };
+        let exit = Event::AgentExit {
+            id: "a1".into(),
+            outcome: AgentOutcome::Completed,
+        };
+        let mut events = vec![
+            (
+                Event::UserMessage {
+                    text: "review it".to_owned(),
+                },
+                at(0),
+            ),
+            (
+                Event::AgentSpawn {
+                    id: "a1".into(),
+                    parent: None,
+                    kind: Some("reviewer".to_owned()),
+                    label: "reviewer: Review fetch.py for bugs".to_owned(),
+                },
+                at(0),
+            ),
+        ];
+        let [start, end] = call("t1");
+        events.extend([(start, at(10)), (end, at(11))]);
+        let [start, end] = call("t2");
+        events.extend([(start, at(20)), (end, at(21))]);
+        events.extend([(exit.clone(), at(130)), (exit, at(131))]);
+
+        let mut live = app().attached();
+        for (event, stamp) in &events {
+            live.apply_at(event, *stamp);
+        }
+        let mut read_back = app();
+        read_back.extend_at(events.iter().map(|(event, stamp)| (event, *stamp)));
+
+        let ended = |app: &App| -> Vec<(Option<String>, String)> {
+            app.entries_shown()
+                .into_iter()
+                .filter(|entry| entry.kind == EntryKind::AgentEnded)
+                .map(|entry| (entry.agent.clone(), entry.body.clone()))
+                .collect()
+        };
+        let tag = live.agent_tags()[0].clone();
+        let row = (
+            Some(tag),
+            "finished: Review fetch.py for bugs · 2 calls · 2m 10s".to_owned(),
+        );
+        assert_eq!(ended(&live), std::slice::from_ref(&row));
+        assert_eq!(ended(&read_back), [row]);
+        let shown = live.entries_shown();
+        assert_eq!(
+            shown.last().map(|entry| entry.attention),
+            Some(Attention::Notable)
+        );
     }
 
     /// A command that ran in the background ending is routine news, which

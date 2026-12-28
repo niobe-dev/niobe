@@ -6,7 +6,7 @@
 ┃ ◆ Caching the etag beside the │ Diff                 F5  Ctrl+T │the LRU.    ┃
 ┃                               │ Group by agent                a │            ┃
 ┃   Edited 1 file +6 −2         │ Notable only                  n │            ┃
-┃                               │ Just one agent…               s │            █
+┃                               │ Just one agent…               s │            ┃
 ┃ ◆ Rewriting the 304 test aroun│ Project overview…             o │            █
 ┃                               │ Usage pane                shown │            █
 ┃ ◆ The notebook that demonstrat│ Changes pane              shown │hape.       █

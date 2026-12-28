@@ -321,6 +321,20 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             },
         ])
     }));
+    all.extend(check("agent ended", |p| {
+        with(vec![
+            Event::AgentSpawn {
+                id: AgentId::from("qa"),
+                parent: None,
+                kind: Some(format!("kind {p}")),
+                label: format!("agent {p}"),
+            },
+            Event::AgentExit {
+                id: AgentId::from("qa"),
+                outcome: niobe_core::event::AgentOutcome::Failed,
+            },
+        ])
+    }));
     all.extend(check("title", |p| {
         with(vec![Event::Titled {
             title: format!("title {p}"),

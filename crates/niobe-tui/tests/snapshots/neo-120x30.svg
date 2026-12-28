@@ -56,6 +56,7 @@
 <rect x="9" y="36" width="9" height="18" fill="#020803"/>
 <text x="9" y="49" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="18" y="36" width="675" height="18" fill="#020803"/>
+<text x="18" y="49" textLength="675" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9bffb0">   test file.                                                              </text>
 <rect x="693" y="36" width="9" height="18" fill="#020803"/>
 <text x="693" y="49" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="702" y="36" width="9" height="18" fill="#020803"/>
@@ -78,11 +79,7 @@
 <rect x="0" y="54" width="9" height="18" fill="#020803"/>
 <rect x="9" y="54" width="9" height="18" fill="#020803"/>
 <text x="9" y="67" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
-<rect x="18" y="54" width="9" height="18" fill="#020803"/>
-<rect x="27" y="54" width="18" height="18" fill="#020803"/>
-<text x="27" y="67" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41" font-weight="bold">◆ </text>
-<rect x="45" y="54" width="648" height="18" fill="#020803"/>
-<text x="45" y="67" textLength="648" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9bffb0">Reading catalog/fetch.ts and its callers first. Two call sites, one     </text>
+<rect x="18" y="54" width="675" height="18" fill="#020803"/>
 <rect x="693" y="54" width="9" height="18" fill="#020803"/>
 <text x="693" y="67" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="702" y="54" width="9" height="18" fill="#020803"/>
@@ -100,8 +97,10 @@
 <rect x="0" y="72" width="9" height="18" fill="#020803"/>
 <rect x="9" y="72" width="9" height="18" fill="#020803"/>
 <text x="9" y="85" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
-<rect x="18" y="72" width="675" height="18" fill="#020803"/>
-<text x="18" y="85" textLength="675" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#9bffb0">   test file.                                                              </text>
+<rect x="18" y="72" width="27" height="18" fill="#020803"/>
+<rect x="45" y="72" width="297" height="18" fill="#020803"/>
+<text x="45" y="85" textLength="297" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">Read 3 files, used Notion 2 times</text>
+<rect x="342" y="72" width="351" height="18" fill="#020803"/>
 <rect x="693" y="72" width="9" height="18" fill="#020803"/>
 <text x="693" y="85" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="702" y="72" width="9" height="18" fill="#020803"/>
@@ -125,7 +124,7 @@
 <text x="9" y="103" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="18" y="90" width="675" height="18" fill="#020803"/>
 <rect x="693" y="90" width="9" height="18" fill="#020803"/>
-<text x="693" y="103" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">█</text>
+<text x="693" y="103" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
 <rect x="702" y="90" width="9" height="18" fill="#020803"/>
 <rect x="711" y="90" width="9" height="18" fill="#020803"/>
 <text x="711" y="103" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0f6b27">│</text>
@@ -139,10 +138,14 @@
 <rect x="0" y="108" width="9" height="18" fill="#020803"/>
 <rect x="9" y="108" width="9" height="18" fill="#020803"/>
 <text x="9" y="121" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
-<rect x="18" y="108" width="27" height="18" fill="#020803"/>
-<rect x="45" y="108" width="297" height="18" fill="#020803"/>
-<text x="45" y="121" textLength="297" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">Read 3 files, used Notion 2 times</text>
-<rect x="342" y="108" width="351" height="18" fill="#020803"/>
+<rect x="18" y="108" width="9" height="18" fill="#020803"/>
+<rect x="27" y="108" width="18" height="18" fill="#020803"/>
+<text x="27" y="121" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">· </text>
+<rect x="45" y="108" width="99" height="18" fill="#020803"/>
+<text x="45" y="121" textLength="99" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">reviewer › </text>
+<rect x="144" y="108" width="432" height="18" fill="#020803"/>
+<text x="144" y="121" textLength="432" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">finished: Review catalog/cache.ts · 0 calls · 0s</text>
+<rect x="576" y="108" width="117" height="18" fill="#020803"/>
 <rect x="693" y="108" width="9" height="18" fill="#020803"/>
 <text x="693" y="121" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">█</text>
 <rect x="702" y="108" width="9" height="18" fill="#020803"/>
@@ -158,7 +161,14 @@
 <rect x="0" y="126" width="9" height="18" fill="#020803"/>
 <rect x="9" y="126" width="9" height="18" fill="#020803"/>
 <text x="9" y="139" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">║</text>
-<rect x="18" y="126" width="675" height="18" fill="#020803"/>
+<rect x="18" y="126" width="9" height="18" fill="#020803"/>
+<rect x="27" y="126" width="18" height="18" fill="#020803"/>
+<text x="27" y="139" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">· </text>
+<rect x="45" y="126" width="54" height="18" fill="#020803"/>
+<text x="45" y="139" textLength="54" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">doc › </text>
+<rect x="99" y="126" width="288" height="18" fill="#020803"/>
+<text x="99" y="139" textLength="288" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#2e8b44">failed: Write docs/etags.md · 0s</text>
+<rect x="387" y="126" width="306" height="18" fill="#020803"/>
 <rect x="693" y="126" width="9" height="18" fill="#020803"/>
 <text x="693" y="139" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff41">█</text>
 <rect x="702" y="126" width="9" height="18" fill="#020803"/>

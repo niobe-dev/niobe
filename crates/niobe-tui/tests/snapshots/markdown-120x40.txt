@@ -9,7 +9,7 @@
  ┃                                                                           ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k    │
  ┃ ✗ Bash           npm test                                   exit 1 · 0.4s ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ └──────────────────────────────────────┘
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   ┃ └──────────────────────────────────────┘
  ┃   304 path asserts a body that is no longer sent.                         █ ┌────────────── Changes ───────────────┐
  ┃                                                                           █ │ ⎇ main ↑3                            █
  ┃                                                          ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  █ │ ▾ Working tree  +≥977 −≥259          █

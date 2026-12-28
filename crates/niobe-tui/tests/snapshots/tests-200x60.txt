@@ -10,42 +10,42 @@
  ┃   ├ catalog/fetch.ts                                                                                                            7.2 kB · 1.2s ┃ │ ──────────────────────────────────────────────── │
  ┃   ├ catalog/cache.ts                                                                                                            3.1 kB · 1.2s ┃ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
  ┃   └ tests/fetch.test.ts                                                                                                         4.9 kB · 1.2s ┃ └──────────────────────────────────────────────────┘
- ┃ ⚙ Notion·search  {}                                                                                                                    1.1 kB ┃ ┌──────────────────── Changes ─────────────────────┐
- ┃ ⚙ Notion·fetch   {}                                                                                                                    2.5 kB ┃ │ ⎇ main ↑3                                        │
- ┃ ✗ Notion·update… {}                                                                                                                    failed ┃ │ ▾ Working tree  23 files  +≥977 −≥259            │
- ┃   └ 404 object_not_found — the page is not shared with the integration                                                                        ┃ │   ▾ catalog/                                     │
- ┃                                                                                                                                               ┃ │     ▾ cache/                                     │
- ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ │       lru.ts                             +31  −9 │
+ ┃ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s                                                                                 ┃ ┌──────────────────── Changes ─────────────────────┐
+ ┃ · doc › failed: Write docs/etags.md · 0s                                                                                                      ┃ │ ⎇ main ↑3                                        │
+ ┃ ⚙ Notion·search  {}                                                                                                                    1.1 kB ┃ │ ▾ Working tree  23 files  +≥977 −≥259            │
+ ┃ ⚙ Notion·fetch   {}                                                                                                                    2.5 kB ┃ │   ▾ catalog/                                     │
+ ┃ ✗ Notion·update… {}                                                                                                                    failed ┃ │     ▾ cache/                                     │
+ ┃   └ 404 object_not_found — the page is not shared with the integration                                                                        ┃ │       lru.ts                             +31  −9 │
  ┃                                                                                                                                               ┃ │       index.ts                           +12  −0 │
- ┃ ⚙ Edit           catalog/fetch.ts                                                                                                +6 −2 · 0.4s ┃ │     fetch.ts                            +149 −12 │
- ┃    41     const cached = cache.get(url);                                                                                                      ┃ │     etag.ts                              +88 −41 │
- ┃    42     const headers = new Headers(init.headers);                                                                                          ┃ │   ▾ docs/                                        │
- ┃    43 -   if (cached) headers.set("If-None-Match", cached.etag);                                                                              ┃ │     ▾ adr/                                       │
- ┃    44 -   const res = await fetch(url, init);                                                                                                 ┃ │       0004-etags.md                      +34  −1 │
- ┃    43 +   if (cached?.etag) {                                                                                                                 ┃ │     ▾ diagrams/                                  │
- ┃    44 +     headers.set("If-None-Match", cached.etag);                                                                                        ┃ │       cache.png                            —   — │
- ┃    45 +   }                                                                                                                                   ┃ │     caching.md                           +64 −22 │
- ┃    46 +   const res = await fetch(url, { ...init, headers });                                                                                 ┃ │   ▾ server/                                      │
- ┃    47 +   if (res.status === 304 && cached) return cached.body;                                                                               ┃ │     ▾ handlers/                                  │
- ┃    48     return res;                                                                                                                         ┃ │       manifest.ts                        +97  −4 │
- ┃       …                                                                                                                                       ┃ │       health.ts                           +3 −19 │
- ┃   115     cache.set(url, {                                                                                                                    ┃ │     ▾ middleware/                                │
- ┃   116 +     etag: res.headers.get("ETag"),                                                                                                    ┃ │       etag.ts                            +41 −37 │
- ┃   117       body,                                                                                                                             ┃ │     index.ts                              +8  −6 │
- ┃   └ allowed by you                                                                                                                            ┃ │   ▾ tests/                                       │
- ┃                                                                                                                                               ┃ │     ▾ fixtures/                                  │
- ┃ ◆ Rewriting the 304 test around the cached body.                                                                                              ┃ │       …09-18_manifest_not_modified.json  +97  −0 │
+ ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ┃ │     fetch.ts                            +149 −12 │
+ ┃                                                                                                                                               ┃ │     etag.ts                              +88 −41 │
+ ┃ ⚙ Edit           catalog/fetch.ts                                                                                                +6 −2 · 0.4s ┃ │   ▾ docs/                                        │
+ ┃    41     const cached = cache.get(url);                                                                                                      ┃ │     ▾ adr/                                       │
+ ┃    42     const headers = new Headers(init.headers);                                                                                          ┃ │       0004-etags.md                      +34  −1 │
+ ┃    43 -   if (cached) headers.set("If-None-Match", cached.etag);                                                                              ┃ │     ▾ diagrams/                                  │
+ ┃    44 -   const res = await fetch(url, init);                                                                                                 ┃ │       cache.png                            —   — │
+ ┃    43 +   if (cached?.etag) {                                                                                                                 ┃ │     caching.md                           +64 −22 │
+ ┃    44 +     headers.set("If-None-Match", cached.etag);                                                                                        ┃ │   ▾ server/                                      │
+ ┃    45 +   }                                                                                                                                   ┃ │     ▾ handlers/                                  │
+ ┃    46 +   const res = await fetch(url, { ...init, headers });                                                                                 ┃ │       manifest.ts                        +97  −4 │
+ ┃    47 +   if (res.status === 304 && cached) return cached.body;                                                                               ┃ │       health.ts                           +3 −19 │
+ ┃    48     return res;                                                                                                                         ┃ │     ▾ middleware/                                │
+ ┃       …                                                                                                                                       ┃ │       etag.ts                            +41 −37 │
+ ┃   115     cache.set(url, {                                                                                                                    ┃ │     index.ts                              +8  −6 │
+ ┃   116 +     etag: res.headers.get("ETag"),                                                                                                    ┃ │   ▾ tests/                                       │
+ ┃   117       body,                                                                                                                             ┃ │     ▾ fixtures/                                  │
+ ┃   └ allowed by you                                                                                                                            ┃ │       …09-18_manifest_not_modified.json  +97  −0 │
  ┃                                                                                                                                               ┃ │     etag.test.ts                        +122  −8 │
- ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │     fetch.test.ts                        +76 −14 │
+ ┃ ◆ Rewriting the 304 test around the cached body.                                                                                              ┃ │     fetch.test.ts                        +76 −14 │
  ┃                                                                                                                                               ┃ │     helpers.ts                            +5  −2 │
- ┃ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s ┃ │   ▾ web/                                         │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │   ▾ web/                                         │
  ┃                                                                                                                                               ┃ │     ▾ components/                                │
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │       Catalog.tsx                        +54 −31 │
+ ┃ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s ┃ │       Catalog.tsx                        +54 −31 │
  ┃                                                                                                                                               ┃ │       Manifest.tsx                       +18  −7 │
- ┃ ✗ Bash           cargo test                                                                                                   exit 101 · 0.4s ┃ │     ▾ hooks/                                     │
- ┃   └ ━━━━━━━━━━━━━━━━━━━━  612 passed · 3 failed · a_statement_line_037_rounds_like_the_ledger in --test statement                             ┃ │       useCatalog.ts                      +27 −18 │
- ┃                                                                                                                                               ┃ │     ▾ styles/                                    │
- ┃                                                                                                                                               ┃ │       catalog.css                        +14  −9 │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │     ▾ hooks/                                     │
+ ┃                                                                                                                                               ┃ │       useCatalog.ts                      +27 −18 │
+ ┃ ✗ Bash           cargo test                                                                                                   exit 101 · 0.4s ┃ │     ▾ styles/                                    │
+ ┃   └ ━━━━━━━━━━━━━━━━━━━━  612 passed · 3 failed · a_statement_line_037_rounds_like_the_ledger in --test statement                             ┃ │       catalog.css                        +14  −9 │
  ┃                                                                                                                                               ┃ │   ▾ scripts/                                     │
  ┃                                                                                                                                               ┃ │     seed.ts                              +22  −5 │
  ┃                                                                                                                                               ┃ │     verify.ts                             +9 −11 │

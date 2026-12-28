@@ -11,7 +11,7 @@
  ┃   │ -     if cached:                                                    │ ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   │ -         return cached.body                                        │ ┃ └──────────────────────────────────────┘
  ┃   │ -     response = get(url)                                           │ ┃ ┌────────────── Changes ───────────────┐
- ┃   │ +     if cached and cached.etag:                                    │ █ │ ⎇ main ↑3                            █
+ ┃   │ +     if cached and cached.etag:                                    │ ┃ │ ⎇ main ↑3                            █
  ┃   │ +         headers["If-None-Match"] = cached.etag                    │ █ │ ▾ Working tree  +≥977 −≥259          █
  ┃   │ +     response = get(url, headers=headers)                          │ █ │   ▾ catalog/                         █
  ┃   │                                                                     │ █ │     ▾ cache/                         █

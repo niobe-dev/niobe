@@ -1,11 +1,11 @@
  Niobe  Session  Context  Model  View  Help           example-app                        opus-5  ○ not attached  13:41
  ┏━━ > add etag support to the catalog fetcher so we stop re-downloading… ━━━┓ ┌─────────────── Usage ────────────────┐
  ┃   ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ History ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓   │
- ┃ ◆ ┃   Prompts   Sessions                                                                             4 listed  ┃   │
+ ┃   ┃   Prompts   Sessions                                                                             4 listed  ┃   │
  ┃   ┃  filter ▏type to filter                                                                                    ┃00 │
  ┃   ┃                                                                                                            ┃   │
- ┃   ┃    1m  this session     add etag support to the catalog fetcher so we stop re-downloading unchanged mani…  ┃── │
- ┃   ┃    1h  #12              and a test for the 304 path                                                        ┃   │
+ ┃ · ┃    1m  this session     add etag support to the catalog fetcher so we stop re-downloading unchanged mani…  ┃── │
+ ┃ · ┃    1h  #12              and a test for the 304 path                                                        ┃   │
  ┃ ✗ ┃    1h  #12              add etag support to the static handler ⏎…                                          ┃   │
  ┃   ┃    3d  #11              why does the resume test hang?                                                     ┃── │
  ┃   ┃                                                                                                            ┃0k │

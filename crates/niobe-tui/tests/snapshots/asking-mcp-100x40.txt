@@ -1,13 +1,13 @@
  Niobe  Session  Context  Model  View  Help    example-app           opus-5  ○ not attached  13:41
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
- ┃   Read 3 files, used Notion 2 times                         ┃ │ 5h       62%  resets 16:40     │
- ┃                                                             ┃ │    in 2h 59m · out ~14:52      │
+ ┃   0s                                                        ┃ │ 5h       62%  resets 16:40     │
+ ┃ · doc › failed: Write docs/etags.md · 0s                    ┃ │    in 2h 59m · out ~14:52      │
  ┃ ✗ Notion·update… {}                                  failed ┃ │ 7d       18%  resets Tue 15:00 │
  ┃   └ 404 object_not_found — the page is not shared with the… ┃ │    in 4d 1h · ~6.1%/d · lasts  │
  ┃                                                             ┃ │ ────────────────────────────── │
  ┃ ◆ Caching the etag beside the body so a 304 can be answered ┃ │ opus-5  100% ▓▓▓▓▓▓▓▓▓▓▓   49k │
- ┃   from the LRU.                                             █ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
- ┃                                                             █ │ ────────────────────────────── │
+ ┃   from the LRU.                                             ┃ │ cache …  86% ▓▓▓▓▓▓▓▓▓░░   40k │
+ ┃                                                             ┃ │ ────────────────────────────── │
  ┃   Edited 1 file +6 −2                                       █ │ context  13% ▓░░░░░ 25k / 200k │
  ┃                                                             █ └────────────────────────────────┘
  ┃ ◆ Rewriting the 304 test around the cached body.            █ ┌─────────── Changes ────────────┐

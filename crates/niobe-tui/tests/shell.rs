@@ -31,8 +31,9 @@ use std::time::Duration;
 use common::{
     activity_pane, at_work, metered_session, paint, running_session, screen,
     session_whose_turn_total_differs, session_with_a_long_write, session_with_a_markdown_reply,
-    session_with_a_tab_indented_reply, session_with_finished_turns, session_with_test_records,
-    session_with_two_agents_at_work, style_at, styles, styles_at, svg, unmetered_session,
+    session_with_a_tab_indented_reply, session_with_finished_turns, session_with_four_agents,
+    session_with_test_records, session_with_two_agents_at_work, style_at, styles, styles_at, svg,
+    unmetered_session,
 };
 use niobe_core::event::{
     AgentId, Backend, CompactTrigger, Event, Mode, PermissionDecision, Usage, UsageWindow,
@@ -827,6 +828,44 @@ fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
         assert!(!frame.contains(row), "{row} is on screen:\n{frame}");
     }
     assert_snapshot("agents-summed-120x30", &frame);
+}
+
+/// Four agents set to work by one prompt: the turn counts the hand-off, each
+/// agent still at work is listed once, at the foot, and each that stopped is
+/// one row in the turn saying how, with its calls and how long it ran — no
+/// row of the hand-off naming them again, and none of their calls.
+#[test]
+fn four_agents_at_work_are_listed_at_the_foot_and_each_end_is_one_row() {
+    let mut app = session_with_four_agents();
+    let frame = screen(&mut app, 120, 30);
+    assert!(frame.contains("  Started 4 agents "), "{frame}");
+    assert!(!frame.contains("Agent ×4"), "{frame}");
+    let named = |task: &str| -> Vec<String> {
+        frame
+            .lines()
+            .filter(|line| line.contains(task))
+            .map(str::to_owned)
+            .collect()
+    };
+    for task in ["Review fetch.py", "Review store.py"] {
+        let rows = named(task);
+        assert_eq!(rows.len(), 1, "{task} is listed once:\n{frame}");
+        assert!(rows[0].contains("[•_•] review"), "{frame}");
+    }
+    for (task, end) in [
+        (
+            "Review cache.py",
+            "finished: Review cache.py · 1 call · 2m 10s",
+        ),
+        ("Review etag.py", "failed: Review etag.py · 1 call · 1m 05s"),
+    ] {
+        let rows = named(task);
+        assert_eq!(rows.len(), 1, "{task} is named once:\n{frame}");
+        assert!(rows[0].contains(end), "{end}:\n{frame}");
+        assert!(!rows[0].contains("[•_•]"), "{frame}");
+    }
+    assert!(!frame.contains("catalog/fetch.py"), "{frame}");
+    assert_snapshot("agents-four-120x30", &frame);
 }
 
 /// Agents the session's shell started as programs of their own are listed
@@ -6141,18 +6180,24 @@ fn a_session_that_ended_draws_nothing_as_still_running() {
 }
 
 /// The foot of the transcript lists what is running now. An agent that
-/// finished, failed or was cancelled leaves the list, and the Activity pane's
-/// counts are where it went: a list of every agent a long session spawned
-/// buries the one at work under the ones that stopped.
+/// finished, failed or was cancelled leaves the list, its end is one row in
+/// the turn, and the Activity pane's counts are where it went: a list of
+/// every agent a long session spawned buries the one at work under the ones
+/// that stopped.
 #[test]
 fn only_a_running_agent_is_listed_and_a_finished_one_is_counted() {
     let mut app = running_session();
     let frame = screen(&mut app, 200, 60);
 
     assert!(frame.contains("[•_•] test "), "running:\n{frame}");
-    for finished in [REVIEW_TASK, DOCS_TASK] {
+    for (finished, how) in [(REVIEW_TASK, "finished"), (DOCS_TASK, "failed")] {
+        let rows: Vec<&str> = frame
+            .lines()
+            .filter(|line| line.contains(finished))
+            .collect();
+        assert_eq!(rows.len(), 1, "{finished} is named once:\n{frame}");
         assert!(
-            !frame.lines().any(|line| line.contains(finished)),
+            rows[0].contains(&format!(" › {how}: {finished}")) && !rows[0].contains("[•_•]"),
             "{finished} has stopped and is still listed:\n{frame}"
         );
     }

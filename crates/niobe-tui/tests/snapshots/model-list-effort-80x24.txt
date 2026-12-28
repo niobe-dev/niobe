@@ -6,7 +6,7 @@
 ┃ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.    ┃
 ┃                                                                              ┃
 ┃   Edited 1 file ┏━━━━━━━━━━━━━━━━━ Model ━━━━━━━━━━━━━━━━━━┓                 ┃
-┃                 ┃                                          ┃                 █
+┃                 ┃                                          ┃                 ┃
 ┃ ◆ Rewriting the ┃  › opus-5                                ┃                 █
 ┃                 ┃    sonnet-5                              ┃                 █
 ┃ ◆ The notebook t┃                                          ┃all shape.       █

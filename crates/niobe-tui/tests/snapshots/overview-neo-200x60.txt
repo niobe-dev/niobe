@@ -8,22 +8,22 @@
  ║                                                                                                                                               ║ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k                │
  ║   Read 3 files, used Notion 2 times                                                                                                           ║ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░   40k                │
  ║                                                                                                                                               ║ │ ──────────────────────────────────────────────── │
- ║ ✗ Notion·update… {}                                                                                                                    failed ║ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
- ║   └ 404 object_not_found — the page is not shared with the integration                                                                        ║ └──────────────────────────────────────────────────┘
- ║                                                                                                                                               ║ ┌──────────────────── Changes ─────────────────────┐
- ║ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ║ │ ⎇ main ↑3                                        │
+ ║ · reviewer › finished: Review catalog/cache.ts · 0 calls · 0s                                                                                 ║ │ context    13% ▓▓░░░░░░░░░░ 25k / 200k           │
+ ║ · doc › failed: Write docs/etags.md · 0s                                                                                                      ║ └──────────────────────────────────────────────────┘
+ ║ ✗ Notion·update… {}                                                                                                                    failed ║ ┌──────────────────── Changes ─────────────────────┐
+ ║   └ 404 object_not_found — the page is not shared with the integration                                                                        ║ │ ⎇ main ↑3                                        │
  ║                                                                                                                                               ║ │ ▾ Working tree  23 files  +≥977 −≥259            │
- ║   Edited 1 file +6 −2                                                                                                                         ║ │   ▾ catalog/                                     │
+ ║ ◆ Caching the etag beside the body so a 304 can be answered from the LRU.                                                                     ║ │   ▾ catalog/                                     │
  ║                                                                                                                                               ║ │     ▾ cache/                                     │
- ║ ◆ Rewriting the 304 test around the cached body.                                                                                              ║ │       lru.ts                             +31  −9 │
+ ║   Edited 1 file +6 −2                                                                                                                         ║ │       lru.ts                             +31  −9 │
  ║                                      ╔══════════════════════════════════════════════════ Project overview ══════════════════════════════════════════════════╗.ts                           +12  −0 │
- ║ ◆ The notebook that demonstrates the ║                                                                                                                      ║s                            +149 −12 │
+ ║ ◆ Rewriting the 304 test around the c║                                                                                                                      ║s                            +149 −12 │
  ║                                      ║  # What has been built in catalog                                                                                    ║                              +88 −41 │
- ║ ✗ Bash           npm test            ║                                                                                                                      ║                                      │
+ ║ ◆ The notebook that demonstrates the ║                                                                                                                      ║                                      │
  ║                                      ║  2 sessions recorded, the first started 2026-09-18 12:00 UTC and the last 2026-09-18 12:00 UTC.                      ║                                      │
- ║ ◆ Etags cached in the LRU; 304s short║                                                                                                                      ║etags.md                      +34  −1 │
+ ║ ✗ Bash           npm test            ║                                                                                                                      ║etags.md                      +34  −1 │
  ║                                      ║  ## Highlights                                                                                                       ║ams/                                  │
- ║                                      ║                                                                                                                      ║.png                            —   — │
+ ║ ◆ Etags cached in the LRU; 304s short║                                                                                                                      ║.png                            —   — │
  ║                                      ║  - 0 turns ended.                                                                                                    ║.md                           +64 −22 │
  ║                                      ║  - 6 prompts sent, 15 replies from the agent.                                                                        ║                                      │
  ║                                      ║  - 24 of 27 tool calls finished without failing.                                                                     ║ers/                                  │

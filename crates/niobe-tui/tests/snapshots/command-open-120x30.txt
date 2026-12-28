@@ -11,7 +11,7 @@
  ┃   117       body,                                                         ┃ │ context    13% ▓░░░░░░░░░ 25k / 200k │
  ┃   └ allowed by you                                                        ┃ └──────────────────────────────────────┘
  ┃                                                                           ┃ ┌────────────── Changes ───────────────┐
- ┃ ◆ Rewriting the 304 test around the cached body.                          █ │ ⎇ main ↑3                            █
+ ┃ ◆ Rewriting the 304 test around the cached body.                          ┃ │ ⎇ main ↑3                            █
  ┃                                                                           █ │ ▾ Working tree  +≥977 −≥259          █
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │   ▾ catalog/                         █
  ┃                                                                           █ │     ▾ cache/                         █

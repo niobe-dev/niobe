@@ -516,7 +516,9 @@ reviewers that encode both, for an agent working in this tree.
   and drawn after it with that call alone, and a command that exited non-zero one row saying
   how, what it printed behind Ctrl+T, its last ten lines; a hand-off to a sub-agent is counted
   from the moment it is made (`started 4 agents`), the agent itself listed once, at the foot,
-  and its own words and calls left to the view narrowed to it, which sums that agent's calls up
+  while it runs, and its end one dim row under its tag — how it ended, its task, its calls and
+  how long it ran (`failed: Review etag.py · 1 call · 1m 05s`), drawn after the run of calls it
+  came in — and its own words and calls left to the view narrowed to it, which sums that agent's calls up
   the same way; a command the backend ran in the background ending is a row only where it
   failed — one dim line of the shell's with the glyph `·`, saying how and with what exit code,
   never in the agent's voice — the foot having said the rest by no longer listing it;
