@@ -52,6 +52,13 @@ use std::sync::{Arc, Mutex};
 /// what the line put in the background.
 ///
 /// The grace between the two is [`PAUSE`], replaced by [`watch`].
+///
+/// Each group is killed until a kill finds no one left in it, half a second
+/// at most: on macOS at least, in a group of a few hundred processes whose
+/// leader was forking, or waiting on one of them, a member was left alive
+/// by the SIGKILL sent to the group, and ran on, handed to `launchd`, still
+/// in it. A kill that finds the group empty signals nobody, so
+/// a group that emptied is not signalled again.
 const WATCH: &str = r#"groups=' '
 shells=' '
 while read -r line; do
@@ -77,7 +84,13 @@ done
 for g in $shells; do kill -s KILL -- "$g" 2>/dev/null; done
 for g in $groups; do kill -s TERM -- "-$g" 2>/dev/null; done
 @pause@ 1
-for g in $groups; do kill -s KILL -- "-$g" 2>/dev/null; done
+for g in $groups; do
+  n=0
+  while kill -s KILL -- "-$g" 2>/dev/null && [ $n -lt 50 ]; do
+    @pause@ 0.01
+    n=$((n+1))
+  done
+done
 "#;
 
 /// Where [`WATCH`] names the program its grace sleeps with.
@@ -380,6 +393,60 @@ mod tests {
         (line, printed)
     }
 
+    /// A crowded group deaf to SIGTERM when the session is killed outright:
+    /// on macOS one kill of it can leave a member alive, so the reaper kills
+    /// the group again until it is empty.
+    #[test]
+    fn what_one_kill_of_a_crowded_group_missed_is_ended_too() {
+        let _alone = crate::reaping::tests::forking_alone();
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let built = dir.path().join("built");
+        let reaper = Reaper::start().expect("sh starts");
+        let mut leaders: Vec<Child> = (0..1)
+            .map(|_| {
+                let mut sh = Command::new("/bin/sh");
+                sh.args(["-c", &crate::reaping::tests::crowded_group(&built)])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0);
+                let leader = sh.spawn().expect("sh starts");
+                reaper.watch(leader.id());
+                leader
+            })
+            .collect();
+        crate::reaping::tests::built_within(&built, PATIENCE);
+
+        session_killed(&reaper);
+        assert!(
+            reaper_ended_within(&reaper, PATIENCE),
+            "the reaper never ended"
+        );
+
+        let survivors: Vec<u32> = leaders
+            .iter_mut()
+            .filter_map(|leader| {
+                let _ = leader.wait();
+                let group =
+                    rustix::process::Pid::from_raw(i32::try_from(leader.id()).expect("a pid fits"))
+                        .expect("a pid is positive");
+                let gone = Instant::now() + Duration::from_secs(2);
+                while rustix::process::test_kill_process_group(group).is_ok() {
+                    if Instant::now() >= gone {
+                        let _ = rustix::process::kill_process_group(
+                            group,
+                            rustix::process::Signal::KILL,
+                        );
+                        return Some(leader.id());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            })
+            .collect();
+        assert_eq!(survivors, Vec::<u32>::new(), "groups something outlived");
+    }
+
     /// The grace between the SIGTERM and the SIGKILL is waited out by the
     /// `sleep` found on an absolute entry of `PATH`, run by its whole path,
     /// quoted: `command -p` looks only in the system's default directories,
@@ -395,7 +462,7 @@ mod tests {
         std::fs::write(
             &found,
             format!(
-                "#!/bin/sh\necho \"$@\" > '{}'\nexec /bin/sleep \"$@\"\n",
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexec /bin/sleep \"$@\"\n",
                 slept.display()
             ),
         )
@@ -416,9 +483,13 @@ mod tests {
             reaper_ended_within(&reaper, PATIENCE),
             "the reaper never ended"
         );
-        assert_eq!(
-            std::fs::read_to_string(&slept).expect("the sleep found was run"),
-            "1\n"
+        // The grace comes first; the pauses between the kills of a group
+        // that is not yet empty are slept by the same `sleep`.
+        let slept = std::fs::read_to_string(&slept).expect("the sleep found was run");
+        assert_eq!(slept.lines().next(), Some("1"), "{slept}");
+        assert!(
+            slept.lines().skip(1).all(|pause| pause == "0.01"),
+            "{slept}"
         );
     }
 

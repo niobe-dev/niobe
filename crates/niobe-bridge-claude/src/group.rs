@@ -28,6 +28,15 @@ pub(crate) const LEFTOVERS: Duration = Duration::from_millis(250);
 /// the group it asked to end.
 const LOOK: Duration = Duration::from_millis(5);
 
+/// How long, once the group is killed, what escaped the kill is looked for
+/// and killed again. On macOS at least, in a group of a few hundred
+/// processes whose leader was forking, or waiting on one of them, a member
+/// was left alive by the SIGKILL sent to the group, and ran on, handed to
+/// `launchd`, still in it. A process killed is gone within milliseconds;
+/// this bounds a group whose kills keep missing a member, which none
+/// measured did twice.
+const ESCAPED: Duration = Duration::from_millis(500);
+
 /// The thread that settles the CLI's process group once the CLI has been
 /// reaped: asks it to end, lets go of it as soon as it is seen empty, and
 /// kills what is left after [`LEFTOVERS`].
@@ -66,8 +75,9 @@ impl Keeper {
         }
     }
 
-    /// Waits until the group is settled, which is bounded by [`LEFTOVERS`]
-    /// and a look from when the keeper was told the CLI had been reaped: what
+    /// Waits until the group is settled, which is bounded by [`LEFTOVERS`],
+    /// [`ESCAPED`] and a look from when the keeper was told the CLI had been
+    /// reaped: what
     /// a closing session does, so that nothing left in the CLI's group
     /// outlives it.
     /// A keeper not told of the reap ends at once, having signalled nothing.
@@ -92,6 +102,7 @@ fn keep(leader: u32, reaped: &Receiver<()>) {
     while group_occupied(leader) {
         if asked.elapsed() >= LEFTOVERS {
             kill_group(leader);
+            kill_what_escaped(leader);
             return;
         }
         std::thread::sleep(LOOK);
@@ -167,10 +178,96 @@ fn kill_group(leader: u32) {
 #[cfg(not(unix))]
 fn kill_group(_leader: u32) {}
 
+/// Kills again, for [`ESCAPED`] at most, whatever the kill of the group did
+/// not reach, each time straight after a look found
+/// someone there, for the reason [`group_occupied`] gives.
+fn kill_what_escaped(leader: u32) {
+    let until = Instant::now() + ESCAPED;
+    while Instant::now() < until {
+        std::thread::sleep(LOOK);
+        if !group_occupied(leader) {
+            return;
+        }
+        kill_group(leader);
+    }
+}
+
 /// The process group a CLI with process id `leader` leads.
 #[cfg(unix)]
 fn group_of(leader: u32) -> Option<rustix::process::Pid> {
     i32::try_from(leader)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// A shell line, deaf to SIGTERM, that fills a group with three hundred
+    /// `sleep`s started in the background, writes `built` once they are,
+    /// and then starts one more at a time without end, each sent SIGTERM,
+    /// which it ignores, and waited on: what one kill of the group failed
+    /// to reach every member of on macOS, measured, one `sleep` left alive
+    /// in every run with three hundred and in three of ten with a hundred,
+    /// where a quiet group of three hundred lost none. Bounded, since an
+    /// endless loop of `sleep`s in the background fills the user's process
+    /// table within seconds, which every other test on the machine then
+    /// fails to start a program for.
+    fn crowded_group(built: &std::path::Path) -> String {
+        format!(
+            "trap '' TERM; i=0; while [ $i -lt 300 ]; do /bin/sleep 60 & i=$((i+1)); done; \
+             : > '{}'; while :; do /bin/sleep 60 & kill $!; wait $!; done",
+            built.display()
+        )
+    }
+
+    /// A CLI gone that left behind a crowded group deaf to SIGTERM: the
+    /// keeper kills the group past [`LEFTOVERS`], and on macOS one kill of
+    /// it can leave a member alive. It is killed too, so nothing the CLI
+    /// started outlives the session.
+    #[test]
+    fn what_one_kill_of_a_crowded_group_missed_is_ended_too() {
+        let survivors: Vec<u32> = (0..2)
+            .filter_map(|_| {
+                let dir = tempfile::tempdir().expect("a scratch directory");
+                let built = dir.path().join("built");
+                let mut cli = Command::new("/bin/sh");
+                cli.args(["-c", &format!("( {} ) & exit 0", crowded_group(&built))])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                std::os::unix::process::CommandExt::process_group(&mut cli, 0);
+                let mut cli = cli.spawn().expect("sh starts");
+                let leader = cli.id();
+                cli.wait().expect("the CLI's sh ends at once");
+                let filled = Instant::now() + Duration::from_secs(60);
+                while !built.exists() {
+                    assert!(Instant::now() < filled, "the group was never filled");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let mut keeper = Keeper::start(leader);
+
+                keeper.reaped();
+                keeper.wait();
+
+                let group = group_of(leader).expect("a pid is positive");
+                let gone = Instant::now() + Duration::from_secs(2);
+                while rustix::process::test_kill_process_group(group).is_ok() {
+                    if Instant::now() >= gone {
+                        let _ = rustix::process::kill_process_group(
+                            group,
+                            rustix::process::Signal::KILL,
+                        );
+                        return Some(leader);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            })
+            .collect();
+
+        assert_eq!(survivors, Vec::<u32>::new(), "groups something outlived");
+    }
 }

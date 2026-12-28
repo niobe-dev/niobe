@@ -632,11 +632,7 @@ impl Hands {
                 reaper.as_ref(),
                 occupied,
             );
-            if let Ok(state) = group.state.lock()
-                && !state.let_go
-            {
-                kill(group.leader);
-            }
+            kill_unless_let_go(&group, occupied);
         });
     }
 }
@@ -745,17 +741,65 @@ impl Commands {
     fn kill_what_is_left(&self) {
         let_go_of_the_empty(&self.groups, self.reaper.as_ref(), self.occupied);
         for group in listed(&self.groups) {
-            if let Ok(state) = group.state.lock()
-                && !state.let_go
-            {
-                kill(group.leader);
-            }
+            kill_unless_let_go(&group, self.occupied);
         }
         if let Ok(mut backend) = self.backend.lock() {
             let_go_of_the_backend_once_empty(&mut backend, self.reaper.as_ref(), self.occupied);
             for &group in backend.iter() {
                 kill(group);
+                let occupied = self.occupied;
+                end_what_escaped(|| {
+                    let ours = occupied(group);
+                    if ours {
+                        kill(group);
+                    }
+                    ours
+                });
             }
+        }
+    }
+}
+
+/// Kills `group` unless it has been let go of, looked at under its own lock
+/// so that a group killed is still the session's own, and then whatever a
+/// kill did not reach ([`end_what_escaped`]), each
+/// time under that lock again: let go between, so that the thread waiting
+/// on the command's `sh` can reap it, which takes the lock first.
+fn kill_unless_let_go(group: &Group, occupied: fn(u32) -> bool) {
+    let killed = |look: bool| match group.state.lock() {
+        Ok(state) if !state.let_go && (!look || occupied(group.leader)) => {
+            kill(group.leader);
+            true
+        }
+        _ => false,
+    };
+    if killed(false) {
+        end_what_escaped(|| killed(true));
+    }
+}
+
+/// How long what escaped a group's kill is looked for and killed again. A
+/// process killed is gone within milliseconds, once whoever it was handed
+/// to reaps it; this bounds a group whose kills keep missing a member, which
+/// none measured did twice.
+const ESCAPED: Duration = Duration::from_millis(500);
+
+/// How long between two looks at whether a group killed has emptied.
+const KILLED_LOOK: Duration = Duration::from_millis(5);
+
+/// Kills again, for [`ESCAPED`] at most, what the kill of a group did not
+/// reach: on macOS at least, in a group of a few hundred processes whose
+/// leader was forking, or waiting on one of them, a member was left alive
+/// by the SIGKILL sent to the group, and ran on, handed to `launchd`, still
+/// in it. `kill_if_occupied` looks at the group and kills it straight after where someone is still in it, and
+/// says so; a group seen empty is looked at no more, since its number can
+/// then be anyone's.
+fn end_what_escaped(mut kill_if_occupied: impl FnMut() -> bool) {
+    let until = Instant::now() + ESCAPED;
+    while Instant::now() < until {
+        std::thread::sleep(KILLED_LOOK);
+        if !kill_if_occupied() {
+            return;
         }
     }
 }
@@ -2204,6 +2248,118 @@ mod tests {
             assert!(Instant::now() < until, "{what}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The group `leader` leads, once anything left in it has had two
+    /// seconds to be reaped by whoever it was handed to: `Some` where a live
+    /// process is still there, which is then killed.
+    fn survived(leader: i32) -> Option<i32> {
+        let group = rustix::process::Pid::from_raw(leader).expect("a pid is positive");
+        let gone = Instant::now() + Duration::from_secs(2);
+        while rustix::process::test_kill_process_group(group).is_ok() {
+            if Instant::now() >= gone {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                return Some(leader);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// A line whose `sh` ignores SIGTERM and runs, in the background, a
+    /// subshell that fills the group as one kill of it misses
+    /// ([`crate::reaping::tests::crowded_group`]), writing `built` once it
+    /// has, with its `sh`'s number written to `started`. A subshell, since
+    /// the line's own `sh` is killed outright first.
+    fn crowded(started: &Path, built: &Path) -> String {
+        format!(
+            "echo $$ > {}; trap '' TERM; ( {} ) & wait",
+            started.display(),
+            crate::reaping::tests::crowded_group(built)
+        )
+    }
+
+    /// The quit kills what did not end on SIGTERM, and on macOS one kill of
+    /// a crowded group can leave a member alive: it is killed too, so
+    /// nothing a command ran outlives the session.
+    #[test]
+    fn what_one_kill_of_a_crowded_group_missed_at_the_quit_is_ended_too() {
+        let _alone = crate::reaping::tests::forking_alone();
+        let survivors: Vec<i32> = (0..2)
+            .filter_map(|_| {
+                let dir = tempfile::tempdir().expect("a temporary directory can be created");
+                let started = dir.path().join("started");
+                let built = dir.path().join("built");
+                let mut commands = Commands::at(dir.path()).with_grace(Duration::from_millis(100));
+                commands
+                    .run(&ToolCallId::new("t"), &crowded(&started, &built))
+                    .expect("the command is handed on");
+                let leader = pid_in(&started);
+                crate::reaping::tests::built_within(&built, PATIENCE);
+                drop(commands);
+                survived(leader)
+            })
+            .collect();
+
+        assert_eq!(survivors, Vec::<i32>::new(), "groups something outlived");
+    }
+
+    /// A crowded group a command the CLI ran leads, deaf to SIGTERM at the
+    /// quit, is killed with whatever one kill of it missed.
+    #[test]
+    fn what_one_kill_of_a_crowded_backend_group_missed_at_the_quit_is_ended_too() {
+        let _alone = crate::reaping::tests::forking_alone();
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let built = dir.path().join("built");
+        let mut led = Command::new("/bin/sh");
+        led.args(["-c", &crate::reaping::tests::crowded_group(&built)])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut led, 0);
+        let mut led = led.spawn().expect("sh starts");
+        let leader = i32::try_from(led.id()).expect("a pid fits");
+        let (mut commands, started) = reaping_the_backend_by(dir.path(), occupied);
+        started.send(led.id()).expect("the receiver is held");
+        commands.drain();
+        crate::reaping::tests::built_within(&built, PATIENCE);
+
+        drop(commands);
+        let _ = led.wait();
+
+        assert_eq!(
+            survived(leader),
+            None,
+            "the backend's group outlived the quit"
+        );
+    }
+
+    /// A command the operator stops is killed past its grace, and what one
+    /// kill of its crowded group missed is killed too.
+    #[test]
+    fn what_one_kill_of_a_crowded_stopped_command_missed_is_ended_too() {
+        let _alone = crate::reaping::tests::forking_alone();
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let started = dir.path().join("started");
+        let built = dir.path().join("built");
+        let mut commands = Commands::at(dir.path());
+        let id = ToolCallId::new("t");
+        commands
+            .run(&id, &crowded(&started, &built))
+            .expect("the command is handed on");
+        let leader = pid_in(&started);
+        crate::reaping::tests::built_within(&built, PATIENCE);
+        commands.stop(&id);
+        // The kill comes past the grace, and its looks for what escaped
+        // after it.
+        std::thread::sleep(GRACE + ESCAPED);
+        let survivor = survived(leader);
+        drop(commands);
+
+        assert_eq!(
+            survivor, None,
+            "the stopped command's group outlived its kill"
+        );
     }
 
     #[test]
