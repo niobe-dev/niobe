@@ -657,10 +657,7 @@ reviewers that encode both, for an agent working in this tree.
   whose lights, slow disk, drifting airship and turning Earth read the same at ten frames
   a second, 50 ms for the cube, whose quarter turns would jump at ten, 33 ms for the rain — and not at all while the composer holds text, the scene held at the moment its last
   frame was drawn, since every frame is one the terminal repaints and the keys typed wait behind
-  those repaints — and `spike.rs` finds a turn that spent more than three times the tokens the session's earlier
-  turns averaged, which the loop, never the fold, keeps for the Usage pane to say by the opening
-  of the prompt that began it, quoted, and what it took against an average turn — never by a
-  turn number — which is not said in the transcript; `uncounted.rs` keeps the agents the
+  those repaints — and `uncounted.rs` keeps the agents the
   conversation's work started in processes of their own, each once by its process id and when
   it started, counted by program and model, which the Usage pane names under its model rows as
   `not counted: agent processes`, since none of their tokens reach the session; and

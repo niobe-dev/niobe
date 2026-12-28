@@ -128,13 +128,12 @@ fn a_question_about_a_skill_says_which_skill_and_what_it_is_for() {
     );
 }
 
-/// What the shell finds about a turn of its own — a turn that spent far more
-/// than the turns before it — is the panes' to show, not the conversation's:
-/// the Usage pane names the turn by its prompt and the transcript does not. The Changes pane
-/// lists what the turn changed with its counts and no tag but `new`, however
-/// it was changed.
+/// A turn that spent far more than the turns before it is called out nowhere:
+/// what it took is in the figures, and a line saying it was heavy decides
+/// nothing for the operator. The Changes pane lists what the turn changed
+/// with its counts and no tag but `new`, however it was changed.
 #[test]
-fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
+fn a_heavy_turn_is_not_called_out_and_its_changes_are_listed_with_their_counts() {
     use niobe_tui::app::WorkingFile;
 
     let file = |path: &str, added, removed| WorkingFile {
@@ -152,7 +151,6 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
         ..Repo::default()
     };
     let mut app = App::new(read(Vec::new()));
-    app.settle_spikes();
     for (step, (prompt, input)) in [
         ("read it", 1_000_u64),
         ("go on", 1_200),
@@ -182,7 +180,6 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
             after.push(file("src/main.rs", 2, 2));
         }
         app.set_repo(read(after));
-        app.settle_spikes();
     }
 
     let frame = screen(&mut app, 200, 60);
@@ -195,16 +192,8 @@ fn a_turns_own_findings_are_drawn_in_the_panes_and_not_in_the_transcript() {
     };
     assert!(row("main.rs").contains("+2 −2"), "{frame}");
     assert!(!frame.contains("by shell"), "{frame}");
-    assert!(frame.contains("“now fix it”"), "{frame}");
-    assert!(
-        frame.contains("took 5000 tokens, 4× an average turn (1100)"),
-        "{frame}"
-    );
-    assert!(
-        app.entries().iter().all(|entry| entry.head != "spike"),
-        "{:?}",
-        app.entries()
-    );
+    assert!(!frame.contains("“now fix it”"), "{frame}");
+    assert!(!frame.contains("average turn"), "{frame}");
 }
 
 fn empty_session() -> App {
@@ -773,18 +762,19 @@ fn a_cleared_conversation_is_drawn_as_a_new_session() {
 /// A turn whose CLI total came to more than its messages reported says so
 /// in words in the transcript, with the turn, the time, the CLI's session and
 /// the reply that never said what it finished at under it; and the Usage pane
-/// carries the difference on a row that says where it came from.
+/// reads each model's count as the floor it then is, with no row of its own.
 #[test]
-fn a_turn_total_beyond_its_messages_is_a_notice_with_its_detail_and_a_labelled_row() {
+fn a_turn_total_beyond_its_messages_is_a_notice_with_its_detail_and_a_floor_in_the_pane() {
     let frame = screen(&mut session_whose_turn_total_differs(), 200, 60);
     for shown in [
         "The CLI counted 120891 tokens for this turn beyond what its messages reported.",
         "turn 1 · 13:49 · CLI session 506fa4fd-8719-4564-8c62-5c6ae4b1a471",
         "no final count: msg_011Cfh9DZarQmXXnvywwTKDD (request",
-        "+121k reported by the CLI, not per message",
+        " ≥369k",
     ] {
         assert!(frame.contains(shown), "{shown} is not on screen:\n{frame}");
     }
+    assert!(!frame.contains("not per message"), "{frame}");
     assert!(!frame.contains("! error"), "{frame}");
     assert_snapshot("turn-total-differs-200x60", &frame);
 }

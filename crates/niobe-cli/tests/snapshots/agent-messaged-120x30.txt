@@ -1,14 +1,14 @@
  Niobe  Session  Context  Model  View  Help              niobe                       claude-sonnet-5-5  ○ not attached  
  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Session ─ niobe ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ ┌─────────────── Usage ────────────────┐ 
- ┃   Used ToolSearch, sent 1 message to an agent                             ┃ │ sonnet-5-5  65% ▓▓▓▓▓▓▓▓░░░░  263k   │ 
- ┃                                                                           ┃ │ haiku-5-5   35% ▓▓▓▓░░░░░░░░  142k   │ 
+ ┃   Used ToolSearch, sent 1 message to an agent                             ┃ │ sonnet-5-5  65% ▓▓▓▓▓▓▓▓░░░░ ≥262k   │ 
+ ┃                                                                           ┃ │ haiku-5-5   35% ▓▓▓▓░░░░░░░░ ≥141k   │ 
  ┃ ◆ I sent the second instruction, and the agent has resumed. I'm waiting   ┃ │ cache hit   79% ▓▓▓▓▓▓▓▓▓░░░         │ 
- ┃   for its second completion notification.                                 ┃ │ +263k reported by the CLI, not per … │ 
- ┃                                                                           ┃ └──────────────────────────────────────┘ 
- ┃ · The CLI counted 142667 tokens for this turn beyond what its messages    ┃ ┌────────────── Changes ───────────────┐ 
- ┃   reported. The session's totals hold them where the CLI's bill carried   ┃ │ ⎇ main                               │ 
- ┃   them; no message accounts for them.                                     ┃ │ ▾ Working tree  —                    │ 
- ┃   turn 2 · CLI session 06e3941f-b004-4833-8007-9be742d4c6e3 · per message ┃ │   not read yet                       │ 
+ ┃   for its second completion notification.                                 ┃ └──────────────────────────────────────┘ 
+ ┃                                                                           ┃ ┌────────────── Changes ───────────────┐ 
+ ┃ · The CLI counted 142667 tokens for this turn beyond what its messages    ┃ │ ⎇ main                               │ 
+ ┃   reported. The session's totals hold them where the CLI's bill carried   ┃ │ ▾ Working tree  —                    │ 
+ ┃   them; no message accounts for them.                                     ┃ │   not read yet                       │ 
+ ┃   turn 2 · CLI session 06e3941f-b004-4833-8007-9be742d4c6e3 · per message ┃ │                                      │ 
  ┃   0 in, 0 out, 0 cache read, 0 cache write, 0 for an hour · reported 8    █ │                                      │ 
  ┃   in, 228 out, 138868 cache read, 3563 cache write, 3563 for an hour      █ │                                      │ 
  ┃                                                                           █ │                                      │ 

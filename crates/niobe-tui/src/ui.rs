@@ -6428,18 +6428,25 @@ fn extra(windows: &UsageWindows) -> Option<(&'static str, bool)> {
 /// A wider count widens the column: see [`model_token_columns`].
 const MODEL_TOKENS: usize = 6;
 
-/// What the models' token counts, and the cache's reads under them, are drawn
-/// in this frame: [`MODEL_TOKENS`], or the widest count a row draws and its
-/// gap where that is wider — `150.0M` is — so that no count pushes the cost
-/// after it past the pane's edge, where `$12.34` cut by a column is `$12.3`.
+/// What the models' token counts are drawn in this frame: [`MODEL_TOKENS`],
+/// or the widest count a row draws and its gap where that is wider —
+/// `≥150.0M` is — so that no count pushes the cost after it past the pane's
+/// edge, where `$12.34` cut by a column is `$12.3`.
 fn model_token_columns(app: &App) -> usize {
-    let cache_read = app.session().totals().cache_read;
     models(app)
         .iter()
-        .map(|(_, tokens)| *tokens)
-        .chain([cache_read])
-        .map(|tokens| text::width(&compact(tokens)) + 1)
+        .map(|(_, tokens)| text::width(&model_tokens(app, *tokens)) + 1)
         .fold(MODEL_TOKENS, usize::max)
+}
+
+/// A model's tokens as its row writes them: what its messages reported, and
+/// that as the floor it is where the backend's turn totals carried tokens
+/// beyond what any message did, which no message says which model spent.
+fn model_tokens(app: &App, tokens: u64) -> String {
+    match beyond_messages(app) {
+        0 => compact(tokens),
+        _ => format!("≥{}", compact_floor(tokens)),
+    }
 }
 
 /// The least a model's cost is drawn in on a metered account: the widest
@@ -6470,8 +6477,7 @@ fn model_cost_columns(app: &App) -> usize {
 const CACHE_LABEL: &str = "cache hit";
 
 /// How many rows the tokens block takes: one per model that spent something
-/// and one for the cache, none where nothing has been billed yet — and one
-/// more where the backend's turn totals carried tokens no message reported.
+/// and one for the cache, none where nothing has been billed yet.
 ///
 /// The pane is sized from this before it is drawn, so it has to agree with
 /// [`spend_lines`] exactly; a test holds the two together.
@@ -6480,69 +6486,13 @@ fn spend_rows(app: &App) -> usize {
         0 => 0,
         rows => rows + 1,
     };
-    models
-        + usize::from(beyond_messages(app) > 0)
-        + app.spike().map_or(0, |_| SPIKE_ROWS)
-        + uncounted_rows(app)
-}
-
-/// How many rows [`spike_lines`] draws.
-const SPIKE_ROWS: usize = 2;
-
-/// What a turn no prompt of the operator's began is named by.
-const UNPROMPTED_SPIKE: &str = "a turn no prompt of yours began";
-
-/// The newest turn of the conversation that spent more than three times the
-/// tokens its turns before it averaged, in the theme's warning colour, each
-/// row cut to the pane:
-///
-/// ```text
-/// “fix the wrap at a wide character…”
-/// took 28.6M tokens, 3× an average turn (7.7M)
-/// ```
-///
-/// Named by the prompt that began it, which is what the operator can act on —
-/// ask less of the agent at once, or clear before such a prompt — where a turn
-/// number counts turns nobody counted. The figure says what it is measured
-/// against, since a bare `3×` leaves the reader to guess.
-fn spike_lines(
-    spike: &crate::spike::Spike,
-    width: usize,
-    theme: &Theme,
-) -> [Line<'static>; SPIKE_ROWS] {
-    let warn = Style::new().fg(theme.warn);
-    let named = match &spike.prompt {
-        Some(prompt) => format!(
-            "“{}”",
-            text::truncate(&text::controls_shown(prompt), width.saturating_sub(2))
-        ),
-        None => text::truncate(UNPROMPTED_SPIKE, width),
-    };
-    let took = format!(
-        "took {} tokens, {}× an average turn ({})",
-        compact(spike.tokens),
-        spike.times,
-        compact(spike.average),
-    );
-    [
-        Line::from(named).style(warn),
-        Line::from(text::truncate(&took, width)).style(warn),
-    ]
+    models + uncounted_rows(app)
 }
 
 /// The tokens the backend's turn totals carried beyond what the turns'
 /// messages reported, over the session.
 fn beyond_messages(app: &App) -> u64 {
     app.session().beyond_messages().total()
-}
-
-/// The row that says how many of the session's tokens no message reported
-/// and only the backend's turn totals did, labelled for where they came
-/// from: they are in the rows above wherever the backend's bill carried
-/// them, but no per-message record accounts for them.
-fn beyond_messages_line(tokens: u64, width: usize, theme: &Theme) -> Line<'static> {
-    let row = format!("+{} {BEYOND_MESSAGES_LABEL}", compact(tokens));
-    Line::from(text::truncate(&row, width)).style(Style::new().fg(theme.dim))
 }
 
 /// What heads the rows of agents started in processes of their own.
@@ -6602,9 +6552,6 @@ fn uncounted_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>>
     lines
 }
 
-/// What the row of tokens no message reported says they are.
-const BEYOND_MESSAGES_LABEL: &str = "reported by the CLI, not per message";
-
 /// The models that spent something, largest first, with their tokens.
 ///
 /// A model that spent nothing is not a model at 0% — it gets no row. Ties go
@@ -6639,15 +6586,9 @@ fn models(app: &App) -> Vec<(String, u64)> {
 fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let dim = Style::new().fg(theme.dim);
     let spent = models(app);
-    let beyond = beyond_messages(app);
-    let beyond = (beyond > 0).then(|| beyond_messages_line(beyond, width, theme));
-    let spike = app
-        .spike()
-        .into_iter()
-        .flat_map(|spike| spike_lines(spike, width, theme));
     let uncounted = uncounted_lines(app, width, theme);
     if spent.is_empty() {
-        return beyond.into_iter().chain(spike).chain(uncounted).collect();
+        return uncounted;
     }
 
     let columns = usage_label_column(app, width);
@@ -6706,7 +6647,7 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
                 &label,
                 share_label(percent, *tokens > 0, *tokens > 0 && models > 1),
                 *tokens as f64 / session_tokens as f64,
-                compact(*tokens),
+                model_tokens(app, *tokens),
                 costed.then(|| model_cost(totals, model, app.prices())),
                 Style::new().fg(theme.fg),
             )
@@ -6729,8 +6670,6 @@ fn spend_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         None,
         Style::new().fg(theme.add),
     ));
-    lines.extend(beyond);
-    lines.extend(spike);
     lines.extend(uncounted);
     lines
 }
@@ -12396,168 +12335,6 @@ mod tests {
             .collect()
     }
 
-    /// A session whose turns, each begun with the prompt beside it, spent the
-    /// tokens beside it, judged for a spike as each ended.
-    fn turns_spending(turns: &[(&str, u64)]) -> App {
-        let mut app = spending(&[]);
-        app.settle_spikes();
-        for (prompt, input) in turns {
-            app.apply(&niobe_core::event::Event::UserMessage {
-                text: (*prompt).to_owned(),
-            });
-            app.apply(&niobe_core::event::Event::Usage(Usage {
-                input: *input,
-                output: 0,
-                cache_read: 0,
-                cache_write: 0,
-                cache_write_1h: Some(0),
-                reasoning: 0,
-                model: "opus-5".to_owned(),
-                cost_usd: None,
-                settles_model: Some(false),
-                fast: false,
-            }));
-            app.apply(&niobe_core::event::Event::TurnEnded);
-            app.settle_spikes();
-        }
-        app
-    }
-
-    /// A turn past three times the average is named by the prompt that began
-    /// it, and what it spent is said against what a turn averages — never by
-    /// a turn number, which counts turns nobody counted.
-    #[test]
-    fn a_spike_is_named_by_its_prompt_and_says_what_it_took_against_an_average_turn() {
-        let app = turns_spending(&[
-            ("read the fold", 7_000_000),
-            ("and the pane", 8_400_000),
-            (
-                "fix the wrap at a wide character\nthen run the tests",
-                28_600_000,
-            ),
-        ]);
-
-        let rows = spend_of(&app, 66);
-        assert_eq!(
-            rows[rows.len() - 2..],
-            [
-                "“fix the wrap at a wide character…”",
-                "took 28.6M tokens, 3× an average turn (7.7M)",
-            ],
-            "{rows:?}"
-        );
-        assert_eq!(spend_rows(&app), rows.len());
-    }
-
-    /// Agents the session's work started in processes of their own bill the
-    /// account, but no token of theirs reaches the session: the pane names
-    /// them, by program and model and how many ran, as not counted — still
-    /// once they have ended, and whether or not the session's own agent has
-    /// spent anything yet.
-    #[test]
-    fn agents_in_processes_of_their_own_are_named_as_not_counted() {
-        use niobe_core::resources::AgentProcess;
-        use std::time::{Duration, SystemTime};
-        let agent = |pid: u32, program: &str, model: Option<&str>| AgentProcess {
-            pid,
-            program: program.to_owned(),
-            task: Some("Answer the question in question.md".to_owned()),
-            model: model.map(str::to_owned),
-            since: SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(pid)),
-        };
-        for mut app in [spending(&[]), spending(&[("claude-opus-5-5", 40_000)])] {
-            assert!(
-                !spend_of(&app, 40)
-                    .iter()
-                    .any(|row| row.contains(NOT_COUNTED)),
-                "nothing ran apart yet"
-            );
-            app.set_agent_processes(&[
-                agent(10, "niobe", Some("sonnet")),
-                agent(11, "claude", None),
-            ]);
-            app.set_agent_processes(&[
-                agent(10, "niobe", Some("sonnet")),
-                agent(12, "niobe", Some("sonnet")),
-            ]);
-            app.set_agent_processes(&[]);
-
-            let rows = spend_of(&app, 40);
-            let at = rows
-                .iter()
-                .position(|row| row == NOT_COUNTED)
-                .unwrap_or_else(|| panic!("{rows:?}"));
-            assert_eq!(
-                rows[at + 1..at + 3],
-                ["  niobe · sonnet ×2", "  claude ×1"],
-                "{rows:?}"
-            );
-            assert_eq!(spend_rows(&app), rows.len());
-
-            app.set_agent_processes(&[
-                agent(13, "codex", None),
-                agent(14, "claude", Some("haiku")),
-                agent(15, "claude", Some("opus")),
-            ]);
-            let rows = spend_of(&app, 40);
-            assert_eq!(
-                rows[rows.len() - 5..],
-                [
-                    NOT_COUNTED,
-                    "  niobe · sonnet ×2",
-                    "  claude ×1",
-                    "  claude · haiku ×1",
-                    "  and 2 more",
-                ],
-                "{rows:?}"
-            );
-            assert_eq!(spend_rows(&app), rows.len());
-        }
-    }
-
-    /// A prompt wider than the pane is cut inside its quotes, so the row
-    /// still reads as one quoted prompt.
-    #[test]
-    fn a_spikes_prompt_wider_than_the_pane_is_cut_inside_its_quotes() {
-        let app = turns_spending(&[
-            ("a", 1_000),
-            ("b", 1_000),
-            ("rewrite every reader of the transcript", 9_000),
-        ]);
-
-        let rows = spend_of(&app, 20);
-        assert_eq!(rows[rows.len() - 2], "“rewrite every rea…”", "{rows:?}");
-    }
-
-    /// A turn no prompt of the operator's began — the backend's own, once
-    /// work it left in the background ended — says so where the prompt would
-    /// be.
-    #[test]
-    fn a_spike_no_prompt_began_says_so() {
-        let mut app = turns_spending(&[("a", 1_000), ("b", 1_000)]);
-        app.apply(&niobe_core::event::Event::AssistantMessage {
-            text: "the build finished".to_owned(),
-            agent: None,
-        });
-        app.apply(&niobe_core::event::Event::Usage(Usage {
-            input: 9_000,
-            output: 0,
-            cache_read: 0,
-            cache_write: 0,
-            cache_write_1h: Some(0),
-            reasoning: 0,
-            model: "opus-5".to_owned(),
-            cost_usd: None,
-            settles_model: Some(false),
-            fast: false,
-        }));
-        app.apply(&niobe_core::event::Event::TurnEnded);
-        app.settle_spikes();
-
-        let rows = spend_of(&app, 66);
-        assert_eq!(rows[rows.len() - 2], "a turn no prompt of yours began");
-    }
-
     /// A table of published windows with one model in it, standing in for
     /// the bundled one.
     #[derive(Debug)]
@@ -12788,12 +12565,12 @@ mod tests {
         }
     }
 
-    /// Tokens only the backend's turn totals reported get a row of their own
-    /// under the cache, saying where they came from, and the pane is sized
-    /// for it.
+    /// Tokens only the backend's turn totals reported, which no message says
+    /// which model spent, get no row of their own: each model's count reads
+    /// as the floor it then is, and the pane is sized for what it draws.
     #[test]
-    fn tokens_no_message_reported_are_a_labelled_row_of_their_own() {
-        let mut app = spending(&[("opus-5", 100)]);
+    fn tokens_no_message_reported_make_each_models_count_a_floor() {
+        let mut app = spending(&[("opus-5", 100), ("haiku-4-5", 50)]);
         let counts = |input, cache_read| niobe_core::event::TokenCounts {
             input,
             output: 0,
@@ -12809,12 +12586,12 @@ mod tests {
         });
 
         let rows = spend_of(&app, 66);
-        assert_eq!(
-            rows.last().map(String::as_str),
-            Some("+118k reported by the CLI, not per message")
-        );
         assert_eq!(spend_rows(&app), rows.len());
-        assert!(rows[rows.len() - 2].starts_with(CACHE_LABEL), "{rows:?}");
+        assert_eq!(rows.len(), 3, "two models and the cache: {rows:?}");
+        assert!(rows[0].trim_end().ends_with(" ≥100"), "{rows:?}");
+        assert!(rows[1].trim_end().ends_with(" ≥50"), "{rows:?}");
+        assert!(rows[2].starts_with(CACHE_LABEL), "{rows:?}");
+        assert!(!rows.iter().any(|row| row.contains("118k")), "{rows:?}");
     }
 
     /// A model nothing was billed under is not a model at 0%: the row is

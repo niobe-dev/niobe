@@ -2750,13 +2750,6 @@ pub struct App {
     /// clear sets it back, since the conversation after one has the whole
     /// budget again.
     budget_warned: bool,
-    /// How many of the session's ended turns have been judged for a spike,
-    /// from the first time the event loop asked. `None` until then: the turns
-    /// a session read back holds were spent before this run looked.
-    spikes_judged: Option<usize>,
-    /// The newest turn of this conversation that spent more than three times
-    /// what the turns before it averaged, which the Usage pane says.
-    spike: Option<crate::spike::Spike>,
     /// The agents the conversation's work started in processes of their
     /// own, whose spend no figure of the session holds.
     uncounted: crate::uncounted::Uncounted,
@@ -3332,8 +3325,6 @@ impl App {
             budget_usd: None,
             prices: None,
             budget_warned: false,
-            spikes_judged: None,
-            spike: None,
             uncounted: crate::uncounted::Uncounted::default(),
             attached: false,
             modes_before: VecDeque::new(),
@@ -3739,9 +3730,6 @@ impl App {
             .collect();
         self.cleared_prompts.extend(sent);
         self.entries.clear();
-        // A spike is measured against its own conversation's turns, and the
-        // next conversation has none yet.
-        self.spike = None;
         self.uncounted.start_over();
         self.queued_prompts.clear();
         self.tool_entries.clear();
@@ -6319,35 +6307,6 @@ impl App {
     /// The most this session may spend, where the operator set a budget.
     pub fn budget(&self) -> Option<f64> {
         self.budget_usd
-    }
-
-    /// The newest turn of this conversation that spent more than three times
-    /// what the turns before it averaged, where one did.
-    pub(crate) fn spike(&self) -> Option<&crate::spike::Spike> {
-        self.spike.as_ref()
-    }
-
-    /// Keeps the newest turn that ended since the last call and spent more
-    /// than three times what the session's turns before it averaged, for the
-    /// Usage pane to say. Not said in the transcript: it is a figure about
-    /// the session's spending, which is the pane's to show.
-    ///
-    /// Called by the event loop and never by [`App::apply`], for the reason
-    /// [`App::settle_budget`] is: the turns a session read back holds are
-    /// taken as judged on the first call, so that opening an old session does
-    /// not call out what it spent long ago.
-    pub fn settle_spikes(&mut self) {
-        let ended = self.session.turns().len();
-        // A cleared conversation starts its turns over, and is judged from
-        // its own first turn.
-        let from = self.spikes_judged.map_or(ended, |judged| judged.min(ended));
-        self.spikes_judged = Some(ended);
-        if let Some(spike) = (from..ended)
-            .rev()
-            .find_map(|index| crate::spike::at(self.session.turns(), index))
-        {
-            self.spike = Some(spike);
-        }
     }
 
     /// Says once when the session has spent most of its budget, and once
@@ -20767,11 +20726,6 @@ mod tests {
         ]
     }
 
-    /// The spike the Usage pane says, where there is one.
-    fn spikes(app: &App) -> Vec<crate::spike::Spike> {
-        app.spike().cloned().into_iter().collect()
-    }
-
     #[test]
     fn an_error_that_ends_a_turn_names_the_turn_it_ended() {
         let mut app = app();
@@ -20799,88 +20753,6 @@ mod tests {
             .map(|entry| entry.meta.as_str())
             .collect();
         assert_eq!(errors, ["", "in turn 2"]);
-    }
-
-    /// A turn past three times the average is kept for the Usage pane by the
-    /// prompt it began with and its figures, and nothing is said of it in the
-    /// transcript.
-    #[test]
-    fn a_turn_past_three_times_the_average_is_named_once_by_its_prompt() {
-        let mut app = app();
-        app.settle_spikes();
-        for input in [1_000, 1_200, 5_000] {
-            for event in turn_of(input) {
-                app.apply(&event);
-            }
-            app.settle_spikes();
-        }
-        app.settle_spikes();
-
-        let spikes = spikes(&app);
-        assert_eq!(
-            spikes,
-            [crate::spike::Spike {
-                prompt: Some("spend 5000".to_owned()),
-                tokens: 5_000,
-                average: 1_100,
-                times: 4,
-            }]
-        );
-        assert!(
-            app.entries()
-                .iter()
-                .all(|entry| entry.kind != EntryKind::Notice),
-            "{:?}",
-            app.entries()
-        );
-    }
-
-    #[test]
-    fn a_spike_in_a_session_read_back_is_not_called_out_again() {
-        let mut app = app();
-        for input in [1_000, 1_000, 9_000] {
-            for event in turn_of(input) {
-                app.apply(&event);
-            }
-        }
-        app.settle_spikes();
-        assert!(spikes(&app).is_empty(), "{:?}", spikes(&app));
-
-        for event in turn_of(90_000) {
-            app.apply(&event);
-        }
-        app.settle_spikes();
-        assert_eq!(spikes(&app).len(), 1, "a turn ended live is still judged");
-    }
-
-    #[test]
-    fn a_cleared_conversation_is_judged_from_its_own_turns() {
-        let mut app = app();
-        app.settle_spikes();
-        for input in [1_000, 1_000, 1_000] {
-            for event in turn_of(input) {
-                app.apply(&event);
-            }
-            app.settle_spikes();
-        }
-        app.apply(&Event::Cleared);
-        app.settle_spikes();
-        for input in [100, 100, 900] {
-            for event in turn_of(input) {
-                app.apply(&event);
-            }
-            app.settle_spikes();
-        }
-        let named: Vec<Option<String>> =
-            spikes(&app).into_iter().map(|spike| spike.prompt).collect();
-        assert_eq!(
-            named,
-            [Some("spend 900".to_owned())],
-            "the third turn of the conversation the clear began"
-        );
-
-        app.apply(&Event::Cleared);
-        assert!(spikes(&app).is_empty(), "a turn of the conversation before");
     }
 
     #[test]

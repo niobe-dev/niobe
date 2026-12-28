@@ -78,7 +78,6 @@ mod separate;
 pub mod shell;
 mod slash;
 pub mod snapshots;
-mod spike;
 mod summary;
 pub mod syntax;
 mod tags;
