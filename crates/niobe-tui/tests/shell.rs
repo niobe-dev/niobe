@@ -32,8 +32,8 @@ use common::{
     activity_pane, at_work, metered_session, paint, running_session, screen,
     session_whose_turn_total_differs, session_with_a_long_write, session_with_a_markdown_reply,
     session_with_a_tab_indented_reply, session_with_finished_turns, session_with_four_agents,
-    session_with_test_records, session_with_two_agents_at_work, style_at, styles, styles_at, svg,
-    unmetered_session,
+    session_with_test_records, session_with_two_agents_at_work, session_with_work_of_mixed_widths,
+    style_at, styles, styles_at, svg, unmetered_session,
 };
 use niobe_core::event::{
     AgentId, Backend, CompactTrigger, Event, Mode, PermissionDecision, Usage, UsageWindow,
@@ -828,6 +828,68 @@ fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
         assert!(!frame.contains(row), "{row} is on screen:\n{frame}");
     }
     assert_snapshot("agents-summed-120x30", &frame);
+}
+
+/// Everything at work at the foot keeps its figures in columns that start on
+/// one cell on every row, whatever width of characters the text before them
+/// holds: each row's time ends where every other's does — the sub-agents',
+/// the agent process's and the shell command's alike — and each agent's
+/// model and its count of calls start where every other's do.
+#[test]
+fn the_work_at_the_foot_keeps_its_columns_whatever_the_width_of_its_text() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut app = session_with_work_of_mixed_widths();
+    let frame = screen(&mut app, 200, 30);
+    // The session pane's own text on a foot row, between its borders.
+    let inside = |line: &str| -> Option<String> {
+        let mut parts = line.split('┃');
+        parts.next()?;
+        parts.next().map(str::to_owned)
+    };
+    let rows: Vec<String> = frame
+        .lines()
+        .filter_map(inside)
+        .filter(|row| row.trim_start().starts_with(['├', '└']))
+        .collect();
+    let agents: Vec<&String> = rows.iter().filter(|row| row.contains("[•_•]")).collect();
+    assert_eq!(rows.len(), 5, "{frame}");
+    assert_eq!(agents.len(), 4, "three sub-agents and a process:\n{frame}");
+    assert!(rows.iter().any(|row| row.contains("$ echo 日")), "{frame}");
+
+    // A picture of the screen holds a cell's symbol per cell, the second
+    // cell of a wide character among them, so a row's cells are its
+    // graphemes.
+    let cells = |text: &str| text.graphemes(true).count();
+    let cell_of = |row: &str, at: usize| cells(&row[..at]);
+    let time_ends: Vec<usize> = rows.iter().map(|row| cells(row.trim_end())).collect();
+    assert!(
+        time_ends.windows(2).all(|pair| pair[0] == pair[1]),
+        "{time_ends:?}\n{frame}"
+    );
+    let starts = |find: &dyn Fn(&str) -> Option<usize>| -> Vec<usize> {
+        agents
+            .iter()
+            .map(|row| {
+                find(row)
+                    .map(|at| cell_of(row, at))
+                    .expect("drawn on every agent's row")
+            })
+            .collect()
+    };
+    let models = starts(&|row| {
+        ["opus", "sonnet", "haiku"]
+            .iter()
+            .filter_map(|family| row.find(family))
+            .min()
+    });
+    let calls = starts(&|row| row.find(" call"));
+    for (what, cells) in [("model", models), ("calls", calls)] {
+        assert!(
+            cells.windows(2).all(|pair| pair[0] == pair[1]),
+            "{what} starts at {cells:?}:\n{frame}"
+        );
+    }
+    assert_snapshot("work-mixed-widths-200x30", &frame);
 }
 
 /// Four agents set to work by one prompt: the turn counts the hand-off, each

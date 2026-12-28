@@ -960,6 +960,115 @@ pub fn session_with_four_agents() -> App {
     app
 }
 
+/// Everything the foot lists at work at once, its text of every width: three
+/// sub-agents whose tasks and words hold characters two cells wide, an emoji
+/// and letters with a combining accent, under tags of different lengths and
+/// models of three families, an agent at work in a process of its own, and a
+/// shell command printing wide characters, read 3m 20s after the agents were
+/// spawned on a clock that does not move.
+pub fn session_with_work_of_mixed_widths() -> App {
+    let clock = Clock::fixed(0).expect("UTC is an offset");
+    let mut app = App::new(read_repository()).with_clock(clock.clone());
+    let moment = |seconds| clock.at(UNIX_EPOCH + Duration::from_secs(seconds));
+    let began = READ_AT - 200;
+    let agents = [
+        (
+            "wide",
+            Some("reviewer"),
+            "Review 日本語のファイル.py",
+            "claude-opus-5-5",
+            "キャッシュの鍵を見ています",
+        ),
+        (
+            "crab",
+            Some("integration-test-runner"),
+            "Fix 🦀 handling in the parser",
+            "claude-sonnet-5-5",
+            "The 🦀 token is read twice.",
+        ),
+        (
+            "accent",
+            None,
+            "Check cafe\u{301} and re\u{301}sume\u{301}",
+            "claude-haiku-5-5",
+            "Both spellings are kept.",
+        ),
+    ];
+    let mut events = vec![(
+        0,
+        Event::SessionMeta(SessionMeta {
+            backend: Backend::Claude,
+            profile: "default".to_owned(),
+            model: Some("opus-5".to_owned()),
+            backend_session: None,
+        }),
+    )];
+    for (seat, (id, kind, task, model, said)) in (0..).zip(agents) {
+        let agent = AgentId::new(id);
+        events.extend([
+            (
+                seat,
+                Event::AgentSpawn {
+                    id: agent.clone(),
+                    parent: None,
+                    kind: kind.map(str::to_owned),
+                    label: task.to_owned(),
+                },
+            ),
+            (
+                seat + 10,
+                Event::ToolCallStart {
+                    id: format!("read-{id}").as_str().into(),
+                    name: "Read".to_owned(),
+                    input: "{}".to_owned(),
+                    summary: Some(format!("src/{id}.rs")),
+                    agent: Some(agent.clone()),
+                    touches: Vec::new(),
+                },
+            ),
+            (
+                seat + 10,
+                Event::AgentProgress {
+                    id: agent.clone(),
+                    model: Some(model.to_owned()),
+                    context_tokens: None,
+                    latest: None,
+                },
+            ),
+            (
+                seat + 20,
+                Event::Narration {
+                    text: said.to_owned(),
+                    agent: Some(agent),
+                },
+            ),
+        ]);
+    }
+    events.push((
+        150,
+        Event::ToolCallStart {
+            id: "echo".into(),
+            name: "Bash".to_owned(),
+            input: "{}".to_owned(),
+            summary: Some("echo 日本語 && sleep 600".to_owned()),
+            agent: None,
+            touches: Vec::new(),
+        },
+    ));
+    for (after, event) in &events {
+        app.apply_at(event, moment(began + after));
+    }
+    app.set_agent_processes(&[niobe_core::resources::AgentProcess {
+        pid: 411,
+        program: "claude".to_owned(),
+        task: Some("Translate 説明書 into English".to_owned()),
+        model: Some("claude-opus-5-5".to_owned()),
+        since: UNIX_EPOCH + Duration::from_secs(began + 100),
+    }]);
+    app.tick(Instant::now(), Some(moment(READ_AT)));
+    app
+}
+
 /// Two turns that have both ended, on a plan whose five-hour window each of
 /// them reported: the first spent 1 200 + 300 + 4 900 = 6 400 tokens in 22
 /// seconds, the second 2 100 + 180 + 18 400 + 900 = 21 580 in 38, and moved
