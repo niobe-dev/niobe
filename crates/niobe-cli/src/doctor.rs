@@ -1866,21 +1866,31 @@ mod tests {
         let script = stand_in(
             dir.path(),
             &format!(
-                "perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{0}.new\"); \
+                "[ \"$1\" = --version ] || exit 0\n\
+                 perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{0}.new\"); \
                  print $f $$; close($f); rename(\"{0}.new\", \"{0}\"); sleep 30' &\n\
                  until [ -e '{0}' ]; do sleep 0.05; done\n\
                  echo 1.0",
                 escaped.display()
             ),
         );
-        let deadline = Duration::from_secs(2);
+        // Endpoint security can hold a script's first start for seconds on a
+        // loaded Mac, which would time the machine rather than the probe: the
+        // script is started once, answering nothing, before the probe is.
+        let first = std::process::Command::new(&script)
+            .stdout(Stdio::null())
+            .status();
+        assert!(first.is_ok_and(|status| status.success()));
+        let deadline = Duration::from_secs(5);
         let started = Instant::now();
 
         let said = probe_within(&script, &["--version"], &|| false, deadline);
 
         let took = started.elapsed();
-        let _ = rustix::process::kill_process(written_pid(&escaped), rustix::process::Signal::KILL);
+        // An answer means the script saw the escaped process's number written;
+        // without one, whatever escaped ends with its own `sleep`.
         assert_eq!(said, Ok((true, "1.0\n".to_owned())));
+        let _ = rustix::process::kill_process(written_pid(&escaped), rustix::process::Signal::KILL);
         assert!(took < deadline + Duration::from_secs(5), "{took:?}");
     }
 
