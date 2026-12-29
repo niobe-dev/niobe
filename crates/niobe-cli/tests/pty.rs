@@ -6129,17 +6129,20 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     // write it.
     terminal.shows_since(mark, &format!("NIOBE42-in-{name}"));
 
-    // Ctrl+Q is the shell's in the Terminal view; the Session's quits.
-    terminal.typed(F2);
-    terminal.typed(CTRL_Q);
-    let (_, status) = ended(&mut shell);
-    assert!(status.success(), "the shell ended with {status}");
-
     let left = std::fs::read_to_string(repo.path().join("left.pid"))
         .expect("the shell ran in the repository")
         .trim()
         .parse::<i32>()
         .expect("the shell wrote a process id");
+    let before = session_listed(left);
+
+    // Ctrl+Q is the shell's in the Terminal view; the Session's quits.
+    terminal.typed(F2);
+    let quit = Instant::now();
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let quitting = quit.elapsed();
+    assert!(status.success(), "the shell ended with {status}");
     // Killed, the job is a zombie until whatever it was handed to reaps it,
     // which on a CI runner need not be soon, and a zombie runs nothing.
     let state = || {
@@ -6159,7 +6162,8 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     }
     assert!(
         !running(),
-        "the job the shell left was still running, in state {:?}; its session: {}",
+        "the job the shell left was still running, in state {:?}; its session: {}; \
+         before the quit: {before}; the quit took {quitting:?}",
         state(),
         session_listed(left)
     );
