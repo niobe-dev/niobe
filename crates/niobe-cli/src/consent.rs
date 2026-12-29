@@ -894,7 +894,7 @@ backend = "claude"
 
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 35] = [
+    const ONE_SETTING: [(&str, &str); 37] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -921,6 +921,8 @@ backend = "claude"
         ("changes", "[changes]\npull_requests = false\n"),
         ("claude", "[claude]\nscheduled_tasks = true\n"),
         ("claude", "[claude]\nscheduled_tasks = false\n"),
+        ("update", "[update]\nauto = true\n"),
+        ("update", "[update]\nauto = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (

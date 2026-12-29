@@ -1472,3 +1472,161 @@ fn every_word_for_off_installs_niobe_alone() {
         assert_no_logos(root.path());
     }
 }
+
+/// A newer release in `root/newer`, laid out as the release workflow
+/// publishes one: its archives holding `stand_in`, `install.sh`, and the
+/// `version` file naming `version`.
+fn newer_release(root: &Path, stand_in: &str, version: &str) -> PathBuf {
+    let release = release_of(&root.join("newer"), stand_in);
+    fs::copy(installer(), release.join("install.sh")).expect("the release directory is writable");
+    fs::write(release.join("version"), format!("{version}\n"))
+        .expect("the release directory is writable");
+    release
+}
+
+/// Runs the updater the installer left in `root/bin`, asking it `what`, with
+/// the newest release at `release` and Logos' newest at `logos`.
+fn update(root: &Path, release: &Path, logos: &Path, what: &str) -> Output {
+    Command::new(root.join("bin/niobe-update"))
+        .arg(what)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", root)
+        .env("NIOBE_UPDATE_URL", format!("file://{}", release.display()))
+        .env("LOGOS_DOWNLOAD_URL", format!("file://{}", logos.display()))
+        .output()
+        .expect("the installer made the updater executable")
+}
+
+fn version_of(binary: &Path) -> String {
+    let printed = Command::new(binary)
+        .arg("--version")
+        .output()
+        .expect("the installer made the binary executable");
+    String::from_utf8_lossy(&printed.stdout).into_owned()
+}
+
+#[test]
+fn the_installer_leaves_an_updater_that_names_the_newest_release() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+    let newer = newer_release(root.path(), "#!/bin/sh\necho 'niobe 9.9.10'\n", "v9.9.10");
+
+    let output = update(
+        root.path(),
+        &newer,
+        &logos_release_dir(root.path()),
+        "latest",
+    );
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "v9.9.10\n");
+}
+
+#[test]
+fn the_updater_refuses_a_version_file_that_names_no_release() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+    for named in ["9.9.10", "v9.9", "v9.9.10-rc1", "v9.9.10\u{1b}[2J", ""] {
+        let newer = newer_release(root.path(), STAND_IN, named);
+
+        let output = update(
+            root.path(),
+            &newer,
+            &logos_release_dir(root.path()),
+            "latest",
+        );
+
+        assert!(!output.status.success(), "{named:?} was taken");
+        assert!(output.stdout.is_empty(), "{named:?} printed something");
+        assert!(
+            said(&output).contains("names no version"),
+            "{}",
+            said(&output)
+        );
+    }
+}
+
+#[test]
+fn the_updater_installs_the_newest_release_where_niobe_is() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+    let newer = newer_release(root.path(), "#!/bin/sh\necho 'niobe 9.9.10'\n", "v9.9.10");
+
+    let output = update(
+        root.path(),
+        &newer,
+        &logos_release_dir(root.path()),
+        "install",
+    );
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(version_of(&root.path().join("bin/niobe")), "niobe 9.9.10\n");
+    assert!(
+        root.path().join("bin/niobe-update").is_file(),
+        "the update left no updater for the next one"
+    );
+    assert_no_logos(root.path());
+}
+
+#[test]
+fn the_updater_updates_logos_where_it_is_beside_niobe() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    logos_release(root.path(), LOGOS_STAND_IN);
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+    let newer = newer_release(root.path(), "#!/bin/sh\necho 'niobe 9.9.10'\n", "v9.9.10");
+    let newer_logos = logos_release(
+        &root.path().join("newer"),
+        "#!/bin/sh\necho 'logos 9.9.10'\n",
+    );
+
+    let output = update(root.path(), &newer, &newer_logos, "install");
+
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(version_of(&root.path().join("bin/logos")), "logos 9.9.10\n");
+}
+
+#[test]
+fn the_updater_installs_nothing_from_a_release_that_cannot_be_downloaded() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+    let empty = root.path().join("empty");
+    fs::create_dir_all(&empty).expect("the temporary directory is writable");
+
+    let output = update(
+        root.path(),
+        &empty,
+        &logos_release_dir(root.path()),
+        "install",
+    );
+
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains("could not download"),
+        "{}",
+        said(&output)
+    );
+    assert_eq!(version_of(&root.path().join("bin/niobe")), "niobe 9.9.9\n");
+}
+
+#[test]
+fn the_updater_asked_nothing_it_knows_says_what_it_does() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let installed = install(root.path(), &release(root.path()));
+    assert!(installed.status.success(), "{}", said(&installed));
+
+    let output = update(
+        root.path(),
+        &root.path().join("none"),
+        &root.path().join("none"),
+        "now",
+    );
+
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output));
+    assert!(said(&output).contains("latest"), "{}", said(&output));
+}

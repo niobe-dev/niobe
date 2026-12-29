@@ -4,7 +4,9 @@
 # Builds the niobe binary for every target install.sh knows and publishes it to
 # a GitHub Release, with a SHA-256 beside each archive and the installer itself,
 # so that `releases/latest/download/install.sh` is always the script that
-# matches the archives next to it.
+# matches the archives next to it, and a `version` file naming the release:
+# the niobe-update that install.sh leaves beside niobe reads
+# `releases/latest/download/version` to learn which release is the newest.
 #
 # A pushed tag `v<version>` publishes; the tag must equal the workspace version,
 # so the binary's `--version` says what the release is called. Run by hand, the
@@ -179,11 +181,12 @@ jobs:
             notes=(--generate-notes)
           fi
 
+          printf '%s\n' "${GITHUB_REF_NAME}" > version
           gh release create "${GITHUB_REF_NAME}" \
             --verify-tag \
             --title "niobe ${GITHUB_REF_NAME}" \
             "${notes[@]}" \
-            dist/* install.sh
+            dist/* install.sh version
 
   # The Homebrew formula, written from the checksums this release published and
   # committed to the tap, so the two cannot name different archives. It runs

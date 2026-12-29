@@ -38,6 +38,7 @@ use crate::terminal::{
 };
 use crate::trust;
 use crate::ui;
+use crate::updates::{NoUpdates, Updates};
 use crate::watch::{Unwatched, Watch};
 
 /// How long the loop waits for a key before looking at the shutdown flag.
@@ -148,6 +149,9 @@ pub struct Around<'a> {
     /// What runs the operator's own shell for the Terminal view, asked once
     /// a tick for its screen and never waited on.
     pub console: &'a mut dyn Console,
+    /// What updates niobe, asked once a tick what it has to tell the
+    /// operator and never waited on.
+    pub updates: &'a mut dyn Updates,
 }
 
 // By hand, because not every one of them can say what it holds.
@@ -218,6 +222,7 @@ pub fn ask_trust(app: App, question: trust::Question) -> io::Result<Option<trust
             files: &mut Unfiled::default(),
             logos: &mut NoLogos,
             console: &mut NoConsole::default(),
+            updates: &mut NoUpdates,
         },
     )?;
     Ok(match ended {
@@ -428,6 +433,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         files,
         logos,
         console,
+        updates,
     } = around;
     let mut ended = Ended::Quit;
     app.set_logos_absent(logos.absent());
@@ -462,6 +468,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             fold_files(app, files);
             fold_logos(app, journal, logos);
             fold_console(app, console);
+            fold_updates(app, journal, updates);
             // Whatever a read of the repository has finished with since the last
             // tick. Nothing is waited on here: an unfinished or failed read says
             // nothing and the pane keeps what it had.
@@ -850,6 +857,21 @@ fn fold_commit(app: &mut App, watch: &mut dyn Watch) {
 /// Hands the operator's shell what the Terminal view asked of it since the
 /// last pass — its start, a new size, what was typed — and takes in its
 /// screen where that changed. Nothing here waits on the shell.
+/// What the binary has to say of niobe updating itself, each a notice kept
+/// with the session.
+fn fold_updates(app: &mut App, journal: &mut dyn Journal, updates: &mut dyn Updates) {
+    while let Some(message) = updates.said() {
+        notice(app, journal, message);
+    }
+}
+
+/// `message` said to the operator as a notice, kept with the session.
+fn notice(app: &mut App, journal: &mut dyn Journal, message: String) {
+    let said = SessionEvent::Notice { message };
+    journal.append(&said);
+    app.apply(&said);
+}
+
 fn fold_console(app: &mut App, console: &mut dyn Console) {
     if let Some(size) = app.take_console_start() {
         console.start(size);
@@ -868,9 +890,7 @@ fn fold_console(app: &mut App, console: &mut dyn Console) {
 
 fn fold_logos(app: &mut App, journal: &mut dyn Journal, logos: &mut dyn Logos) {
     while let Some(message) = logos.said() {
-        let said = SessionEvent::Notice { message };
-        journal.append(&said);
-        app.apply(&said);
+        notice(app, journal, message);
     }
     for asked in app.take_logos_asks() {
         logos.ask(asked);
@@ -2019,6 +2039,38 @@ mod tests {
                     .iter()
                     .any(|body| body.contains("Logos is not installed")),
             "{drawn:?}"
+        );
+    }
+
+    impl Updates for Saying {
+        fn said(&mut self) -> Option<String> {
+            self.0.pop_front()
+        }
+    }
+
+    #[test]
+    fn what_an_update_says_is_a_notice_kept_with_the_session_and_drawn() {
+        let mut app = App::new(Repo::default());
+        let mut kept = Kept::default();
+        let mut updates = Saying(VecDeque::from(["niobe 9.9.10 is installed".to_owned()]));
+
+        fold_updates(&mut app, &mut kept, &mut updates);
+        fold_updates(&mut app, &mut kept, &mut updates);
+
+        let kept: Vec<&str> = kept
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Notice { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, ["niobe 9.9.10 is installed"]);
+        assert!(
+            app.entries()
+                .iter()
+                .any(|entry| entry.body.contains("niobe 9.9.10 is installed")),
+            "the notice was not drawn"
         );
     }
 

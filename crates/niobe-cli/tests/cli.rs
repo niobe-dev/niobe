@@ -2963,3 +2963,18 @@ fn the_settings_gate_blocks_skills_and_what_it_cannot_read_and_lets_managed_sett
     let garbled = config_change_gate(b"\xff\xfe not json");
     assert_eq!(garbled.status.code(), Some(2));
 }
+
+#[test]
+fn a_niobe_not_installed_by_the_installer_says_nothing_beside_it_updates_it() {
+    let dir = tempfile::tempdir().expect("a temporary directory can be made");
+
+    let output = niobe(dir.path(), &["update"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("was not installed by install.sh")
+            && stderr(&output).contains("releases/latest/download/install.sh | sh"),
+        "{}",
+        stderr(&output)
+    );
+}

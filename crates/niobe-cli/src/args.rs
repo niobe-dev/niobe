@@ -71,6 +71,9 @@ pub enum Command {
         /// `--json` was given: the same report for an issue, as JSON.
         json: bool,
     },
+    /// Install niobe's newest release where it is newer than this one,
+    /// through the updater install.sh left beside niobe.
+    Update,
     /// Show what this repository's config would put in force, values
     /// included, and record it as one whose profiles may start a backend with
     /// the environment, arguments and refresh command they name once the
@@ -458,6 +461,10 @@ fn command(args: &[&str], prompt: Option<&str>) -> Result<Command, String> {
         ["doctor", rest @ ..] => {
             no_more(rest)?;
             Command::Doctor { json: false }
+        }
+        ["update", rest @ ..] => {
+            no_more(rest)?;
+            Command::Update
         }
         ["trust", "--yes", rest @ ..] => {
             no_more(rest)?;
@@ -854,6 +861,13 @@ mod tests {
             Err("unexpected argument `b`".to_owned())
         );
         assert!(invocation(&["prices", "--profile", "work"]).is_err());
+    }
+
+    #[test]
+    fn update_takes_no_argument() {
+        assert_eq!(parsed(&["update"]), Ok(Command::Update));
+        assert!(parsed(&["update", "now"]).is_err());
+        assert!(invocation(&["update", "--profile", "work"]).is_err());
     }
 
     #[test]

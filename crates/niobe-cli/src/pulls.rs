@@ -3,7 +3,7 @@
 
 //! The checked-out branch's pull requests, as `gh` answers for them.
 //!
-//! The one network call Niobe makes that is not a backend's: off unless the
+//! The one network call Niobe makes that is not a backend's or its own update's: off unless the
 //! user's own config turns `[changes] pull_requests` on, and then made by the
 //! official `gh` CLI with whatever sign-in it already holds, never with
 //! anything Niobe reads of it. Asked only of `github.com`, by the repository
@@ -17,22 +17,18 @@
 //! every [`EVERY`], which is how a merge made on GitHub reaches the pane.
 //!
 //! A `gh` still being asked when the session ends is killed with its group by
-//! [`Asking`], which the session's own thread holds, since the thread that
-//! asks it ends with the process wherever it stands; and the session's reaper
-//! is told of the group while it runs, so a session killed outright ends it
-//! too.
+//! [`Asking`], which the session's own thread holds, and the session's reaper
+//! is told of the group while it runs ([`crate::flight`]).
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use niobe_tui::app::{PullRequest, PullRequests, PullState, Repo};
 
+use crate::flight::{Flight, Grounding, asked, first_line};
 use crate::reaper::Reaper;
-use crate::reaping::{end_and_reap, has_ended, own_group};
 
 /// How often the pull requests are asked for again while nothing here moved.
 const EVERY: Duration = Duration::from_secs(120);
@@ -58,39 +54,9 @@ struct Wanted {
     ahead: u32,
 }
 
-/// The `gh` being asked, as the thread asking it and the session that ends it
-/// both see it.
-#[derive(Debug, Default)]
-struct Flight {
-    /// The process group the `gh` being asked leads, from its start until
-    /// that group is ended, which is before its leader is reaped: until then
-    /// the number can be no other group's.
-    group: Option<u32>,
-    /// Whether the session has ended, after which no `gh` is started.
-    ended: bool,
-    /// Told of each group while it runs, so that a session killed outright,
-    /// which drops nothing, still has it ended.
-    reaper: Option<Reaper>,
-}
-
-/// Ends the `gh` being asked, and what it started, when it is dropped with
-/// the session: the thread asking it would kill it only at its deadline, and
-/// that thread ends with the process wherever it stands.
-#[derive(Debug)]
-pub(crate) struct Asking(Arc<Mutex<Flight>>);
-
-impl Drop for Asking {
-    fn drop(&mut self) {
-        let mut flight = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        flight.ended = true;
-        if let Some(group) = flight.group {
-            kill_group(group);
-        }
-        // The session's own way out is what ends the reaper, which this clone
-        // would otherwise keep alive in the thread asking `gh`.
-        flight.reaper = None;
-    }
-}
+/// What ends the `gh` being asked, and what it started, once the session
+/// drops it.
+pub(crate) type Asking = Grounding;
 
 /// The reading thread's side of the thread that asks `gh`.
 #[derive(Debug)]
@@ -127,11 +93,8 @@ impl Pulls {
     ) -> (Self, Asking) {
         let (ask, asked) = channel();
         let (answered, answers) = channel();
-        let flight = Arc::new(Mutex::new(Flight {
-            reaper: reaper.cloned(),
-            ..Flight::default()
-        }));
-        let (root, program, flying) = (root.to_path_buf(), program.to_path_buf(), flight.clone());
+        let (flying, asking) = Flight::telling(reaper);
+        let (root, program) = (root.to_path_buf(), program.to_path_buf());
         std::thread::spawn(move || {
             keep_asking((&root, &program, deadline), &flying, &asked, &answered);
         });
@@ -141,7 +104,7 @@ impl Pulls {
             asked: None,
             now: PullRequests::Unasked,
         };
-        (pulls, Asking(flight))
+        (pulls, asking)
     }
 
     /// What the pane is to show of the pull requests beside `repo`, a read
@@ -250,110 +213,26 @@ fn gh_pr_list(
         .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
         .env("GH_SPINNER_DISABLED", "1")
         .env("NO_COLOR", "1")
-        .env_remove("GH_REPO")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    own_group(&mut command);
-    let mut child = flown(&mut command, flight)?;
-    let stdout = drained(child.stdout.take(), PRINTED_BYTES);
-    let stderr = drained(child.stderr.take(), SAID_BYTES);
-    let started = Instant::now();
-    let answered = loop {
-        match has_ended(&mut child) {
-            Ok(true) => break true,
-            Ok(false) if started.elapsed() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(false) | Err(_) => break false,
-        }
-    };
-    let reaped = landed(flight, &mut child);
-    if !answered {
-        return Err(format!("gh did not answer in {} s", deadline.as_secs()));
-    }
-    let status = reaped.map_err(|e| format!("cannot wait for gh: {e}"))?;
-    let printed = stdout
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    let said = stderr
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    match status.success() {
-        true => Ok(printed),
-        false => Err(first_line(&said).unwrap_or_else(|| format!("gh failed: {status}"))),
-    }
-}
-
-/// `command` started, its group kept in `flight` and told to the reaper.
-///
-/// Started while `flight` is held, so that a session ending meanwhile either
-/// finds the group there to kill or keeps it from starting at all.
-fn flown(command: &mut Command, flight: &Mutex<Flight>) -> Result<Child, String> {
-    let mut flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
-    if flight.ended {
-        return Err("the session has ended".to_owned());
-    }
-    let child = command.spawn().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "gh is not installed".to_owned(),
-        _ => format!("cannot run gh: {e}"),
-    })?;
-    flight.group = Some(child.id());
-    if let Some(reaper) = &flight.reaper {
-        reaper.watch(child.id());
-    }
-    Ok(child)
-}
-
-/// `child`, which has ended or is past its deadline, reaped once what is
-/// left of the group it leads is ended ([`end_and_reap`]): a `gh` that
-/// answered may have left a `git` it started, and one past its deadline is
-/// killed with all of it.
-///
-/// The group is taken out of `flight` first, so that the session ending
-/// meanwhile never signals its number after the reap; and the reaper is told
-/// it is gone once it is seen empty, while one that is not stays the
-/// reaper's to end.
-fn landed(flight: &Mutex<Flight>, child: &mut Child) -> std::io::Result<ExitStatus> {
-    let group = child.id();
-    flight.lock().unwrap_or_else(PoisonError::into_inner).group = None;
-    let reaped = end_and_reap(child);
-    if emptied(group) {
-        let flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(reaper) = &flight.reaper {
-            reaper.forget(group);
+        .env_remove("GH_REPO");
+    let answered = asked(
+        &mut command,
+        flight,
+        ("gh", deadline),
+        (PRINTED_BYTES, SAID_BYTES),
+    )?;
+    match answered.status.success() {
+        true => Ok(answered.printed),
+        false => {
+            Err(first_line(&answered.said)
+                .unwrap_or_else(|| format!("gh failed: {}", answered.status)))
         }
     }
-    reaped
 }
 
 /// A directory that holds no repository of the operator's, for `gh` to run
 /// in.
 fn neutral_dir() -> PathBuf {
     std::env::temp_dir()
-}
-
-/// What `pipe` carries, read on a thread of its own up to `bound` bytes.
-pub(crate) fn drained(
-    pipe: Option<impl std::io::Read + Send + 'static>,
-    bound: u64,
-) -> Option<std::thread::JoinHandle<Vec<u8>>> {
-    pipe.map(|pipe| {
-        std::thread::spawn(move || {
-            let mut read = Vec::new();
-            let _ = pipe.take(bound).read_to_end(&mut read);
-            read
-        })
-    })
-}
-
-/// The first line of what a failed `gh` said that holds anything.
-fn first_line(said: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(said)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_owned)
 }
 
 /// The pull requests `gh pr list --json number,title,state,isDraft` printed,
@@ -387,66 +266,11 @@ fn pull_request(pull: &serde_json::Value) -> Result<PullRequest, String> {
     })
 }
 
-/// Whether the group a reaped `gh` led, `group`, is gone, looked at until it
-/// is or [`GROUP_LOOKS`] times, ten milliseconds apart, so a second at most,
-/// spent only on the thread that asks `gh`: what was in it was killed while
-/// its leader held its number, and a process on its way out keeps it a
-/// moment.
-///
-/// Looked at with no signal, since its leader is reaped: a number given to
-/// another group meanwhile is only taken for this one not yet gone. Until
-/// nothing is left, and only that ends it: macOS refuses a look at a group
-/// with `EPERM` while it still holds a process on its way out, which a loop
-/// that stopped at any error would read as a group already gone.
-#[cfg(unix)]
-fn emptied(group: u32) -> bool {
-    let Some(group) = group_of(group) else {
-        return false;
-    };
-    for _ in 0..GROUP_LOOKS {
-        match rustix::process::test_kill_process_group(group) {
-            Err(rustix::io::Errno::SRCH) => return true,
-            Ok(()) | Err(_) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    false
-}
-
-/// Kills the process group `group` leads, once and without waiting: what the
-/// session's own thread does as it ends, where the thread asking `gh` reaps
-/// it if it is still there to.
-#[cfg(unix)]
-fn kill_group(group: u32) {
-    if let Some(group) = group_of(group) {
-        // A group already gone is what this was for.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-}
-
-/// The process group a process numbered `leader` leads.
-#[cfg(unix)]
-fn group_of(leader: u32) -> Option<rustix::process::Pid> {
-    i32::try_from(leader)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-}
-
-/// The most times a reaped `gh`'s group is looked at before it is left to
-/// the reaper.
-#[cfg(unix)]
-const GROUP_LOOKS: usize = 100;
-
-#[cfg(not(unix))]
-fn emptied(_group: u32) -> bool {
-    false
-}
-
-#[cfg(not(unix))]
-fn kill_group(_group: u32) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::process::{Command, Stdio};
 
     /// A stand-in `gh` in `dir` that runs `body` as `sh`, and leaves its
     /// arguments in `args.txt` beside it.
@@ -613,11 +437,7 @@ mod tests {
             ),
         );
         let reaper = Reaper::start().expect("sh starts");
-        let flight = Mutex::new(Flight {
-            group: None,
-            ended: false,
-            reaper: Some(reaper),
-        });
+        let (flight, _grounding) = Flight::telling(Some(&reaper));
 
         let answer = gh_pr_list(&answering, ("github.com/o/n", "b"), &flight, NEVER);
 
@@ -628,7 +448,7 @@ mod tests {
             "what gh left running outlived its answer"
         );
         assert_eq!(
-            flight.lock().expect("nothing else holds it").group,
+            flight.lock().expect("nothing else holds it").group(),
             None,
             "the group was left for the session to signal"
         );

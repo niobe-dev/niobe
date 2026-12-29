@@ -93,6 +93,7 @@ mod tree;
 pub mod trust;
 pub mod ui;
 mod uncounted;
+pub mod updates;
 pub mod usage;
 pub mod watch;
 mod written;
@@ -124,6 +125,7 @@ pub use terminal::{Shutdown, Stop, TerminalGuard, install_panic_hook};
 pub use text::{controls_shown, width};
 pub use theme::{Theme, classic, cyber, neo, nexus, stellar};
 pub use ui::{Billed, MIN_SIZE, OLDER_RECORDING, WIDE_COLUMNS, cost_of, draw, session_cost};
+pub use updates::{NoUpdates, Updates};
 pub use watch::{Unwatched, Watch};
 
 #[cfg(test)]

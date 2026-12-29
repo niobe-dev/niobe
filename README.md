@@ -70,6 +70,22 @@ and `NIOBE_LOGOS=0` installs niobe alone. Niobe works without Logos: where `logo
 fetched the script says so and niobe stays installed, and a `logos` already on your `PATH` is left
 as it is. It edits no shell profile and asks for no `sudo`.
 
+Niobe keeps itself up to date. Once a day, as it opens, it asks for the newest release and, where
+that is newer, installs it over the binary on disk; the session already running goes on with the
+copy it started from, says so, and the next start runs the new one. Logos is updated with it where
+it is beside niobe. The download goes through `niobe-update`, a short script the installer leaves
+beside `niobe`, and is checked against its SHA-256 as the first install was; niobe's own binary
+reaches no address but the backends'. `niobe update` updates now. To turn the daily check off, put
+
+```toml
+[update]
+auto = false
+```
+
+in `~/.config/niobe/config.toml` (a repository's config cannot turn it on or off), or set
+`NIOBE_NO_UPDATE=1`, as a CI job would. A niobe installed by Homebrew is updated by
+`brew upgrade niobe`, and one built from source is left as it is.
+
 On Windows, run the same line inside WSL: Niobe has no native Windows build yet, and under WSL it
 is the Linux binary.
 
@@ -304,8 +320,8 @@ in your own `~/.config/niobe/config.toml` lists the checked-out branch's pull re
 Changes pane — open, draft, merged or closed — under a header counting the open and the merged.
 They are asked of GitHub by the official `gh` CLI with its own sign-in, for a branch whose upstream
 is on `github.com`, once its upstream is known and again after each commit and push, and every two
-minutes otherwise. This is the one network call Niobe makes that is not a backend's, so it is off
-by default, and a repository's config can turn it off but never on, even once trusted.
+minutes otherwise. Besides fetching its own updates, this is the one network call Niobe makes that
+is not a backend's, so it is off by default, and a repository's config can turn it off but never on, even once trusted.
 
 ```toml
 [claude]

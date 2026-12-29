@@ -28,6 +28,7 @@ mod cost;
 mod desktop;
 mod doctor;
 mod files;
+mod flight;
 mod follow;
 mod headless;
 mod history;
@@ -61,6 +62,7 @@ mod stdout;
 mod summary;
 mod themes;
 mod trim;
+mod update;
 mod writer;
 
 use std::io::{self, IsTerminal, Write};
@@ -420,6 +422,10 @@ fn run_other(command: Command, profile: Option<&str>, asked: &Asked) -> Result<(
         Command::Cost { narrowing, format } => print_cost(narrowing, format),
         Command::Profiles => list_profiles(profile),
         Command::Doctor { json } => run_doctor(json),
+        Command::Update => {
+            say!("{}", update::by_hand()?);
+            Ok(())
+        }
         Command::Resources => print_resources(),
         Command::Trust { yes } => trust(yes),
         Command::Untrust => untrust(),
@@ -801,6 +807,9 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     // Before the loop borrows the commands; dropped before them, so the
     // shell's session is ended while their reaper still holds it.
     let mut own_shell = console_for(&root, started.commands.reaper());
+    // Dropped before the commands too, ending an updater still running while
+    // their reaper still holds it.
+    let mut updating = update::start(loaded.config.auto_update(), started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -824,6 +833,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             files: &mut editor_files,
             logos: &mut heard,
             console: &mut *own_shell,
+            updates: &mut updating,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -1260,6 +1270,9 @@ fn resume(
     // Before the loop borrows the commands; dropped before them, so the
     // shell's session is ended while their reaper still holds it.
     let mut own_shell = console_for(&root, started.commands.reaper());
+    // Dropped before the commands too, ending an updater still running while
+    // their reaper still holds it.
+    let mut updating = update::start(loaded.config.auto_update(), started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -1283,6 +1296,7 @@ fn resume(
             files: &mut editor_files,
             logos: &mut heard,
             console: &mut *own_shell,
+            updates: &mut updating,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -1665,6 +1679,9 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     // Before the loop borrows the commands; dropped before them, so the
     // shell's session is ended while their reaper still holds it.
     let mut own_shell = console_for(&root, started.commands.reaper());
+    // Dropped before the commands too, ending an updater still running while
+    // their reaper still holds it.
+    let mut updating = update::start(loaded.config.auto_update(), started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -1688,6 +1705,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             files: &mut editor_files,
             logos: &mut heard,
             console: &mut *own_shell,
+            updates: &mut updating,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -2851,6 +2869,7 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
             files: &mut niobe_tui::Unfiled::default(),
             logos: &mut niobe_tui::NoLogos,
             console: &mut niobe_tui::NoConsole::default(),
+            updates: &mut niobe_tui::NoUpdates,
         },
     )
     .map_err(|e| e.to_string())
@@ -3031,6 +3050,9 @@ USAGE:
                            under; what the agent runs from its own shell commands
     niobe doctor [--json]  Check what a session needs — the CLIs, their sign-in, the config,
                            the terminal — and say how to fix what is missing
+    niobe update           Install niobe's newest release, and logos's where logos is beside
+                           niobe, through the updater install.sh left there; a shell checks
+                           once a day unless [update] auto = false or NIOBE_NO_UPDATE is set
     niobe trust [--yes]    Show what this repository's config sets and let it start a
                            backend with that, once you agree
     niobe untrust          Take that back

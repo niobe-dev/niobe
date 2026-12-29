@@ -78,6 +78,7 @@ impl File<'_> {
                 "notify" => config.notify = self.notify(value, &at)?,
                 "changes" => config.pull_requests = self.changes(value, &at)?,
                 "claude" => config.scheduled_tasks = self.claude(value, &at)?,
+                "update" => config.auto_update = self.update(value, &at)?,
                 "profiles" => config.profiles.extend(self.profiles(value, &at)?),
                 _ => {
                     return Err(self.invalid(
@@ -85,8 +86,8 @@ impl File<'_> {
                         &at,
                         "unknown key; expected `default_profile`, `theme`, `titles`, `terse`, \
                          `decisions`, `resources`, `hand_commands`, `hand_edits`, `suggestions`, \
-                         `trim`, `profiles`, `permissions`, `keys`, `notify`, `changes` or \
-                         `claude`",
+                         `trim`, `profiles`, `permissions`, `keys`, `notify`, `changes`, \
+                         `claude` or `update`",
                     ));
                 }
             }
@@ -202,6 +203,22 @@ impl File<'_> {
             profiles.push((name.get_ref().to_string(), profile));
         }
         Ok(profiles)
+    }
+
+    /// The switch for niobe updating itself: whether it does, where the table
+    /// says.
+    fn update(&self, value: &Spanned<DeValue<'_>>, at: &Key) -> Result<Option<bool>, ConfigError> {
+        let mut auto = None;
+        for (key, value) in in_file_order(self.table(value, at)?) {
+            let at = at.child(key.get_ref());
+            match key.get_ref().as_ref() {
+                "auto" => auto = Some(self.boolean(value, &at)?),
+                _ => {
+                    return Err(self.invalid(&key.span(), &at, "unknown key; expected `auto`"));
+                }
+            }
+        }
+        Ok(auto)
     }
 
     /// The switches for what the Changes pane shows: whether it lists the

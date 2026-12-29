@@ -195,6 +195,20 @@ pub struct Facts {
     /// The models the newest recorded session named, and what the price
     /// table knows of each.
     pub models: Models,
+    /// What updates this niobe, and what it says the newest release is.
+    pub update: Update,
+}
+
+/// What updates this niobe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    /// The updater install.sh left beside it, with the version it says the
+    /// newest release is, or why it could not say.
+    ByInstaller(Result<String, String>),
+    /// Homebrew, with `brew upgrade niobe`.
+    ByHomebrew,
+    /// Nothing: built from source, or installed some other way.
+    Nothing,
 }
 
 /// What one config file sets: the keys, never the values.
@@ -288,7 +302,43 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
     rows.extend(config_rows(facts));
     rows.push(models_row(facts));
     rows.push(terminal_row(facts));
+    rows.push(update_row(facts));
     rows
+}
+
+/// Whether a release newer than this one is out, as the updater beside niobe
+/// says. Never a failure: an older niobe still runs a session.
+fn update_row(facts: &Facts) -> Row {
+    match &facts.update {
+        Update::ByInstaller(Ok(newest)) => {
+            let newer = crate::update::Version::parse(newest)
+                .zip(crate::update::Version::parse(facts.niobe))
+                .is_some_and(|(newest, this)| newest > this);
+            match newer {
+                true => Row::problem(
+                    "update",
+                    Status::Warn,
+                    format!("niobe {newest} is out"),
+                    "`niobe update` installs it, and a shell installs it once a day unless updates are off",
+                ),
+                false => Row::ok("update", format!("{} is the newest release", facts.niobe)),
+            }
+        }
+        Update::ByInstaller(Err(why)) => Row::problem(
+            "update",
+            Status::Warn,
+            format!("the newest release could not be asked for: {why}"),
+            "check the connection to github.com, then run `niobe update`",
+        ),
+        Update::ByHomebrew => Row::ok(
+            "update",
+            "installed by Homebrew, which updates it with `brew upgrade niobe`",
+        ),
+        Update::Nothing => Row::ok(
+            "update",
+            "not installed by install.sh, so nothing beside it updates it",
+        ),
+    }
 }
 
 fn claude_rows(facts: &Facts) -> Vec<Row> {
@@ -992,8 +1042,33 @@ pub fn gather(
             .collect(),
         newest_session_errors: newest.as_ref().map(SessionState::errors),
         models: models_of(newest.as_ref(), crate::prices::load(), today),
+        update: update_of(stopped),
     }
 }
+
+/// What updates this niobe, the updater beside it asked which release is the
+/// newest.
+fn update_of(stopped: &dyn Fn() -> bool) -> Update {
+    let Some(binary) = crate::update::this_binary() else {
+        return Update::Nothing;
+    };
+    match crate::update::installed(&binary) {
+        crate::update::Installed::ByHomebrew => Update::ByHomebrew,
+        crate::update::Installed::Otherwise => Update::Nothing,
+        crate::update::Installed::ByInstaller(updater) => Update::ByInstaller(
+            match probe_within(&updater, &["latest"], stopped, UPDATE_DEADLINE) {
+                Ok((true, out)) => crate::update::Version::parse(out.trim_end())
+                    .map(|newest| newest.to_string())
+                    .ok_or_else(|| format!("{} named no version", crate::update::UPDATER)),
+                Ok((false, _)) => Err(format!("{} exited with an error", crate::update::UPDATER)),
+                Err(why) => Err(why),
+            },
+        ),
+    }
+}
+
+/// How long the updater may take to say which release is the newest.
+const UPDATE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How the config file at `path` reads, for the repository rooted at `root`.
 ///
@@ -1103,6 +1178,7 @@ mod tests {
             shapes: Vec::new(),
             newest_session_errors: None,
             models: Models::Unrecorded,
+            update: Update::Nothing,
         }
     }
 
@@ -1198,6 +1274,77 @@ mod tests {
         });
         assert_eq!(named(&signed_out, "codex login").status, Status::Warn);
         assert!(!failed(&signed_out));
+    }
+
+    #[test]
+    fn a_newer_release_is_a_warning_that_names_what_installs_it() {
+        let rows = rows(&Facts {
+            update: Update::ByInstaller(Ok("0.17.0".to_owned())),
+            ..facts()
+        });
+
+        let update = named(&rows, "update");
+        assert_eq!(update.status, Status::Warn);
+        assert_eq!(update.detail, "niobe 0.17.0 is out");
+        assert!(
+            update
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("niobe update")),
+            "{update:?}"
+        );
+        assert!(!failed(&rows));
+    }
+
+    #[test]
+    fn this_release_being_the_newest_is_fine() {
+        for newest in ["0.16.0", "0.15.9"] {
+            let rows = rows(&Facts {
+                update: Update::ByInstaller(Ok(newest.to_owned())),
+                ..facts()
+            });
+
+            let update = named(&rows, "update");
+            assert_eq!(update.status, Status::Ok, "{newest}");
+            assert_eq!(update.detail, "0.16.0 is the newest release");
+        }
+    }
+
+    #[test]
+    fn a_newest_release_that_could_not_be_asked_for_is_a_warning_saying_why() {
+        let rows = rows(&Facts {
+            update: Update::ByInstaller(Err("it did not answer in time".to_owned())),
+            ..facts()
+        });
+
+        let update = named(&rows, "update");
+        assert_eq!(update.status, Status::Warn);
+        assert!(
+            update.detail.contains("it did not answer in time"),
+            "{update:?}"
+        );
+    }
+
+    #[test]
+    fn a_niobe_nothing_beside_updates_says_what_does() {
+        let brewed = rows(&Facts {
+            update: Update::ByHomebrew,
+            ..facts()
+        });
+        let built = rows(&facts());
+
+        assert_eq!(named(&brewed, "update").status, Status::Ok);
+        assert!(
+            named(&brewed, "update")
+                .detail
+                .contains("brew upgrade niobe")
+        );
+        assert_eq!(named(&built, "update").status, Status::Ok);
+        assert!(
+            named(&built, "update")
+                .detail
+                .contains("not installed by install.sh")
+        );
     }
 
     #[test]

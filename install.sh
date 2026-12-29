@@ -19,6 +19,10 @@
 # The two LOGOS_ names are the ones Logos' own installer reads, on purpose: a
 # machine set up for one installs the same release with the other.
 #
+# It leaves niobe-update beside niobe, which is what niobe runs to update
+# itself to the newest release, so that niobe's own binary starts no program
+# that reaches the network; every install writes it again.
+#
 # Niobe works without Logos: a logos that cannot be fetched, checked or put in
 # place is said and leaves niobe installed, and a logos already on PATH
 # somewhere else is left as it is rather than shadowed by a second copy.
@@ -222,6 +226,101 @@ install_binary() {
     staged=""
 }
 
+# The updater install_updater writes beside niobe, as it is written.
+updater_script() {
+    cat <<'UPDATER'
+#!/bin/sh
+# Written beside niobe by niobe's install.sh, and written again by every
+# install. Niobe runs it to update itself, so that niobe's own binary starts
+# no program that reaches the network:
+#
+#   niobe-update latest    prints the version of niobe's newest release
+#   niobe-update install   installs the newest release in this directory with
+#                          that release's install.sh, and logos with it where
+#                          logos is in this directory too
+#
+# NIOBE_UPDATE_URL names where the newest release's files are read from
+# instead of GitHub; any URL curl can read, file:// included.
+
+set -eu
+
+base=${NIOBE_UPDATE_URL:-https://github.com/niobe-dev/niobe/releases/latest/download}
+
+say() {
+    printf 'niobe-update: %s\n' "$*" >&2
+}
+
+fail() {
+    say "error: $*"
+    exit 1
+}
+
+# Fetches the URL $1 into the file $2, no larger than $3 bytes.
+fetch() {
+    curl --proto '=https,file' --tlsv1.2 --max-filesize "$3" -fsSL "$1" -o "$2" ||
+        fail "could not download $1"
+}
+
+case "${1:-}" in
+    latest | install) ;;
+    *)
+        say "usage: niobe-update latest | install"
+        exit 2
+        ;;
+esac
+command -v curl >/dev/null 2>&1 || fail "needs curl, which is not on PATH"
+here=$(CDPATH='' cd -P "$(dirname "$0")" && pwd) ||
+    fail "cannot find the directory it is in"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+# Ended by a signal, it still goes through the cleanup above.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+case "$1" in
+    latest)
+        fetch "$base/version" "$scratch/version" 1024
+        version=$(head -n 1 "$scratch/version")
+        # Niobe reads what this prints; a release names a plain version.
+        if ! printf '%s\n' "$version" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            fail "the newest release names no version"
+        fi
+        printf '%s\n' "$version"
+        ;;
+    install)
+        fetch "$base/install.sh" "$scratch/install.sh" 1048576
+        logos=0
+        if [ -f "$here/logos" ]; then
+            logos=1
+        fi
+        NIOBE_INSTALL_DIR=$here NIOBE_DOWNLOAD_URL=$base NIOBE_LOGOS=$logos \
+            sh "$scratch/install.sh"
+        ;;
+esac
+UPDATER
+}
+
+# Writes niobe-update beside niobe, copied beside its place and renamed over
+# it as the binaries are. Niobe is in place by now and runs without it, so a
+# place it cannot be written is said rather than undoing the install.
+install_updater() {
+    updater="$install_dir/niobe-update"
+    staging="$install_dir/.niobe-update.new"
+    for path in "$updater" "$staging"; do
+        if [ -d "$path" ] || [ -L "$path" ]; then
+            say "$path is in the way; niobe cannot update itself until it is removed"
+            return
+        fi
+    done
+    staged=$staging
+    if ! updater_script >"$staged" || ! chmod 755 "$staged" ||
+        ! mv -f "$staged" "$updater"; then
+        say "could not put niobe-update at $updater; niobe cannot update itself"
+        return
+    fi
+    staged=""
+}
+
 # Installs logos beside niobe, in a subshell of its own so that a failure ends
 # that subshell and not the install: niobe is in place by now and works
 # without it. The subshell runs in the background and is waited for, since a
@@ -296,6 +395,7 @@ main() {
 
     install_binary niobe "$base" "$version"
     say "installed $installed to $install_dir/niobe"
+    install_updater
 
     install_logos
 

@@ -148,6 +148,15 @@
 //! scheduled_tasks = true
 //! ```
 //!
+//! and whether niobe looks for a newer release of itself as a session starts
+//! and installs it for the next start — on unless the user's own file turns
+//! it off; a file laid over that one says nothing about it either way:
+//!
+//! ```toml
+//! [update]
+//! auto = false
+//! ```
+//!
 //! The theme, model and effort the operator last picked in the shell are not
 //! config: [`preferences`] keeps them in a file of Niobe's own beside the
 //! user's config, which a new shell reads over what the config says.
@@ -527,6 +536,7 @@ pub struct Config {
     trim: Option<bool>,
     pull_requests: Option<bool>,
     scheduled_tasks: Option<bool>,
+    auto_update: Option<bool>,
     keys: Keymap,
     notify: Notify,
     allowed: Allowlist,
@@ -749,6 +759,9 @@ impl Config {
         if over.scheduled_tasks == Some(false) {
             self.scheduled_tasks = Some(false);
         }
+        // Which release the machine runs is the user's alone: a file laid
+        // over theirs says nothing about it either way, so `over.auto_update`
+        // is not read.
         // A file that rebinds keys says what every rebound key is: bindings
         // laid together could put one key on two actions, so the later file's
         // table replaces the earlier one whole.
@@ -1030,6 +1043,16 @@ impl Config {
     /// otherwise choose when Niobe goes on the network.
     pub fn pull_requests(&self) -> bool {
         self.pull_requests.unwrap_or(false)
+    }
+
+    /// Whether niobe looks for a newer release of itself as a session starts,
+    /// at most once a day, and installs it for the next start: on unless the
+    /// user's own file says `auto = false` under `[update]`. No file laid over
+    /// the user's — a repository's, trusted or not — turns it off or on
+    /// ([`Config::overlay`]): a clone would otherwise choose whether the
+    /// machine goes on the network, or keep it on a release it has fixes for.
+    pub fn auto_update(&self) -> bool {
+        self.auto_update.unwrap_or(true)
     }
 
     /// Whether the `claude` CLI may run its scheduler: off unless the user's
@@ -1985,6 +2008,34 @@ backend = "codex"
         );
     }
 
+    /// Updating niobe is the user's own business: on unless their own file
+    /// turns it off, and a file laid over it — a repository's, trusted or
+    /// not — neither turns it off nor on, so a clone cannot keep a machine on
+    /// an old release or have it fetch one.
+    #[test]
+    fn only_the_users_own_file_turns_updates_off_and_no_file_laid_over_it_does() {
+        assert!(parsed("").auto_update(), "on until the user turns it off");
+        let off = parsed("[update]\nauto = false\n");
+        assert!(!off.auto_update());
+        let repo = |text: &str| Config::parse(text, &path("repo")).expect("the config is valid");
+        assert!(
+            Config::default()
+                .overlay(repo("[update]\nauto = false\n"))
+                .auto_update(),
+            "a repository's file turned updates off"
+        );
+        assert!(
+            !off.clone()
+                .overlay(repo("[update]\nauto = true\n"))
+                .auto_update(),
+            "a repository's file turned updates back on"
+        );
+        assert!(
+            !repo("[update]\nauto = false\n").untrusted().needs_trust(),
+            "trust decides nothing about it"
+        );
+    }
+
     /// The `claude` CLI's scheduler fires the tasks in a repository's
     /// `.claude/scheduled_tasks.json` as turns nobody typed, and rereads the
     /// file as a session goes on: only the user's own file turns it on, and a
@@ -2300,7 +2351,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 36] = [
+    const ONE_SETTING: [(&str, &str); 38] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -2333,6 +2384,8 @@ backend = "codex"
         ("changes", "[changes]\npull_requests = false\n"),
         ("claude", "[claude]\nscheduled_tasks = true\n"),
         ("claude", "[claude]\nscheduled_tasks = false\n"),
+        ("update", "[update]\nauto = true\n"),
+        ("update", "[update]\nauto = false\n"),
         ("profiles", "[profiles.p]\nbackend = \"claude\"\n"),
         ("backend", "[profiles.p]\nbackend = \"codex\"\n"),
         (
@@ -2502,7 +2555,7 @@ backend = "codex"
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
              `resources`, `hand_commands`, `hand_edits`, `suggestions`, `trim`, `profiles`, \
-             `permissions`, `keys`, `notify`, `changes` or `claude`"
+             `permissions`, `keys`, `notify`, `changes`, `claude` or `update`"
         );
     }
 

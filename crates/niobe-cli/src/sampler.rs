@@ -946,7 +946,7 @@ fn printed(program: &str, args: &[&str]) -> Option<String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
-    let printed = crate::pulls::drained(child.stdout.take(), PS_BYTES);
+    let printed = crate::flight::drained(child.stdout.take(), PS_BYTES);
     let started = Instant::now();
     loop {
         match child.try_wait() {

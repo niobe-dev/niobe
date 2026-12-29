@@ -223,7 +223,10 @@ reviewers that encode both, for an agent working in this tree.
   own file turns it on — a file laid over it may turn it off and never on, trusted or not,
   since it is a network call — and whether the `claude` CLI may run its scheduler
   (`[claude] scheduled_tasks`), on the same terms, since it fires the tasks a repository's
-  `.claude/scheduled_tasks.json` holds, read again as it changes, as turns nobody typed.
+  `.claude/scheduled_tasks.json` holds, read again as it changes, as turns nobody typed,
+  and whether a shell checks once a day for niobe's newest release and installs it (`[update]
+  auto`), on unless the user's own file turns it off, which no file laid over it may set or
+  unset, trusted or not.
   `parse.rs` walks the spanned TOML document by hand so that an
   invalid file is reported as its key and line; `write.rs` splices one rule into the `allow`
   array at the byte range the parser gives it, so the operator's comments and ordering survive,
@@ -369,7 +372,9 @@ reviewers that encode both, for an agent working in this tree.
   ended, Enter then starting it again, a paste sent with its line breaks as carriage returns and
   no other control, bracketed where the program asked, the mouse handed none, and each cell drawn
   where it stands through the text layer, a 24-bit colour the nearest of the 256 where the theme
-  is not drawn in 24-bit, nothing of it handed to the agent — `screen.rs` the shell's views, the
+  is not drawn in 24-bit, nothing of it handed to the agent — `updates.rs` the one it asks, once
+  a tick and never waiting, what the binary has to say of niobe updating itself, each said as a
+  notice kept with the session — `screen.rs` the shell's views, the
   Session, the Editor, the Logos view and the Terminal view, each on an F-key of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
   in the theme's warning colour while a question waits in it or a turn ended there unseen, Ctrl+L
   going back to the view before, and the transcript's search closed, its place given back, when
@@ -1055,9 +1060,19 @@ reviewers that encode both, for an agent working in this tree.
   `--repo` and run from the temporary directory so `gh` reads none of the clone's git config,
   with no terminal and nothing to prompt on, in a process group of its own killed whole past
   fifteen seconds — or as the session ends, by the repository's watcher being let go of, and
-  told to the reaper while it runs for a session killed outright — a mebibyte of its output read and the first line of why it failed shown;
+  told to the reaper while it runs for a session killed outright, as `flight.rs` asks one program
+  at a time on a thread of the session's own — a mebibyte of its output read and the first line of why it failed shown;
   again whenever the branch or how far it is ahead of its upstream moves and every two minutes
-  otherwise, its answer laid over the repository's next read. `gh` is the one entry in
+  otherwise, its answer laid over the repository's next read. `update.rs` is niobe updating
+  itself: the `niobe-update` install.sh leaves beside niobe asked, through `flight.rs`, which
+  release is the newest — thirty seconds to say — and to install it where it is newer than this
+  binary — ten minutes to — once a day at most, a stamp beside the user's config touched as the
+  ask starts, as a shell opens, where the user's config leaves `[update] auto` on and
+  `NIOBE_NO_UPDATE` is unset, the session told as a notice (`Updates`) that the next start runs
+  the new release, renamed over the binary on disk, or why it could not be installed, and told
+  nothing where the newest could not be asked for; a niobe in a Homebrew keg, or with no updater
+  beside it, asks nothing, and `niobe update` does the same in the foreground, naming `brew
+  upgrade niobe` or the installer's line for those, as `niobe doctor`'s `update` row does. `gh` is the one entry in
   `NETWORK_PROGRAMS` allowed on one line. `program.rs` is how every program the binary starts by
   name — `git`, `ps`, `sysctl`, `gh`, the copiers, the opener, the editor, the reaper's
   `sleep` — is found: the bridge's `found_on_path`, on the absolute entries of `PATH` alone, the
@@ -1438,7 +1453,9 @@ reviewers that encode both, for an agent working in this tree.
   the CLIs found on `PATH`, its empty and relative entries passed over as the session's are, whether each is signed in (asked of the CLI's own status command, run
   from the filesystem's root so that a clone's settings cannot answer for the operator's
   sign-in, never read from its files), `logos` with the release its `--version` names — never a
-  failure, since only the Logos view and its records need it — the config files and whether the repository's is trusted, the models the newest recorded session ran or was offered that the price table, the operator's price file laid over it, neither prices nor gives a window for on the day — a warning, never a failure — and the terminal,
+  failure, since only the Logos view and its records need it — whether a release newer than this
+  one is out, as the updater beside niobe says within thirty seconds, or what updates it instead,
+  a warning at most — the config files and whether the repository's is trusted, the models the newest recorded session ran or was offered that the price table, the operator's price file laid over it, neither prices nor gives a window for on the day — a warning, never a failure — and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home
   directory beyond `~`; `summary.rs` is what `niobe replay` and
   `--resume` print where standard output is not a terminal, a cost left a floor by a session
@@ -1488,13 +1505,18 @@ reviewers that encode both, for an agent working in this tree.
   in a subshell of its own so that a logos that cannot be fetched, checked or put in place is said
   and leaves niobe installed, and a logos already on `PATH` elsewhere is left as it is. Each
   download runs in the background and is waited for, so a Ctrl+C or a SIGTERM ends the one
-  under way with the installer rather than leaving it to run on after it. It is
+  under way with the installer rather than leaving it to run on after it. It leaves
+  `niobe-update` beside niobe, written again by every install: a POSIX script that prints the
+  version the newest release's `version` file names, held to `v<major>.<minor>.<patch>`, and
+  installs that release in its own directory by running that release's `install.sh`, logos with
+  it where logos is beside it, so niobe's binary starts no program that reaches the network to
+  update itself. It is
   published with every release, so `releases/latest/download/install.sh` always matches the
   archives beside it. `crates/niobe-cli/tests/install.rs` runs it against a release laid out on
   disk, Logos' beside it.
 - **`.github/workflows/release.yml`** — a tag `v<version>` builds macOS (arm64, x86_64) and static
-  musl Linux (x86_64, arm64) binaries and publishes them, with their checksums and `install.sh`,
-  as a GitHub Release, then, where the repository variable `HOMEBREW_TAP` is `on`, commits the
+  musl Linux (x86_64, arm64) binaries and publishes them, with their checksums, `install.sh` and
+  a `version` file naming the release, which the updater reads, as a GitHub Release, then, where the repository variable `HOMEBREW_TAP` is `on`, commits the
   Homebrew formula for it to the tap and fails red where it cannot.
   The tag must equal the workspace version, and an annotated tag's own message
   is what the release page says, so the notes are written and reviewed in git rather than in a web
@@ -1563,7 +1585,11 @@ These hold for every change. Breaking one is a bug even when the feature ships g
 2. **No telemetry.** Network calls go only to configured providers and the CLIs — and to GitHub
    through the official `gh` CLI, with its own sign-in, for the checked-out branch's pull
    requests on `github.com`, only where the user's own config turns `[changes] pull_requests`
-   on, which a repository's file, trusted or not, cannot (`niobe-cli/src/pulls.rs`). `cargo xtask
+   on, which a repository's file, trusted or not, cannot (`niobe-cli/src/pulls.rs`) — and to
+   niobe's and Logos' own releases on GitHub, through the `niobe-update` script install.sh leaves
+   beside niobe, never through a program the binary names, once a day as a shell opens unless the
+   user's own config turns `[update] auto` off or `NIOBE_NO_UPDATE` is set, and on `niobe update`
+   (`niobe-cli/src/update.rs`). `cargo xtask
    layering` checks names and text, not behaviour. It reads the tree of crates the product is
    built from — every workspace member's normal and build dependencies, with every feature on
    and on every target; dev-dependencies are not in it — and fails on a crate that exists to
