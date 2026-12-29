@@ -6087,8 +6087,8 @@ const F2: &[u8] = b"\x1bOQ";
 /// Every process in the session `pid` is in, as `ps` lists them, for a
 /// failure to say what was left of it.
 fn session_listed(pid: i32) -> String {
-    let Some(session) = rustix::process::Pid::from_raw(pid)
-        .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
+    let Some(session) =
+        rustix::process::Pid::from_raw(pid).and_then(|pid| rustix::process::getsid(Some(pid)).ok())
     else {
         return "unknown".to_owned();
     };
