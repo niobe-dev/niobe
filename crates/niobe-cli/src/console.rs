@@ -489,20 +489,64 @@ fn wait_for(mut child: std::process::Child, held: &Held) {
 
 /// Hangs up the shell's session, as a terminal closing does, and kills
 /// whatever of it is left once [`GRACE`] has passed.
+///
+/// The session, not only the shell's process group: a job the shell put in
+/// the background runs in a group of its own, and dash, unlike bash, does not
+/// hang its jobs up as it is hung up. A process that left the session with
+/// `setsid` is not told, as with any terminal closed.
 fn end_session(leader: u32, reaper: Option<&Reaper>) {
-    let Some(group) = i32::try_from(leader)
+    let Some(session) = i32::try_from(leader)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
     else {
         return;
     };
-    if rustix::process::kill_process_group(group, rustix::process::Signal::HUP).is_ok() {
+    let members = in_session(session);
+    let hung = rustix::process::kill_process_group(session, rustix::process::Signal::HUP).is_ok();
+    for member in &members {
+        let _ = rustix::process::kill_process(*member, rustix::process::Signal::HUP);
+    }
+    if hung || !members.is_empty() {
         std::thread::sleep(GRACE);
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = rustix::process::kill_process_group(session, rustix::process::Signal::KILL);
+        for member in in_session(session) {
+            let _ = rustix::process::kill_process(member, rustix::process::Signal::KILL);
+        }
     }
     if let Some(reaper) = reaper {
         reaper.forget(leader);
     }
+}
+
+/// The processes still in `session`, found by asking each `ps` lists which
+/// session it is in; none where `ps` cannot be run.
+fn in_session(session: rustix::process::Pid) -> Vec<rustix::process::Pid> {
+    let listed = crate::program::command("ps")
+        .args(["-A", "-o", "pid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(listed) = listed else {
+        return Vec::new();
+    };
+    members_of(&listed.stdout, session, |pid| {
+        rustix::process::getsid(Some(pid)).ok()
+    })
+}
+
+/// The process ids `listed` names, one to a line, that `session_of` says are
+/// in `session`.
+fn members_of(
+    listed: &[u8],
+    session: rustix::process::Pid,
+    session_of: impl Fn(rustix::process::Pid) -> Option<rustix::process::Pid>,
+) -> Vec<rustix::process::Pid> {
+    String::from_utf8_lossy(listed)
+        .split_whitespace()
+        .filter_map(|word| word.parse::<i32>().ok())
+        .filter_map(rustix::process::Pid::from_raw)
+        .filter(|pid| session_of(*pid) == Some(session))
+        .collect()
 }
 
 fn winsize(size: Size) -> rustix::termios::Winsize {
@@ -667,6 +711,23 @@ mod tests {
                 columns: MOST.columns,
                 rows: 1
             }
+        );
+    }
+
+    #[test]
+    fn the_session_is_every_process_listed_in_it_whatever_group_it_is_in() {
+        let pid = |n: i32| rustix::process::Pid::from_raw(n).expect("a positive id");
+        let listed = b"    1\n  700\n  701\n  702\nnot a pid\n  0\n  703\n";
+        let session_of = |of: rustix::process::Pid| match of.as_raw_nonzero().get() {
+            700..=702 => Some(pid(700)),
+            703 => None,
+            _ => Some(pid(1)),
+        };
+
+        assert_eq!(
+            members_of(listed, pid(700), session_of),
+            [pid(700), pid(701), pid(702)],
+            "a process gone before it was asked about is passed over"
         );
     }
 }

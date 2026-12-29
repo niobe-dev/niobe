@@ -1066,8 +1066,10 @@ reviewers that encode both, for an agent working in this tree.
   screen, which answers the cursor-position, status and device-attribute queries a program asks
   its terminal on an end of its own and keeps the title the program set, cut to 256 bytes of what
   draws, and handed to the shell as plain cells only where it changed; the shell's session told
-  to the reaper, and hung up when the session ends — what is left of it killed half a second
-  later — on the thread that owns it, waited for once the loop lets go. `commands.rs` runs the
+  to the reaper, and hung up when the session ends — its process group and every process
+  `ps` lists that `getsid` puts in its session, since a job the shell put in the background
+  runs in a group of its own and dash, unlike bash, does not hang its jobs up, what is left of
+  them killed half a second later — on the thread that owns it, waited for once the loop lets go. `commands.rs` runs the
   operator's `!` commands under `/bin/sh` by its path, never an `sh` `PATH` finds from the
   repository, handed the profile's `PATH`, or else niobe's, without its empty and relative
   entries, and the backend's sign-in `backend.rs` builds — the CLI's `auth login`, naming the

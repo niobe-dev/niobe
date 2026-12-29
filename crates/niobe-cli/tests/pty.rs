@@ -6081,7 +6081,9 @@ const F2: &[u8] = b"\x1bOQ";
 /// F5 opens the Terminal view: the operator's own shell on a terminal of its
 /// own, started in the repository, which what is typed reaches — Enter, and
 /// the `$` a shell expands, included — and which the quit ends, a job it put
-/// in the background with it.
+/// in the background with it: one in a process group of its own, as job
+/// control puts it, that ignores the hangup — which bash passes on to its
+/// jobs and dash does not.
 #[test]
 fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     let repo = repo();
@@ -6096,7 +6098,7 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     terminal.shows("Terminal · ");
     let mark = terminal.mark();
     terminal
-        .typed(b"sleep 300 & echo $! > left.pid; echo NIO''BE$((40+2))-in-$(basename \"$PWD\")\r");
+        .typed(b"(trap '' HUP; exec sleep 300) & echo $! > left.pid; echo NIO''BE$((40+2))-in-$(basename \"$PWD\")\r");
     let name = repo
         .path()
         .file_name()
