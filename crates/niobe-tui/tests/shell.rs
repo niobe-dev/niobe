@@ -3167,6 +3167,63 @@ fn a_long_preview_gives_way_to_the_answers_on_a_short_pane() {
     assert!(app.asking().is_none(), "the answer on screen was taken");
 }
 
+/// Ctrl+T on a question shows the whole of the preview under the cursor and
+/// nothing of the call's arguments as sent: the questions are drawn from
+/// them already, and the JSON they came in only says each of them again.
+#[test]
+fn ctrl_t_on_a_question_opens_its_preview_and_not_the_arguments_as_sent() {
+    use niobe_tui::app::ASK_QUIET;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Instant;
+
+    let mut app = running_session();
+    let long: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    let input = serde_json::json!({
+        "questions": [{
+            "question": "Which?",
+            "header": "Pick",
+            "multiSelect": false,
+            "options": [{"label": "This one", "description": "", "preview": long}],
+        }],
+    })
+    .to_string();
+    app.apply(&Event::PermissionRequest {
+        id: "toolu_open".into(),
+        tool: "AskUserQuestion".to_owned(),
+        input,
+        target: None,
+        proposal: Some(Proposal::new(
+            Action::Questions {
+                questions: vec![niobe_core::Question {
+                    header: Some("Pick".to_owned()),
+                    text: "Which?".to_owned(),
+                    options: vec![niobe_core::Choice {
+                        label: "This one".to_owned(),
+                        description: None,
+                        preview: Some(long),
+                    }],
+                    multiple: false,
+                }],
+            },
+            ["questions"],
+        )),
+        reason: None,
+        agent: None,
+        no_standing_answer: false,
+    });
+    let mut app = app.attached();
+    let shown = Instant::now();
+    app.tick(shown, None);
+    app.on_key_read(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        alone(shown + ASK_QUIET * 2),
+    );
+    let frame = screen(&mut app, 100, 50);
+    assert!(frame.contains("line 12"), "the preview is whole: {frame}");
+    assert!(!frame.contains("\"questions\""), "{frame}");
+    assert!(!frame.contains("multiSelect"), "{frame}");
+}
+
 fn question_rows(frame: &str) -> Vec<String> {
     frame
         .lines()

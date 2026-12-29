@@ -5072,7 +5072,8 @@ fn consequence_rows(said: &str, inner: usize, theme: &Theme) -> Vec<Line<'static
 /// backend read that out of its arguments, and otherwise its target and its
 /// arguments, an argument to a row. Ctrl+T draws the arguments as they are
 /// sent instead of by key, and under what the call does, since they are what
-/// is approved.
+/// is approved — but under questions put to the operator, which are drawn
+/// from them whole and approved by the answer chosen.
 fn question_call(
     app: &App,
     ask: &Ask,
@@ -5085,7 +5086,13 @@ fn question_call(
         .as_ref()
         .and_then(|proposed| proposed.call(&ask.input, (inner, open), titled, theme));
     if let Some(mut call) = proposed {
-        if open {
+        // Questions are drawn whole from their arguments, and what is
+        // approved is the operator's answer, not the JSON they came in.
+        let asks = ask
+            .proposed
+            .as_ref()
+            .is_some_and(|proposed| proposed.questions().is_some());
+        if open && !asks {
             call.rows.push(Line::from(""));
             call.rows.extend(sent_rows(&ask.input, inner, theme));
         }
