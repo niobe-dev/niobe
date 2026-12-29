@@ -247,6 +247,14 @@ commit that appears on the branch while a session runs is told to Logos with tha
 `logos history` names beside the commit. `decisions = false` at the top of a config stops Niobe
 asking, and Logos' instructions then ask for none either; `niobe -p` never asks.
 
+Each new conversation in the shell is also asked to put what it waits on to you with the question
+dialog, after the work that does not turn on the answer, and to start any question it asks in its
+reply instead with `QUESTION:`, again each time it says it is still waiting. The rule above the
+prompt counts the ones you have not answered, and `/questions`, or Session › Questions asked…,
+lists them in the agent's own words, the one under the cursor in full. Enter puts
+`Your question: …` and `My answer: ` in an empty prompt for you to finish and send, and the list
+marks the question answered. `niobe -p`, which has nobody to ask, is not asked.
+
 The Usage pane says what the agent's work has taken from the machine: how busy the `claude`
 process and everything it started keep the machine's processors now, the share of the machine's
 memory they hold now and how much that is, and how much the repository's directory has grown

@@ -24,6 +24,7 @@
 use crate::decision;
 use crate::diff::{self, Hunk, Mark};
 use crate::goal::Goal;
+use crate::question;
 use crate::test_run::{self, FailedTests, TestCounts};
 use crate::work::{self, Work};
 use std::borrow::Borrow;
@@ -729,6 +730,26 @@ pub struct DecisionRecord {
     pub agent: Option<AgentId>,
 }
 
+/// A question the session's own agent asked the operator in a reply rather
+/// than through the backend's question tool, as it put it.
+///
+/// The agent's own account of what it waits on, read out of its words by
+/// [`crate::question`]: whatever shows one says whose account it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedQuestion {
+    /// One line, as the reply asked it.
+    pub text: String,
+    /// Whether the operator sent a prompt answering it, in the form
+    /// [`question::answer`] writes, since the agent last asked it. Asked
+    /// again, it is open again: the agent says it is still waiting.
+    pub answered: bool,
+}
+
+/// The most questions asked in replies a conversation keeps, the oldest let
+/// go first: each one asked is looked for among them, so a stream asking
+/// without end costs a bounded amount per reply.
+pub const MOST_QUESTIONS: usize = 100;
+
 /// A test run the session made, as it reported itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TestRunRecord {
@@ -916,6 +937,9 @@ struct Unconfirmed {
     /// The errors since the prompt before it, which folding it in took off
     /// what is still to be read.
     errors_read: u64,
+    /// The question asked in a reply that it answered, which was open until
+    /// it was folded in.
+    answered: Option<String>,
 }
 
 impl Unconfirmed {
@@ -1192,6 +1216,9 @@ pub struct SessionState {
     /// Every decision the session's replies stated, in the order they were
     /// stated.
     decisions: Vec<DecisionRecord>,
+    /// The questions the session's own agent asked in its replies, in the
+    /// order it first asked each, no more than [`MOST_QUESTIONS`].
+    questions: Vec<AskedQuestion>,
     /// The latest test run, which replaces the one before it: an earlier
     /// run's result says nothing about the code as it is now.
     test_run: Option<TestRunRecord>,
@@ -1376,8 +1403,13 @@ impl SessionState {
         else {
             return;
         };
-        let prompt = self.unconfirmed.remove(at);
+        let mut prompt = self.unconfirmed.remove(at);
         bump(&mut self.undelivered_prompts);
+        // The answer it carried reached nobody, whatever a later prompt does:
+        // the question it answered is still open.
+        if let Some(question) = prompt.answered.take() {
+            self.ask(question);
+        }
         self.touches.0 = self.touches.0.wrapping_add(1);
         match self.unconfirmed.get_mut(at) {
             Some(next) => {
@@ -1514,6 +1546,7 @@ impl SessionState {
                 let errors_read = std::mem::take(&mut self.errors_since_prompt);
                 let unconfirmed = Unconfirmed {
                     errors_read,
+                    answered: self.answer(text),
                     text: text.clone(),
                     opened: (!self.turn_running).then(|| self.unopened()),
                     captions_turn: self.turn_prompt.is_none(),
@@ -1553,6 +1586,9 @@ impl SessionState {
                 self.pending_assistant.clear();
                 self.last_assistant = Some(text.clone());
                 self.decided(text, None);
+                for question in question::questions(text) {
+                    self.ask(question);
+                }
             }
             Event::AssistantMessage {
                 text,
@@ -2038,6 +2074,37 @@ impl SessionState {
                 .and_then(|windows| windows.five_hour)
                 .filter(|_| !self.five_hour_left),
         }
+    }
+
+    /// Keeps `question`, asked in a reply, as open: asked again, the one
+    /// kept is open again where it was, and a new one goes last, letting go
+    /// of the oldest past [`MOST_QUESTIONS`].
+    fn ask(&mut self, question: String) {
+        match self.questions.iter_mut().find(|kept| kept.text == question) {
+            Some(kept) => kept.answered = false,
+            None => {
+                if self.questions.len() >= MOST_QUESTIONS {
+                    self.questions.remove(0);
+                }
+                self.questions.push(AskedQuestion {
+                    text: question,
+                    answered: false,
+                });
+            }
+        }
+    }
+
+    /// Marks answered the open question `prompt` answers, in the form
+    /// [`question::answer`] writes, and gives it back; `None` where it
+    /// answers none that is open.
+    fn answer(&mut self, prompt: &str) -> Option<String> {
+        let question = question::answered(prompt)?;
+        let kept = self
+            .questions
+            .iter_mut()
+            .find(|kept| !kept.answered && kept.text == question)?;
+        kept.answered = true;
+        Some(question)
     }
 
     /// Keeps each decision the finished reply `reply` states, under the
@@ -2751,6 +2818,20 @@ impl SessionState {
             .as_deref()
             .and_then(words)
             .or_else(|| self.first_prompt.as_deref().and_then(words))
+    }
+
+    /// The questions the session's own agent asked the operator in its
+    /// replies since the conversation began, in the order it first asked
+    /// each, with whether the operator has answered each since it was last
+    /// asked: the agent's own account of what it waits on.
+    pub fn questions(&self) -> &[AskedQuestion] {
+        &self.questions
+    }
+
+    /// How many of [`SessionState::questions`] the operator has not
+    /// answered since the agent last asked them.
+    pub fn open_questions(&self) -> usize {
+        self.questions.iter().filter(|kept| !kept.answered).count()
     }
 
     /// Every decision the session's replies stated or its calls recorded with
@@ -3990,6 +4071,111 @@ mod tests {
         );
         state.apply(&said("DECISION: after"));
         assert_eq!(state.decisions()[0].summary, "after");
+    }
+
+    fn replied(text: &str) -> Event {
+        Event::AssistantMessage {
+            text: text.to_owned(),
+            agent: None,
+        }
+    }
+
+    fn questions_of(state: &SessionState) -> Vec<(&str, bool)> {
+        state
+            .questions()
+            .iter()
+            .map(|kept| (kept.text.as_str(), kept.answered))
+            .collect()
+    }
+
+    #[test]
+    fn a_question_asked_in_a_reply_stays_open_until_a_prompt_answers_it() {
+        let mut state = SessionState::new();
+        state.apply(&said("tidy the exporter"));
+        state.apply(&replied(
+            "QUESTION: keep the old flag?\nQUESTION: option A, B or C?\nStarting on the rest.",
+        ));
+        state.apply(&replied("Still waiting on your answers."));
+        state.apply(&Event::TurnEnded);
+        assert_eq!(
+            questions_of(&state),
+            [("keep the old flag?", false), ("option A, B or C?", false)]
+        );
+        assert_eq!(state.open_questions(), 2);
+
+        state.apply(&said("and the README too"));
+        assert_eq!(state.open_questions(), 2, "a prompt in any other form");
+
+        state.apply(&said(&question::answer("option A, B or C?", "C")));
+        assert_eq!(
+            questions_of(&state),
+            [("keep the old flag?", false), ("option A, B or C?", true)]
+        );
+        assert_eq!(state.open_questions(), 1);
+    }
+
+    #[test]
+    fn a_question_asked_again_is_open_again_where_it_was() {
+        let mut state = SessionState::new();
+        state.apply(&replied("QUESTION: which port?\nQUESTION: ship today?"));
+        state.apply(&said(&question::answer("which port?", "8080")));
+        state.apply(&replied("QUESTION: which port?"));
+
+        assert_eq!(
+            questions_of(&state),
+            [("which port?", false), ("ship today?", false)]
+        );
+    }
+
+    #[test]
+    fn a_sub_agents_question_is_not_the_operators_to_answer() {
+        let mut state = SessionState::new();
+        state.apply(&Event::AssistantMessage {
+            text: "QUESTION: which file?".to_owned(),
+            agent: Some(AgentId::from("toolu_1")),
+        });
+
+        assert!(state.questions().is_empty());
+    }
+
+    #[test]
+    fn an_answer_that_reached_no_backend_leaves_its_question_open() {
+        let mut state = SessionState::new();
+        state.apply(&replied("QUESTION: which port?"));
+        state.apply(&Event::TurnEnded);
+        let answer = question::answer("which port?", "8080");
+        state.apply(&said(&answer));
+        state.apply(&said("and keep it quick"));
+        assert_eq!(state.open_questions(), 0);
+
+        state.apply(&Event::PromptUndelivered {
+            text: answer,
+            why: "the backend restarted".to_owned(),
+        });
+
+        assert_eq!(questions_of(&state), [("which port?", false)]);
+    }
+
+    #[test]
+    fn a_clear_starts_the_questions_over() {
+        let mut state = SessionState::new();
+        state.apply(&replied("QUESTION: before?"));
+        state.apply(&Event::Cleared);
+        assert!(state.questions().is_empty());
+        state.apply(&replied("QUESTION: after?"));
+
+        assert_eq!(questions_of(&state), [("after?", false)]);
+    }
+
+    #[test]
+    fn questions_past_the_most_kept_let_the_oldest_go() {
+        let mut state = SessionState::new();
+        for n in 0..=MOST_QUESTIONS {
+            state.apply(&replied(&format!("QUESTION: number {n}?")));
+        }
+
+        assert_eq!(state.questions().len(), MOST_QUESTIONS);
+        assert_eq!(state.questions()[0].text, "number 1?");
     }
 
     #[test]

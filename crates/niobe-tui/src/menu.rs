@@ -47,6 +47,9 @@ pub enum Action {
     History,
     /// Going back to an earlier point in the session.
     Rewind,
+    /// Lists the questions the agent asked in its replies rather than
+    /// through the question dialog, to answer one.
+    Questions,
     /// Stops the turn that is running.
     Stop,
     /// Copies the transcript to the clipboard.
@@ -116,6 +119,7 @@ impl Action {
             Action::Resume => "carry an earlier session on",
             Action::History => "the prompts sent before",
             Action::Rewind => "put the files back as they were before a prompt",
+            Action::Questions => "list the questions the agent asked in its replies, to answer one",
             Action::Stop => "stop the running turn",
             Action::Export => "copy the transcript to the clipboard",
             Action::Memory => "show what the agent is told and remembers",
@@ -233,6 +237,7 @@ pub const MENUS: [Menu; 6] = [
             item("History…", 0, "Ctrl+R", Action::History),
             item("Find in transcript", 0, "Ctrl+F", Action::Find),
             item("Rewind files…", 2, "F6", Action::Rewind),
+            item("Questions asked…", 0, "/questions", Action::Questions),
             item("Stop current run", 0, "Esc", Action::Stop),
             item("Export transcript", 0, "", Action::Export),
         ],
@@ -325,7 +330,7 @@ const fn typed(name: &'static str, action: Action, backend: bool) -> Typed {
 /// One table, so a command and the menu item that does the same cannot drift
 /// apart: whichever way the operator asks, the action runs one path. A
 /// command not here goes to the backend as typed.
-pub const TYPED: [Typed; 24] = [
+pub const TYPED: [Typed; 25] = [
     typed("bug", Action::ReportBug, false),
     typed("clear", Action::NewSession, true),
     typed("compact", Action::Compact, true),
@@ -343,6 +348,7 @@ pub const TYPED: [Typed; 24] = [
     typed("memory", Action::Memory, false),
     typed("model", Action::SwitchModel, false),
     typed("permissions", Action::Permissions, false),
+    typed("questions", Action::Questions, false),
     typed("quit", Action::Quit, false),
     typed("release-notes", Action::ReleaseNotes, false),
     typed("resume", Action::Resume, false),

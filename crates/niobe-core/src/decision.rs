@@ -63,6 +63,15 @@ pub fn recorded(what: &str) -> Option<String> {
 
 /// Every decision `reply` states, in the order it states them.
 pub fn decisions(reply: &str) -> Vec<String> {
+    marked(reply, MARKER)
+}
+
+/// What every line of `reply` that opens with `marker` — a word and its
+/// colon — says after it, in order, read as a decision is: outside fenced
+/// and indented code, past a bullet or bold the model dressed it in, on
+/// one line and cut at [`LONGEST`] characters. A line that says nothing
+/// after the marker is passed over.
+pub fn marked(reply: &str, marker: &str) -> Vec<String> {
     let mut fence: Option<Fence> = None;
     let mut blocks = Blocks::default();
     let mut found = Vec::new();
@@ -83,7 +92,7 @@ pub fn decisions(reply: &str) -> Vec<String> {
         }
         fence = opens;
         if fence.is_none() {
-            found.extend(stated(line.trim()));
+            found.extend(stated(line.trim(), marker));
         }
     }
     found
@@ -393,17 +402,19 @@ fn past(column: usize, blank: &str) -> usize {
     })
 }
 
-/// The decision `line` states, where it opens with the marker.
-fn stated(line: &str) -> Option<String> {
+/// What `line` says after `marker`, where it opens with it.
+fn stated(line: &str, marker: &str) -> Option<String> {
     let line = ["- ", "* ", "+ ", "> "]
         .iter()
         .find_map(|bullet| line.strip_prefix(bullet))
         .unwrap_or(line)
         .trim_start();
-    let rest = line
-        .strip_prefix(MARKER)
-        .or_else(|| line.strip_prefix("**DECISION:**"))
-        .or_else(|| line.strip_prefix("**DECISION**:"))?;
+    let word = marker.strip_suffix(':').unwrap_or(marker);
+    let rest = line.strip_prefix(marker).or_else(|| {
+        let bold = line.strip_prefix("**")?.strip_prefix(word)?;
+        bold.strip_prefix(":**")
+            .or_else(|| bold.strip_prefix("**:"))
+    })?;
     let summary = rest.trim();
     match summary.is_empty() {
         true => None,

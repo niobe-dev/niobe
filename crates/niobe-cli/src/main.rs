@@ -1740,6 +1740,9 @@ fn print_turn(
             // Not asked: a run with no shell has no pane to list them in,
             // and the words would be spent on every run of a job.
             decisions: false,
+            // Every question the agent puts is refused, and nobody reads a
+            // question it asks in its reply before the run ends.
+            unattended: true,
             tap,
             trim: trim_for(&root, loaded.config.trim())?,
             launch: Some(launch),

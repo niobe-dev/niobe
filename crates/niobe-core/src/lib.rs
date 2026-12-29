@@ -21,6 +21,7 @@ pub mod path;
 pub mod permission;
 pub mod progress;
 pub mod proposal;
+pub mod question;
 pub mod resources;
 pub mod session;
 pub mod test_run;

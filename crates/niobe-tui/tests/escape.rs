@@ -797,6 +797,38 @@ fn side_unanswered(p: &str) -> App {
     app
 }
 
+/// Questions a reply asked, listed with the one under the cursor whole.
+fn questions_asked(p: &str) -> App {
+    let mut app = with(vec![
+        Event::AssistantMessage {
+            text: format!("QUESTION: which{p} port?\nQUESTION: ship{p} today?"),
+            agent: None,
+        },
+        Event::TurnEnded,
+    ]);
+    typed(&mut app, "/questions");
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
+/// The rule above the composer saying questions asked in replies wait.
+fn questions_rule(p: &str) -> App {
+    with(vec![
+        Event::AssistantMessage {
+            text: format!("QUESTION: which{p} port?\nQUESTION: ship{p} today?"),
+            agent: None,
+        },
+        Event::TurnEnded,
+    ])
+}
+
+/// A question chosen from the list, quoted back in the prompt.
+fn question_answered(p: &str) -> App {
+    let mut app = questions_asked(p);
+    app.on_key(key(KeyCode::Enter));
+    app
+}
+
 fn overview_page(p: &str) -> App {
     let mut app = running_session();
     app.perform(niobe_tui::menu::Action::Overview);
@@ -1195,6 +1227,13 @@ const SITES: &[Site] = &[
     ("overview", overview_page, "built"),
     ("side-answer", side_answer, "because"),
     ("side-unanswered", side_unanswered, "busy"),
+    (
+        "questions-asked",
+        questions_asked,
+        "Questions the agent asked",
+    ),
+    ("questions-rule", questions_rule, "questions in replies"),
+    ("question-answered", question_answered, "My answer"),
     ("commit-detail", commit_dialog, "shipped"),
     ("change-detail", change_dialog, "+came"),
     ("activity-at-work", at_work, "& tail "),

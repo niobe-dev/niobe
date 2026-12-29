@@ -270,6 +270,11 @@ fn pick_words(purpose: Purpose) -> (&'static str, &'static str, &'static str) {
             " the conversation keeps what was said ",
             "↑↓ choose · Enter put back · Esc leave them",
         ),
+        Purpose::Question => (
+            "Questions the agent asked in its replies",
+            " in its own words ",
+            "↑↓ choose · Enter answer it in the prompt · Esc close",
+        ),
         Purpose::Quit => ("Quit niobe?", "", "↑↓ choose · Enter · Esc stay"),
         Purpose::Unsaved => (
             "Unsaved edits",
@@ -341,6 +346,7 @@ fn draw_pick(
         tail.push(Line::from(""));
         tail.push(effort_line(dial, text_width, theme));
     }
+    tail.extend(whole_question(picker, text_width, plain));
     tail.push(Line::from(""));
     // Wrapped to the box, which is sized for what it offers: cut at its edge
     // the last key would read as a different one.
@@ -388,6 +394,33 @@ fn draw_pick(
     let inner = dialog(frame, body, (width, lines.len()), (title, footer), theme);
     frame.render_widget(Paragraph::new(lines), inner);
     Some(DialogDrawn::listing(Overlay::List, inner, 1, shown))
+}
+
+/// The question under the cursor of the list of those the agent asked, in
+/// full under the rows, which cut it at the box's edge: what the operator is
+/// about to answer is read whole before Enter. Nothing for any other list.
+fn whole_question(picker: &Picker, width: usize, style: Style) -> Vec<Line<'static>> {
+    let chosen = match picker.purpose {
+        Purpose::Question => picker.options.get(picker.at),
+        Purpose::Model
+        | Purpose::Effort
+        | Purpose::Theme
+        | Purpose::Agent
+        | Purpose::Rewind
+        | Purpose::Quit
+        | Purpose::Unsaved
+        | Purpose::Conflict => None,
+    };
+    let Some(question) = chosen.and_then(|choice| choice.name.as_deref()) else {
+        return Vec::new();
+    };
+    std::iter::once(Line::from(""))
+        .chain(
+            text::wrap(question, width.saturating_sub(2))
+                .into_iter()
+                .map(|line| Line::from(format!("  {line}")).style(style)),
+        )
+        .collect()
 }
 
 /// The model list's keys where it sets the effort too.
@@ -456,6 +489,7 @@ impl PickColumns {
             // read, and the row's name already says which it is.
             Purpose::Agent
             | Purpose::Rewind
+            | Purpose::Question
             | Purpose::Quit
             | Purpose::Unsaved
             | Purpose::Conflict => String::new(),
@@ -1502,6 +1536,7 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
                 .or_else(|| app.kept_label())
                 .or_else(|| app.held_label()),
             app.session().goal(),
+            app.session().open_questions(),
             divider.width,
             theme,
         ))
@@ -1528,10 +1563,13 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
 /// is about every turn to come, and the rule is drawn whatever the
 /// transcript shows; it takes no more than [`GOAL_COLUMNS`] and three
 /// quarters of the rule, so however long the reason a check gave, a stretch
-/// of plain rule parts it from the prompt.
+/// of plain rule parts it from the prompt. After them, how many questions
+/// the agent asked in its replies are still to be answered, and where they
+/// are listed, since each is far up the transcript once the agent moves on.
 fn divider_line(
     label: Option<String>,
     goal: Option<&Goal>,
+    questions: usize,
     width: u16,
     theme: &Theme,
 ) -> Line<'static> {
@@ -1545,6 +1583,10 @@ fn divider_line(
         .chain(goal.map(|goal| {
             let (mark, rest) = crate::goal::status(goal, theme);
             (mark, rest, GOAL_COLUMNS.min(width * 3 / 4))
+        }))
+        .chain((questions > 0).then(|| {
+            let (mark, rest) = questions_waiting(questions, theme);
+            (mark, rest, width)
         }));
     let mut spans = Vec::new();
     let mut room = width;
@@ -1561,6 +1603,20 @@ fn divider_line(
     }
     spans.push(Span::raw("─".repeat(room)));
     Line::from(spans)
+}
+
+/// How many questions the agent asked in its replies are still to be
+/// answered, as a label on the rule: the count in the warning colour, and
+/// the command that lists them.
+fn questions_waiting(open: usize, theme: &Theme) -> (Span<'static>, Span<'static>) {
+    let counted = match open {
+        1 => "? 1 question in a reply".to_owned(),
+        _ => format!("? {open} questions in replies"),
+    };
+    (
+        Span::styled(counted, Style::new().fg(theme.warn).bold()),
+        Span::styled(" · /questions", Style::new().fg(theme.dim)),
+    )
 }
 
 /// The most columns the goal takes on the rule: enough for the mark, the
@@ -9792,7 +9848,7 @@ mod tests {
         .fold(None, Goal::after)
         .expect("the reports set a goal");
         for (width, held) in [(200, 72), (80, 60)] {
-            let rule = line_text(&divider_line(None, Some(&goal), width, &theme));
+            let rule = line_text(&divider_line(None, Some(&goal), 0, width, &theme));
             assert_eq!(text::width(&rule), usize::from(width), "{rule}");
             assert!(
                 rule.starts_with("─ ◎ goal · not met after 1 check: only 4"),
@@ -9804,12 +9860,70 @@ mod tests {
         }
 
         let recalled = "a recalled prompt ".repeat(10);
-        let rule = line_text(&divider_line(Some(recalled), None, 100, &theme));
+        let rule = line_text(&divider_line(Some(recalled), None, 0, 100, &theme));
         assert_eq!(text::width(&rule), 100, "{rule}");
         assert!(
             rule.ends_with("… "),
             "a recalled prompt is cut only at the rule's end: {rule}"
         );
+    }
+
+    /// The questions the agent asked in its replies are far up the
+    /// transcript once it moves on, so the rule says how many wait and
+    /// where they are listed, and nothing once none does.
+    #[test]
+    fn the_rule_says_how_many_questions_asked_in_replies_wait_and_where_they_are() {
+        let theme = Theme::default();
+
+        let rule = line_text(&divider_line(None, None, 2, 80, &theme));
+        assert_eq!(text::width(&rule), 80, "{rule}");
+        assert!(
+            rule.starts_with("─ ? 2 questions in replies · /questions ─"),
+            "{rule}"
+        );
+        let one = line_text(&divider_line(None, None, 1, 80, &theme));
+        assert!(one.contains("? 1 question in a reply ·"), "{one}");
+        let none = line_text(&divider_line(None, None, 0, 80, &theme));
+        assert_eq!(none, "─".repeat(80));
+    }
+
+    /// A row of the list is cut at the box's edge; the question under the
+    /// cursor is drawn whole beneath the rows, so what is about to be
+    /// answered is read in full, its choices with it.
+    #[test]
+    fn the_list_of_questions_shows_the_one_under_the_cursor_whole() {
+        let question = format!("option A, B or C? {}I recommend C", "context ".repeat(20));
+        let mut app = App::new(crate::app::Repo::default());
+        app.apply(&niobe_core::event::Event::AssistantMessage {
+            text: format!("QUESTION: {question}"),
+            agent: None,
+        });
+        app.perform(crate::menu::Action::Questions);
+
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))
+            .expect("a test terminal");
+        let picker = app.picking().expect("the questions are listed").clone();
+        terminal
+            .draw(|frame| {
+                draw_pick(frame, frame.area(), &picker, None, &Theme::default());
+            })
+            .expect("drawing never fails on a test backend");
+        let buffer = terminal.backend().buffer();
+        let frame: String = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+
+        assert!(
+            frame.contains("Questions the agent asked in its replies"),
+            "{frame}"
+        );
+        assert!(frame.contains("I recommend C"), "{frame}");
+        assert!(frame.contains("Enter answer it in the prompt"), "{frame}");
     }
 
     /// A folded directory's row keeps the marker that says it is folded

@@ -1056,6 +1056,10 @@ pub enum Purpose {
     /// A prompt sent from here, to put the files back as they were before.
     /// A choice's value is where the prompt is among those sent.
     Rewind,
+    /// A question the agent asked in a reply, to answer. A choice's value is
+    /// the question, which stays the one it names however the session's
+    /// list moves while this one is open.
+    Question,
     /// Whether to end the session: [`QUIT`] or [`STAY`].
     Quit,
     /// What to do with the Editor's unsaved edits before the session ends
@@ -1066,6 +1070,20 @@ pub enum Purpose {
     /// [`TAKE_DISK`] or [`STAY`].
     Conflict,
 }
+
+/// What the bar says where the questions are asked for and the agent asked
+/// none in its replies.
+const NO_QUESTIONS_HINT: &str = "The agent has asked no question in its replies in this \
+    conversation; a question it asks with the question dialog waits in the transcript";
+
+/// What the bar says once a question's answer is put in the prompt.
+const ANSWER_HINT: &str = "Write your answer after \"My answer:\" and send it; the agent reads \
+    it as your answer to that question";
+
+/// What the bar says where a question is chosen to answer while the
+/// composer holds a draft, which putting the answer there would write over.
+const ANSWER_OVER_DRAFT_HINT: &str = "The prompt holds a draft: send or clear it, then choose \
+    the question again";
 
 /// The value of the row that saves every unsaved file and then goes on.
 const SAVE_FIRST: &str = "save";
@@ -6715,7 +6733,7 @@ impl App {
                 in_force(&picker.options, self.session.models(), self.session.model())
             }
             Purpose::Effort => self.effort_row(&picker.options),
-            Purpose::Rewind => None,
+            Purpose::Rewind | Purpose::Question => None,
             Purpose::Quit | Purpose::Unsaved | Purpose::Conflict => None,
             Purpose::Agent => None,
             Purpose::Theme => picker
@@ -6811,6 +6829,7 @@ impl App {
                     self.rewinds.push(prompt);
                 }
             }
+            Purpose::Question => self.answer_in_the_prompt(&chosen),
             Purpose::Theme => {
                 if let Some(theme) = Theme::by_name(&chosen) {
                     self.set_theme(theme);
@@ -7183,6 +7202,7 @@ impl App {
             Action::Mcp => true,
             Action::Effort => self.listed("effort"),
             Action::Rewind => self.sent.len() > self.sent_since,
+            Action::Questions => !self.session.questions().is_empty(),
             Action::SignIn => self.signs_in.is_some() && self.runs_commands,
             Action::SignOut => false,
             Action::Resume => self.remembers,
@@ -7241,6 +7261,7 @@ impl App {
             },
             Action::History => self.open_history(View::Prompts),
             Action::Rewind => self.pick_rewind(),
+            Action::Questions => self.pick_question(),
             Action::Stop => match (self.working(), self.holds_prompts()) {
                 (true, _) => {
                     self.focus = Focus::Session;
@@ -7588,6 +7609,53 @@ impl App {
             more: 0,
             effort: None,
         });
+    }
+
+    /// Opens the list of the questions the agent asked in its replies, the
+    /// open ones first and the newest of each first, or says there are none.
+    fn pick_question(&mut self) {
+        let asked = self.session.questions();
+        if asked.is_empty() {
+            self.hint = Some(NO_QUESTIONS_HINT.to_owned());
+            return;
+        }
+        let rows = |answered: bool| {
+            asked
+                .iter()
+                .rev()
+                .filter(move |kept| kept.answered == answered)
+        };
+        let options = rows(false)
+            .chain(rows(true))
+            .map(|kept| Choice {
+                value: kept.text.clone(),
+                name: Some(kept.text.clone()),
+                note: kept.answered.then(|| "answered".to_owned()),
+            })
+            .collect();
+        self.picking = Some(Picker {
+            purpose: Purpose::Question,
+            options,
+            at: 0,
+            more: 0,
+            effort: None,
+        });
+    }
+
+    /// Puts the prompt that answers `question` in the empty composer, the
+    /// question quoted with its mentions defused and the cursor where the
+    /// answer goes, and brings up the Session view. Nothing is sent; a
+    /// draft in the composer is never written over, and the bar says so.
+    fn answer_in_the_prompt(&mut self, question: &str) {
+        if !self.composer.is_empty() {
+            self.hint = Some(ANSWER_OVER_DRAFT_HINT.to_owned());
+            return;
+        }
+        let prompt = niobe_core::question::answer(&crate::mention::defused(question), "");
+        self.show_screen(crate::screen::Screen::Session);
+        self.focus = Focus::Session;
+        self.composer.insert_str(prompt);
+        self.hint = Some(ANSWER_HINT.to_owned());
     }
 
     /// Records that the loop handed `prompt` to the backend: it is one F6
@@ -29002,6 +29070,119 @@ mod tests {
             picker.options[0].value, "1",
             "counted among every prompt sent"
         );
+    }
+
+    fn replied(app: &mut App, text: &str) {
+        app.apply(&Event::AssistantMessage {
+            text: text.to_owned(),
+            agent: None,
+        });
+    }
+
+    #[test]
+    fn a_question_asked_in_a_reply_is_answered_from_its_list_in_the_prompt() {
+        let mut app = app().attached();
+        replied(
+            &mut app,
+            "QUESTION: keep the old flag?\nQUESTION: option A, B or C (I recommend C)?",
+        );
+        app.apply(&Event::TurnEnded);
+
+        typed(&mut app, "/questions");
+        app.on_key(key(KeyCode::Enter));
+        let picker = app.picking().expect("the questions are listed");
+        assert_eq!(picker.purpose, Purpose::Question);
+        let listed: Vec<_> = picker
+            .options
+            .iter()
+            .map(|choice| choice.name.as_deref())
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                Some("option A, B or C (I recommend C)?"),
+                Some("keep the old flag?")
+            ],
+            "the newest first"
+        );
+
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.picking().is_none());
+        assert_eq!(
+            app.composer().lines(),
+            [
+                "Your question: option A, B or C (I recommend C)?",
+                "My answer: "
+            ]
+        );
+        assert_eq!(app.screen(), crate::screen::Screen::Session);
+
+        typed(&mut app, "C");
+        app.on_key(key(KeyCode::Enter));
+        app.take_produced();
+        assert_eq!(app.session().open_questions(), 1);
+
+        app.perform(crate::menu::Action::Questions);
+        let picker = app.picking().expect("the questions are listed");
+        let rows: Vec<_> = picker
+            .options
+            .iter()
+            .map(|choice| (choice.name.as_deref(), choice.note.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some("keep the old flag?"), None),
+                (Some("option A, B or C (I recommend C)?"), Some("answered"))
+            ],
+            "the open ones first"
+        );
+    }
+
+    #[test]
+    fn a_question_chosen_while_the_prompt_holds_a_draft_leaves_the_draft_alone() {
+        let mut app = app().attached();
+        replied(&mut app, "QUESTION: which port?");
+        app.apply(&Event::TurnEnded);
+        typed(&mut app, "half a thought");
+
+        app.perform(crate::menu::Action::Questions);
+        app.on_key(key(KeyCode::Enter));
+
+        assert_eq!(app.composer().lines(), ["half a thought"]);
+        assert_eq!(app.hint(), Some(ANSWER_OVER_DRAFT_HINT));
+    }
+
+    #[test]
+    fn with_no_question_asked_in_a_reply_the_list_is_not_offered() {
+        let mut app = app().attached();
+        replied(&mut app, "All done.");
+
+        assert!(!app.can(crate::menu::Action::Questions));
+        app.perform(crate::menu::Action::Questions);
+
+        assert!(app.picking().is_none());
+        assert_eq!(app.hint(), Some(NO_QUESTIONS_HINT));
+    }
+
+    #[test]
+    fn a_question_quoted_back_has_its_mentions_defused_and_still_counts_as_answered() {
+        let mut app = app().attached();
+        replied(&mut app, "QUESTION: read @notes.md first?");
+        app.apply(&Event::TurnEnded);
+
+        app.perform(crate::menu::Action::Questions);
+        app.on_key(key(KeyCode::Enter));
+        assert!(
+            app.composer().lines()[0].contains("\u{200b}@notes.md"),
+            "{:?}",
+            app.composer().lines()
+        );
+        typed(&mut app, "yes");
+        app.on_key(key(KeyCode::Enter));
+        app.take_produced();
+
+        assert_eq!(app.session().open_questions(), 0);
     }
 
     /// Hands what the shell produced on as the event loop does: a prompt to

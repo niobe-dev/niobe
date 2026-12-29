@@ -54,6 +54,11 @@ pub struct Attach {
     /// [`decisions_asked`] appended to the backend's system prompt. A
     /// conversation carried on keeps the prompt it began with.
     pub decisions: bool,
+    /// Whether nobody is at a shell to answer the agent, as in a run of
+    /// `niobe -p`, which refuses every question the agent puts: its new
+    /// conversation is not asked with [`questions_asked`] to put what it
+    /// waits on to the operator, since nothing it asked would reach anyone.
+    pub unattended: bool,
     /// Whether `logos` is installed, on `PATH`'s absolute entries. Where it
     /// is, a new conversation asked to state its decisions is asked only
     /// unless an MCP server that calls itself `logos` connects as the CLI
@@ -289,6 +294,31 @@ impl Default for Gating {
 pub const ADDRESSED: &str = "Address the person you are working with as \"you\". Do not refer \
     to them in the third person or by name in anything you write to them, including your notes \
     between steps, even where the project's files or your own notes do.";
+
+/// What every new conversation appends to the backend's system prompt: to
+/// ask the operator with the CLI's question tool, which shows them the
+/// question until they answer it, and to mark any question asked in a reply
+/// instead with the marker [`niobe_core::question`] reads them by.
+///
+/// A question asked in prose is a line the turn moves past; an agent that
+/// goes on working, and says later it is still waiting, leaves the operator
+/// to find what it waits on far up the transcript. The tool stops the turn
+/// until it is answered, so the agent is asked to do first what does not
+/// turn on the answer; and to write each question it waits on again, marked,
+/// when it says it is still waiting, which keeps the list Niobe reads from
+/// the marks the open ones.
+pub fn questions_asked() -> String {
+    format!(
+        "When you need the user to answer or decide something before you can go on with part \
+         of the work, first do the work that does not depend on the answer, then ask with the \
+         AskUserQuestion tool rather than in your reply. If you do ask the user something in a \
+         reply, put each question on a line of its own that begins with `{marker}` followed by \
+         the question and the choices you offer, on that one line; when you say you are still \
+         waiting on answers, write each question you are waiting on again that way. Do not use \
+         `{marker}` for anything else.",
+        marker = niobe_core::question::MARKER,
+    )
+}
 
 /// What a terse conversation appends to the backend's system prompt.
 ///
@@ -969,12 +999,16 @@ fn resumed_into_worktree(dir: Option<&Path>, root: &Path, id: &str) -> Option<St
 /// text, so that what reaches the model does not turn on how the CLI treats
 /// the flag given twice.
 /// `None` for a conversation carried on, which keeps the prompt it began
-/// with; every new one is asked at least [`ADDRESSED`].
+/// with; every new one is asked at least [`ADDRESSED`], and one the
+/// operator is at a shell for [`questions_asked`] too.
 fn appended(with: &Attach) -> Option<String> {
     if with.resume.is_some() {
         return None;
     }
     let mut parts = vec![ADDRESSED.to_owned()];
+    if !with.unattended {
+        parts.push(questions_asked());
+    }
     if with.terse {
         parts.push(TERSE.to_owned());
     }
@@ -2195,6 +2229,7 @@ mod tests {
                 title: false,
                 terse: false,
                 decisions: false,
+                unattended: false,
                 logos: false,
                 logos_file: None,
                 tap: None,
@@ -2799,7 +2834,7 @@ mod tests {
             started.args,
             [
                 "--append-system-prompt",
-                &format!("{ADDRESSED}\n\n{}", resources_asked())
+                &format!("{}\n\n{}", always(), resources_asked())
             ]
         );
 
@@ -2849,7 +2884,7 @@ mod tests {
         };
 
         let new = options(&Attach::default());
-        assert_eq!(new.args, ["--append-system-prompt", ADDRESSED]);
+        assert_eq!(new.args, ["--append-system-prompt", &always()]);
         let carried_on = options(&Attach {
             resume: Some("4c1a".to_owned()),
             ..Attach::default()
@@ -2863,6 +2898,43 @@ mod tests {
             carried_on.args
         );
         assert!(ADDRESSED.contains("\"you\""), "{ADDRESSED}");
+    }
+
+    /// What every new conversation appends before what its switches add.
+    fn always() -> String {
+        format!("{ADDRESSED}\n\n{}", questions_asked())
+    }
+
+    #[test]
+    fn a_new_conversation_is_asked_to_ask_with_the_tool_and_to_mark_what_it_asks_in_a_reply() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let appended = |with: &Attach| {
+            claude_options(Path::new("/repo"), &selected, with, &NO_DIRS)
+                .expect("the profile names no settings file to be missing")
+                .args
+        };
+        assert_eq!(
+            appended(&Attach {
+                unattended: true,
+                ..Attach::default()
+            }),
+            ["--append-system-prompt", ADDRESSED],
+            "nobody is there to answer a run of niobe -p"
+        );
+
+        let asked = questions_asked();
+
+        assert!(asked.contains("AskUserQuestion"), "{asked}");
+        assert!(asked.contains("`QUESTION:`"), "{asked}");
+        assert_eq!(
+            niobe_core::question::questions("QUESTION: option A or B?"),
+            ["option A or B?"],
+            "the marker it names is the one the session reads"
+        );
     }
 
     #[test]
@@ -2887,7 +2959,7 @@ mod tests {
             without.args,
             [
                 "--append-system-prompt",
-                &format!("{ADDRESSED}\n\n{TERSE}\n\n{}", decisions_asked())
+                &format!("{}\n\n{TERSE}\n\n{}", always(), decisions_asked())
             ],
             "no Logos: asked in the system prompt, as always"
         );
@@ -2899,7 +2971,10 @@ mod tests {
         });
         assert_eq!(
             with.args,
-            ["--append-system-prompt", &format!("{ADDRESSED}\n\n{TERSE}")],
+            [
+                "--append-system-prompt",
+                &format!("{}\n\n{TERSE}", always())
+            ],
             "the system prompt carries no `DECISION:` request of its own"
         );
         let unless = with
@@ -2981,14 +3056,14 @@ mod tests {
             args(&terse),
             [
                 "--append-system-prompt",
-                &format!("{ADDRESSED}\n\n{TERSE}"),
+                &format!("{}\n\n{TERSE}", always()),
                 "--add-dir",
                 "/other"
             ]
         );
         assert_eq!(
             args(&Attach::default()),
-            ["--append-system-prompt", ADDRESSED, "--add-dir", "/other"]
+            ["--append-system-prompt", &always(), "--add-dir", "/other"]
         );
         let both = Attach {
             decisions: true,
@@ -2998,7 +3073,7 @@ mod tests {
             args(&both),
             [
                 "--append-system-prompt",
-                &format!("{ADDRESSED}\n\n{TERSE}\n\n{}", decisions_asked()),
+                &format!("{}\n\n{TERSE}\n\n{}", always(), decisions_asked()),
                 "--add-dir",
                 "/other"
             ],
@@ -3114,7 +3189,7 @@ mod tests {
             assert_eq!(copy["model"], model, "{given}");
             assert_eq!(
                 options.args,
-                ["--append-system-prompt", ADDRESSED, "--add-dir", "/other"],
+                ["--append-system-prompt", &always(), "--add-dir", "/other"],
                 "{given}"
             );
         }
@@ -3866,7 +3941,7 @@ mod tests {
             options.args,
             [
                 "--append-system-prompt",
-                ADDRESSED,
+                &always(),
                 "--model",
                 "opus",
                 "--mcp-config",
@@ -3889,7 +3964,7 @@ mod tests {
             options.args,
             [
                 "--append-system-prompt",
-                ADDRESSED,
+                &always(),
                 "--mcp-config",
                 "mcp.json"
             ]
@@ -4182,7 +4257,7 @@ mod tests {
         assert!(options.env.is_empty(), "{:?}", options.env);
         assert_eq!(
             options.args,
-            ["--append-system-prompt", ADDRESSED],
+            ["--append-system-prompt", &always()],
             "nothing of the profile's, only Niobe's own words"
         );
         let argv = options.argv().join(" ");
@@ -4234,6 +4309,7 @@ mod tests {
                 title: false,
                 terse: false,
                 decisions: false,
+                unattended: false,
                 logos: false,
                 logos_file: None,
                 tap: None,

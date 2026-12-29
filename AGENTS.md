@@ -86,7 +86,10 @@ reviewers that encode both, for an agent working in this tree.
   fires or is cancelled or the process that held it ends, a clear leaving it, and the side
   questions asked and what became of each (`asides`), until a clear, and the errors reported
   since the operator last sent a prompt (`errors_since_prompt`), which the menu row counts and
-  the next prompt clears, the session's whole count kept apart; `permission.rs` is the standing answer to a permission prompt (`Rule`,
+  the next prompt clears, the session's whole count kept apart, and the questions the
+  session's own agent asked in its replies (`questions`), at most a hundred, each answered once
+  a prompt in `question.rs`'s form answers it, open again where the agent asks it again or the
+  answer reached no backend, until a clear; `permission.rs` is the standing answer to a permission prompt (`Rule`,
   `Allowlist`), which the shell matches and the config stores, and which refuses a rule copied in
   Claude Code's own `:*` or `**` form with the rule to write instead; `diff.rs` is the line arithmetic
   every backend counts a file change with, so two bridges cannot disagree about what a changed
@@ -157,7 +160,12 @@ reviewers that encode both, for an agent working in this tree.
   the binary asks the agent for and the fold keeps as the agent's own account, never as a
   fact it checked — and shapes alike the one a call to Logos' `decide` recorded (`recorded`),
   which the backend reads off the call's arguments where it succeeded and carries on its end
-  (`decided`), and the fold keeps beside them. `goal.rs` is the goal the operator set the agent with `/goal` — set, each check
+  (`decided`), and the fold keeps beside them; it reads a line opening any such marker
+  (`marked`). `question.rs` reads the questions a reply asks the operator — each line that
+  opens `QUESTION:`, read as a decision is — which the binary asks the agent to mark where it
+  asks in prose rather than with the question tool, and is the one form a prompt answering one
+  is written in and read back by (`answer`, `answered`), a zero-width space before an `@`
+  left out. `goal.rs` is the goal the operator set the agent with `/goal` — set, each check
   the backend ran on it and why it found it not met, met, or cleared — as the backend reported it,
   folded into where the goal stands, which the fold keeps while it is worked toward and, once it
   ended, until the operator's next prompt; every verdict is the backend's model's, never Niobe's.
@@ -461,7 +469,12 @@ reviewers that encode both, for an agent working in this tree.
   rest — so each action has one path however it is asked for; F4 and `/logos` open the Logos
   view, the model list being `/model` and Model › Switch model…; F7 and `/mcp` open the MCP
   view; F6 and `/rewind` list the prompts sent from here since the conversation started, newest
-  first, to put the files back as they were before one, the conversation kept; a backend
+  first, to put the files back as they were before one, the conversation kept; `/questions`
+  and Session › Questions asked… list the questions the agent asked in its replies, the open
+  ones first, the one under the cursor whole beneath the rows, Enter putting the prompt that
+  answers it, the question quoted with its `@`s defused, in an empty composer to finish and
+  send — never over a draft — and the rule above the composer counts the open ones
+  (`? 2 questions in replies · /questions`); a backend
   command is sent only where the backend listed it, and an action no backend offers says why —
   `theme.rs` is the
   palette — each theme a table in the sixteen ANSI names, which is what a terminal gets
@@ -1196,7 +1209,10 @@ reviewers that encode both, for an agent working in this tree.
   and where the words every new conversation, a terse one, one asked for its decisions, and one
   told it can read what its work took from the machine append to the CLI's system prompt are
   written — every new one asked to address the operator as "you", never in the third person or
-  by name, whatever the project's files or its own notes call them — the
+  by name, whatever the project's files or its own notes call them, and to ask what it waits on
+  with the CLI's question tool after the work that does not turn on the answer, marking any
+  question it asks in a reply instead with `QUESTION:` and again each time it says it is still
+  waiting, but where nobody is at a shell to answer (`unattended`, `niobe -p`) — the
   decisions asked for only unless Logos' MCP server connects where `logos` is installed, since its
   own instructions ask for them — and the
   environment that puts the wrapper in front of the CLI's commands, and where a CLI is started,
