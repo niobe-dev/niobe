@@ -529,9 +529,16 @@ fn in_session(session: rustix::process::Pid) -> Vec<rustix::process::Pid> {
     let Ok(listed) = listed else {
         return Vec::new();
     };
-    members_of(&listed.stdout, session, |pid| {
-        rustix::process::getsid(Some(pid)).ok()
-    })
+    members_of(&listed.stdout, session, session_of)
+}
+
+/// The session the process `pid` is in, or `None` where it has gone, may not
+/// be asked about, or is in none: a Linux kernel thread's session is 0,
+/// which rustix's `getsid` asserts no process has and panics on.
+fn session_of(pid: rustix::process::Pid) -> Option<rustix::process::Pid> {
+    nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(pid.as_raw_nonzero().get())))
+        .ok()
+        .and_then(|session| rustix::process::Pid::from_raw(session.as_raw()))
 }
 
 /// The process ids `listed` names, one to a line, that `session_of` says are
@@ -729,5 +736,23 @@ mod tests {
             [pid(700), pid(701), pid(702)],
             "a process gone before it was asked about is passed over"
         );
+    }
+
+    /// Every process the system lists is asked its session, a kernel thread
+    /// on Linux among them, whose session is 0.
+    #[test]
+    fn every_process_listed_is_asked_its_session_and_this_one_is_found_in_its_own() {
+        let me = rustix::process::getpid();
+        let session = rustix::process::getsid(None).expect("this process is in a session");
+
+        let members = in_session(session);
+
+        assert!(members.contains(&me), "{members:?}");
+        assert_eq!(session_of(nobodys()), None);
+    }
+
+    /// A process id no process has.
+    fn nobodys() -> rustix::process::Pid {
+        rustix::process::Pid::from_raw(i32::MAX).expect("a positive id")
     }
 }
