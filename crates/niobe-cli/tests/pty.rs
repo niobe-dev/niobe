@@ -6084,6 +6084,27 @@ const F2: &[u8] = b"\x1bOQ";
 /// in the background with it: one in a process group of its own, as job
 /// control puts it, that ignores the hangup — which bash passes on to its
 /// jobs and dash does not.
+/// Every process in the session `pid` is in, as `ps` lists them, for a
+/// failure to say what was left of it.
+fn session_listed(pid: i32) -> String {
+    let Some(session) = rustix::process::Pid::from_raw(pid)
+        .and_then(|pid| rustix::process::getsid(Some(pid)).ok())
+    else {
+        return "unknown".to_owned();
+    };
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid=,sid=,stat=,args="])
+        .output()
+        .expect("ps runs");
+    let sid = session.as_raw_nonzero().get().to_string();
+    let rows: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|row| row.split_whitespace().nth(3) == Some(sid.as_str()))
+        .map(str::to_owned)
+        .collect();
+    format!("session {sid}: {rows:?}")
+}
+
 #[test]
 fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     let repo = repo();
@@ -6138,8 +6159,9 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     }
     assert!(
         !running(),
-        "the job the shell left was still running, in state {:?}",
-        state()
+        "the job the shell left was still running, in state {:?}; its session: {}",
+        state(),
+        session_listed(left)
     );
     drop(slave);
     terminal.drained();
