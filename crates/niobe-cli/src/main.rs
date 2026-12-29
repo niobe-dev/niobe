@@ -22,6 +22,8 @@ mod bench;
 mod commands;
 mod config;
 mod consent;
+#[cfg(unix)]
+mod console;
 mod cost;
 mod desktop;
 mod doctor;
@@ -98,6 +100,10 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     if let Some(script) = measured_line() {
         return script;
+    }
+    #[cfg(unix)]
+    if let Some(shell) = console::trampolined() {
+        return shell;
     }
     if let Some(dir) = args::hook_trim(std::env::args_os().skip(1)) {
         return hook_trim(&dir);
@@ -792,6 +798,9 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    // Before the loop borrows the commands; dropped before them, so the
+    // shell's session is ended while their reaper still holds it.
+    let mut own_shell = console_for(&root, started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -814,6 +823,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
             logos: &mut heard,
+            console: &mut *own_shell,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -879,6 +889,21 @@ fn history_for(
 
 /// The images the operator attaches, where a relative path is `root`'s, as it
 /// is the agent's.
+/// The operator's own shell for the Terminal view, started in `root` and
+/// its session told to `reaper`, or none where no pseudo-terminal is
+/// opened.
+fn console_for(root: &Path, reaper: Option<&reaper::Reaper>) -> Box<dyn niobe_tui::Console> {
+    #[cfg(unix)]
+    {
+        Box::new(console::Pty::new(root, reaper.cloned()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, reaper);
+        Box::new(niobe_tui::NoConsole::default())
+    }
+}
+
 fn images_for(root: &Path) -> images::Clipboard {
     images::Clipboard::at(root, std::env::var_os("HOME").map(PathBuf::from))
 }
@@ -1232,6 +1257,9 @@ fn resume(
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    // Before the loop borrows the commands; dropped before them, so the
+    // shell's session is ended while their reaper still holds it.
+    let mut own_shell = console_for(&root, started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -1254,6 +1282,7 @@ fn resume(
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
             logos: &mut heard,
+            console: &mut *own_shell,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -1633,6 +1662,9 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
     let (recovered, taken) = recover::take(&root);
     let mut editor_files = files::Reader::at(root.clone()).holding(taken);
     let (mut teller, mut heard) = logos::start(&root, started.commands.reaper(), logos_file);
+    // Before the loop borrows the commands; dropped before them, so the
+    // shell's session is ended while their reaper still holds it.
+    let mut own_shell = console_for(&root, started.commands.reaper());
     let mut commits = teller.commits();
     let ended = niobe_tui::run(
         app.recovering(recovered),
@@ -1655,6 +1687,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
             overview: &mut overview::Page::at(root.clone()),
             files: &mut editor_files,
             logos: &mut heard,
+            console: &mut *own_shell,
         },
     );
     let ended = keepers_settled(ended, rules, choices, editor_files.unkept())?;
@@ -2817,6 +2850,7 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
             overview: &mut niobe_tui::NoOverview::default(),
             files: &mut niobe_tui::Unfiled::default(),
             logos: &mut niobe_tui::NoLogos,
+            console: &mut niobe_tui::NoConsole::default(),
         },
     )
     .map_err(|e| e.to_string())

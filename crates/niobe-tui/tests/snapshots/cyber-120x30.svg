@@ -667,7 +667,7 @@
 <rect x="486" y="522" width="9" height="18" fill="#121319"/>
 <text x="486" y="535" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#3ee69a" font-weight="bold">5</text>
 <rect x="495" y="522" width="72" height="18" fill="#1f212b"/>
-<text x="495" y="535" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#e9e6e1">Diff    </text>
+<text x="495" y="535" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#e9e6e1">Term    </text>
 <rect x="567" y="522" width="9" height="18" fill="#121319"/>
 <rect x="576" y="522" width="9" height="18" fill="#121319"/>
 <text x="576" y="535" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#3ee69a" font-weight="bold">6</text>

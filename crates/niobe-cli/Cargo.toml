@@ -40,7 +40,11 @@ signal-hook.workspace = true
 # opened by name and made its standard input, which std cannot do either.
 # What a command prints is waited on with `poll(2)`, so that an output held
 # open past its shell's end is told from a reader the machine ran late.
-rustix = { workspace = true, features = ["event", "fs", "process", "stdio", "termios"] }
+# The operator's shell in the Terminal view runs on a pseudo-terminal opened
+# here, made the controlling terminal of a session of its own.
+rustix = { workspace = true, features = ["event", "fs", "process", "pty", "stdio", "termios"] }
+# What that shell prints, read into the screen the view draws.
+vt100.workspace = true
 # The CPU time and peak memory of each shell command the agent ran, with the
 # whole of what it started, once it ends.
 nix.workspace = true

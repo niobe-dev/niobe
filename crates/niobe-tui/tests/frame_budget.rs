@@ -3587,3 +3587,68 @@ fn a_session_of_pictures_resizes_inside_a_frame_budget() {
          the {FRAME_BUDGET:?} budget"
     );
 }
+
+/// The operator's shell running a full-screen program in the Terminal view
+/// at 200×60: every cell coloured and styled, a CJK character on every row,
+/// and a whole new screen heard before each frame, as a program that redraws
+/// on every key hands one.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_full_screen_program_in_the_terminal_view_redraws_inside_a_frame_budget() {
+    use niobe_tui::console::{Cell, Colour, Screen, State};
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let screen_at = |frame: usize| -> Screen {
+        let rows = (0..59)
+            .map(|row| {
+                let mut cells: Vec<Cell> = (0..200)
+                    .map(|column| Cell {
+                        text: char::from(
+                            b'!' + u8::try_from((row + column + frame) % 90).unwrap_or(0),
+                        )
+                        .to_string(),
+                        fg: Colour::Indexed(u8::try_from((column + frame) % 256).unwrap_or(0)),
+                        bg: Colour::Rgb(
+                            u8::try_from(row * 4 % 256).unwrap_or(0),
+                            u8::try_from(column % 256).unwrap_or(0),
+                            u8::try_from(frame % 256).unwrap_or(0),
+                        ),
+                        bold: column % 3 == 0,
+                        underline: column % 5 == 0,
+                        ..Cell::default()
+                    })
+                    .collect();
+                cells[10] = Cell {
+                    text: "界".to_owned(),
+                    ..Cell::default()
+                };
+                cells[11] = Cell::default();
+                cells
+            })
+            .collect();
+        Screen {
+            rows,
+            cursor: Some((3, 4)),
+            title: "vim".to_owned(),
+            state: State::Running,
+            ..Screen::default()
+        }
+    };
+    let mut app = running_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Terminal,
+    ));
+    app.console_heard(screen_at(0));
+    let _ = screen(&mut app, 200, 60);
+
+    let mut frames = timed_frames(&mut app, |app, frame| app.console_heard(screen_at(frame)));
+    frames.sort_unstable();
+    let median = frames[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median Terminal view frame at 200x60 took {median:?}, over the {FRAME_BUDGET:?} budget"
+    );
+}

@@ -47,6 +47,7 @@ pub(crate) const NETWORK_CRATES: &[&str] = &[
 pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "adler2",
     "allocator-api2",
+    "arrayvec",
     "bitflags",
     "block-buffer",
     "castaway",
@@ -163,6 +164,8 @@ pub(crate) const ALLOWED_CRATES: &[&str] = &[
     "unicode-width",
     "vcpkg",
     "version_check",
+    "vt100",
+    "vte",
     "wasi",
     "winapi",
     "winapi-i686-pc-windows-gnu",

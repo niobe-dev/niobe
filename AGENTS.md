@@ -355,8 +355,18 @@ reviewers that encode both, for an agent working in this tree.
   is made — and for one open again where it may have changed, answered only where it
   did, each read whole named by a `Version` of its bytes, and a file's bytes written back
   (`Files::save`) only where the file is still the version they were edited from, the answer
-  otherwise what it holds now — `screen.rs` the shell's views, the Session, the Editor and the
-  Logos view, each on an F-key of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
+  otherwise what it holds now — `console.rs` the one it hands the Terminal view's start, its
+  size, the bytes the keys typed there send and a paste, and asks once a tick for the shell's
+  screen as plain cells — each with its text, colours and weight — its cursor, the modes its
+  program asked for and whether it still runs, never waited on — and `console_view.rs` that
+  view: the shell started at its first draw and told each size after, every key but an F-key —
+  or Alt and a digit, which stands for one — sent as the bytes a terminal sends, the cursor keys
+  in the form the program asked for, held while the shell starts and passed over once it has
+  ended, Enter then starting it again, a paste sent with its line breaks as carriage returns and
+  no other control, bracketed where the program asked, the mouse handed none, and each cell drawn
+  where it stands through the text layer, a 24-bit colour the nearest of the 256 where the theme
+  is not drawn in 24-bit, nothing of it handed to the agent — `screen.rs` the shell's views, the
+  Session, the Editor, the Logos view and the Terminal view, each on an F-key of its own from F2, the bar drawing the one on screen in the menus' accent and the Session's
   in the theme's warning colour while a question waits in it or a turn ended there unseen, Ctrl+L
   going back to the view before, and the transcript's search closed, its place given back, when
   another view comes up, `editor.rs` the Editor — the repository's files as git lists them in a tree of
@@ -467,7 +477,7 @@ reviewers that encode both, for an agent working in this tree.
   with, and where each is drawn so a click lands on it, and the commands that, typed as a
   prompt, do what an action does — `/model`, `/memory`, `/mcp`, `/resume`, `/help` and the
   rest — so each action has one path however it is asked for; F4 and `/logos` open the Logos
-  view, the model list being `/model` and Model › Switch model…; F7 and `/mcp` open the MCP
+  view, F5 and `/terminal` the Terminal view, Diff keeping Ctrl+T and View › Diff, the model list being `/model` and Model › Switch model…; F7 and `/mcp` open the MCP
   view; F6 and `/rewind` list the prompts sent from here since the conversation started, newest
   first, to put the files back as they were before one, the conversation kept; `/questions`
   and Session › Questions asked… list the questions the agent asked in its replies, the open
@@ -1044,7 +1054,20 @@ reviewers that encode both, for an agent working in this tree.
   `sleep` — is found: the bridge's `found_on_path`, on the absolute entries of `PATH` alone, the
   file started by its path, and the child handed that `PATH` without its empty and relative
   entries, since niobe runs in the repository, where such an entry finds a program the clone
-  commits; one found nowhere fails to start as it would have by its name. `commands.rs` runs the
+  commits; one found nowhere fails to start as it would have by its name. `console.rs` is the
+  Terminal view's shell: a pseudo-terminal opened with rustix's safe `openpt`, `grantpt`,
+  `unlockpt` and `ptsname`, close-on-exec, sized through its other end, which is held open until
+  the shell has ended, since on macOS a read of the first end in the moment before the shell
+  opens its own is the end of the file; the shell — `$SHELL` where it is an absolute path,
+  `/bin/sh` otherwise — started as a login shell in the repository through `niobe` itself, which,
+  started with `NIOBE_PTY` naming the terminal, calls `setsid`, makes that terminal its
+  controlling one, puts it on its standard input, output and error and execs the shell, so no
+  `pre_exec` and no `unsafe` is needed; what it prints read on a thread of its own into a `vt100`
+  screen, which answers the cursor-position, status and device-attribute queries a program asks
+  its terminal on an end of its own and keeps the title the program set, cut to 256 bytes of what
+  draws, and handed to the shell as plain cells only where it changed; the shell's session told
+  to the reaper, and hung up when the session ends — what is left of it killed half a second
+  later — on the thread that owns it, waited for once the loop lets go. `commands.rs` runs the
   operator's `!` commands under `/bin/sh` by its path, never an `sh` `PATH` finds from the
   repository, handed the profile's `PATH`, or else niobe's, without its empty and relative
   entries, and the backend's sign-in `backend.rs` builds — the CLI's `auth login`, naming the

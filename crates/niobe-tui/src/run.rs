@@ -19,6 +19,7 @@ use niobe_core::event::Event as SessionEvent;
 
 use crate::app::{App, Arrival};
 use crate::bridge::{Bridge, Detached, Sent};
+use crate::console::{Console, NoConsole};
 use crate::desktop::{Desktop, Handoff, NoDesktop};
 use crate::files::{Files, Unfiled};
 use crate::history::{History, NoHistory, Target};
@@ -144,6 +145,9 @@ pub struct Around<'a> {
     /// What drives Logos, asked once a tick what it has to tell the operator
     /// and never waited on.
     pub logos: &'a mut dyn Logos,
+    /// What runs the operator's own shell for the Terminal view, asked once
+    /// a tick for its screen and never waited on.
+    pub console: &'a mut dyn Console,
 }
 
 // By hand, because not every one of them can say what it holds.
@@ -213,6 +217,7 @@ pub fn ask_trust(app: App, question: trust::Question) -> io::Result<Option<trust
             overview: &mut NoOverview::default(),
             files: &mut Unfiled::default(),
             logos: &mut NoLogos,
+            console: &mut NoConsole::default(),
         },
     )?;
     Ok(match ended {
@@ -422,6 +427,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
         overview,
         files,
         logos,
+        console,
     } = around;
     let mut ended = Ended::Quit;
     app.set_logos_absent(logos.absent());
@@ -455,6 +461,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             fold_overview(app, overview);
             fold_files(app, files);
             fold_logos(app, journal, logos);
+            fold_console(app, console);
             // Whatever a read of the repository has finished with since the last
             // tick. Nothing is waited on here: an unfinished or failed read says
             // nothing and the pane keeps what it had.
@@ -626,7 +633,9 @@ fn draw_frame<B: Backend>(
 /// pane is drawn at its own frame while it plays, and never less often than
 /// an idle shell draws.
 fn wait_for(producing: bool, app: &App) -> Duration {
-    if producing || app.fetching_image() {
+    // A shell on screen echoes each key typed into it, which a tick of its
+    // own would show a tenth of a second late.
+    if producing || app.fetching_image() || app.console_on_screen() {
         return BUSY_TICK;
     }
     app.scene_frame().map_or(TICK, |frame| frame.min(TICK))
@@ -838,6 +847,25 @@ fn fold_commit(app: &mut App, watch: &mut dyn Watch) {
 /// Logos has to tell the operator; passes on what the Logos view asked for,
 /// and hands it each answer come. Nothing waits: the view says it is reading
 /// until its answer lands.
+/// Hands the operator's shell what the Terminal view asked of it since the
+/// last pass — its start, a new size, what was typed — and takes in its
+/// screen where that changed. Nothing here waits on the shell.
+fn fold_console(app: &mut App, console: &mut dyn Console) {
+    if let Some(size) = app.take_console_start() {
+        console.start(size);
+    }
+    if let Some(size) = app.take_console_resize() {
+        console.resize(size);
+    }
+    let typed = app.take_console_typed();
+    if !typed.is_empty() {
+        console.write(&typed);
+    }
+    if let Some(screen) = console.screen() {
+        app.console_heard(screen);
+    }
+}
+
 fn fold_logos(app: &mut App, journal: &mut dyn Journal, logos: &mut dyn Logos) {
     while let Some(message) = logos.said() {
         let said = SessionEvent::Notice { message };

@@ -148,6 +148,9 @@ impl Action {
             Action::Screen(crate::screen::Screen::Logos) => {
                 "the code graph Logos keeps, and what it knows of each part"
             }
+            Action::Screen(crate::screen::Screen::Terminal) => {
+                "your own shell, which every key but the F-keys goes to"
+            }
         }
     }
 }
@@ -264,7 +267,13 @@ pub const MENUS: [Menu; 6] = [
             item("Session", 0, "F2  Ctrl+L", Action::Screen(Screen::Session)),
             item("Editor", 0, "F3  Ctrl+L", Action::Screen(Screen::Editor)),
             item("Logos", 0, "F4  Ctrl+L", Action::Screen(Screen::Logos)),
-            item("Diff", 0, "F5  Ctrl+T", Action::Diff),
+            item(
+                "Terminal",
+                2,
+                "F5  Ctrl+L",
+                Action::Screen(Screen::Terminal),
+            ),
+            item("Diff", 0, "Ctrl+T", Action::Diff),
             item("Group by agent", 0, "a", Action::GroupByAgent),
             item("Notable only", 0, "n", Action::NotableOnly),
             item("Just one agent…", 0, "s", Action::OneAgent),
@@ -330,7 +339,7 @@ const fn typed(name: &'static str, action: Action, backend: bool) -> Typed {
 /// One table, so a command and the menu item that does the same cannot drift
 /// apart: whichever way the operator asks, the action runs one path. A
 /// command not here goes to the backend as typed.
-pub const TYPED: [Typed; 25] = [
+pub const TYPED: [Typed; 26] = [
     typed("bug", Action::ReportBug, false),
     typed("clear", Action::NewSession, true),
     typed("compact", Action::Compact, true),
@@ -355,6 +364,7 @@ pub const TYPED: [Typed; 25] = [
     typed("rewind", Action::Rewind, false),
     typed("session", Action::Screen(Screen::Session), false),
     typed("status", Action::Settings, false),
+    typed("terminal", Action::Screen(Screen::Terminal), false),
     typed("theme", Action::Theme, false),
 ];
 
@@ -409,7 +419,7 @@ pub const FKEYS: [(&str, &str, Action); 10] = [
     ("2", "Session", Action::Screen(Screen::Session)),
     ("3", "Editor", Action::Screen(Screen::Editor)),
     ("4", "Logos", Action::Screen(Screen::Logos)),
-    ("5", "Diff", Action::Diff),
+    ("5", "Term", Action::Screen(Screen::Terminal)),
     ("6", "Rewind", Action::Rewind),
     ("7", "MCP", Action::Mcp),
     ("8", "Memory", Action::Memory),

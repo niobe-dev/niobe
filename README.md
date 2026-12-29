@@ -162,6 +162,16 @@ the part under the cursor beside the file: the same four facets, for the narrowe
 holding that line. Without Logos, the Editor says once that no decisions are marked, and draws
 nothing.
 
+F5 (or `/terminal`) opens the Terminal view: your own shell, `$SHELL` as a login shell, on a
+terminal of its own in the repository, for what the agent says to run in another window — a
+server, a watcher, a sign-in that asks for a code. Full-screen programs run in it. Every key goes
+to the shell, Ctrl+C, Ctrl+Z, Ctrl+L and Esc included, but the F-keys and Alt with a digit, which
+stand for an F-key where the machine takes those; F2 goes back to the Session. It keeps running
+while another view is on screen, Enter starts it again once it has ended, and the session's end
+hangs it up and ends what is left in its session. What it prints is read into a screen Niobe
+draws itself, so nothing it prints acts on your terminal, and what you type there is not handed
+to the agent.
+
 With no config file naming a profile it runs the `claude` on your `PATH` with that CLI's own
 settings — the first executable one found in a directory `PATH` names by an absolute path, an empty
 or relative entry passed over, since the CLI starts in the repository, where such an entry would

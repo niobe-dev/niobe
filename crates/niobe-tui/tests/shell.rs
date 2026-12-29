@@ -9268,7 +9268,7 @@ fn an_open_menu_hangs_from_its_name_with_the_keys_that_do_each_item() {
     for (width, height) in [(80, 24), (120, 30)] {
         let frame = screen(&mut app, width, height);
         assert!(frame.contains("Group by agent"), "{frame}");
-        assert!(frame.contains("F5  Ctrl+T"), "{frame}");
+        assert!(frame.contains("Terminal             F5  Ctrl+L"), "{frame}");
         assert!(
             frame.contains("shown"),
             "a pane says whether it is: {frame}"
@@ -11800,4 +11800,44 @@ fn an_image_sent_with_a_prompt_is_drawn_under_its_bubble() {
         picture > bubble,
         "the picture is under the bubble:\n{frame}"
     );
+}
+
+/// The Terminal view: a title row naming the program the shell runs and
+/// saying nothing typed there reaches the agent, and the shell's screen
+/// under it, cell for cell.
+#[test]
+fn the_terminal_view_draws_the_shells_screen_under_a_title_row() {
+    use niobe_tui::console::{Cell, Screen, State};
+
+    let line = |text: &str| -> Vec<Cell> {
+        text.chars()
+            .map(|c| Cell {
+                text: c.to_string(),
+                ..Cell::default()
+            })
+            .collect()
+    };
+    let mut app = running_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Terminal,
+    ));
+    app.console_heard(Screen {
+        rows: vec![
+            line("shop $ npm run dev"),
+            line("> vite"),
+            line(""),
+            line("  ready in 312 ms"),
+            line("  ➜  Local:   http://localhost:5173/"),
+        ],
+        cursor: Some((5, 0)),
+        title: "npm run dev".to_owned(),
+        state: State::Running,
+        ..Screen::default()
+    });
+
+    let frame = screen(&mut app, 80, 24);
+
+    assert!(frame.contains("Terminal · npm run dev"), "{frame}");
+    assert!(frame.contains("http://localhost:5173/"), "{frame}");
+    assert_snapshot("terminal-80x24", &frame);
 }

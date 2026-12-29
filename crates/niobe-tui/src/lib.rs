@@ -36,6 +36,7 @@ mod change;
 pub mod clock;
 mod commit;
 mod compaction;
+pub mod console;
 mod counts;
 pub mod desktop;
 pub mod detail;
@@ -53,6 +54,7 @@ pub mod journal;
 // is on Unix; elsewhere crossterm reads it and the decoder goes unused. It is
 // still built there, so that its tests and the shell's that type through it
 // run on every platform.
+mod console_view;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod keys;
 pub mod logos;
@@ -101,6 +103,7 @@ pub use app::{
     RunningShell, Section, SelectedProfile, Sheet, WorkingFile,
 };
 pub use bridge::{Bridge, BridgeError, Detached, Sent};
+pub use console::{Console, NoConsole};
 pub use desktop::{Desktop, Handoff, NoDesktop};
 pub use files::{
     Changed, Content, Files, Headed, Match, Opened, Outcome, Replace, Replaced, Save, Saved,

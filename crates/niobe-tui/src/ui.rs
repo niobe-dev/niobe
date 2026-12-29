@@ -1298,6 +1298,12 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             crate::logos_view::draw(frame, area, view, &around, theme);
             return;
         }
+        crate::screen::Screen::Terminal => {
+            app.console_view()
+                .drawn_at(crate::console_view::screen_size(area));
+            crate::console_view::draw(frame, area, app.console_view(), theme);
+            return;
+        }
         crate::screen::Screen::Session => {}
     }
 
@@ -9314,7 +9320,14 @@ fn draw_fkeys(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     };
     let mut spans = vec![
         Span::styled(stop_key, key_style),
-        Span::styled(stop_label, stopped(app.can(crate::menu::Action::Stop))),
+        // Esc is the shell's in the Terminal view, where it stops nothing.
+        Span::styled(
+            stop_label,
+            stopped(
+                app.can(crate::menu::Action::Stop)
+                    && app.screen() != crate::screen::Screen::Terminal,
+            ),
+        ),
         Span::styled(" ", bar),
     ];
 

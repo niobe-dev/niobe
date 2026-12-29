@@ -90,6 +90,12 @@ nix = { version = "0.31", default-features = false, features = ["resource"] }
 # which is Windows, so the shell draws the time there too.
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
+# What the operator's shell in the Terminal view prints, read into a screen
+# of cells as a terminal would: the escape sequences that move the cursor,
+# clear, scroll, colour and switch to the alternate screen. Pure Rust, no
+# `unsafe`, on vte's parser; the shell draws the cells itself.
+vt100 = "0.18"
+
 # The assistant's replies are CommonMark, and the transcript draws them styled.
 # Only the parser: the default features add an HTML renderer and a command
 # line's option parser, neither of which the shell uses.

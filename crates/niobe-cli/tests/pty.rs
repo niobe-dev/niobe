@@ -6073,3 +6073,57 @@ fn ctrl_z_with_no_job_control_shell_to_continue_it_keeps_the_shell_running() {
         &drawn[pressed..]
     );
 }
+
+/// F5 and F2 as a terminal sends them.
+const F5: &[u8] = b"\x1b[15~";
+const F2: &[u8] = b"\x1bOQ";
+
+/// F5 opens the Terminal view: the operator's own shell on a terminal of its
+/// own, started in the repository, which what is typed reaches — Enter, and
+/// the `$` a shell expands, included — and which the quit ends, a job it put
+/// in the background with it.
+#[test]
+fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
+    let repo = repo();
+    let (terminal, slave) = Terminal::open();
+    let mut shell = shell_command(&slave, repo.path())
+        .env("SHELL", "/bin/sh")
+        .spawn()
+        .expect("the niobe binary runs");
+    terminal.shows("Quit");
+
+    terminal.typed(F5);
+    terminal.shows("Terminal · ");
+    let mark = terminal.mark();
+    terminal
+        .typed(b"sleep 300 & echo $! > left.pid; echo NIO''BE$((40+2))-in-$(basename \"$PWD\")\r");
+    let name = repo
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a temporary directory has a UTF-8 name");
+    // One word, since the frame moves the cursor over a blank rather than
+    // write it.
+    terminal.shows_since(mark, &format!("NIOBE42-in-{name}"));
+
+    // Ctrl+Q is the shell's in the Terminal view; the Session's quits.
+    terminal.typed(F2);
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    assert!(status.success(), "the shell ended with {status}");
+
+    let left = std::fs::read_to_string(repo.path().join("left.pid"))
+        .expect("the shell ran in the repository")
+        .trim()
+        .parse::<i32>()
+        .expect("the shell wrote a process id");
+    let left = rustix::process::Pid::from_raw(left).expect("a process id is positive");
+    let deadline = Instant::now() + DEADLINE;
+    let running = || rustix::process::test_kill_process(left).is_ok();
+    while running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!running(), "the job the shell left was still running");
+    drop(slave);
+    terminal.drained();
+}

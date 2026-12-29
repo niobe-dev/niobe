@@ -1261,7 +1261,56 @@ const SITES: &[Site] = &[
     ("logos-absent", logos_absent, "absent"),
     ("editor-card", editor_card, "because"),
     ("editor-card-unreadable", editor_card_unreadable, "no part"),
+    ("terminal-cells", terminal_cells, "Terminal"),
+    ("terminal-failed", terminal_failed, "could not start"),
 ];
+
+/// The Terminal view with `screen` heard from the operator's shell.
+fn terminal_on(screen: niobe_tui::console::Screen) -> App {
+    let mut app = running_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Terminal,
+    ));
+    app.console_heard(screen);
+    app
+}
+
+/// The shell's screen with `p` in a cell of each row and as the title its
+/// program set: a reader of the shell's output that let a control through
+/// would hand it on here.
+fn terminal_cells(p: &str) -> App {
+    use niobe_tui::console::{Cell, Screen, State};
+    let row = |text: &str| {
+        vec![
+            Cell {
+                text: text.to_owned(),
+                ..Cell::default()
+            },
+            Cell {
+                text: "x".to_owned(),
+                ..Cell::default()
+            },
+        ]
+    };
+    terminal_on(Screen {
+        rows: p
+            .chars()
+            .map(|c| row(&c.to_string()))
+            .chain([row(p)])
+            .collect(),
+        title: p.to_owned(),
+        state: State::Running,
+        ..Screen::default()
+    })
+}
+
+/// A shell that could not start, for a reason that holds `p`.
+fn terminal_failed(p: &str) -> App {
+    terminal_on(niobe_tui::console::Screen {
+        state: niobe_tui::console::State::Failed(p.to_owned()),
+        ..niobe_tui::console::Screen::default()
+    })
+}
 
 /// A sub-agent of the kind `p` spawned, with a call it has open in `paths`.
 fn at_work_in(app: &mut App, p: &str, call: (&str, &str, &str, niobe_core::TouchKind)) {

@@ -2345,6 +2345,9 @@ pub struct App {
     /// here, where it cannot, as the binary said when the shell started.
     logos: crate::logos_view::LogosView,
     logos_absent: Option<String>,
+    /// The Terminal view: the operator's own shell, kept running while
+    /// another view is on screen.
+    console: crate::console_view::ConsoleView,
     /// How many times the repository's list of files or its working tree has
     /// changed, which tells the Editor whether its tree is behind: it is
     /// built again only once the Editor is on screen, since for a large
@@ -3244,6 +3247,7 @@ impl App {
             last_screen: None,
             editor: crate::editor::Editor::default(),
             logos: crate::logos_view::LogosView::default(),
+            console: crate::console_view::ConsoleView::default(),
             logos_absent: None,
             listing: 1,
             worked: 1,
@@ -8049,6 +8053,26 @@ impl App {
             crate::screen::Screen::Session => self.session_shortcuts(),
             crate::screen::Screen::Editor => self.editor_shortcuts(),
             crate::screen::Screen::Logos => self.logos_shortcuts(),
+            crate::screen::Screen::Terminal => self.terminal_shortcuts(),
+        }
+    }
+
+    /// The keys the Terminal view answers to: the F-keys, and Alt with a
+    /// digit for one where the F-keys are the machine's; every other key is
+    /// the shell's.
+    fn terminal_shortcuts(&self) -> Sheet {
+        let mut rows: Vec<String> = crate::console_view::SHORTCUTS
+            .iter()
+            .chain(&[("Alt+digit", "presses its F-key (0 is F10)")])
+            .map(|(key, what)| format!("{key:<14}{what}"))
+            .collect();
+        rows.push(String::new());
+        rows.extend(self.fkey_rows());
+        Sheet {
+            title: "Shortcuts — Terminal".to_owned(),
+            rows,
+            link: None,
+            scroll: 0,
         }
     }
 
@@ -10038,7 +10062,9 @@ impl App {
     pub fn take_file_refreshes(&mut self) -> Vec<String> {
         match self.screen {
             crate::screen::Screen::Editor => self.editor_listed().take_refreshes(),
-            crate::screen::Screen::Session | crate::screen::Screen::Logos => Vec::new(),
+            crate::screen::Screen::Session
+            | crate::screen::Screen::Logos
+            | crate::screen::Screen::Terminal => Vec::new(),
         }
     }
 
@@ -11435,6 +11461,14 @@ impl App {
             self.on_editor_mouse(mouse);
             return;
         }
+        // The shell is handed no mouse: with nothing open over it, a click
+        // there is the menus' or the bar's, and the wheel moves nothing.
+        if self.screen == crate::screen::Screen::Terminal && self.overlay().is_none() {
+            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                let _ = self.on_menu_click(mouse.column, mouse.row);
+            }
+            return;
+        }
 
         // The wheel goes to whatever the pointer is over, and takes the focus
         // there with it: a notch that moved one pane while another stayed
@@ -11871,6 +11905,12 @@ impl App {
         // would be sent with the prompt and shown nowhere, so what is sent
         // would not be what is shown: it is left out, and the bar says how
         // many were.
+        // A paste into the shell is the shell's to read, as a terminal hands
+        // it one; the console view leaves out the controls it must.
+        if self.console_has_the_keys() {
+            self.console.on_paste(pasted);
+            return;
+        }
         let (text, left_out) = drawn_of_paste(&pasted_lines(pasted));
         if left_out.count > 0 && text.trim().is_empty() {
             self.hint = Some(left_out.said());
@@ -12140,6 +12180,13 @@ impl App {
         let escaped = self.escaped;
         let key = self.as_function_key(key);
         let key = self.rebound(key);
+        // The shell in the Terminal view needs every key — Ctrl+C, Ctrl+Z,
+        // Ctrl+L and Esc are its own there — so only an F-key, or Alt with a
+        // digit standing for one, is Niobe's while it has the keyboard.
+        if self.console_has_the_keys() && !matches!(key.code, KeyCode::F(_)) {
+            self.console.on_key(key);
+            return;
+        }
         let key = as_backspace(key);
         // A terminal that did not say it could send Shift+Enter has now sent
         // one — tmux asked for modifyOtherKeys, under a terminal that reports
@@ -12272,6 +12319,14 @@ impl App {
         }
         if self.screen == crate::screen::Screen::Logos {
             self.on_logos_key(key, escaped);
+            return;
+        }
+        if self.screen == crate::screen::Screen::Terminal {
+            if let KeyCode::F(n) = key.code
+                && let Some(action) = crate::menu::fkey(n)
+            {
+                self.perform_clicked(action);
+            }
             return;
         }
         // A prompt takes the keyboard whole until it is put off. Typing into
@@ -12554,6 +12609,46 @@ impl App {
         if let Some(answer) = self.editor.logos_answered(answer) {
             self.logos.answered(answer);
         }
+    }
+
+    /// Whether the Terminal view is on screen with nothing open over it,
+    /// so the keys typed and the text pasted are the shell's.
+    fn console_has_the_keys(&self) -> bool {
+        self.screen == crate::screen::Screen::Terminal
+            && self.overlay().is_none()
+            && self.trusting.is_none()
+    }
+
+    /// Whether the Terminal view is on screen with its shell running.
+    pub(crate) fn console_on_screen(&self) -> bool {
+        self.screen == crate::screen::Screen::Terminal && self.console.running()
+    }
+
+    /// The Terminal view's state, for drawing it.
+    pub(crate) fn console_view(&mut self) -> &mut crate::console_view::ConsoleView {
+        &mut self.console
+    }
+
+    /// The start of the operator's shell the loop hands the console, once,
+    /// asked by the Terminal view's first draw.
+    pub fn take_console_start(&mut self) -> Option<crate::console::Size> {
+        self.console.take_start()
+    }
+
+    /// A new size of the Terminal view the loop tells the console, once.
+    pub fn take_console_resize(&mut self) -> Option<crate::console::Size> {
+        self.console.take_resize()
+    }
+
+    /// What was typed into the Terminal view since the loop last asked,
+    /// which it hands the shell.
+    pub fn take_console_typed(&mut self) -> Vec<u8> {
+        self.console.take_typed()
+    }
+
+    /// The screen of the operator's shell as the console last read it.
+    pub fn console_heard(&mut self, screen: crate::console::Screen) {
+        self.console.heard(screen);
     }
 
     /// The Logos view's state and why Logos cannot be asked, for drawing it.
@@ -18614,14 +18709,20 @@ mod tests {
             "Esc says what the digit after it does: {:?}",
             app.hint()
         );
-        app.on_key(key(KeyCode::Char('5')));
-        assert!(app.diffs_open(), "Esc then 5 is F5 Diff");
-        assert_eq!(app.composer().lines(), [""]);
+        app.on_key(key(KeyCode::Char('4')));
+        assert_eq!(
+            app.screen(),
+            crate::screen::Screen::Logos,
+            "Esc then 4 is F4 Logos"
+        );
 
         // It is one key after Esc, not every key after it.
-        app.on_key(key(KeyCode::Char('5')));
-        assert!(app.diffs_open());
-        assert_eq!(app.composer().lines(), ["5"]);
+        app.on_key(key(KeyCode::Char('2')));
+        assert_eq!(app.screen(), crate::screen::Screen::Logos);
+        app.on_key(key(KeyCode::Esc));
+        app.on_key(key(KeyCode::Char('2')));
+        assert_eq!(app.screen(), crate::screen::Screen::Session);
+        assert_eq!(app.composer().lines(), [""]);
 
         app.on_key(key(KeyCode::Esc));
         app.on_key(key(KeyCode::Char('0')));
@@ -18640,7 +18741,14 @@ mod tests {
         // as Meta, arrive as the digit with Alt held.
         let mut app = app();
         app.on_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::ALT));
-        assert!(app.diffs_open());
+        assert_eq!(app.screen(), crate::screen::Screen::Terminal);
+        app.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
+        assert_eq!(
+            app.screen(),
+            crate::screen::Screen::Session,
+            "Alt and a digit is the F-key in the Terminal view too, where \
+             every other key is the shell's"
+        );
         assert_eq!(app.composer().lines(), [""]);
         app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
         assert_eq!(
@@ -25674,7 +25782,7 @@ mod tests {
     fn the_arrows_walk_an_open_menu_and_enter_runs_the_item() {
         let mut app = app();
         app.on_key(alt('v'));
-        for _ in 0..4 {
+        for _ in 0..5 {
             app.on_key(key(KeyCode::Down));
         }
         assert_eq!(under_cursor(&app), Some(crate::menu::Action::GroupByAgent));
@@ -25724,9 +25832,9 @@ mod tests {
         app.on_mouse(click_at(view + 1, 0));
         assert_eq!(app.menu().map(|open| open.menu().name), Some("View"));
 
-        app.drew_menu_list(Some(Rect::new(view, 1, 30, 12)));
-        app.on_mouse(click_at(view + 2, 6));
-        assert!(app.grouped_by_agent(), "the fifth item, under the border");
+        app.drew_menu_list(Some(Rect::new(view, 1, 30, 13)));
+        app.on_mouse(click_at(view + 2, 7));
+        assert!(app.grouped_by_agent(), "the sixth item, under the border");
         assert_eq!(app.menu(), None);
 
         app.on_mouse(click_at(view + 1, 0));
@@ -25742,7 +25850,7 @@ mod tests {
         let widths = crate::menu::fkey_widths(120);
         let start = |n: usize| crate::menu::stop_columns() + widths[..n].iter().sum::<u16>();
         app.on_mouse(click_at(start(4) + 2, 29));
-        assert!(app.diffs_open(), "5 Diff");
+        assert_eq!(app.screen(), crate::screen::Screen::Terminal, "5 Term");
         app.on_mouse(click_at(start(9) + 2, 29));
         assert!(!app.should_quit(), "0 Quit asks first");
         assert_eq!(app.picking().map(|p| p.purpose), Some(Purpose::Quit));
@@ -31520,5 +31628,90 @@ mod tests {
             dev.last_run, None,
             "its last run was moved to the background"
         );
+    }
+
+    fn on_the_terminal_with_its_shell_running() -> App {
+        let mut app = app();
+        app.on_key(key(KeyCode::F(5)));
+        assert_eq!(app.screen(), crate::screen::Screen::Terminal);
+        app.console_view().drawn_at(crate::console::Size {
+            columns: 80,
+            rows: 20,
+        });
+        let _ = app.take_console_start();
+        app.console_heard(crate::console::Screen {
+            state: crate::console::State::Running,
+            ..crate::console::Screen::default()
+        });
+        app
+    }
+
+    #[test]
+    fn in_the_terminal_view_every_key_but_an_f_key_is_the_shells() {
+        let mut app = on_the_terminal_with_its_shell_running();
+
+        for typed in [
+            ctrl('c'),
+            ctrl('c'),
+            ctrl('z'),
+            ctrl('l'),
+            ctrl('q'),
+            ctrl('g'),
+            key(KeyCode::Esc),
+            alt('v'),
+            key(KeyCode::Char('l')),
+        ] {
+            app.on_key(typed);
+        }
+
+        assert_eq!(
+            app.take_console_typed(),
+            b"\x03\x03\x1a\x0c\x11\x07\x1b\x1bvl",
+            "each sent as a terminal sends it"
+        );
+        assert!(
+            !app.should_quit(),
+            "Ctrl+C twice and Ctrl+Q are the shell's"
+        );
+        assert!(!app.take_suspend(), "Ctrl+Z is the shell's");
+        assert_eq!(app.menu(), None, "Alt+v is the shell's");
+        assert_eq!(app.screen(), crate::screen::Screen::Terminal);
+        assert_eq!(app.composer().lines(), [""], "nothing reached the prompt");
+
+        app.on_key(key(KeyCode::F(2)));
+        assert_eq!(app.screen(), crate::screen::Screen::Session);
+        assert!(app.take_console_typed().is_empty());
+    }
+
+    #[test]
+    fn what_is_open_over_the_terminal_view_takes_the_keys_ahead_of_the_shell() {
+        let mut app = on_the_terminal_with_its_shell_running();
+        app.on_key(key(KeyCode::F(1)));
+        assert!(app.sheet().is_some(), "F1 lists the keys");
+
+        app.on_key(key(KeyCode::Esc));
+
+        assert!(app.sheet().is_none(), "Esc closed the sheet");
+        assert!(app.take_console_typed().is_empty());
+        app.on_key(key(KeyCode::Esc));
+        assert_eq!(app.take_console_typed(), b"\x1b", "then Esc is the shell's");
+    }
+
+    #[test]
+    fn a_paste_in_the_terminal_view_goes_to_the_shell_and_not_the_prompt() {
+        let mut app = on_the_terminal_with_its_shell_running();
+        app.on_paste("make run\n");
+        assert_eq!(app.take_console_typed(), b"make run\r");
+        assert_eq!(app.composer().lines(), [""]);
+    }
+
+    #[test]
+    fn what_is_typed_in_the_terminal_view_is_handed_to_no_agent() {
+        let mut app = on_the_terminal_with_its_shell_running();
+        for c in "ls\r".chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert!(app.take_produced().is_empty(), "no turn, no command handed");
     }
 }

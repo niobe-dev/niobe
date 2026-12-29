@@ -7,12 +7,15 @@
 //! The Session view is the transcript and the composer, and the shell opens
 //! on it. The Editor view is the repository's files. The Logos view is the
 //! code graph Logos keeps, a level at a time, and what it knows of the part
-//! chosen. Each keeps what it was showing while another is on screen, and the session goes on running
-//! whichever is: a view is only what the operator is looking at.
+//! chosen. The Terminal view is the operator's own shell, which every key
+//! but the F-keys goes to. Each keeps what it was showing while another is on
+//! screen, and the session goes on running whichever is: a view is only what
+//! the operator is looking at.
 //!
 //! Each view has an F-key of its own, in a fixed run from F2, so that the key
 //! that opens a view never moves once the view is there; the bar draws the
-//! one on screen as the strip of views. Ctrl+L goes back to the one before.
+//! one on screen as the strip of views. Ctrl+L goes back to the one before,
+//! but from the Terminal view, whose shell it goes to.
 
 /// A view of the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,11 +27,13 @@ pub enum Screen {
     Editor,
     /// The code graph as Logos keeps it, a level at a time.
     Logos,
+    /// The operator's own shell, on a terminal of its own.
+    Terminal,
 }
 
 impl Screen {
     /// Every view, in the order of their F-keys.
-    pub const ALL: [Self; 3] = [Self::Session, Self::Editor, Self::Logos];
+    pub const ALL: [Self; 4] = [Self::Session, Self::Editor, Self::Logos, Self::Terminal];
 
     /// What the bar and the menus call it.
     pub const fn name(self) -> &'static str {
@@ -36,6 +41,7 @@ impl Screen {
             Self::Session => "Session",
             Self::Editor => "Editor",
             Self::Logos => "Logos",
+            Self::Terminal => "Terminal",
         }
     }
 
@@ -45,7 +51,7 @@ impl Screen {
     pub const fn other(self) -> Self {
         match self {
             Self::Session => Self::Editor,
-            Self::Editor | Self::Logos => Self::Session,
+            Self::Editor | Self::Logos | Self::Terminal => Self::Session,
         }
     }
 }

@@ -28,8 +28,8 @@ pub enum Bindable {
     Editor,
     /// F4: the Logos view, the code graph a level at a time.
     Logos,
-    /// F5: open every cut diff.
-    Diff,
+    /// F5: the Terminal view, the operator's own shell.
+    Terminal,
     /// F6: go back to a checkpoint.
     Rewind,
     /// F7: the MCP servers.
@@ -49,7 +49,7 @@ impl Bindable {
         Self::Session,
         Self::Editor,
         Self::Logos,
-        Self::Diff,
+        Self::Terminal,
         Self::Rewind,
         Self::Mcp,
         Self::Memory,
@@ -64,7 +64,7 @@ impl Bindable {
             Self::Session => "session",
             Self::Editor => "editor",
             Self::Logos => "logos",
-            Self::Diff => "diff",
+            Self::Terminal => "terminal",
             Self::Rewind => "rewind",
             Self::Mcp => "mcp",
             Self::Memory => "memory",
@@ -85,7 +85,7 @@ impl Bindable {
             Self::Session => 2,
             Self::Editor => 3,
             Self::Logos => 4,
-            Self::Diff => 5,
+            Self::Terminal => 5,
             Self::Rewind => 6,
             Self::Mcp => 7,
             Self::Memory => 8,

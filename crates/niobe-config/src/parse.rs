@@ -146,10 +146,14 @@ impl File<'_> {
             let at = at.child(name.get_ref());
             let Some(action) = Bindable::from_name(name.get_ref()) else {
                 let names: Vec<&str> = Bindable::ALL.iter().map(|action| action.name()).collect();
-                // F4 once picked a model; a file written then is told where
-                // the model list went rather than only that the name is gone.
+                // F4 once picked a model, and F5 once opened every cut diff;
+                // a file written then is told where each went rather than
+                // only that the name is gone.
                 let retired = match name.get_ref().as_ref() {
                     "model" => "; the model list has no key of its own, `/model` opens it",
+                    "diff" => {
+                        "; Diff has no key of its own, Ctrl+T opens it, and F5 is the Terminal view"
+                    }
                     _ => "",
                 };
                 return Err(self.invalid(
