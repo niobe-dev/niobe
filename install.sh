@@ -3,7 +3,8 @@
 # Copyright (c) Viacheslav Shynkarenko
 
 # Installs the niobe binary from a GitHub Release, and logos, Logos' binary,
-# beside it from Logos' own.
+# beside it from Logos' release of the same version: niobe x.y.z is installed
+# with logos x.y.z, always, and the two are installed together or not at all.
 #
 #   curl -fsSL https://github.com/niobe-dev/niobe/releases/latest/download/install.sh | sh
 #
@@ -12,22 +13,25 @@
 #   NIOBE_INSTALL_DIR   where the binaries go (default: ~/.local/bin)
 #   NIOBE_DOWNLOAD_URL  where the release files are fetched from, instead of
 #                       GitHub; any URL curl can read, file:// included
-#   NIOBE_LOGOS         0, false, no or off installs niobe alone (default: 1)
-#   LOGOS_VERSION       the Logos release to install (default: the latest)
-#   LOGOS_DOWNLOAD_URL  where Logos' release files are fetched from
+#   LOGOS_DOWNLOAD_URL  where Logos' release files of niobe's version are
+#                       fetched from, instead of GitHub
 #
-# The two LOGOS_ names are the ones Logos' own installer reads, on purpose: a
-# machine set up for one installs the same release with the other.
+# Which Logos release is installed is not a setting: it is the one of the
+# version the niobe binary fetched says it is, and a logos that says any other
+# version is refused. LOGOS_DOWNLOAD_URL is the name Logos' own installer reads
+# too, on purpose: a machine set up for one fetches from the same place with
+# the other.
 #
 # It leaves niobe-update beside niobe, which is what niobe runs to update
 # itself to the newest release, so that niobe's own binary starts no program
 # that reaches the network; every install writes it again.
 #
-# Niobe works without Logos: a logos that cannot be fetched, checked or put in
-# place is said and leaves niobe installed, and a logos already on PATH
-# somewhere else is left as it is rather than shadowed by a second copy.
+# Both binaries are fetched, checked and run before either is put in place, so
+# a logos that cannot be fetched, checked or run installs no niobe either. A
+# logos already on PATH somewhere else is left as it is, and named where it
+# comes before the one installed here.
 #
-# The archive is checked against the SHA-256 published beside it before
+# Each archive is checked against the SHA-256 published beside it before
 # anything is installed. The checksum comes from the same place as the archive,
 # so it catches a download that arrived damaged or cut short, not one replaced
 # where it is published. Nothing outside the install directory is touched:
@@ -163,10 +167,28 @@ release_url() {
     esac
 }
 
-# Installs the binary $1 from the release files at $2 into $install_dir, and
-# sets $installed to what its --version printed. Every failure ends the shell
-# it runs in, having installed nothing.
-install_binary() {
+# Notes that the binary $1 is staged at $2, or at nothing once it is not, so
+# that the cleanup on exit removes the copy whichever way the install ends
+# before the rename.
+mark_staged() {
+    case "$1" in
+        niobe) staged_niobe=$2 ;;
+        logos) staged_logos=$2 ;;
+    esac
+}
+
+# Removes every copy staged beside its place and not yet renamed over it.
+remove_staged() {
+    [ -z "$staged_niobe" ] || rm -f "$staged_niobe"
+    [ -z "$staged_logos" ] || rm -f "$staged_logos"
+    [ -z "$staged_updater" ] || rm -f "$staged_updater"
+}
+
+# Fetches the binary $1 from the release files at $2, checks it, and copies it
+# beside its place in $install_dir as .$1.new, where place_binary renames it
+# over its place; sets $installed to what its --version printed. Every failure
+# ends the install, having installed nothing.
+stage_binary() {
     name=$1
     archive="$name-$triple.tar.gz"
     unpacked="$scratch/$name.d"
@@ -213,17 +235,35 @@ install_binary() {
     if [ -d "$staging" ] || [ -L "$staging" ]; then
         fail "$staging is in the way; remove it, nothing was installed"
     fi
-    # Named from here on, so that the cleanup on exit removes the copy
-    # whichever way the install ends before the rename.
-    staged=$staging
-    cp "$unpacked/$name" "$staged"
-    chmod 755 "$staged"
-    if ! installed=$("$staged" --version 2>&1); then
+    mark_staged "$name" "$staging"
+    cp "$unpacked/$name" "$staging"
+    chmod 755 "$staging"
+    if ! installed=$("$staging" --version 2>&1); then
         fail "the $name in $archive does not run on this machine ($installed); nothing was installed"
     fi
-    mv -f "$staged" "$target" ||
-        fail "could not put $name at $target; nothing was installed"
-    staged=""
+}
+
+# Renames the staged binary $1 over its place in $install_dir; fails, saying
+# $2, where it cannot.
+place_binary() {
+    mv -f "$install_dir/.$1.new" "$install_dir/$1" ||
+        fail "could not put $1 at $install_dir/$1; $2"
+    mark_staged "$1" ""
+}
+
+# The version the niobe binary's --version output $1 names, x.y.z, or nothing
+# where it names none: the one Logos release that is installed with it.
+version_named() {
+    named=${1#niobe }
+    case "$named" in
+        "$1" | *[!0-9.]* | *..* | .* | *.) return ;;
+        [0-9]*.[0-9]*.[0-9]*) ;;
+        *) return ;;
+    esac
+    case "$named" in
+        *.*.*.*) return ;;
+    esac
+    printf '%s\n' "$named"
 }
 
 # The updater install_updater writes beside niobe, as it is written.
@@ -236,8 +276,8 @@ updater_script() {
 #
 #   niobe-update latest    prints the version of niobe's newest release
 #   niobe-update install   installs the newest release in this directory with
-#                          that release's install.sh, and logos with it where
-#                          logos is in this directory too
+#                          that release's install.sh, logos of the same version
+#                          with it
 #
 # NIOBE_UPDATE_URL names where the newest release's files are read from
 # instead of GitHub; any URL curl can read, file:// included.
@@ -289,12 +329,7 @@ case "$1" in
         ;;
     install)
         fetch "$base/install.sh" "$scratch/install.sh" 1048576
-        logos=0
-        if [ -f "$here/logos" ]; then
-            logos=1
-        fi
-        NIOBE_INSTALL_DIR=$here NIOBE_DOWNLOAD_URL=$base NIOBE_LOGOS=$logos \
-            sh "$scratch/install.sh"
+        NIOBE_INSTALL_DIR=$here NIOBE_DOWNLOAD_URL=$base sh "$scratch/install.sh"
         ;;
 esac
 UPDATER
@@ -312,58 +347,22 @@ install_updater() {
             return
         fi
     done
-    staged=$staging
-    if ! updater_script >"$staged" || ! chmod 755 "$staged" ||
-        ! mv -f "$staged" "$updater"; then
+    staged_updater=$staging
+    if ! updater_script >"$staging" || ! chmod 755 "$staging" ||
+        ! mv -f "$staging" "$updater"; then
         say "could not put niobe-update at $updater; niobe cannot update itself"
         return
     fi
-    staged=""
+    staged_updater=""
 }
 
-# Installs logos beside niobe, in a subshell of its own so that a failure ends
-# that subshell and not the install: niobe is in place by now and works
-# without it. The subshell runs in the background and is waited for, since a
-# shell waiting for a command in the foreground runs its traps only once that
-# command ends, and an async list ignores SIGINT: told to stop meanwhile, the
-# install sends the subshell SIGTERM and ends at once with the status it ends
-# with anywhere else. A download is waited for in the background too (fetch),
-# so the subshell takes the signal at once and ends the download under way
-# with it; while it runs anything else — checking the logos it fetched — it
-# takes the signal once that ends, before it puts logos in place, so nothing
-# is installed from it.
-install_logos() {
-    case "${NIOBE_LOGOS:-1}" in
-        0 | false | no | off) return ;;
-    esac
+# Names a logos found on PATH before the one installed in $install_dir, which
+# niobe would run in its place: it is left as it is, since something else put
+# it there.
+name_shadowing_logos() {
     existing=$(command -v logos 2>/dev/null || true)
     if [ -n "$existing" ] && [ "$(dir_of "$existing")" != "$(dir_of "$install_dir/logos")" ]; then
-        say "logos is already installed at $existing; left as it is"
-        return
-    fi
-    logos_version=${LOGOS_VERSION:-latest}
-    logos_base=${LOGOS_DOWNLOAD_URL:-$(release_url "$LOGOS_REPO" "$logos_version")}
-
-    # Set before the subshell starts, so that no signal finds the install's
-    # own traps in force while it runs; one that comes before its pid is
-    # known has nothing to stop yet.
-    logos_pid=""
-    trap '[ -z "$logos_pid" ] || kill -TERM "$logos_pid" 2>/dev/null || :; exit 130' INT
-    trap '[ -z "$logos_pid" ] || kill -TERM "$logos_pid" 2>/dev/null || :; exit 143' TERM
-    (
-        staged=""
-        trap '[ -z "$staged" ] || rm -f "$staged"' EXIT
-        trap 'stop_fetching; exit 143' TERM
-        install_binary logos "$logos_base" "$logos_version"
-        say "installed $installed to $install_dir/logos"
-    ) &
-    logos_pid=$!
-    status=0
-    wait "$logos_pid" || status=$?
-    trap 'stop_fetching; exit 130' INT
-    trap 'stop_fetching; exit 143' TERM
-    if [ "$status" -ne 0 ]; then
-        say "logos was not installed; niobe works without it, and it can be installed later from https://github.com/$LOGOS_REPO"
+        say "another logos, at $existing, comes before $install_dir on PATH, and niobe runs the first it finds; remove it or put $install_dir ahead of it"
     fi
 }
 
@@ -384,20 +383,35 @@ main() {
     triple=$(target)
 
     scratch=$(mktemp -d)
-    staged=""
-    trap 'rm -rf "$scratch"; [ -z "$staged" ] || rm -f "$staged"' EXIT
+    staged_niobe=""
+    staged_logos=""
+    staged_updater=""
+    trap 'rm -rf "$scratch"; remove_staged' EXIT
     # A trapped signal is only noted while a command runs, and the script then
     # goes on: told to stop, the install has to end here, or it carries on
-    # and puts niobe in place. The exit runs the cleanup above, once the
-    # download under way, if any, has been ended with it.
+    # and puts the binaries in place. The exit runs the cleanup above, once
+    # the download under way, if any, has been ended with it.
     trap 'stop_fetching; exit 130' INT
     trap 'stop_fetching; exit 143' TERM
 
-    install_binary niobe "$base" "$version"
-    say "installed $installed to $install_dir/niobe"
-    install_updater
+    stage_binary niobe "$base" "$version"
+    niobe_installed=$installed
+    niobe_version=$(version_named "$installed")
+    [ -n "$niobe_version" ] ||
+        fail "the niobe in niobe-$triple.tar.gz names no version ($installed), so no logos can be matched to it; nothing was installed"
 
-    install_logos
+    logos_base=${LOGOS_DOWNLOAD_URL:-$(release_url "$LOGOS_REPO" "v$niobe_version")}
+    stage_binary logos "$logos_base" "v$niobe_version"
+    [ "$installed" = "logos $niobe_version" ] ||
+        fail "the logos in logos-$triple.tar.gz is $installed, not logos $niobe_version: niobe is installed only with logos of its own version; nothing was installed"
+
+    # Logos first: where it cannot be put in place, nothing has changed.
+    place_binary logos "nothing was installed"
+    place_binary niobe "logos $niobe_version was put beside the niobe already there; run the installer again"
+    say "installed $niobe_installed to $install_dir/niobe"
+    say "installed $installed to $install_dir/logos"
+    install_updater
+    name_shadowing_logos
 
     case ":$PATH:" in
         *":$install_dir:"*) ;;

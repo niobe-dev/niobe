@@ -64,17 +64,19 @@ On macOS (arm64, x86_64) or Linux (x86_64, arm64):
 curl -fsSL https://github.com/niobe-dev/niobe/releases/latest/download/install.sh | sh
 ```
 
-The script checks the archive against the SHA-256 published beside it and puts `niobe` in
-`~/.local/bin`, and the `logos` binary of [Logos](https://github.com/niobe-dev/logos) beside it, checked the same
-way; `NIOBE_INSTALL_DIR` puts them elsewhere, `NIOBE_VERSION` and `LOGOS_VERSION` pick releases,
-and `NIOBE_LOGOS=0` installs niobe alone. Niobe works without Logos: where `logos` cannot be
-fetched the script says so and niobe stays installed, and a `logos` already on your `PATH` is left
-as it is. It edits no shell profile and asks for no `sudo`.
+The script puts `niobe` in `~/.local/bin` and, beside it, the `logos` binary of
+[Logos](https://github.com/niobe-dev/logos) of the same version — niobe `x.y.z` comes with logos
+`x.y.z`, and every niobe release has its Logos release — each checked against the SHA-256 published
+beside its archive. The two are installed together or not at all: where `logos` cannot be fetched,
+checked or run, or says another version, nothing is installed and the script says why.
+`NIOBE_INSTALL_DIR` puts them elsewhere and `NIOBE_VERSION` picks a release; a `logos` already on
+your `PATH` somewhere else is left as it is, and named where it comes first. It edits no shell
+profile and asks for no `sudo`.
 
 Niobe keeps itself up to date. Once a day, as it opens, it asks for the newest release and, where
 that is newer, installs it over the binary on disk; the session already running goes on with the
-copy it started from, says so, and the next start runs the new one. Logos is updated with it where
-it is beside niobe. The download goes through `niobe-update`, a short script the installer leaves
+copy it started from, says so, and the next start runs the new one. Logos is updated with it, to
+the same version. The download goes through `niobe-update`, a short script the installer leaves
 beside `niobe`, and is checked against its SHA-256 as the first install was; niobe's own binary
 reaches no address but the backends'. `niobe update` updates now. To turn the daily check off, put
 

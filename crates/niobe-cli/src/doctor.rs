@@ -44,6 +44,10 @@ const CLAUDE_INSTALL: &str = "https://docs.claude.com/en/docs/claude-code/setup"
 /// Where Logos is installed from.
 const LOGOS_INSTALL: &str = "https://github.com/niobe-dev/logos";
 
+/// The line that installs niobe, and logos of the same version beside it.
+const NIOBE_INSTALL_LINE: &str =
+    "curl -fsSL https://github.com/niobe-dev/niobe/releases/latest/download/install.sh | sh";
+
 /// How a row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -406,8 +410,9 @@ fn codex_rows(facts: &Facts) -> Vec<Row> {
 }
 
 /// Whether the `logos` a session would start is there and which release it
-/// is. Never a failure: a session runs without Logos, and only the Logos view
-/// and the decisions told to it need it.
+/// is, a warning where that is not niobe's own: install.sh installs the two at
+/// one version. Never a failure: a session runs without Logos, and only the
+/// Logos view and the decisions told to it need it.
 fn logos_row(facts: &Facts) -> Row {
     let Some(logos) = &facts.logos else {
         return Row::ok(
@@ -418,13 +423,22 @@ fn logos_row(facts: &Facts) -> Row {
     let shown = shown_path(&logos.path, &facts.homes);
     match &logos.version {
         // The version line reads `logos 0.1.0`.
-        Ok(version) => Row::ok(
-            "logos",
-            format!(
-                "{shown} {}",
-                version.strip_prefix("logos ").unwrap_or(version)
-            ),
-        ),
+        Ok(version) => {
+            let release = version.strip_prefix("logos ").unwrap_or(version);
+            let niobe = env!("CARGO_PKG_VERSION");
+            if release == niobe {
+                Row::ok("logos", format!("{shown} {release}"))
+            } else {
+                Row::problem(
+                    "logos",
+                    Status::Warn,
+                    format!("{shown} {release}, not {niobe} as niobe is"),
+                    format!(
+                        "install niobe again, which installs logos of its own version: {NIOBE_INSTALL_LINE}"
+                    ),
+                )
+            }
+        }
         Err(why) => Row::problem(
             "logos",
             Status::Warn,
@@ -1359,17 +1373,47 @@ mod tests {
 
     #[test]
     fn an_installed_logos_is_named_by_its_path_under_home_and_its_release() {
+        let niobe = env!("CARGO_PKG_VERSION");
         let rows = rows(&Facts {
             logos: Some(Program {
                 path: PathBuf::from("/home/me/.local/bin/logos"),
-                version: Ok("logos 0.1.0".to_owned()),
+                version: Ok(format!("logos {niobe}")),
             }),
             ..facts()
         });
 
         let logos = named(&rows, "logos");
         assert_eq!(logos.status, Status::Ok);
-        assert_eq!(logos.detail, "~/.local/bin/logos 0.1.0");
+        assert_eq!(logos.detail, format!("~/.local/bin/logos {niobe}"));
+    }
+
+    #[test]
+    fn a_logos_of_another_release_than_niobe_is_a_warning_and_not_a_failure() {
+        let rows = rows(&Facts {
+            logos: Some(Program {
+                path: PathBuf::from("/home/me/.local/bin/logos"),
+                version: Ok("logos 0.0.1".to_owned()),
+            }),
+            ..facts()
+        });
+
+        let logos = named(&rows, "logos");
+        assert_eq!(logos.status, Status::Warn);
+        assert_eq!(
+            logos.detail,
+            format!(
+                "~/.local/bin/logos 0.0.1, not {} as niobe is",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(
+            logos
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("install.sh | sh")),
+            "{logos:?}"
+        );
+        assert!(!failed(&rows));
     }
 
     #[test]

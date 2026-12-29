@@ -8,6 +8,10 @@
 # the niobe-update that install.sh leaves beside niobe reads
 # `releases/latest/download/version` to learn which release is the newest.
 #
+# Logos' release of the same version must be out first: install.sh installs
+# the two together, at one version, and the Publish job refuses to publish a
+# niobe whose logos nobody could fetch.
+#
 # A pushed tag `v<version>` publishes; the tag must equal the workspace version,
 # so the binary's `--version` says what the release is called. Run by hand, the
 # workflow builds and uploads the archives as workflow artifacts and publishes
@@ -150,6 +154,30 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # install.sh installs logos of niobe's own version beside niobe, and
+      # installs neither where it cannot, so a niobe release published before
+      # Logos' release of the same version is one nobody can install. Logos'
+      # release is cut first; where it is not out yet, this job fails before
+      # anything is published, and is run again once it is.
+      - name: Logos' release of this version is out
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=$(gh release view "${GITHUB_REF_NAME}" --repo niobe-dev/logos \
+            --json isDraft,assets --jq 'select(.isDraft | not) | .assets[].name') || assets=""
+          missing=()
+          for target in aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            for file in "logos-${target}.tar.gz" "logos-${target}.tar.gz.sha256"; do
+              grep -qxF "$file" <<<"$assets" || missing+=("$file")
+            done
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::niobe-dev/logos ${GITHUB_REF_NAME} is not published with ${missing[*]}; cut Logos' release of this version, then run this job again"
+            exit 1
+          fi
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

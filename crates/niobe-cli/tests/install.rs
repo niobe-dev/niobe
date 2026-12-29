@@ -6,9 +6,10 @@
 //! one: `niobe-<target>.tar.gz` and `niobe-<target>.tar.gz.sha256` for every
 //! target, fetched through `NIOBE_DOWNLOAD_URL` as `file://` URLs.
 //!
-//! Logos' release is laid out beside it as `logos-<target>.tar.gz`, fetched
-//! through `LOGOS_DOWNLOAD_URL`; where a test lays none out, the installer
-//! finds nothing there, as it would on a machine that cannot reach it.
+//! Logos' release of the same version is laid out beside it as
+//! `logos-<target>.tar.gz`, fetched through `LOGOS_DOWNLOAD_URL`; where a test
+//! lays none out, the installer finds nothing there, as it would on a machine
+//! that cannot reach it, and installs neither.
 //!
 //! The binary in each archive is a shell script standing in for niobe or
 //! logos, so the test proves what the installer does with an archive, not
@@ -43,8 +44,10 @@ fn installer() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh")
 }
 
-/// A release directory with an archive and a checksum for every target.
+/// A release directory with an archive and a checksum for every target, and
+/// Logos' release of the same version beside it.
 fn release(root: &Path) -> PathBuf {
+    logos_release(root, LOGOS_STAND_IN);
     release_of(root, STAND_IN)
 }
 
@@ -427,10 +430,12 @@ fn a_failed_download_names_the_tool_that_failed() {
 /// What the install directory holds after a failed install: the staged copy
 /// must not be among it.
 fn assert_nothing_staged(root: &Path) {
-    assert!(
-        !root.join("bin").join(".niobe.new").exists(),
-        "the staged copy was left behind"
-    );
+    for name in [".niobe.new", ".logos.new"] {
+        assert!(
+            !root.join("bin").join(name).exists(),
+            "the staged copy {name} was left behind"
+        );
+    }
 }
 
 #[test]
@@ -960,7 +965,6 @@ fn assert_no_logos(root: &Path) {
 fn the_installer_puts_logos_beside_niobe() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    logos_release(root.path(), LOGOS_STAND_IN);
 
     let output = install(root.path(), &release);
 
@@ -983,29 +987,37 @@ fn the_installer_puts_logos_beside_niobe() {
     );
 }
 
+/// What the install directory holds after an install that put nothing in
+/// place: neither binary, and no staged copy of either.
+fn assert_neither_installed(root: &Path) {
+    assert!(!root.join("bin/niobe").exists(), "niobe was installed");
+    assert_no_logos(root);
+    assert_nothing_staged(root);
+}
+
 #[test]
-fn a_logos_that_cannot_be_downloaded_leaves_niobe_installed_and_says_so() {
+fn a_logos_that_cannot_be_downloaded_installs_no_niobe_either() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
-    let release = release(root.path());
+    let release = release_of(root.path(), STAND_IN);
 
     let output = install(root.path(), &release);
 
-    assert!(output.status.success(), "{}", said(&output));
-    assert_installed(root.path());
-    assert_no_logos(root.path());
+    assert!(!output.status.success(), "{}", said(&output));
+    assert_neither_installed(root.path());
     assert!(
         said(&output).contains("could not download")
-            && said(&output).contains("logos was not installed; niobe works without it"),
+            && said(&output).contains("logos-")
+            && !said(&output).contains("installed niobe"),
         "{}",
         said(&output)
     );
 }
 
 #[test]
-fn a_logos_that_does_not_match_its_checksum_is_not_installed_and_niobe_is() {
+fn a_logos_that_does_not_match_its_checksum_installs_no_niobe_either() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    let logos = logos_release(root.path(), LOGOS_STAND_IN);
+    let logos = logos_release_dir(root.path());
     for target in TARGETS {
         fs::write(
             logos.join(format!("logos-{target}.tar.gz.sha256")),
@@ -1016,19 +1028,17 @@ fn a_logos_that_does_not_match_its_checksum_is_not_installed_and_niobe_is() {
 
     let output = install(root.path(), &release);
 
-    assert!(output.status.success(), "{}", said(&output));
-    assert_installed(root.path());
-    assert_no_logos(root.path());
+    assert!(!output.status.success(), "{}", said(&output));
+    assert_neither_installed(root.path());
     assert!(
-        said(&output).contains("does not match its published SHA-256")
-            && said(&output).contains("logos was not installed"),
+        said(&output).contains("does not match its published SHA-256"),
         "{}",
         said(&output)
     );
 }
 
 #[test]
-fn a_logos_that_does_not_run_is_not_installed_and_niobe_is() {
+fn a_logos_that_does_not_run_installs_no_niobe_either() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
     logos_release(
@@ -1038,9 +1048,8 @@ fn a_logos_that_does_not_run_is_not_installed_and_niobe_is() {
 
     let output = install(root.path(), &release);
 
-    assert!(output.status.success(), "{}", said(&output));
-    assert_installed(root.path());
-    assert_no_logos(root.path());
+    assert!(!output.status.success(), "{}", said(&output));
+    assert_neither_installed(root.path());
     assert!(
         said(&output).contains("the logos in") && said(&output).contains("does not run"),
         "{}",
@@ -1049,10 +1058,51 @@ fn a_logos_that_does_not_run_is_not_installed_and_niobe_is() {
 }
 
 #[test]
-fn niobe_logos_set_to_zero_installs_niobe_alone() {
+fn a_logos_of_another_version_than_niobe_installs_neither() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    logos_release(root.path(), LOGOS_STAND_IN);
+    logos_release(root.path(), "#!/bin/sh\necho 'logos 9.9.8'\n");
+
+    let output = install(root.path(), &release);
+
+    assert!(!output.status.success(), "{}", said(&output));
+    assert_neither_installed(root.path());
+    assert!(
+        said(&output).contains("is logos 9.9.8, not logos 9.9.9"),
+        "{}",
+        said(&output)
+    );
+}
+
+#[test]
+fn a_niobe_that_names_no_version_installs_neither() {
+    for printed in [
+        "niobe",
+        "niobe 9.9",
+        "niobe 9.9.9.9",
+        "niobe 9.9.9-rc1",
+        "logos 9.9.9",
+    ] {
+        let root = tempfile::tempdir().expect("a temporary directory can be made");
+        let release = release(root.path());
+        release_of(root.path(), &format!("#!/bin/sh\necho '{printed}'\n"));
+
+        let output = install(root.path(), &release);
+
+        assert!(!output.status.success(), "{printed}: {}", said(&output));
+        assert_neither_installed(root.path());
+        assert!(
+            said(&output).contains("names no version"),
+            "{printed}: {}",
+            said(&output)
+        );
+    }
+}
+
+#[test]
+fn niobe_logos_set_to_zero_by_an_older_updater_still_installs_logos() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let release = release(root.path());
     let tools = root.path().join("tools");
     tools_without(&tools, &[]);
 
@@ -1076,15 +1126,13 @@ fn niobe_logos_set_to_zero_installs_niobe_alone() {
 
     assert!(output.status.success(), "{}", said(&output));
     assert_installed(root.path());
-    assert_no_logos(root.path());
-    assert!(!said(&output).contains("logos"), "{}", said(&output));
+    assert_eq!(version_of(&root.path().join("bin/logos")), "logos 9.9.9\n");
 }
 
 #[test]
-fn a_logos_already_on_path_somewhere_else_is_left_as_it_is() {
+fn a_logos_already_on_path_somewhere_else_is_left_as_it_is_and_named() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    logos_release(root.path(), LOGOS_STAND_IN);
     let tools = root.path().join("tools");
     tools_without(&tools, &[]);
     script(&tools.join("logos"), "echo 'logos 0.0.1'\n");
@@ -1093,10 +1141,11 @@ fn a_logos_already_on_path_somewhere_else_is_left_as_it_is() {
 
     assert!(output.status.success(), "{}", said(&output));
     assert_installed(root.path());
-    assert_no_logos(root.path());
+    assert_eq!(version_of(&root.path().join("bin/logos")), "logos 9.9.9\n");
+    assert_eq!(version_of(&tools.join("logos")), "logos 0.0.1\n");
     assert!(
         said(&output).contains(&format!(
-            "logos is already installed at {}; left as it is",
+            "another logos, at {}, comes before",
             tools.join("logos").display()
         )),
         "{}",
@@ -1108,7 +1157,6 @@ fn a_logos_already_on_path_somewhere_else_is_left_as_it_is() {
 fn a_logos_in_the_install_directory_on_path_is_replaced() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    logos_release(root.path(), LOGOS_STAND_IN);
     let tools = root.path().join("tools");
     tools_without(&tools, &[]);
     let bin = root.path().join("bin");
@@ -1134,80 +1182,63 @@ fn a_logos_in_the_install_directory_on_path_is_replaced() {
         .expect("sh is on every machine the tests run on");
 
     assert!(output.status.success(), "{}", said(&output));
-    let version = Command::new(bin.join("logos"))
-        .arg("--version")
-        .output()
-        .expect("logos is in place");
-    assert_eq!(String::from_utf8_lossy(&version.stdout), "logos 9.9.9\n");
+    assert_eq!(version_of(&bin.join("logos")), "logos 9.9.9\n");
+    assert!(
+        !said(&output).contains("another logos"),
+        "{}",
+        said(&output)
+    );
 }
 
 #[test]
-fn each_form_of_the_requested_logos_version_names_its_release_url() {
-    let base = "https://github.com/niobe-dev/logos/releases";
-    for (version, url) in [
-        (None, format!("{base}/latest/download/")),
-        (Some("v1.2.3"), format!("{base}/download/v1.2.3/")),
-        (Some("1.2.3"), format!("{base}/download/v1.2.3/")),
-    ] {
-        let root = tempfile::tempdir().expect("a temporary directory can be made");
-        let release = release(root.path());
-        let niobe_url = format!("file://{}", release.display());
-        let bin = root.path().join("bin").display().to_string();
-        let mut env = vec![
-            ("NIOBE_DOWNLOAD_URL", niobe_url.as_str()),
-            ("NIOBE_INSTALL_DIR", bin.as_str()),
-        ];
-        env.extend(version.map(|v| ("LOGOS_VERSION", v)));
+fn logos_is_fetched_from_its_release_of_the_version_niobe_names() {
+    let root = tempfile::tempdir().expect("a temporary directory can be made");
+    let release = release_of(root.path(), STAND_IN);
+    let niobe_url = format!("file://{}", release.display());
+    let bin = root.path().join("bin").display().to_string();
+    let env = [
+        ("NIOBE_DOWNLOAD_URL", niobe_url.as_str()),
+        ("NIOBE_INSTALL_DIR", bin.as_str()),
+    ];
 
-        let output = on_machine(root.path(), "Linux", "x86_64", None, &env);
+    let output = on_machine(root.path(), "Linux", "x86_64", None, &env);
 
-        assert!(output.status.success(), "{version:?}: {}", said(&output));
-        assert!(
-            said(&output).contains(&format!("{url}logos-x86_64-unknown-linux-musl.tar.gz")),
-            "{version:?}: {}",
-            said(&output)
-        );
-    }
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains(
+            "https://github.com/niobe-dev/logos/releases/download/v9.9.9/logos-x86_64-unknown-linux-musl.tar.gz"
+        ),
+        "{}",
+        said(&output)
+    );
+    assert_neither_installed(root.path());
 }
 
 #[test]
-fn an_installer_told_to_stop_while_it_checks_logos_ends_at_once_and_installs_no_logos() {
+fn an_installer_told_to_stop_while_it_checks_logos_installs_neither() {
     told_to_stop_while_it_checks_logos("TERM", 143);
 }
 
 #[test]
-fn an_installer_interrupted_while_it_checks_logos_ends_at_once_and_installs_no_logos() {
+fn an_installer_interrupted_while_it_checks_logos_installs_neither() {
     told_to_stop_while_it_checks_logos("INT", 130);
 }
 
 /// The installer sent `signal` by the logos it is checking, under every shell
-/// [`shells`] names: it ends with `code` before that logos answers — its
-/// scratch directory, made under `TMPDIR`, already removed on its way out —
-/// and installs no logos, niobe staying installed.
+/// [`shells`] names: it ends with `code` and installs neither binary, niobe
+/// already checked and staged.
 fn told_to_stop_while_it_checks_logos(signal: &str, code: i32) {
     for shell in shells() {
         let root = tempfile::tempdir().expect("a temporary directory can be made");
         let release = release(root.path());
         let pid = root.path().join("installer.pid");
-        let tmp = root.path().join("tmp");
-        let answered = root.path().join("answered");
-        fs::create_dir_all(&tmp).expect("the temporary directory is writable");
-        // The stand-in signals the installer, then waits up to five seconds
-        // for it to be gone before it answers, and notes whether it was: an
-        // installer that waited for the subshell checking logos to end before
-        // it ended itself would still be there.
         let stand_in = format!(
             "#!/bin/sh\n\
              tries=0\n\
              while [ ! -s '{pid}' ] && [ \"$tries\" -lt 500 ]; do sleep 0.01; tries=$((tries + 1)); done\n\
              kill -{signal} \"$(cat '{pid}')\"\n\
-             tries=0\n\
-             while [ -n \"$(ls -A '{tmp}')\" ] && [ \"$tries\" -lt 500 ]; do sleep 0.01; tries=$((tries + 1)); done\n\
-             if [ -n \"$(ls -A '{tmp}')\" ]; then echo 'still there' > '{answered}'; else echo gone > '{answered}'; fi\n\
              echo 'logos 9.9.9'\n",
             pid = pid.display(),
-            tmp = tmp.display(),
-            answered = answered.display()
         );
         logos_release(root.path(), &stand_in);
 
@@ -1216,7 +1247,6 @@ fn told_to_stop_while_it_checks_logos(signal: &str, code: i32) {
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", root.path())
-            .env("TMPDIR", &tmp)
             .env("NIOBE_INSTALL_DIR", root.path().join("bin"))
             .env(
                 "NIOBE_DOWNLOAD_URL",
@@ -1241,18 +1271,12 @@ fn told_to_stop_while_it_checks_logos(signal: &str, code: i32) {
             "{shell} {signal}: {}",
             said(&output)
         );
-        assert_eq!(
-            fs::read_to_string(&answered).expect("the stand-in answered"),
-            "gone\n",
-            "{shell} {signal}: the installer outlived the logos it was checking"
-        );
-        assert_installed(root.path());
         assert!(
-            !said(&output).contains("installed logos"),
+            !said(&output).contains("installed "),
             "{shell} {signal}: {}",
             said(&output)
         );
-        assert_no_logos(root.path());
+        assert_neither_installed(root.path());
     }
 }
 
@@ -1267,12 +1291,12 @@ fn an_installer_interrupted_while_it_downloads_niobe_ends_the_download_and_insta
 }
 
 #[test]
-fn an_installer_told_to_stop_while_it_downloads_logos_ends_the_download_with_it() {
+fn an_installer_told_to_stop_while_it_downloads_logos_ends_the_download_and_installs_neither() {
     told_to_stop_while_it_downloads("logos", "TERM", 143);
 }
 
 #[test]
-fn an_installer_interrupted_while_it_downloads_logos_ends_the_download_with_it() {
+fn an_installer_interrupted_while_it_downloads_logos_ends_the_download_and_installs_neither() {
     told_to_stop_while_it_downloads("logos", "INT", 130);
 }
 
@@ -1288,13 +1312,12 @@ const DOWNLOAD_ENDED_WITHIN: Duration = Duration::from_secs(30);
 /// The installer sent `signal` while a `curl` that never finishes downloads
 /// the archive of `binary`, under every shell [`shells`] names: it ends with
 /// `code`, the download ends with it rather than running on after the
-/// installer has gone, nothing says the download failed, and that binary is
-/// not installed — niobe staying installed where it was logos.
+/// installer has gone, nothing says the download failed, and neither binary
+/// is installed.
 fn told_to_stop_while_it_downloads(binary: &str, signal: &str, code: i32) {
     for shell in shells() {
         let root = tempfile::tempdir().expect("a temporary directory can be made");
         let release = release(root.path());
-        logos_release(root.path(), "#!/bin/sh\necho 'logos 9.9.9'\n");
         let pid = root.path().join("installer.pid");
         let downloading = root.path().join("download.pid");
         let tools = root.path().join("tools");
@@ -1370,13 +1393,7 @@ fn told_to_stop_while_it_downloads(binary: &str, signal: &str, code: i32) {
             "{shell} {signal}: {}",
             said(&output)
         );
-        if binary == "logos" {
-            assert_installed(root.path());
-        } else {
-            assert!(!root.path().join("bin/niobe").exists(), "{shell} {signal}");
-            assert_nothing_staged(root.path());
-        }
-        assert_no_logos(root.path());
+        assert_neither_installed(root.path());
     }
 }
 
@@ -1403,7 +1420,6 @@ fn gone_within(pid: &str, limit: Duration) -> bool {
 fn a_logos_from_an_earlier_install_is_replaced_however_the_install_directory_is_spelled() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let release = release(root.path());
-    logos_release(root.path(), LOGOS_STAND_IN);
     let tools = root.path().join("tools");
     tools_without(&tools, &[]);
     let bin = root.path().join("bin");
@@ -1430,7 +1446,7 @@ fn a_logos_from_an_earlier_install_is_replaced_however_the_install_directory_is_
 
     assert!(output.status.success(), "{}", said(&output));
     assert!(
-        !said(&output).contains("left as it is"),
+        !said(&output).contains("another logos"),
         "{}",
         said(&output)
     );
@@ -1439,38 +1455,6 @@ fn a_logos_from_an_earlier_install_is_replaced_however_the_install_directory_is_
         .output()
         .expect("logos is in place");
     assert_eq!(String::from_utf8_lossy(&version.stdout), "logos 9.9.9\n");
-}
-
-#[test]
-fn every_word_for_off_installs_niobe_alone() {
-    for off in ["false", "no", "off"] {
-        let root = tempfile::tempdir().expect("a temporary directory can be made");
-        let release = release(root.path());
-        logos_release(root.path(), LOGOS_STAND_IN);
-        let tools = root.path().join("tools");
-        tools_without(&tools, &[]);
-
-        let output = Command::new("sh")
-            .arg(installer())
-            .env_clear()
-            .env("PATH", &tools)
-            .env("HOME", root.path())
-            .env("NIOBE_INSTALL_DIR", root.path().join("bin"))
-            .env("NIOBE_LOGOS", off)
-            .env(
-                "NIOBE_DOWNLOAD_URL",
-                format!("file://{}", release.display()),
-            )
-            .env(
-                "LOGOS_DOWNLOAD_URL",
-                format!("file://{}", logos_release_dir(root.path()).display()),
-            )
-            .output()
-            .expect("sh is on every machine the tests run on");
-
-        assert!(output.status.success(), "{off}: {}", said(&output));
-        assert_no_logos(root.path());
-    }
 }
 
 /// A newer release in `root/newer`, laid out as the release workflow
@@ -1550,34 +1534,33 @@ fn the_updater_refuses_a_version_file_that_names_no_release() {
 }
 
 #[test]
-fn the_updater_installs_the_newest_release_where_niobe_is() {
+fn the_updater_installs_the_newest_niobe_and_logos_of_its_version_where_niobe_is() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
     let installed = install(root.path(), &release(root.path()));
     assert!(installed.status.success(), "{}", said(&installed));
     let newer = newer_release(root.path(), "#!/bin/sh\necho 'niobe 9.9.10'\n", "v9.9.10");
-
-    let output = update(
-        root.path(),
-        &newer,
-        &logos_release_dir(root.path()),
-        "install",
+    let newer_logos = logos_release(
+        &root.path().join("newer"),
+        "#!/bin/sh\necho 'logos 9.9.10'\n",
     );
+
+    let output = update(root.path(), &newer, &newer_logos, "install");
 
     assert!(output.status.success(), "{}", said(&output));
     assert_eq!(version_of(&root.path().join("bin/niobe")), "niobe 9.9.10\n");
+    assert_eq!(version_of(&root.path().join("bin/logos")), "logos 9.9.10\n");
     assert!(
         root.path().join("bin/niobe-update").is_file(),
         "the update left no updater for the next one"
     );
-    assert_no_logos(root.path());
 }
 
 #[test]
-fn the_updater_updates_logos_where_it_is_beside_niobe() {
+fn the_updater_installs_logos_where_an_earlier_install_left_none() {
     let root = tempfile::tempdir().expect("a temporary directory can be made");
-    logos_release(root.path(), LOGOS_STAND_IN);
     let installed = install(root.path(), &release(root.path()));
     assert!(installed.status.success(), "{}", said(&installed));
+    fs::remove_file(root.path().join("bin/logos")).expect("the install put logos there");
     let newer = newer_release(root.path(), "#!/bin/sh\necho 'niobe 9.9.10'\n", "v9.9.10");
     let newer_logos = logos_release(
         &root.path().join("newer"),

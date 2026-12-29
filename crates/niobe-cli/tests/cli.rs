@@ -1508,7 +1508,10 @@ fn doctor_names_the_logos_an_absolute_path_entry_finds_and_no_other() {
     let bin = setup.repo.path().join("bin");
     std::fs::create_dir_all(&bin).expect("the repository is writable");
     let logos = bin.join("logos");
-    std::fs::write(&logos, "#!/bin/sh\necho 'logos 9.9.9'\n").expect("the repository is writable");
+    // Niobe's own version, which is the one a logos installed with it says.
+    let version = env!("CARGO_PKG_VERSION");
+    std::fs::write(&logos, format!("#!/bin/sh\necho 'logos {version}'\n"))
+        .expect("the repository is writable");
     std::fs::set_permissions(&logos, std::fs::Permissions::from_mode(0o755))
         .expect("the stand-in was just written");
     // A script's first exec can be held for seconds while the machine's
@@ -1541,7 +1544,7 @@ fn doctor_names_the_logos_an_absolute_path_entry_finds_and_no_other() {
     assert_eq!(found["status"], serde_json::json!("ok"), "{found}");
     let detail = found["detail"].as_str().expect("the row has a detail");
     assert!(
-        detail.contains(&logos.display().to_string()) && detail.ends_with(" 9.9.9"),
+        detail.contains(&logos.display().to_string()) && detail.ends_with(&format!(" {version}")),
         "{found}"
     );
 

@@ -1452,8 +1452,9 @@ reviewers that encode both, for an agent working in this tree.
   `doctor.rs` is what `niobe doctor` prints — one row each for
   the CLIs found on `PATH`, its empty and relative entries passed over as the session's are, whether each is signed in (asked of the CLI's own status command, run
   from the filesystem's root so that a clone's settings cannot answer for the operator's
-  sign-in, never read from its files), `logos` with the release its `--version` names — never a
-  failure, since only the Logos view and its records need it — whether a release newer than this
+  sign-in, never read from its files), `logos` with the release its `--version` names — a warning
+  where it is not niobe's own, which reinstalling puts right, and never a failure, since only the
+  Logos view and its records need it — whether a release newer than this
   one is out, as the updater beside niobe says within thirty seconds, or what updates it instead,
   a warning at most — the config files and whether the repository's is trusted, the models the newest recorded session ran or was offered that the price table, the operator's price file laid over it, neither prices nor gives a window for on the day — a warning, never a failure — and the terminal,
   with the fix for each that is not fine, as text or as `--json` with nothing under the home
@@ -1500,23 +1501,26 @@ reviewers that encode both, for an agent working in this tree.
   banner, a reference to planning outside the repository or a `FIXME`, `HACK` or `XXX` (§4), each
   failing the gate.
 - **`install.sh`** — what users install niobe with: POSIX `sh`, picks the archive for the machine,
-  checks it against its published SHA-256 and puts `niobe` in `~/.local/bin`, then `logos` beside
-  it from Logos' own latest release (`LOGOS_VERSION` another, `NIOBE_LOGOS=0` none) the same way,
-  in a subshell of its own so that a logos that cannot be fetched, checked or put in place is said
-  and leaves niobe installed, and a logos already on `PATH` elsewhere is left as it is. Each
-  download runs in the background and is waited for, so a Ctrl+C or a SIGTERM ends the one
-  under way with the installer rather than leaving it to run on after it. It leaves
-  `niobe-update` beside niobe, written again by every install: a POSIX script that prints the
-  version the newest release's `version` file names, held to `v<major>.<minor>.<patch>`, and
-  installs that release in its own directory by running that release's `install.sh`, logos with
-  it where logos is beside it, so niobe's binary starts no program that reaches the network to
-  update itself. It is
+  checks it against its published SHA-256 and runs it, then fetches `logos` the same way from
+  Logos' release of the version that niobe binary names — niobe `x.y.z` with logos `x.y.z`, a
+  logos that says another version refused, and no setting choosing another — and only once both
+  are checked and run puts them in `~/.local/bin`, logos first, so that whatever cannot be
+  fetched, checked or run installs neither. A logos already on `PATH` elsewhere is left as it is
+  and named where it comes before the one installed. Each download runs in the background and is
+  waited for, so a Ctrl+C or a SIGTERM ends the one under way with the installer rather than
+  leaving it to run on after it. It leaves `niobe-update` beside niobe, written again by every
+  install: a POSIX script that prints the version the newest release's `version` file names,
+  held to `v<major>.<minor>.<patch>`, and installs that release in its own directory by running
+  that release's `install.sh`, logos of its version with it, so niobe's binary starts no program
+  that reaches the network to update itself. It is
   published with every release, so `releases/latest/download/install.sh` always matches the
   archives beside it. `crates/niobe-cli/tests/install.rs` runs it against a release laid out on
   disk, Logos' beside it.
 - **`.github/workflows/release.yml`** — a tag `v<version>` builds macOS (arm64, x86_64) and static
   musl Linux (x86_64, arm64) binaries and publishes them, with their checksums, `install.sh` and
-  a `version` file naming the release, which the updater reads, as a GitHub Release, then, where the repository variable `HOMEBREW_TAP` is `on`, commits the
+  a `version` file naming the release, which the updater reads, as a GitHub Release — only once
+  Logos' release of the same version is out with an archive and a checksum for every target,
+  failing red before anything is published otherwise — then, where the repository variable `HOMEBREW_TAP` is `on`, commits the
   Homebrew formula for it to the tap and fails red where it cannot.
   The tag must equal the workspace version, and an annotated tag's own message
   is what the release page says, so the notes are written and reviewed in git rather than in a web
@@ -2018,7 +2022,13 @@ Never ask mid-task, and never ask about work that is not committed yet.
 
 ### 8.4 Cutting one
 
-Only once the maintainer has said yes, with the notes they approved:
+Only once the maintainer has said yes, with the notes they approved.
+
+**Logos is released first, at the same version.** `install.sh` installs `logos` of niobe's own
+version beside every `niobe`, and the release workflow publishes no niobe whose Logos release is
+not out. So every niobe release begins with Logos' release of that version, cut in its own
+repository by its own §8 (`cargo xtask version <version>` there), even where nothing in Logos
+changed, and waited for until its release page carries every archive. Then:
 
 ```sh
 cargo xtask ci                        # the gate, first and whole (§6.1)
