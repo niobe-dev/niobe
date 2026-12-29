@@ -110,6 +110,13 @@ prompt, for you to say what the agent is to do with them and send; nothing reach
 you do. `/btw` alone opens the last answer again. The CLI reports no figure for a side question of
 its own: what it cost is in the session's figures from the CLI's next report, and owed until then.
 
+At a question the agent puts to you, `?` asks about it the same way, without answering it or closing
+it: the side question carries the whole question, its answers and what each means, and what you
+asked about it before, and what you are told is drawn in the question's frame under its answers,
+which stay there to choose. Once something you asked was answered, `r` hands the agent what you asked
+and were told and has it put the question again. What you asked and were told stays in the
+transcript ahead of your answer.
+
 F3 (or Esc then 3) opens the Editor: the repository's files as git lists them, in a tree beside
 the file open, highlighted in its language — a Markdown file's fenced code in the language each
 fence names. Enter in the tree opens a directory or a file, Ctrl+P

@@ -2639,6 +2639,77 @@ fn questions_talked_over_are_drawn_as_the_operators_answer_live_and_read_back() 
     assert_snapshot("questions_talked_over_every_call", &full);
 }
 
+/// What the operator asks about a question and is told is drawn in its
+/// frame, under its answers, which are still there to choose; the key line
+/// names `?` and, once something was told, `r`.
+#[test]
+fn what_was_asked_about_a_question_and_told_is_drawn_in_its_frame() {
+    use niobe_tui::app::ASK_QUIET;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Instant;
+
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let mut app = session_asking_questions().attached();
+    let shown = Instant::now();
+    app.tick(shown, None);
+    let frame = screen(&mut app, 100, 30);
+    assert!(frame.contains("? ask about it"), "{frame}");
+    assert!(!frame.contains("r ask again"), "nothing told yet: {frame}");
+
+    let mut at = shown + ASK_QUIET * 2;
+    for code in std::iter::once(KeyCode::Char('?'))
+        .chain("Does a release need CI?".chars().map(KeyCode::Char))
+        .chain([KeyCode::Enter])
+    {
+        app.on_key_read(key(code), alone(at));
+        at += ASK_QUIET * 2;
+    }
+    let Event::PermissionRequest {
+        proposal: Some(proposal),
+        ..
+    } = questions_put()
+    else {
+        unreachable!("questions_put puts questions");
+    };
+    let Action::Questions { questions } = proposal.action().clone() else {
+        unreachable!("questions_put puts questions");
+    };
+    let sent = niobe_core::clarifying(&questions[0], "Does a release need CI?");
+    assert_eq!(app.take_asides().len(), 1);
+    let waiting = screen(&mut app, 100, 30);
+    assert!(
+        waiting.contains("Asking beside the conversation"),
+        "{waiting}"
+    );
+
+    app.apply(&Event::SideAnswered {
+        question: sent,
+        answer: niobe_core::event::SideAnswer::Said(
+            "Yes: the release workflow runs the gate first.".to_owned(),
+        ),
+    });
+    let frame = screen(&mut app, 100, 30);
+    let rows = question_rows(&frame);
+    assert!(
+        rows.iter()
+            .any(|row| row == "You asked: Does a release need CI?"),
+        "{frame}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row == "Yes: the release workflow runs the gate first."),
+        "{frame}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("▶ 1. Push to main is deploy (Recommended)")),
+        "the answers are still there: {frame}"
+    );
+    assert!(frame.contains("r ask again"), "{frame}");
+    assert!(!answered(&mut app), "asking answered nothing");
+    assert_snapshot("question-clarified-100x30", &frame);
+}
+
 /// A question the agent puts to the operator is drawn as the question —
 /// what is asked, in words, and the answers it offers with what each means —
 /// not as a tool to allow, and with no standing answer on offer.

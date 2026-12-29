@@ -786,6 +786,46 @@ fn side_answer(p: &str) -> App {
     app
 }
 
+/// What the operator asked about a question put to them, and was told,
+/// drawn in the question's frame: the answer is the backend's.
+fn question_clarified(p: &str) -> App {
+    let question = niobe_core::Question {
+        header: None,
+        text: "Ship it?".to_owned(),
+        options: vec![niobe_core::Choice {
+            label: "Yes".to_owned(),
+            description: None,
+            preview: None,
+        }],
+        multiple: false,
+    };
+    let mut app = with(vec![Event::PermissionRequest {
+        id: "q1".into(),
+        tool: "AskUserQuestion".to_owned(),
+        input: "{}".to_owned(),
+        target: None,
+        proposal: Some(Proposal::new(
+            Action::Questions {
+                questions: vec![question.clone()],
+            },
+            ["questions"],
+        )),
+        reason: None,
+        agent: None,
+        no_standing_answer: false,
+    }])
+    .attached();
+    let words = format!("why{p}");
+    app.on_key(key(KeyCode::Char('?')));
+    app.on_paste(&words);
+    app.on_key(key(KeyCode::Enter));
+    app.apply(&Event::SideAnswered {
+        question: niobe_core::clarifying(&question, &words),
+        answer: niobe_core::event::SideAnswer::Said(format!("because{p}\nand{p}")),
+    });
+    app
+}
+
 /// A side question the CLI had no answer for, in the words it said why.
 fn side_unanswered(p: &str) -> App {
     let mut app = with(vec![Event::SideAnswered {
@@ -1227,6 +1267,7 @@ const SITES: &[Site] = &[
     ("overview", overview_page, "built"),
     ("side-answer", side_answer, "because"),
     ("side-unanswered", side_unanswered, "busy"),
+    ("question-clarified", question_clarified, "because"),
     (
         "questions-asked",
         questions_asked,

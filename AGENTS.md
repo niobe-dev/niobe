@@ -107,7 +107,11 @@ reviewers that encode both, for an agent working in this tree.
   preview the agent drew of it — and the answers the operator gave
   questions, with any notes they added, which no standing rule ever gives, since leave alone
   reaches the agent as questions nobody answered, and the words a question the operator would
-  rather talk over is refused with, which no other refusal opens with (`talks_over`);
+  rather talk over is refused with, which no other refusal opens with (`talks_over`), and
+  those it would have asked again, with what the operator asked about it and was told
+  (`asks_again`, `asks_it_again`), and the side question the operator asks about a question
+  waiting on them — their words first, then the whole question as drawn — and their words read
+  back out of it, which tells it from any other side question (`clarifying`, `clarified`);
   `test_run.rs` recognises a shell command that runs `cargo test` and reads the counts out of
   its output, only where the output
   holds the whole run, and where it does not, whether what is left shows the run failing after its
@@ -634,7 +638,12 @@ reviewers that encode both, for an agent working in this tree.
   the operator's own and `n` notes on the one chosen, either on several lines and either
   edited where `written.rs`'s cursor stands, which the arrows, Home and End move, and "Chat about
   this" refusing them to talk them over — drawn as the operator's answer, the call it refused
-  `talked over` under Ctrl+O and none of Niobe's words to the agent, live and read back — and go back with the leave to go ahead; the frame takes
+  `talked over` under Ctrl+O and none of Niobe's words to the agent, live and read back — and `?`
+  asking about the question on screen beside the conversation, as `/btw` asks, with the whole
+  question and what was asked about it before, what it was told drawn in the frame under the
+  answers, which stay there to choose, and kept in the transcript ahead of the answer once the
+  frame closes, live and read back, and `r`, once something asked was answered, refusing the
+  questions for the agent to ask them again with what was asked and told — and go back with the leave to go ahead; the frame takes
   the transcript's width, and one put aside with Esc says so on the prompt, and a click on it
   brings it back, `tags.rs` names each sub-agent by one short word of the kind of agent
   it was asked to be, numbered where two would read alike, `compaction.rs` draws the row a

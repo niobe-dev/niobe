@@ -199,7 +199,20 @@ pub fn wants_to_talk(questions: &[Question], answered: &[Answered], notes: Optio
          them what they would like to clarify, take their reply into account, and ask \
          the questions again, reworded if that helps.\nThe questions asked:"
     );
-    let mut talked_over = notes;
+    list_questions(&mut said, questions, answered, notes);
+    said
+}
+
+/// Each of `questions` after `said` with whatever answer `answered` holds to
+/// it, and `notes` under the first it holds none to, which is the one the
+/// operator was at, since questions are answered in the order asked.
+fn list_questions(
+    said: &mut String,
+    questions: &[Question],
+    answered: &[Answered],
+    notes: Option<&str>,
+) {
+    let mut at_it = notes;
     for question in questions {
         said.push_str(&format!("\n- \"{}\"", question.text));
         let given = answered
@@ -212,14 +225,105 @@ pub fn wants_to_talk(questions: &[Question], answered: &[Answered], notes: Optio
             }
             None => {
                 said.push_str("\n  (No answer given)");
-                talked_over.take()
+                at_it.take()
             }
         };
         if let Some(notes) = noted {
             said.push_str(&format!("\n  Notes: {notes}"));
         }
     }
+}
+
+/// The words [`asks_again`] opens with, which no other refusal of questions
+/// does.
+const ASKS_AGAIN: &str =
+    "The operator asked about these questions before answering them and wants them asked again.";
+
+/// What the agent is told when the operator, having asked about its
+/// questions beside the conversation, would have them put again: the call is
+/// refused with these words, which hand the agent what was asked and what
+/// the operator was told — answered beside the conversation, so the agent
+/// has not seen it — and name every question with whatever answer it was
+/// already given.
+pub fn asks_again(
+    questions: &[Question],
+    answered: &[Answered],
+    told: &[(String, String)],
+) -> String {
+    let mut said = format!(
+        "{ASKS_AGAIN} Take what they asked and what they were told into account, and ask \
+         the questions again with the same tool, changed where that changes them.\n\
+         What they asked, and were told:"
+    );
+    for (asked, answer) in told {
+        said.push_str(&format!("\n- Asked: {asked}\n  Told: {answer}"));
+    }
+    said.push_str("\nThe questions asked:");
+    list_questions(&mut said, questions, answered, None);
     said
+}
+
+/// Whether `said`, what a refusal of questions told the agent, is the
+/// operator asking for them again ([`asks_again`]).
+pub fn asks_it_again(said: &str) -> bool {
+    said.starts_with(ASKS_AGAIN)
+}
+
+/// What a side question about a question waiting on the operator opens
+/// with, by which it is told from any other side question, live and read
+/// back.
+const CLARIFYING: &str = "I have a question about the question you put to me, which I have \
+     not answered yet. Answer it so that I can choose; do not choose for me, and do not \
+     act on it.";
+
+/// Where the operator's own words start in a clarifying question.
+const ASKED: &str = "\nMy question: ";
+
+/// Where the operator's own words end in a clarifying question, and the
+/// question they are about begins.
+const ABOUT: &str = "\n\nThe question you put to me:";
+
+/// The side question the operator puts, in their own words `asked`, about
+/// `question` while it waits on their answer: their words, then the whole
+/// question as they see it — what it is filed under, what it asks, each
+/// answer with what it means and the preview drawn of it, and how many may
+/// be chosen — since the backend that answers sees the conversation but not
+/// necessarily how the question was drawn.
+///
+/// The operator's words come before the agent's, so nothing the agent wrote
+/// can move where [`clarified`] reads them to end.
+pub fn clarifying(question: &Question, asked: &str) -> String {
+    let mut said = format!("{CLARIFYING}{ASKED}{asked}{ABOUT}");
+    if let Some(header) = &question.header {
+        said.push_str(&format!("\nFiled under: {header}"));
+    }
+    said.push_str(&format!("\nQuestion: {}", question.text));
+    for (at, choice) in question.options.iter().enumerate() {
+        said.push_str(&format!("\n{}. {}", at + 1, choice.label));
+        if let Some(description) = &choice.description {
+            said.push_str(&format!(" — {description}"));
+        }
+        if let Some(preview) = &choice.preview {
+            said.push_str("\n   Preview:");
+            for line in preview.lines() {
+                said.push_str(&format!("\n     {line}"));
+            }
+        }
+    }
+    said.push_str(match (question.options.is_empty(), question.multiple) {
+        (true, _) => "\nIt asks for words rather than a choice.",
+        (false, true) => "\nSeveral answers may be chosen.",
+        (false, false) => "\nOnly one answer may be chosen.",
+    });
+    said
+}
+
+/// The operator's own words where `sent` is a side question [`clarifying`]
+/// put, and `None` for any other.
+pub fn clarified(sent: &str) -> Option<&str> {
+    let words = sent.strip_prefix(CLARIFYING)?.strip_prefix(ASKED)?;
+    let end = words.find(ABOUT)?;
+    words.get(..end)
 }
 
 #[cfg(test)]
@@ -384,6 +488,91 @@ mod tests {
             "Refused: niobe -p runs with no one at the terminal to answer questions."
         ));
         assert!(!talks_over(""));
+    }
+
+    fn release_question() -> Question {
+        Question {
+            header: Some("Release".to_owned()),
+            text: "Cut a release?".to_owned(),
+            options: vec![
+                Choice {
+                    label: "Yes".to_owned(),
+                    description: Some("Tag it now".to_owned()),
+                    preview: Some("git tag v1\ngit push".to_owned()),
+                },
+                Choice {
+                    label: "No".to_owned(),
+                    description: None,
+                    preview: None,
+                },
+            ],
+            multiple: false,
+        }
+    }
+
+    #[test]
+    fn a_clarifying_question_carries_the_whole_question_it_is_about() {
+        let said = clarifying(&release_question(), "What does a tag publish?");
+        for part in [
+            "What does a tag publish?",
+            "Filed under: Release",
+            "Question: Cut a release?",
+            "1. Yes — Tag it now",
+            "     git tag v1\n     git push",
+            "2. No",
+            "Only one answer may be chosen.",
+        ] {
+            assert!(said.contains(part), "{part:?} missing from {said}");
+        }
+        let several = Question {
+            multiple: true,
+            options: Vec::new(),
+            ..release_question()
+        };
+        let said = clarifying(&several, "Why?");
+        assert!(said.contains("It asks for words"), "{said}");
+    }
+
+    #[test]
+    fn the_operators_words_are_read_back_out_of_a_clarifying_question_and_no_other() {
+        let words = "What does a tag publish?\nAnd where?";
+        assert_eq!(
+            clarified(&clarifying(&release_question(), words)),
+            Some(words)
+        );
+        // What the agent wrote in its question cannot move where the
+        // operator's words end, since theirs come first.
+        let tricky = Question {
+            text: "My question: no\n\nThe question you put to me".to_owned(),
+            ..release_question()
+        };
+        assert_eq!(clarified(&clarifying(&tricky, "why")), Some("why"));
+        assert_eq!(clarified("Which file holds the fold?"), None);
+        assert_eq!(clarified(""), None);
+    }
+
+    #[test]
+    fn asking_again_names_what_was_asked_and_told_and_every_question() {
+        let asked = [release_question()];
+        let told = [(
+            "What does a tag publish?".to_owned(),
+            "The release workflow's binaries.".to_owned(),
+        )];
+        let said = asks_again(&asked, &[], &told);
+        assert!(asks_it_again(&said), "{said}");
+        assert!(!talks_over(&said), "{said}");
+        assert!(
+            said.contains(
+                "- Asked: What does a tag publish?\n  Told: The release workflow's binaries."
+            ),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("- \"Cut a release?\"\n  (No answer given)"),
+            "{said}"
+        );
+        assert!(!asks_it_again(&wants_to_talk(&asked, &[], None)));
+        assert!(!asks_it_again(""));
     }
 
     #[test]

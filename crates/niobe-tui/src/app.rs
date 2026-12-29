@@ -860,10 +860,30 @@ pub enum AskFocus {
     /// On notes the operator is writing about the answer they choose to a
     /// question put to them, which go to the agent beside that answer.
     Noting,
+    /// On a question of the operator's own about the question put to them,
+    /// which is asked beside the conversation, its answer drawn in the
+    /// question's frame with the answers still there to choose.
+    Clarifying,
     /// Put off with Esc: the question stays in the transcript unanswered, the
     /// turn stays waiting on it, and the keyboard is the shell's until Esc
     /// brings the operator back.
     Deferred,
+}
+
+/// A question the operator asked about a question put to them, before
+/// answering it: asked beside the conversation as a side question, and
+/// drawn in the question's frame until it closes, then kept in the
+/// transcript ahead of the answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clarification {
+    /// What the operator asked, in their own words.
+    pub words: String,
+    /// The side question it was sent as, with the whole question it is
+    /// about, by which its answer is known: see [`niobe_core::clarifying`].
+    pub sent: String,
+    /// What the backend answered, or why it did not; `None` while it is
+    /// still to come.
+    pub answer: Option<niobe_core::event::SideAnswer>,
 }
 
 /// Where the last frame drew the dialog that is open, so that a click lands on
@@ -2667,6 +2687,14 @@ pub struct App {
     /// most [`NOTES_CHARS`] characters, handed over with whichever answer it
     /// is given.
     ask_notes: Written,
+    /// The question of the operator's own about the question on screen being
+    /// written, at most [`NOTES_CHARS`] characters, sent beside the
+    /// conversation on Enter.
+    ask_clarify: Written,
+    /// What the operator asked about the questions a prompt puts to them,
+    /// and was told, with the prompt they are about: drawn in its frame while
+    /// it waits, and put in the transcript once it closes.
+    clarifications: Option<(ToolCallId, Vec<Clarification>)>,
     /// What the operator answered of the questions the front prompt puts to
     /// them, in order: the question on screen is the one after these.
     ask_answers: Vec<niobe_core::Answered>,
@@ -3365,6 +3393,8 @@ impl App {
             ask_focus: AskFocus::Choosing,
             ask_draft: Written::default(),
             ask_notes: Written::default(),
+            ask_clarify: Written::default(),
+            clarifications: None,
             ask_answers: Vec::new(),
             refused_in_own_words: BTreeSet::new(),
             ask_ticked: BTreeSet::new(),
@@ -4129,10 +4159,11 @@ impl App {
         });
     }
 
-    /// Puts the operator's choice to talk the agent's questions over in the
-    /// transcript as their answer, where the refusal it is would otherwise
-    /// read as a call that failed. Notable, as an answer is.
-    fn push_talked_over(&mut self) {
+    /// Puts the operator's choice to talk the agent's questions over, or to
+    /// have them asked again, in the transcript as their answer `said`, where
+    /// the refusal it is would otherwise read as a call that failed.
+    /// Notable, as an answer is.
+    fn push_talked_over(&mut self, said: &str) {
         self.push(Entry {
             queued: false,
             attention: Attention::of(&Event::UserMessage {
@@ -4141,7 +4172,7 @@ impl App {
             kind: EntryKind::User,
             head: String::new(),
             meta: String::new(),
-            body: TALKED_OVER.to_owned(),
+            body: said.to_owned(),
             streaming: false,
             at: self.at,
             calls: Vec::new(),
@@ -4726,6 +4757,9 @@ impl App {
                 message,
                 answers,
             } => {
+                // What was asked about the questions and told comes before
+                // the answers given after it.
+                self.settle_clarifications(id);
                 for answered in answers {
                     self.push_answer(answered);
                 }
@@ -4734,9 +4768,13 @@ impl App {
                 // Niobe's own that say so to the agent: they are not words
                 // the operator wrote, and the choice is drawn as their answer.
                 let questions = asked.as_ref().is_some_and(Ask::asks_the_operator);
-                let talked_over = questions
-                    && *decision == PermissionDecision::Deny
-                    && message.as_deref().is_some_and(niobe_core::talks_over);
+                let refused_to = |words: fn(&str) -> bool| {
+                    questions
+                        && *decision == PermissionDecision::Deny
+                        && message.as_deref().is_some_and(words)
+                };
+                let asked_again = refused_to(niobe_core::asks_it_again);
+                let talked_over = refused_to(niobe_core::talks_over) || asked_again;
                 let written = match questions {
                     true => None,
                     false => message.clone(),
@@ -4796,7 +4834,10 @@ impl App {
                     });
                 }
                 if talked_over {
-                    self.push_talked_over();
+                    self.push_talked_over(match asked_again {
+                        true => ASKED_AGAIN,
+                        false => TALKED_OVER,
+                    });
                 }
             }
 
@@ -5276,6 +5317,7 @@ impl App {
 
     /// Marks the call a question was about as no longer waiting on it.
     fn unask(&mut self, id: &ToolCallId) {
+        self.settle_clarifications(id);
         if let Some(call) = self.call_mut(id) {
             call.asked = false;
         }
@@ -5509,6 +5551,7 @@ impl App {
             self.ask_focus = AskFocus::Choosing;
             self.ask_draft.clear();
             self.ask_notes.clear();
+            self.ask_clarify.clear();
             self.ask_answers.clear();
             self.ask_ticked.clear();
             self.ask_quiet_since = self.latest_instant();
@@ -5798,6 +5841,12 @@ impl App {
     /// The notes being written, with where their cursor is.
     pub(crate) fn ask_notes_written(&self) -> &Written {
         &self.ask_notes
+    }
+
+    /// The question about the question on screen being written, with where
+    /// its cursor is.
+    pub(crate) fn ask_clarify_written(&self) -> &Written {
+        &self.ask_clarify
     }
 
     /// Moves the selection one option along, `forward` or back, wrapping at
@@ -7690,9 +7739,16 @@ impl App {
         std::mem::take(&mut self.side_asked)
     }
 
-    /// Says on the bar that the backend did not take the side question it
-    /// was handed, for `error`, and stops waiting on its answer.
-    pub fn not_asked(&mut self, error: &str) {
+    /// Says that the backend did not take the side question `question` it
+    /// was handed, for `error`: in the frame of the question it was about,
+    /// where it asked about one, and otherwise on the bar, no longer waiting
+    /// on its answer.
+    pub fn not_asked(&mut self, question: &str, error: &str) {
+        if niobe_core::clarified(question).is_some() {
+            let why = niobe_core::event::SideAnswer::Unanswered(format!("Not asked: {error}"));
+            self.clarification_answered(question, &why);
+            return;
+        }
         self.aside_waiting = None;
         self.hint = Some(format!("the side question was not asked: {error}"));
         if self.side_page_open() {
@@ -7725,7 +7781,10 @@ impl App {
     /// still waiting on its answer first; or says how to ask one where none
     /// was asked of this conversation.
     fn show_last_aside(&mut self) {
-        let lines = match (&self.aside_waiting, self.session.asides().last()) {
+        let lines = match (
+            &self.aside_waiting,
+            crate::aside::last(self.session.asides()),
+        ) {
             (Some(question), _) => crate::aside::lines(question, None),
             (None, Some((question, answer))) => crate::aside::lines(question, Some(answer)),
             (None, None) => {
@@ -7751,6 +7810,10 @@ impl App {
         let Event::SideAnswered { question, answer } = event else {
             return;
         };
+        if niobe_core::clarified(question).is_some() {
+            self.clarification_answered(question, answer);
+            return;
+        }
         if self.aside_waiting.as_deref() != Some(question.as_str()) {
             return;
         }
@@ -7776,7 +7839,7 @@ impl App {
             return;
         }
         let Some((question, niobe_core::event::SideAnswer::Said(said))) =
-            self.session.asides().last().cloned()
+            crate::aside::last(self.session.asides()).cloned()
         else {
             return;
         };
@@ -11959,6 +12022,16 @@ impl App {
                     self.note(&text);
                     return;
                 }
+                AskFocus::Clarifying => {
+                    let room =
+                        NOTES_CHARS.saturating_sub(self.ask_clarify.as_str().chars().count());
+                    let kept: String = text.chars().take(room).collect();
+                    if kept.len() < text.len() {
+                        self.hint = Some(NOTES_FULL_HINT.to_owned());
+                    }
+                    self.ask_clarify.insert(&kept);
+                    return;
+                }
                 // What is pasted at the numbered answers is the operator's
                 // next prompt, as a letter typed there is: it goes in behind
                 // the question, put aside, so the Enter that would send it is
@@ -12334,7 +12407,10 @@ impl App {
         // next turn.
         if self.asking().is_some() {
             match self.ask_focus {
-                AskFocus::Choosing | AskFocus::Writing | AskFocus::Noting => {
+                AskFocus::Choosing
+                | AskFocus::Writing
+                | AskFocus::Noting
+                | AskFocus::Clarifying => {
                     self.on_ask_key(key);
                     return;
                 }
@@ -12831,7 +12907,10 @@ impl App {
         // call above them is the operator's to read or not, and Ctrl+T shows
         // the rest of it.
         if !self.question_answers_drawn
-            && !matches!(self.ask_focus, AskFocus::Writing | AskFocus::Noting)
+            && !matches!(
+                self.ask_focus,
+                AskFocus::Writing | AskFocus::Noting | AskFocus::Clarifying
+            )
         {
             self.hint = Some(ANSWERS_OFF_SCREEN_HINT.to_owned());
             return;
@@ -12846,6 +12925,31 @@ impl App {
         if self.ask_focus == AskFocus::Noting && !is_plain_enter(key) {
             self.on_noting_key(key);
             return;
+        }
+        if self.ask_focus == AskFocus::Clarifying && !is_plain_enter(key) {
+            self.on_clarifying_key(key);
+            return;
+        }
+        // `?` asks about the question beside the conversation, and `r`, once
+        // something asked about it was answered, has the agent ask it again;
+        // each only on reading it, as `n` is, a key that came before the
+        // operator could have read it being a letter of what they typed.
+        if self.ask_focus == AskFocus::Choosing
+            && !self.within_the_quiet()
+            && self.question_on_screen().is_some()
+        {
+            match typed_char(key) {
+                Some('?') => {
+                    self.ask_focus = AskFocus::Clarifying;
+                    self.ask_quiet_since = self.latest_instant();
+                    return;
+                }
+                Some('r') if self.told_about_the_question() => {
+                    self.ask_again();
+                    return;
+                }
+                _ => {}
+            }
         }
         // `n` writes notes on the answer, as it does in Claude Code, where
         // the question offers answers to choose — an `n` pressed on reading
@@ -12898,8 +13002,244 @@ impl App {
                 self.notes_opened_at = None;
                 self.answer(self.ask_selected());
             }
+            AskFocus::Clarifying => self.clarify(),
             AskFocus::Choosing | AskFocus::Deferred => self.on_choosing_key(key),
         }
+    }
+
+    /// One key, on a question about the question being written; Enter asks
+    /// it, and Esc goes back to the answers with it kept.
+    fn on_clarifying_key(&mut self, key: ratatui::crossterm::event::KeyEvent) {
+        use ratatui::crossterm::event::KeyCode;
+
+        if answer_key(key) == Some(KeyCode::Esc) {
+            self.ask_focus = AskFocus::Choosing;
+            return;
+        }
+        let room = NOTES_CHARS.saturating_sub(self.ask_clarify.as_str().chars().count());
+        if !edit_words(&mut self.ask_clarify, key, room) {
+            self.hint = Some(NOTES_FULL_HINT.to_owned());
+        }
+    }
+
+    /// Asks the question written about the question on screen beside the
+    /// conversation, with the whole question and what was asked about it and
+    /// told before, and goes back to the answers to wait on what it is told.
+    fn clarify(&mut self) {
+        let words = self.ask_clarify.as_str().trim().to_owned();
+        if words.is_empty() {
+            return;
+        }
+        if !self.attached {
+            self.hint = Some(crate::aside::DETACHED.to_owned());
+            return;
+        }
+        let (Some((question, _)), Some(ask)) = (self.question_on_screen(), self.asks.front())
+        else {
+            return;
+        };
+        let sent = niobe_core::clarifying(question, &words);
+        let id = ask.id.clone();
+        let history = self
+            .clarifications()
+            .iter()
+            .filter_map(|clarification| match &clarification.answer {
+                Some(niobe_core::event::SideAnswer::Said(said)) => {
+                    Some((clarification.sent.clone(), said.clone()))
+                }
+                Some(niobe_core::event::SideAnswer::Unanswered(_)) | None => None,
+            })
+            .collect();
+        self.side_asked.push((sent.clone(), history));
+        self.clarifications_of(&id).push(Clarification {
+            words,
+            sent,
+            answer: None,
+        });
+        self.ask_clarify.clear();
+        self.ask_focus = AskFocus::Choosing;
+        // The Enter that asked must not, pressed twice, answer as well.
+        self.ask_quiet_since = self.latest_instant();
+        self.scroll_to_tail();
+    }
+
+    /// What the operator asked about the prompt on screen and was told, in
+    /// the order asked; empty with none asked, or no prompt waiting.
+    pub fn clarifications(&self) -> &[Clarification] {
+        match (&self.clarifications, self.asks.front()) {
+            (Some((id, asked)), Some(ask)) if *id == ask.id => asked,
+            _ => &[],
+        }
+    }
+
+    /// The clarifications kept for the prompt `id`, those kept for another
+    /// put in the transcript first.
+    fn clarifications_of(&mut self, id: &ToolCallId) -> &mut Vec<Clarification> {
+        if self
+            .clarifications
+            .as_ref()
+            .is_some_and(|(about, _)| about != id)
+            && let Some((other, _)) = self.clarifications.clone()
+        {
+            self.settle_clarifications(&other);
+        }
+        &mut self
+            .clarifications
+            .get_or_insert_with(|| (id.clone(), Vec::new()))
+            .1
+    }
+
+    /// Whether anything asked about the prompt on screen was answered.
+    fn told_about_the_question(&self) -> bool {
+        self.clarifications().iter().any(|clarification| {
+            matches!(
+                clarification.answer,
+                Some(niobe_core::event::SideAnswer::Said(_))
+            )
+        })
+    }
+
+    /// Refuses the questions on screen for the agent to ask them again, with
+    /// what the operator asked about them and was told, which the agent has
+    /// not seen.
+    fn ask_again(&mut self) {
+        if self.refused_unattached_answer() {
+            return;
+        }
+        let Some(ask) = self.asks.front().cloned() else {
+            return;
+        };
+        let Some(questions) = ask.questions() else {
+            return;
+        };
+        let told: Vec<(String, String)> = self
+            .clarifications()
+            .iter()
+            .filter_map(|clarification| match &clarification.answer {
+                Some(niobe_core::event::SideAnswer::Said(said)) => {
+                    Some((clarification.words.clone(), said.clone()))
+                }
+                Some(niobe_core::event::SideAnswer::Unanswered(_)) | None => None,
+            })
+            .collect();
+        let message =
+            niobe_core::asks_again(questions, &std::mem::take(&mut self.ask_answers), &told);
+        self.produce(Event::PermissionResponse {
+            id: ask.id,
+            decision: PermissionDecision::Deny,
+            message: Some(message),
+            answers: Vec::new(),
+        });
+        self.hint = Some(ASKED_AGAIN_HINT.to_owned());
+        self.scroll_to_tail();
+    }
+
+    /// What the backend told the operator about a question put to them, or
+    /// why it did not, where `event` brings it: kept with that question while
+    /// it waits — the one on screen, since that is what was asked about —
+    /// and put in the transcript where none waits, as a record read back
+    /// whose question went unrecorded would have it.
+    fn clarification_answered(&mut self, sent: &str, answer: &niobe_core::event::SideAnswer) {
+        let Some(words) = niobe_core::clarified(sent) else {
+            return;
+        };
+        let Some(id) = self.asks.front().map(|ask| ask.id.clone()) else {
+            let told = Clarification {
+                words: words.to_owned(),
+                sent: sent.to_owned(),
+                answer: Some(answer.clone()),
+            };
+            self.push_clarification(None, &told);
+            return;
+        };
+        let words = words.to_owned();
+        let asked = self.clarifications_of(&id);
+        match asked
+            .iter_mut()
+            .find(|clarification| clarification.sent == sent && clarification.answer.is_none())
+        {
+            Some(waiting) => waiting.answer = Some(answer.clone()),
+            None => asked.push(Clarification {
+                words,
+                sent: sent.to_owned(),
+                answer: Some(answer.clone()),
+            }),
+        }
+    }
+
+    /// Puts what was asked about the prompt `id` and told in the transcript,
+    /// as its frame goes: what the operator asked as theirs, under the
+    /// question it was about, and what they were told as the shell's notice,
+    /// since it came from beside the conversation and not from the agent.
+    fn settle_clarifications(&mut self, id: &ToolCallId) {
+        if !self
+            .clarifications
+            .as_ref()
+            .is_some_and(|(about, _)| about == id)
+        {
+            return;
+        }
+        let Some((_, asked)) = self.clarifications.take() else {
+            return;
+        };
+        let question = self
+            .asks
+            .iter()
+            .find(|ask| ask.id == *id)
+            .and_then(|ask| ask.questions())
+            .map(|questions| questions.to_vec());
+        for clarification in &asked {
+            let about = question.as_deref().and_then(|questions| {
+                questions
+                    .iter()
+                    .find(|question| {
+                        niobe_core::clarifying(question, &clarification.words) == clarification.sent
+                    })
+                    .map(|question| question.text.clone())
+            });
+            self.push_clarification(about, clarification);
+        }
+    }
+
+    /// Puts one clarification in the transcript, under the question `about`
+    /// where it is known.
+    fn push_clarification(&mut self, about: Option<String>, clarification: &Clarification) {
+        let user = Event::UserMessage {
+            text: String::new(),
+        };
+        self.push(Entry {
+            queued: false,
+            attention: Attention::of(&user),
+            kind: EntryKind::User,
+            head: about.unwrap_or_default(),
+            meta: String::new(),
+            body: clarification.words.clone(),
+            streaming: false,
+            at: self.at,
+            calls: Vec::new(),
+            agent: None,
+            pictures: Vec::new(),
+        });
+        let (kind, body) = match &clarification.answer {
+            Some(niobe_core::event::SideAnswer::Said(said)) => (EntryKind::Notice, said.clone()),
+            Some(niobe_core::event::SideAnswer::Unanswered(why)) => {
+                (EntryKind::Failure, why.clone())
+            }
+            None => (EntryKind::Notice, CLARIFICATION_UNANSWERED.to_owned()),
+        };
+        self.push(Entry {
+            queued: false,
+            attention: Attention::Notable,
+            kind,
+            head: String::new(),
+            meta: String::new(),
+            body,
+            streaming: false,
+            at: self.at,
+            calls: Vec::new(),
+            agent: None,
+            pictures: Vec::new(),
+        });
     }
 
     /// A character typed at the numbered answers that is not one of their
@@ -14607,6 +14947,10 @@ const DRAFT_KEPT: &str = "your draft is kept \u{b7} \u{2191} brings it back";
 /// is chosen.
 pub(crate) const TALKED_OVER: &str = "Chat about this";
 
+/// The operator's answer, drawn as theirs, where they had the agent ask its
+/// questions again once they had asked about them.
+pub(crate) const ASKED_AGAIN: &str = "Ask the question again";
+
 /// What opening another session says where there is no record to open one
 /// from: a log being read back.
 const NO_RECORD_HINT: &str =
@@ -15220,6 +15564,14 @@ pub(crate) const NOTES_CHARS: usize = 4_096;
 
 /// What the bar says when the notes are as long as they can be.
 const NOTES_FULL_HINT: &str = "The notes are as long as an answer is sent with: 4,096 characters";
+
+/// What the bar says once the operator had the agent ask its questions again.
+const ASKED_AGAIN_HINT: &str =
+    "The agent was handed what you asked and were told, and asked to put the question again";
+
+/// What the transcript says where a question about a question had no answer
+/// yet when the question closed.
+const CLARIFICATION_UNANSWERED: &str = "No answer came before the question closed.";
 
 /// Whether `key` is Enter with nothing held, which sends the prompt.
 fn is_plain_enter(key: ratatui::crossterm::event::KeyEvent) -> bool {
@@ -18625,6 +18977,204 @@ mod tests {
                 "nothing about the call asks to be read"
             );
         }
+    }
+
+    /// The first question `questions_asked` puts.
+    fn release_question() -> niobe_core::Question {
+        let Event::PermissionRequest {
+            proposal: Some(proposal),
+            ..
+        } = questions_asked()
+        else {
+            unreachable!("questions_asked asks questions");
+        };
+        let niobe_core::Action::Questions { questions } = proposal.action().clone() else {
+            unreachable!("questions_asked asks questions");
+        };
+        questions[0].clone()
+    }
+
+    /// `app` with `words` typed at the question on screen after `?`, and
+    /// sent with Enter.
+    fn clarify(app: &mut App, words: &str) {
+        use ratatui::crossterm::event::KeyCode;
+        app.on_key(key(KeyCode::Char('?')));
+        assert_eq!(app.ask_focus(), AskFocus::Clarifying);
+        for c in words.chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+        app.on_key(key(KeyCode::Enter));
+    }
+
+    fn side_answer(question: &str, said: &str) -> Event {
+        Event::SideAnswered {
+            question: question.to_owned(),
+            answer: niobe_core::event::SideAnswer::Said(said.to_owned()),
+        }
+    }
+
+    /// `?` at a question asks about it beside the conversation, with the
+    /// whole question and what was asked about it before, and the answer
+    /// is drawn in its frame with the choices still there to choose.
+    #[test]
+    fn a_question_about_the_question_is_asked_beside_the_conversation_and_kept_in_its_frame() {
+        let mut app = app().attached();
+        for event in [
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+        ] {
+            app.apply(&event);
+        }
+        clarify(&mut app, "What does a release publish?");
+        let first = niobe_core::clarifying(&release_question(), "What does a release publish?");
+        assert_eq!(app.take_asides(), [(first.clone(), Vec::new())]);
+        assert_eq!(app.ask_focus(), AskFocus::Choosing);
+        assert!(
+            app.take_produced().is_empty(),
+            "the question is not answered"
+        );
+        let asked: Vec<_> = app
+            .clarifications()
+            .iter()
+            .map(|clarification| (clarification.words.as_str(), clarification.answer.clone()))
+            .collect();
+        assert_eq!(asked, [("What does a release publish?", None)]);
+
+        app.apply(&side_answer(&first, "The binaries."));
+        clarify(&mut app, "For which platforms?");
+        let second = niobe_core::clarifying(&release_question(), "For which platforms?");
+        assert_eq!(
+            app.take_asides(),
+            [(second, vec![(first, "The binaries.".to_owned())])],
+            "the earlier answer goes with the next question"
+        );
+        let said: Vec<_> = app
+            .clarifications()
+            .iter()
+            .map(|clarification| clarification.answer.clone())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                Some(niobe_core::event::SideAnswer::Said(
+                    "The binaries.".to_owned()
+                )),
+                None
+            ]
+        );
+        assert!(app.asking().is_some(), "the question is still waiting");
+        assert!(app.detail().is_none(), "no side dialog opens over it");
+    }
+
+    /// `r`, once a question about the question was answered, refuses the
+    /// call with what was asked and told, for the agent to ask it again.
+    #[test]
+    fn asking_again_refuses_the_questions_with_what_was_asked_and_told() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut app = app().attached();
+        for event in [
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+        ] {
+            app.apply(&event);
+        }
+        clarify(&mut app, "Why now?");
+        let sent = niobe_core::clarifying(&release_question(), "Why now?");
+        app.apply(&side_answer(&sent, "The fix is in."));
+        app.on_key(key(KeyCode::Char('r')));
+        let Event::PermissionRequest {
+            proposal: Some(proposal),
+            ..
+        } = questions_asked()
+        else {
+            unreachable!("questions_asked asks questions");
+        };
+        let niobe_core::Action::Questions { questions } = proposal.action().clone() else {
+            unreachable!("questions_asked asks questions");
+        };
+        assert_eq!(
+            app.take_produced(),
+            [Event::PermissionResponse {
+                id: "q1".into(),
+                decision: PermissionDecision::Deny,
+                message: Some(niobe_core::asks_again(
+                    &questions,
+                    &[],
+                    &[("Why now?".to_owned(), "The fix is in.".to_owned())]
+                )),
+                answers: Vec::new(),
+            }]
+        );
+    }
+
+    /// With nothing asked about it yet, `r` at a question is a letter typed
+    /// past it, as any other is.
+    #[test]
+    fn r_asks_nothing_again_before_anything_was_asked_about_the_question() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut app = app().attached();
+        for event in [
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+        ] {
+            app.apply(&event);
+        }
+        app.on_key(key(KeyCode::Char('r')));
+        assert!(app.take_produced().is_empty());
+        assert_eq!(app.composed(), "r");
+    }
+
+    /// Once the question is answered, what was asked about it and told stays
+    /// in the transcript ahead of the answer, live and read back alike; and
+    /// `/btw` never takes one of them for a side question of its own.
+    #[test]
+    fn questions_about_a_question_stay_in_the_transcript_live_and_read_back() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut live = app().attached();
+        let mut events = vec![
+            start("q1", "AskUserQuestion", "{}", None),
+            questions_asked(),
+        ];
+        for event in &events {
+            live.apply(event);
+        }
+        clarify(&mut live, "Why now?");
+        let sent = niobe_core::clarifying(&release_question(), "Why now?");
+        let told = side_answer(&sent, "The fix is in.");
+        live.apply(&told);
+        events.push(told);
+        live.on_key(key(KeyCode::Enter));
+        live.on_key(key(KeyCode::Char('1')));
+        live.on_key(key(KeyCode::Enter));
+        events.extend(live.take_produced());
+        let mut read_back = app();
+        for event in &events {
+            read_back.apply(event);
+        }
+        for app in [&live, &read_back] {
+            let said: Vec<_> = app
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry.kind, EntryKind::User | EntryKind::Notice))
+                .map(|entry| (entry.kind, entry.head.as_str(), entry.body.as_str()))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    (EntryKind::User, "Cut a release?", "Why now?"),
+                    (EntryKind::Notice, "", "The fix is in."),
+                    (EntryKind::User, "Cut a release?", "Push only"),
+                    (EntryKind::User, "Which platforms?", "macOS"),
+                ],
+                "{:#?}",
+                app.entries()
+            );
+            assert!(app.clarifications().is_empty());
+        }
+        live.on_key(key(KeyCode::Char('/')));
+        typed(&mut live, "btw");
+        live.on_key(key(KeyCode::Enter));
+        assert_eq!(live.hint(), Some(crate::aside::USAGE));
     }
 
     /// Questions refused in any words but those of talking them over — as

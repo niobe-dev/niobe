@@ -1192,7 +1192,7 @@ fn send_produced(
     // own: the answer arrives through the drain.
     for (question, history) in app.take_asides() {
         if let Err(error) = backend.ask_aside(&question, &history) {
-            app.not_asked(&error.to_string());
+            app.not_asked(&question, &error.to_string());
         }
     }
 

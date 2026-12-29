@@ -63,12 +63,25 @@ pub fn asked(prompt: &str) -> Option<&str> {
     }
 }
 
+/// The side questions asked with `/btw` of those the fold keeps, oldest
+/// first: not the ones the operator asked about a question put to them,
+/// which are drawn with that question ([`niobe_core::clarified`]).
+fn own(asides: &[(String, SideAnswer)]) -> impl DoubleEndedIterator<Item = &(String, SideAnswer)> {
+    asides
+        .iter()
+        .filter(|(question, _)| niobe_core::clarified(question).is_none())
+}
+
+/// The side question asked last with `/btw`, and what became of it.
+pub(crate) fn last(asides: &[(String, SideAnswer)]) -> Option<&(String, SideAnswer)> {
+    own(asides).next_back()
+}
+
 /// The side questions answered before, oldest first, as the backend is
 /// handed them to follow on from: those it had no answer for are left out,
 /// since there is nothing in them to follow on from.
 pub fn history(asides: &[(String, SideAnswer)]) -> Vec<(String, String)> {
-    asides
-        .iter()
+    own(asides)
         .filter_map(|(question, answer)| match answer {
             SideAnswer::Said(said) => Some((question.clone(), said.clone())),
             SideAnswer::Unanswered(_) => None,
@@ -143,6 +156,26 @@ mod tests {
                 ("a?".to_owned(), "A.".to_owned()),
                 ("c?".to_owned(), "C.".to_owned())
             ]
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_question_put_to_the_operator_is_no_side_question_of_btw() {
+        let question = niobe_core::Question {
+            header: None,
+            text: "Ship it?".to_owned(),
+            options: Vec::new(),
+            multiple: false,
+        };
+        let about = niobe_core::clarifying(&question, "Why?");
+        let asides = [
+            ("a?".to_owned(), SideAnswer::Said("A.".to_owned())),
+            (about, SideAnswer::Said("Because.".to_owned())),
+        ];
+        assert_eq!(history(&asides), [("a?".to_owned(), "A.".to_owned())]);
+        assert_eq!(
+            last(&asides).map(|(question, _)| question.as_str()),
+            Some("a?")
         );
     }
 

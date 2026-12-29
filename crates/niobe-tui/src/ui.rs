@@ -4574,7 +4574,9 @@ fn question_lines(
     // a pane's does.
     let border = match app.ask_focus() {
         AskFocus::Deferred => Style::new().fg(theme.dim),
-        AskFocus::Choosing | AskFocus::Writing | AskFocus::Noting => Style::new().fg(theme.hot),
+        AskFocus::Choosing | AskFocus::Writing | AskFocus::Noting | AskFocus::Clarifying => {
+            Style::new().fg(theme.hot)
+        }
     };
     let indent = " ".repeat(GUTTER);
 
@@ -4876,7 +4878,17 @@ fn question_body(
             _,
         ) => Vec::new(),
     };
-    let mut rest = Vec::new();
+    let mut rest = clarified_rows(app.clarifications(), (inner, app.diffs_open()), theme);
+    if focus == AskFocus::Clarifying {
+        rest.push(Line::from(""));
+        rest.extend(typed_rows(
+            CLARIFY_MARK,
+            app.ask_clarify_written(),
+            true,
+            inner,
+            Style::new().fg(theme.hot),
+        ));
+    }
     let noting = focus == AskFocus::Noting;
     if noting || !app.ask_notes().is_empty() {
         rest.push(Line::from(""));
@@ -4899,7 +4911,12 @@ fn question_body(
     }
     rest.push(Line::from(""));
     let keys = match on_screen {
-        Some(_) => question_keys(focus, app.ask_options().len(), several),
+        Some(_) => question_keys(
+            focus,
+            app.ask_options().len(),
+            several,
+            told(app.clarifications()),
+        ),
         None => ask_keys(focus, app.ask_options().len()),
     };
     rest.extend(key_rows(&keys, inner, theme));
@@ -4923,6 +4940,72 @@ const PREVIEW_CUT: &str = "… the rest of the preview · Ctrl+T shows it";
 
 /// What the notes being written open with.
 const NOTES_MARK: &str = "Notes: ";
+
+/// What a question about the question being written opens with.
+const CLARIFY_MARK: &str = "Ask: ";
+
+/// What a question the operator asked about the question opens with.
+const CLARIFIED_MARK: &str = "You asked: ";
+
+/// How many rows of what the operator was told about the question it shows
+/// until Ctrl+T: enough to read an answer by, and few enough that the
+/// answers stay on a short pane.
+const CLARIFIED_ROWS: usize = 8;
+
+/// What the frame says while what was asked about the question is still to
+/// be answered.
+const CLARIFYING_NOW: &str = "Asking beside the conversation…";
+
+/// The row saying what the operator was told goes on past what is shown.
+const CLARIFIED_CUT: &str = "… the rest of the answer · Ctrl+T shows it";
+
+/// What the operator asked about the question on screen and was told, each
+/// after a blank row: what they asked dim behind [`CLARIFIED_MARK`], then
+/// the answer in the body's colour — its first [`CLARIFIED_ROWS`] rows, or
+/// all of it where `open` — or that it is still coming, or why it did not.
+fn clarified_rows(
+    asked: &[crate::app::Clarification],
+    (inner, open): (usize, bool),
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut rows = Vec::new();
+    for clarification in asked {
+        rows.push(Line::from(""));
+        rows.extend(agent_words(
+            &format!("{CLARIFIED_MARK}{}", clarification.words),
+            inner,
+            Style::new().fg(theme.dim),
+        ));
+        let mut told = match &clarification.answer {
+            Some(niobe_core::event::SideAnswer::Said(said)) => {
+                agent_words(said, inner, Style::new().fg(theme.fg))
+            }
+            Some(niobe_core::event::SideAnswer::Unanswered(why)) => {
+                agent_words(why, inner, Style::new().fg(theme.del))
+            }
+            None => agent_words(CLARIFYING_NOW, inner, Style::new().fg(theme.dim)),
+        };
+        if !open && told.len() > CLARIFIED_ROWS {
+            told.truncate(CLARIFIED_ROWS);
+            told.push(
+                Line::from(text::truncate(CLARIFIED_CUT, inner)).style(Style::new().fg(theme.hot)),
+            );
+        }
+        rows.extend(told);
+    }
+    rows
+}
+
+/// Whether anything asked about the question was answered, which is what
+/// asking it again has to hand the agent.
+fn told(asked: &[crate::app::Clarification]) -> bool {
+    asked.iter().any(|clarification| {
+        matches!(
+            clarification.answer,
+            Some(niobe_core::event::SideAnswer::Said(_))
+        )
+    })
+}
 
 /// The preview the agent drew of the answer numbered `number`, `inner`
 /// columns wide and line for line as written, after a blank row and a dim
@@ -5686,9 +5769,15 @@ fn choice_rows(
 }
 
 /// The keys that work at a question a call puts to the operator, for the
-/// state it is in: Space ticks where it takes several answers, and `n`
-/// writes notes where it offers answers to choose.
-fn question_keys(focus: AskFocus, options: usize, several: bool) -> Vec<(String, &'static str)> {
+/// state it is in: Space ticks where it takes several answers, `n` writes
+/// notes where it offers answers to choose, `?` asks about it, and `r` has
+/// it asked again once something asked about it was `told`.
+fn question_keys(
+    focus: AskFocus,
+    options: usize,
+    several: bool,
+    told: bool,
+) -> Vec<(String, &'static str)> {
     match focus {
         AskFocus::Choosing => {
             let mut keys = vec![("↑↓".to_owned(), "move"), (format!("1-{options}"), "jump")];
@@ -5704,9 +5793,18 @@ fn question_keys(focus: AskFocus, options: usize, several: bool) -> Vec<(String,
             if options > 1 {
                 keys.push(("n".to_owned(), "notes"));
             }
+            keys.push(("?".to_owned(), "ask about it"));
+            if told {
+                keys.push(("r".to_owned(), "ask again"));
+            }
             keys.push(("Esc".to_owned(), "decide later"));
             keys
         }
+        AskFocus::Clarifying => vec![
+            ("Enter".to_owned(), "ask, billed as a side question"),
+            ("Ctrl+J".to_owned(), "new line"),
+            ("Esc".to_owned(), "back to the options"),
+        ],
         AskFocus::Noting => vec![
             ("Enter".to_owned(), "answer"),
             ("Ctrl+J".to_owned(), "new line"),
@@ -5727,8 +5825,9 @@ fn ask_keys(focus: AskFocus, options: usize) -> Vec<(String, &'static str)> {
             ("Tab".to_owned(), "type your own"),
             ("Esc".to_owned(), "decide later"),
         ],
-        // Notes are written only at a question, whose keys say so.
-        AskFocus::Writing | AskFocus::Noting => vec![
+        // Notes and questions about the question are written only at a
+        // question, whose keys say so.
+        AskFocus::Writing | AskFocus::Noting | AskFocus::Clarifying => vec![
             ("Enter".to_owned(), "send"),
             ("Ctrl+J".to_owned(), "new line"),
             ("Esc".to_owned(), "back to the options"),
@@ -9989,7 +10088,7 @@ mod tests {
     #[test]
     fn notes_are_offered_only_where_there_are_answers_to_choose() {
         let offers_notes = |options| {
-            question_keys(AskFocus::Choosing, options, false)
+            question_keys(AskFocus::Choosing, options, false, false)
                 .iter()
                 .any(|(key, _)| key == "n")
         };

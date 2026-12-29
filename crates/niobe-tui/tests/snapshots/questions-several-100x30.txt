@@ -1,27 +1,27 @@
  Niobe  Session  Context  Model  View  Help    example-app               opus-5  ● 1 agent at work
  ┏━━━ > add etag support to the catalog fetcher so we stop… ━━━┓ ┌──────────── Usage ─────────────┐
- ┃                                                             ┃ │ 5h          —                  │
- ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ 7d          —                  │
- ┃                                                             ┃ │ ────────────────────────────── │
- ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
- ┃   call shape.                                               ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░       │
- ┃                                                             ┃ │ ────────────────────────────── │
- ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ context    13% ▓░░░ 25k / 200k │
- ┃                                                             ┃ └────────────────────────────────┘
- ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ ┌─────────── Changes ────────────┐
- ┃   still red — the 304 path asserts a body that is no longer ┃ │ ⎇ main ↑3                      █
- ┃   sent.                                                     ┃ │ ▾ Working tree  +≥977 −≥259    █
- ┃                                                             █ │   ▾ catalog/                   █
- ┃   ┌─ Build · question 2 of 2 ─────────────────────────────┐ █ │     ▾ cache/                   █
- ┃   │ Which platforms?                                      │ █ │       lru.ts           +31  −9 █
- ┃   │                                                       │ █ │       index.ts         +12  −0 █
- ┃   │ ▶ 1. [x] macOS                                        │ █ │     fetch.ts          +149 −12 █
- ┃   │   2. [ ] Linux                                        │ █ │     etag.ts            +88 −41 │
- ┃   │   3. [ ] Windows                                      │ █ │   ▾ docs/                      │
- ┃   │   4. Chat about this   the agent asks what to clarify │ █ │     ▾ adr/                     │
- ┃   │                                                       │ █ │       0004-etags.md    +34  −1 │
- ┃   │ ↑↓ move · 1-4 jump · Space tick · Enter answer        │ █ │     ▾ diagrams/                │
- ┃   │ Tab write your own · n notes · Esc decide later       │ █ │       cache.png          —   — │
+ ┃ ◆ Rewriting the 304 test around the cached body.            ┃ │ 5h          —                  │
+ ┃                                                             ┃ │ 7d          —                  │
+ ┃ ◆ The notebook that demonstrates the fetcher needs the new  ┃ │ ────────────────────────────── │
+ ┃   call shape.                                               ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓   49k │
+ ┃                                                             ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓░       │
+ ┃ ✗ Bash           npm test                     exit 1 · 0.4s ┃ │ ────────────────────────────── │
+ ┃                                                             ┃ │ context    13% ▓░░░ 25k / 200k │
+ ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test     ┃ └────────────────────────────────┘
+ ┃   still red — the 304 path asserts a body that is no longer ┃ ┌─────────── Changes ────────────┐
+ ┃   sent.                                                     ┃ │ ⎇ main ↑3                      █
+ ┃                                                             ┃ │ ▾ Working tree  +≥977 −≥259    █
+ ┃   ┌─ Build · question 2 of 2 ─────────────────────────────┐ █ │   ▾ catalog/                   █
+ ┃   │ Which platforms?                                      │ █ │     ▾ cache/                   █
+ ┃   │                                                       │ █ │       lru.ts           +31  −9 █
+ ┃   │ ▶ 1. [x] macOS                                        │ █ │       index.ts         +12  −0 █
+ ┃   │   2. [ ] Linux                                        │ █ │     fetch.ts          +149 −12 █
+ ┃   │   3. [ ] Windows                                      │ █ │     etag.ts            +88 −41 │
+ ┃   │   4. Chat about this   the agent asks what to clarify │ █ │   ▾ docs/                      │
+ ┃   │                                                       │ █ │     ▾ adr/                     │
+ ┃   │ ↑↓ move · 1-4 jump · Space tick · Enter answer        │ █ │       0004-etags.md    +34  −1 │
+ ┃   │ Tab write your own · n notes · ? ask about it         │ █ │     ▾ diagrams/                │
+ ┃   │ Esc decide later                                      │ █ │       cache.png          —   — │
  ┃   └───────────────────────────────────────────────────────┘ █ │     caching.md         +64 −22 │
  ┃                                                             █ │   ▾ server/                    │
  ┃ ─────────────────────────────────────────────────────────── ┃ │     ▾ handlers/                │
