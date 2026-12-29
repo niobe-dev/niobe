@@ -6160,13 +6160,31 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
     while running() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(
-        !running(),
-        "the job the shell left was still running, in state {:?}; its session: {}; \
-         before the quit: {before}; the quit took {quitting:?}",
-        state(),
-        session_listed(left)
-    );
+    let (still, listed) = (running(), session_listed(left));
+    if still {
+        let _ = Command::new("kill")
+            .args(["-KILL", &left.to_string()])
+            .status();
+    }
     drop(slave);
-    terminal.drained();
+    let drawn = terminal.drained();
+    assert!(
+        !still,
+        "the job the shell left was still running; its session: {listed}; \
+         before the quit: {before}; the quit took {quitting:?}; niobe's last words: {:?}",
+        last_words(&drawn)
+    );
+}
+
+/// The end of what a run drew, from where it first said it panicked where
+/// it did: what says why a run ended as it did.
+fn last_words(drawn: &str) -> &str {
+    let from = drawn.find("panicked").map_or_else(
+        || drawn.len().saturating_sub(1500),
+        |at| at.saturating_sub(200),
+    );
+    let from = (from..drawn.len())
+        .find(|at| drawn.is_char_boundary(*at))
+        .unwrap_or(drawn.len());
+    &drawn[from..]
 }
