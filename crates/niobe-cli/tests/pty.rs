@@ -6119,13 +6119,28 @@ fn the_terminal_view_runs_a_shell_in_the_repository_that_the_quit_ends() {
         .trim()
         .parse::<i32>()
         .expect("the shell wrote a process id");
-    let left = rustix::process::Pid::from_raw(left).expect("a process id is positive");
+    // Killed, the job is a zombie until whatever it was handed to reaps it,
+    // which on a CI runner need not be soon, and a zombie runs nothing.
+    let state = || {
+        let listed = Command::new("ps")
+            .args(["-o", "stat=", "-p", &left.to_string()])
+            .output()
+            .expect("ps runs");
+        String::from_utf8_lossy(&listed.stdout).trim().to_owned()
+    };
+    let running = || {
+        let state = state();
+        !state.is_empty() && !state.starts_with('Z')
+    };
     let deadline = Instant::now() + DEADLINE;
-    let running = || rustix::process::test_kill_process(left).is_ok();
     while running() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!running(), "the job the shell left was still running");
+    assert!(
+        !running(),
+        "the job the shell left was still running, in state {:?}",
+        state()
+    );
     drop(slave);
     terminal.drained();
 }
