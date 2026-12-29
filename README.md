@@ -29,8 +29,9 @@ today, on a terminal that draws 24-bit colour. Where the terminal draws only the
 colours it names, every theme is drawn in those, and your scheme decides what they look like.
 
 Niobe drives the official `claude` CLI as a subprocess, so a session runs on whatever that CLI
-is already signed in with. Niobe never reads the CLI's credential files and makes no network
-calls of its own. Profiles for the `codex` CLI can be written, but that bridge does not start
+is already signed in with. Niobe never reads the CLI's credential files and opens no network
+connection of its own: the helper the installer leaves beside it checks for a newer release once a
+day, and `gh` lists pull requests only where you turn that on. Profiles for the `codex` CLI can be written, but that bridge does not start
 the CLI yet, so a session under one has nowhere to send a prompt and says so.
 
 ## What Niobe is, and is not

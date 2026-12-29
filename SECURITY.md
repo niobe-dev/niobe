@@ -20,9 +20,15 @@ than take it on trust.
   dependency tree, and no source under a `src/` directory resolves an address, opens a socket or
   starts a network program. `cargo xtask layering` reads the dependency tree and the source for
   exactly that, and CI runs it on every change.
-- **It sends no telemetry.** There is nothing in the binary that could: the two checks above are
-  the whole of its network surface. What reaches a provider is what the CLI you started sends,
-  signed in as you signed it in.
+- **It sends no telemetry.** There is nothing in the binary that could: the two checks above hold
+  it to starting programs that do. What reaches a provider is what the CLI you started sends,
+  signed in as you signed it in. Beyond the CLIs, two programs it starts reach the network, and
+  each asks GitHub for one thing, sending nothing about you or your work:
+  - **`niobe-update`:** the installer leaves it beside niobe. Once a day, as a shell opens, it asks
+    for the newest release and installs it. `[update] auto = false` in your own config or
+    `NIOBE_NO_UPDATE` turns it off.
+  - **`gh`:** the official GitHub CLI, signed in as you. It lists the checked-out branch's pull
+    requests, only where your own config turns `[changes] pull_requests` on.
 - **It restores your terminal.** On a clean quit, a panic, and SIGTERM, SIGINT, SIGQUIT and
   SIGHUP the terminal is handed back as it was. `crates/niobe-cli/tests/pty.rs` runs the binary
   on a real pty and proves each.
