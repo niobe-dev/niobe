@@ -201,9 +201,9 @@ fn share(n: u64, of: u64) -> f32 {
     share
 }
 
-/// A number from nothing to one for the `n`th thing of the kind `salt` names.
-fn unit(seed: u64, salt: u64, n: u64) -> f32 {
-    share(key(seed, salt, n) % 10_000, 10_000)
+/// A number from nothing to one for the `n`th thing in the stream `stream` names.
+fn unit(seed: u64, stream: u64, n: u64) -> f32 {
+    share(key(seed, stream, n) % 10_000, 10_000)
 }
 
 /// `a` moved toward `b` by `share`.
@@ -237,10 +237,11 @@ fn mix(n: u64) -> u64 {
     n ^ (n >> 31)
 }
 
-/// A number from `seed` for the `n`th thing of a kind `salt` names, so two
-/// kinds of thing drawn from one seed do not move in step.
-fn key(seed: u64, salt: u64, n: u64) -> u64 {
-    mix(seed ^ mix(salt) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+/// A number from `seed` for the `n`th thing in the stream `stream` names, so two
+/// streams drawn from one seed do not move in step. Not cryptographic: it
+/// picks where a scene puts a tower or a light.
+fn key(seed: u64, stream: u64, n: u64) -> u64 {
+    mix(seed ^ mix(stream) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
 #[cfg(test)]

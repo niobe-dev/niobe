@@ -302,9 +302,9 @@ struct Frame {
 }
 
 /// A count from a key, below `below`, which must be more than nothing.
-fn below(seed: u64, salt: u64, n: u64, below: i64) -> i64 {
+fn below(seed: u64, stream: u64, n: u64, below: i64) -> i64 {
     let below = u64::try_from(below.max(1)).unwrap_or(1);
-    i64::try_from(key(seed, salt, n) % below).unwrap_or(0)
+    i64::try_from(key(seed, stream, n) % below).unwrap_or(0)
 }
 
 /// `n` as an index for a key.
@@ -335,11 +335,11 @@ fn coverage(at: f32, spacing: f32, offset: f32, width: f32, footprint: f32) -> f
 }
 
 /// Smooth noise from nothing to one at `(x, y)`.
-fn noise(seed: u64, salt: u64, x: f32, y: f32) -> f32 {
+fn noise(seed: u64, stream: u64, x: f32, y: f32) -> f32 {
     let (i, j) = (x.floor(), y.floor());
     let (fx, fy) = (x - i, y - j);
     let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-    let corner = |di: f32, dj: f32| unit(seed, salt, cell(i + di, j + dj));
+    let corner = |di: f32, dj: f32| unit(seed, stream, cell(i + di, j + dj));
     let low = corner(0.0, 0.0) + (corner(1.0, 0.0) - corner(0.0, 0.0)) * sx;
     let high = corner(0.0, 1.0) + (corner(1.0, 1.0) - corner(0.0, 1.0)) * sx;
     low + (high - low) * sy
@@ -1088,7 +1088,7 @@ fn rain(seed: u64, x: i64, y: i64, millis: u64) -> f32 {
 /// `length.0 + length.1` pixels long.
 fn streak(
     seed: u64,
-    salt: u64,
+    stream: u64,
     (x, y): (i64, i64),
     fall: u64,
     slant: i64,
@@ -1097,7 +1097,7 @@ fn streak(
 ) -> f32 {
     let fall = i64::try_from(fall % 1_000_000).unwrap_or(0);
     let column = x + (y + fall) / slant;
-    let lane = key(seed, salt, index(column.rem_euclid(1 << 20)));
+    let lane = key(seed, stream, index(column.rem_euclid(1 << 20)));
     if !lane.is_multiple_of(sparse) {
         return 0.0;
     }

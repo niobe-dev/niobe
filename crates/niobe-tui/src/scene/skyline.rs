@@ -44,7 +44,7 @@ use crate::theme::Theme;
 /// A row of towers: how wide a plot each stands on, how tall they are, and
 /// how fast the row slides past.
 struct Row {
-    salt: u64,
+    stream: u64,
     /// How many columns each plot is wide.
     plot: i64,
     /// How tall a tower is, as a share of the pane in percent, at the least
@@ -57,7 +57,7 @@ struct Row {
 
 /// The towers far off: narrow, a haze.
 const FAR: Row = Row {
-    salt: 0xFA2,
+    stream: 0xFA2,
     plot: 6,
     tall: (36, 72),
     vacant: None,
@@ -65,7 +65,7 @@ const FAR: Row = Row {
 
 /// The towers near: wider, outlined and lit.
 const NEAR: Row = Row {
-    salt: 0x4EA2,
+    stream: 0x4EA2,
     plot: 12,
     tall: (24, 80),
     vacant: Some(7),
@@ -156,7 +156,7 @@ impl Row {
     /// The tower on plot `plot`, on a pane `height` rows tall; `None` for
     /// an empty plot.
     fn tower(&self, seed: u64, plot: i64, height: i64) -> Option<Tower> {
-        let key = key(seed, self.salt, plot.cast_unsigned());
+        let key = key(seed, self.stream, plot.cast_unsigned());
         if self.vacant.is_some_and(|one_in| key.is_multiple_of(one_in)) {
             return None;
         }

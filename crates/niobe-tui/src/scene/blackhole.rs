@@ -474,7 +474,7 @@ fn stepped(light: f32) -> f32 {
 
 /// Smooth noise from nought to one at `(along, round)`, wrapping every
 /// `around` in `round` so it closes up round the disk.
-fn noise(seed: u64, salt: u64, along: f32, round: f32, around: i64) -> f32 {
+fn noise(seed: u64, stream: u64, along: f32, round: f32, around: i64) -> f32 {
     let (i, j) = (along.floor(), round.floor());
     let (fi, fj) = (along - i, round - j);
     let (si, sj) = (fi * fi * (3.0 - 2.0 * fi), fj * fj * (3.0 - 2.0 * fj));
@@ -485,7 +485,7 @@ fn noise(seed: u64, salt: u64, along: f32, round: f32, around: i64) -> f32 {
         let ring = (j + dj).rem_euclid(around);
         let n = ((i + di) as u64) << 32 ^ ring as u64;
         // The top 24 bits, which an f32 holds exactly.
-        (key(seed, salt, n) >> 40) as f32 / (1u64 << 24) as f32
+        (key(seed, stream, n) >> 40) as f32 / (1u64 << 24) as f32
     };
     let low = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * si;
     let high = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * si;
@@ -500,10 +500,10 @@ fn streaks(gas: &Gas, laps: f64, seed: u64) -> f32 {
     // laps since the epoch run to millions.
     let gone = (laps * f64::from(gas.pace)).rem_euclid(1.0) as f32;
     let round = (gas.turn + gone).rem_euclid(1.0);
-    let octave = |salt: u64, across: f32, around: i64| {
+    let octave = |stream: u64, across: f32, around: i64| {
         noise(
             seed,
-            salt,
+            stream,
             gas.radius * across,
             round * around as f32,
             around,
