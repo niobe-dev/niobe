@@ -1147,7 +1147,7 @@ fn the_help_says_how_the_mode_the_model_the_budget_and_the_theme_are_changed() {
     for said in [
         "--budget <amount>",
         "Shift+Tab",
-        "Model on the F-key bar picks",
+        "Model › Switch model… (/model) picks",
         "between turns",
         "models = [",
         "niobe trust",
@@ -1162,6 +1162,10 @@ fn the_help_says_how_the_mode_the_model_the_budget_and_the_theme_are_changed() {
             "the help does not mention {said}:\n{out}"
         );
     }
+    assert!(
+        !out.contains("Model on the F-key bar"),
+        "the bar has no Model key:\n{out}"
+    );
 }
 
 /// A built-in theme printed with `niobe themes show` and renamed is a theme
@@ -1865,6 +1869,32 @@ fn the_help_says_how_a_key_is_rebound() {
     assert!(out.contains("mcp = \"f11\""), "{out}");
     assert!(out.contains("Ctrl+L goes back to the last view"), "{out}");
     assert!(out.contains("Ctrl+S saves in the Editor"), "{out}");
+}
+
+/// The config's side is read off its own refusal of an action nobody has, so
+/// the two are compared as an operator would meet them.
+#[test]
+fn the_help_lists_the_actions_the_config_gives_a_key_to_and_no_other() {
+    let refused = Configured::new("[keys]\nnobody = \"f11\"\n", "").run(&["profiles"]);
+    let refused = stderr(&refused);
+    let accepted: Vec<&str> = refused
+        .split_once("unknown action; expected ")
+        .expect("the refusal lists the actions there are")
+        .1
+        .trim()
+        .split(", ")
+        .collect();
+
+    let out = stdout(&Configured::new("", "").run(&["--help"]));
+    let listed = out
+        .split_once("The actions are")
+        .and_then(|(_, rest)| rest.split_once(';'))
+        .expect("the help lists the actions")
+        .0
+        .replace(" and ", ", ");
+    let listed: Vec<&str> = listed.split(',').map(str::trim).collect();
+
+    assert_eq!(listed, accepted);
 }
 
 #[test]

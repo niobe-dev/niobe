@@ -3102,8 +3102,9 @@ KEYS:
         mcp = \"f11\"
         memory = \"f12\"
 
-    The actions are help, session, editor, model, diff, rewind, mcp, memory,
-    settings and quit; session and editor open those views. A key is any of
+    The actions are
+    {actions};
+    session, editor, logos and terminal open those views. A key is any of
     the twelve function keys, written as the letter f and its number. Every
     Ctrl letter is the shell's own: Ctrl+L goes back to the last view, and
     Ctrl+S saves in the Editor. A key that two actions would share, or
@@ -3167,7 +3168,7 @@ PROFILES:
     The user's config is ~/.config/niobe/config.toml ($XDG_CONFIG_HOME/niobe
     when that is set); a repository's is .niobe/config.toml at its root, and
     overrides the user's, replacing any profile of the same name whole. The
-    env of a profile is passed on exactly as written. Model on the F-key bar
+    env of a profile is passed on exactly as written. Model › Switch model…
     offers every model the backend says the signed-in account can run, each
     by its name and the id it is taken by. A profile's models, such as
     models = [\"fable\", \"claude-opus-4-8\"], narrow that list to those, in
@@ -3544,8 +3545,8 @@ MODE AND MODEL:
     backend has said which it is. A mode a backend reports that niobe has no
     word for is carried as reported rather than forced into one of these three.
 
-    Model on the F-key bar picks one of the models the backend offers, or of
-    those the profile names. The
+    Model › Switch model… (/model) picks one of the models the backend
+    offers, or of those the profile names. The
     switch applies from the next turn and keeps everything said so far: the
     running session is told to change, not replaced. The backend resolves the
     name it is given and says what it ended up on, which may be spelt
@@ -3621,6 +3622,9 @@ BACKENDS:
         name = niobe_core::APP_NAME,
         version = niobe_core::VERSION,
         fkeys = fkey_rows(),
+        actions = niobe_core::Bindable::ALL
+            .map(niobe_core::Bindable::name)
+            .join(", "),
         handed = niobe_tui::shell::HANDED_BYTES,
     );
 }
