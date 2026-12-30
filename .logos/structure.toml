@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Viacheslav Shynkarenko
+
+# What Niobe is made of, above its files. `logos structure` draws it: the
+# names and what each is for are written here, the links are read off the
+# code. A new file goes in the component it belongs to; one no component
+# holds is drawn as "everything else".
+
+[[component]]
+name = "cli"
+purpose = "The `niobe` binary: wires the crates together and gives the shell all it asks of the machine."
+holds = ["crates/niobe-cli"]
+
+[[component]]
+name = "tui"
+purpose = "The terminal UI: what is on screen and what a key does, asking everything else through traits."
+holds = ["crates/niobe-tui"]
+
+[[component]]
+name = "claude bridge"
+purpose = "Drives the official `claude` CLI and turns what it says into events."
+holds = ["crates/niobe-bridge-claude"]
+
+[[component]]
+name = "codex bridge"
+purpose = "Names the official `codex` CLI; it does not start it yet."
+holds = ["crates/niobe-bridge-codex"]
+
+[[component]]
+name = "config"
+purpose = "Profiles, permission rules, picks and the trust a repository was given, read and written safely."
+holds = ["crates/niobe-config"]
+
+[[component]]
+name = "store"
+purpose = "Every event of every session, append-only, in SQLite."
+holds = ["crates/niobe-store"]
+
+[[component]]
+name = "ledger"
+purpose = "What tokens cost, from dated prices, and the label each figure carries."
+holds = ["crates/niobe-ledger"]
+
+[[component]]
+name = "core"
+purpose = "The event model, and the fold every figure on screen is derived from."
+holds = ["crates/niobe-core"]
+
+[[component]]
+name = "checks"
+purpose = "What CI runs: the layering, the headers, the version, the binary size."
+holds = ["xtask"]
+
+[[component]]
+name = "bench suite"
+purpose = "The tasks `niobe bench` gives an agent, each with its check."
+holds = ["bench"]
+
+[[component]]
+name = "shell"
+within = "tui"
+purpose = "The state the screen is drawn from, the loop that moves it on, and the frame."
+holds = [
+    "crates/niobe-tui/src/app.rs",
+    "crates/niobe-tui/src/run.rs",
+    "crates/niobe-tui/src/ui.rs",
+    "crates/niobe-tui/src/screen.rs",
+    "crates/niobe-tui/src/menu.rs",
+    "crates/niobe-tui/src/lib.rs",
+]
+
+[[component]]
+name = "seams"
+within = "tui"
+purpose = "The traits the shell asks the binary through: the backend, files, the repository, commands."
+holds = [
+    "crates/niobe-tui/src/bridge.rs",
+    "crates/niobe-tui/src/journal.rs",
+    "crates/niobe-tui/src/rules.rs",
+    "crates/niobe-tui/src/preferences.rs",
+    "crates/niobe-tui/src/desktop.rs",
+    "crates/niobe-tui/src/files.rs",
+    "crates/niobe-tui/src/watch.rs",
+    "crates/niobe-tui/src/shell.rs",
+    "crates/niobe-tui/src/updates.rs",
+    "crates/niobe-tui/src/resources.rs",
+    "crates/niobe-tui/src/prices.rs",
+]
+
+[[component]]
+name = "transcript"
+within = "tui"
+purpose = "What was said and done: prompts, calls, diffs, questions, and finding and copying in it."
+holds = [
+    "crates/niobe-tui/src/bubble.rs",
+    "crates/niobe-tui/src/calls.rs",
+    "crates/niobe-tui/src/summary.rs",
+    "crates/niobe-tui/src/hunks.rs",
+    "crates/niobe-tui/src/proposed.rs",
+    "crates/niobe-tui/src/arguments.rs",
+    "crates/niobe-tui/src/compaction.rs",
+    "crates/niobe-tui/src/find.rs",
+    "crates/niobe-tui/src/select.rs",
+    "crates/niobe-tui/src/tags.rs",
+    "crates/niobe-tui/src/picture.rs",
+    "crates/niobe-tui/src/doing.rs",
+    "crates/niobe-tui/src/trust.rs",
+]
+
+[[component]]
+name = "composer"
+within = "tui"
+purpose = "The prompt being written: files, commands, images and earlier prompts."
+holds = [
+    "crates/niobe-tui/src/mention.rs",
+    "crates/niobe-tui/src/slash.rs",
+    "crates/niobe-tui/src/history.rs",
+    "crates/niobe-tui/src/images.rs",
+    "crates/niobe-tui/src/written.rs",
+    "crates/niobe-tui/src/aside.rs",
+    "crates/niobe-tui/src/goal.rs",
+]
+
+[[component]]
+name = "editor"
+within = "tui"
+purpose = "The repository's files, read and edited beside what the agents do to them."
+holds = ["crates/niobe-tui/src/editor.rs", "crates/niobe-tui/src/editor"]
+
+[[component]]
+name = "Logos view"
+within = "tui"
+purpose = "The graph and the figures of its parts, as Logos gives them."
+holds = [
+    "crates/niobe-tui/src/logos.rs",
+    "crates/niobe-tui/src/logos_view.rs",
+    "crates/niobe-tui/src/logos_structure.rs",
+    "crates/niobe-tui/src/logos_facets.rs",
+    "crates/niobe-tui/src/logos_paint.rs",
+]
+
+[[component]]
+name = "terminal view"
+within = "tui"
+purpose = "A shell of the operator's own."
+holds = ["crates/niobe-tui/src/console.rs", "crates/niobe-tui/src/console_view.rs"]
+
+[[component]]
+name = "dialogs"
+within = "tui"
+purpose = "Pages read over the session: history, memory, MCP servers, commits, changes."
+holds = [
+    "crates/niobe-tui/src/browse.rs",
+    "crates/niobe-tui/src/detail.rs",
+    "crates/niobe-tui/src/commit.rs",
+    "crates/niobe-tui/src/change.rs",
+    "crates/niobe-tui/src/overview.rs",
+    "crates/niobe-tui/src/base.rs",
+    "crates/niobe-tui/src/mcp.rs",
+    "crates/niobe-tui/src/memory.rs",
+    "crates/niobe-tui/src/tree.rs",
+]
+
+[[component]]
+name = "usage"
+within = "tui"
+purpose = "The figures of the Usage pane: shares, pace, meters, agents not counted."
+holds = [
+    "crates/niobe-tui/src/usage.rs",
+    "crates/niobe-tui/src/meter.rs",
+    "crates/niobe-tui/src/pace.rs",
+    "crates/niobe-tui/src/uncounted.rs",
+    "crates/niobe-tui/src/separate.rs",
+    "crates/niobe-tui/src/counts.rs",
+]
+
+[[component]]
+name = "text and code"
+within = "tui"
+purpose = "Text wrapped by cells, markdown laid out, code coloured."
+holds = [
+    "crates/niobe-tui/src/text.rs",
+    "crates/niobe-tui/src/markdown.rs",
+    "crates/niobe-tui/src/syntax.rs",
+    "crates/niobe-tui/src/syntax",
+]
+
+[[component]]
+name = "theme and scenes"
+within = "tui"
+purpose = "Colours, theme files, and what an empty session plays."
+holds = [
+    "crates/niobe-tui/src/theme.rs",
+    "crates/niobe-tui/src/theme",
+    "crates/niobe-tui/src/scene.rs",
+    "crates/niobe-tui/src/scene",
+]
+
+[[component]]
+name = "terminal"
+within = "tui"
+purpose = "Entering and restoring the terminal, reading its keys, writing only what changed."
+holds = [
+    "crates/niobe-tui/src/terminal.rs",
+    "crates/niobe-tui/src/input.rs",
+    "crates/niobe-tui/src/keys.rs",
+    "crates/niobe-tui/src/quiet.rs",
+    "crates/niobe-tui/src/alert.rs",
+    "crates/niobe-tui/src/clock.rs",
+    "crates/niobe-tui/src/snapshots.rs",
+]
+
+[[component]]
+name = "entry"
+within = "cli"
+purpose = "The command line, and a session opened from it."
+holds = ["crates/niobe-cli/src/main.rs", "crates/niobe-cli/src/args.rs"]
+
+[[component]]
+name = "reports"
+within = "cli"
+purpose = "What the subcommands print: cost, overview, sessions, doctor, bench, one turn."
+holds = [
+    "crates/niobe-cli/src/headless.rs",
+    "crates/niobe-cli/src/bench.rs",
+    "crates/niobe-cli/src/cost.rs",
+    "crates/niobe-cli/src/overview.rs",
+    "crates/niobe-cli/src/doctor.rs",
+    "crates/niobe-cli/src/summary.rs",
+    "crates/niobe-cli/src/playback.rs",
+    "crates/niobe-cli/src/profiles.rs",
+    "crates/niobe-cli/src/sessions.rs",
+    "crates/niobe-cli/src/prices.rs",
+]
+
+[[component]]
+name = "config and trust"
+within = "cli"
+purpose = "Which files are in force, and what the operator agreed a clone may run."
+holds = [
+    "crates/niobe-cli/src/config.rs",
+    "crates/niobe-cli/src/consent.rs",
+    "crates/niobe-cli/src/manifest.rs",
+    "crates/niobe-cli/src/settings.rs",
+    "crates/niobe-cli/src/preferences.rs",
+    "crates/niobe-cli/src/rules.rs",
+    "crates/niobe-cli/src/writer.rs",
+    "crates/niobe-cli/src/themes.rs",
+    "crates/niobe-cli/src/trim.rs",
+]
+
+[[component]]
+name = "backend"
+within = "cli"
+purpose = "The one place a bridge is named: starting, resuming, signing in."
+holds = [
+    "crates/niobe-cli/src/backend.rs",
+    "crates/niobe-cli/src/journal.rs",
+    "crates/niobe-cli/src/history.rs",
+    "crates/niobe-cli/src/memory.rs",
+]
+
+[[component]]
+name = "repository"
+within = "cli"
+purpose = "Git, files read and saved, pull requests."
+holds = [
+    "crates/niobe-cli/src/repo.rs",
+    "crates/niobe-cli/src/files.rs",
+    "crates/niobe-cli/src/pulls.rs",
+    "crates/niobe-cli/src/flight.rs",
+]
+
+[[component]]
+name = "processes"
+within = "cli"
+purpose = "Every program started, and none left running."
+holds = [
+    "crates/niobe-cli/src/program.rs",
+    "crates/niobe-cli/src/commands.rs",
+    "crates/niobe-cli/src/console.rs",
+    "crates/niobe-cli/src/reaper.rs",
+    "crates/niobe-cli/src/reaping.rs",
+    "crates/niobe-cli/src/signals.rs",
+    "crates/niobe-cli/src/desktop.rs",
+    "crates/niobe-cli/src/images.rs",
+]
+
+[[component]]
+name = "machine"
+within = "cli"
+purpose = "What the agent's work takes: CPU, memory, disk, runs followed."
+holds = [
+    "crates/niobe-cli/src/measure.rs",
+    "crates/niobe-cli/src/sampler.rs",
+    "crates/niobe-cli/src/follow.rs",
+    "crates/niobe-cli/src/left_running.rs",
+    "crates/niobe-cli/src/agent_processes.rs",
+    "crates/niobe-cli/src/resources.rs",
+]
+
+[[component]]
+name = "Logos"
+within = "cli"
+purpose = "Telling Logos what was decided, and reading its answers."
+holds = ["crates/niobe-cli/src/logos.rs", "crates/niobe-cli/src/logos_answers.rs"]
+
+[[component]]
+name = "upkeep"
+within = "cli"
+purpose = "Updating, keeping unsaved edits, notifying."
+holds = [
+    "crates/niobe-cli/src/update.rs",
+    "crates/niobe-cli/src/recover.rs",
+    "crates/niobe-cli/src/alerts.rs",
+]
+
+[[component]]
+name = "output"
+within = "cli"
+purpose = "Every line printed, defused."
+holds = ["crates/niobe-cli/src/stdout.rs", "crates/niobe-cli/src/printable.rs"]
+
+[[component]]
+name = "driver"
+within = "claude bridge"
+purpose = "The CLI's process: started, written to, answered, ended."
+holds = [
+    "crates/niobe-bridge-claude/src/driver.rs",
+    "crates/niobe-bridge-claude/src/group.rs",
+    "crates/niobe-bridge-claude/src/tap.rs",
+    "crates/niobe-bridge-claude/src/lib.rs",
+    "crates/niobe-bridge-claude/src/conformance.rs",
+]
+
+[[component]]
+name = "translation"
+within = "claude bridge"
+purpose = "One message of the CLI's protocol into events."
+holds = [
+    "crates/niobe-bridge-claude/src/translate.rs",
+    "crates/niobe-bridge-claude/src/wire.rs",
+    "crates/niobe-bridge-claude/src/agents.rs",
+    "crates/niobe-bridge-claude/src/goal.rs",
+    "crates/niobe-bridge-claude/src/woken.rs",
+    "crates/niobe-bridge-claude/src/spilled.rs",
+]
+
+[[component]]
+name = "transcripts"
+within = "claude bridge"
+purpose = "The session files the CLI keeps, read back."
+holds = [
+    "crates/niobe-bridge-claude/src/transcript.rs",
+    "crates/niobe-bridge-claude/src/backward.rs",
+    "crates/niobe-bridge-claude/src/tail.rs",
+    "crates/niobe-bridge-claude/src/stamp.rs",
+]
+
+[[component]]
+name = "memory"
+within = "claude bridge"
+purpose = "Which files the CLI gives the agent, by its own lookup."
+holds = [
+    "crates/niobe-bridge-claude/src/memory.rs",
+    "crates/niobe-bridge-claude/src/sources.rs",
+]
+
+[[component]]
+name = "events and fold"
+within = "core"
+purpose = "What a backend says, and the state derived from it."
+holds = [
+    "crates/niobe-core/src/event.rs",
+    "crates/niobe-core/src/session.rs",
+    "crates/niobe-core/src/attention.rs",
+    "crates/niobe-core/src/goal.rs",
+    "crates/niobe-core/src/resources.rs",
+    "crates/niobe-core/src/lib.rs",
+]
+
+[[component]]
+name = "questions"
+within = "core"
+purpose = "What a call would do, what answers it, what was decided."
+holds = [
+    "crates/niobe-core/src/permission.rs",
+    "crates/niobe-core/src/proposal.rs",
+    "crates/niobe-core/src/question.rs",
+    "crates/niobe-core/src/decision.rs",
+]
+
+[[component]]
+name = "changes"
+within = "core"
+purpose = "Paths, the lines a change moves, one rule of searching."
+holds = [
+    "crates/niobe-core/src/diff.rs",
+    "crates/niobe-core/src/path.rs",
+    "crates/niobe-core/src/literal.rs",
+]
+
+[[component]]
+name = "runs"
+within = "core"
+purpose = "What a command did: tests counted, output trimmed, work named."
+holds = [
+    "crates/niobe-core/src/test_run.rs",
+    "crates/niobe-core/src/progress.rs",
+    "crates/niobe-core/src/trim.rs",
+    "crates/niobe-core/src/work.rs",
+]
+
+[[component]]
+name = "images"
+within = "core"
+purpose = "Images read, shrunk and encoded."
+holds = [
+    "crates/niobe-core/src/image.rs",
+    "crates/niobe-core/src/thumbnail.rs",
+    "crates/niobe-core/src/base64.rs",
+]
+
+[[component]]
+name = "names"
+within = "core"
+purpose = "Models and keys, as they are spelled."
+holds = ["crates/niobe-core/src/model.rs", "crates/niobe-core/src/keys.rs"]

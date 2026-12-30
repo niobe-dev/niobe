@@ -36,7 +36,7 @@
 //! changes by the session that made them.
 //!
 //! The Logos view asks the same `logos serve`, on the same thread, for a
-//! level laid out (`drawn`) and a part's facets (`node`), each at the most a
+//! level laid out (`structure`, `drawn`) and a part's facets (`node`), each at the most a
 //! budget lets Logos answer, and is handed each answer read into the shell's
 //! plain types by [`crate::logos_answers`]. A read writes nothing into the
 //! repository, so it is asked wherever `logos` is installed, records kept or
@@ -545,6 +545,7 @@ impl niobe_tui::Logos for Heard {
 /// `asked` answered with `why` it could not be read.
 fn unanswered(asked: Asked, why: String) -> Answer {
     match asked {
+        Asked::Structure(at) => Answer::Structure { at, read: Err(why) },
         Asked::Level(at) => Answer::Level { at, read: Err(why) },
         Asked::Part(part) => Answer::Part {
             part,
@@ -701,6 +702,10 @@ impl Server {
             Err(failure) => Err(self.failed(failure, "answered")),
         };
         let answer = match asked {
+            Asked::Structure(at) => Answer::Structure {
+                at,
+                read: read.and_then(|result| crate::logos_answers::structure(&result)),
+            },
             Asked::Level(at) => Answer::Level {
                 at,
                 read: read.and_then(|result| crate::logos_answers::level(&result)),
@@ -934,11 +939,17 @@ struct Request {
 }
 
 impl Request {
-    /// `drawn` for a level or `node` for a part, as the view or the
+    /// `structure` for what the repository or a component of it is made of,
+    /// `drawn` for a level of the graph or `node` for a part, as the view or the
     /// Editor's card asked, at [`READ_BUDGET`], or `marks` for a file, as the
     /// Editor's gutter asked.
     fn read(asked: &Asked) -> Self {
         let (method, params, what) = match asked {
+            Asked::Structure(at) => (
+                "structure",
+                serde_json::json!({ "at": at, "budget": READ_BUDGET }),
+                "what the repository is made of".to_owned(),
+            ),
             Asked::Level(at) => {
                 let mut params = serde_json::json!({ "budget": READ_BUDGET });
                 if let Some(at) = at {

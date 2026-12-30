@@ -13,6 +13,12 @@ Niobe's store.
 - `drawn.json` — `logos graph src --json`, which is what `logos serve` answers
   a `drawn` request for `src` with (Logos' `tests/mcp.rs` holds the two
   equal).
+- `structure.json` — `logos structure --json`, which is what `logos serve` answers a `structure`
+  request with, for the same scenario with a `.logos/structure.toml` of two components:
+  `reports`, "What is said of a shape: its area, once and twice.", holding `src`, and `shapes`,
+  "What a shape is.", holding `src/shapes.py`. What `shapes` holds is no longer `reports`', so
+  their figures add up to all of `src`: 676 + 669 = 1,345 tokens, the turn's whole spend in the
+  scenario's own README.
 - `node.json` — `logos node src/shapes.py --json`, the answer to a `node`
   request for the level's first part, which the view asks for first. Its
   tokens add up to that part's totals in `drawn.json`: 61 + 64 + 524 + 6 + 6 +
@@ -33,7 +39,7 @@ Niobe's store.
   operator's and was committed by `other@example.com`. `node.json` was printed by a Logos older
   than `introduced.whose`, which the view reads as not known.
 
-`src/logos_answers.rs` reads all four and draws the Logos view's panel from them.
+`src/logos_answers.rs` reads all five and draws the Logos view's panel from them.
 The figures its tests hold were read off the files with `jq`, never off the
 code under test:
 
@@ -52,6 +58,19 @@ jq -c '{part: .part, decisions: .decisions.total, what: .decisions.shown[0].quot
  "read":2,"all":2,"work":[["unknown",1,9,0]],
  "tokens":[["claude-haiku-5-5",6,6,8,8],["claude-opus-5-5",61,64,524,2284]],
  "agents":{"edits":1,"counted":1,"added":1,"removed":1}}
+```
+
+```sh
+jq -c '{components: [.structure.components[] | [.name, .is, .purpose, (.label | length), .part,
+    .files, .opens, .tokens, .cache_read, .lines]],
+  links: [.structure.links[] | [.from, .to, .uses]], tests: .structure.tests,
+  columns: .drawing.boxes.columns, rows: .drawing.boxes.rows}' structure.json
+```
+
+```json
+{"components":[["reports","component","What is said of a shape: its area, once and twice.",3,null,
+  2,true,676,2296,16],["shapes","component","What a shape is.",2,"src/shapes.py",1,false,669,2292,9]],
+ "links":[["reports","shapes",6]],"tests":0,"columns":28,"rows":11}
 ```
 
 ```sh

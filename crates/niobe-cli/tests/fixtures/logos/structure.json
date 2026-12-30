@@ -1,0 +1,108 @@
+{
+  "structure": {
+    "at": [],
+    "read_from": "written",
+    "said": "named in .logos/structure.toml, a claim of whoever wrote it; the links are read off the code",
+    "components": [
+      {
+        "name": "reports",
+        "is": "component",
+        "purpose": "What is said of a shape: its area, once and twice.",
+        "holds": [
+          "src"
+        ],
+        "more_held": 0,
+        "files": 2,
+        "opens": true,
+        "label": [
+          "reports",
+          "What is said of a shape:",
+          "its area, once and twice"
+        ],
+        "tokens": 676,
+        "cache_read": 2296,
+        "lines": 16
+      },
+      {
+        "name": "shapes",
+        "is": "component",
+        "purpose": "What a shape is.",
+        "holds": [
+          "src/shapes.py"
+        ],
+        "more_held": 0,
+        "part": "src/shapes.py",
+        "files": 1,
+        "opens": false,
+        "label": [
+          "shapes",
+          "What a shape is"
+        ],
+        "tokens": 669,
+        "cache_read": 2292,
+        "lines": 9
+      }
+    ],
+    "links": [
+      {
+        "from": "reports",
+        "to": "shapes",
+        "uses": 6,
+        "exact": 0
+      }
+    ],
+    "tests": 0,
+    "tier": {
+      "best_effort_files": 3
+    },
+    "left_out": {
+      "parts": 0,
+      "links": 0
+    },
+    "budget": {
+      "tokens": 20000,
+      "used": 137,
+      "counted_as": "a token for every 4 bytes of JSON, rounded up"
+    }
+  },
+  "drawing": {
+    "boxes": {
+      "columns": 28,
+      "rows": 11,
+      "boxes": [
+        {
+          "part": "reports",
+          "column": 0,
+          "row": 0,
+          "width": 28,
+          "height": 5
+        },
+        {
+          "part": "shapes",
+          "column": 5,
+          "row": 7,
+          "width": 19,
+          "height": 4
+        }
+      ],
+      "lines": [
+        {
+          "from": "reports",
+          "to": "shapes",
+          "rises": false,
+          "route": [
+            [
+              14,
+              5
+            ],
+            [
+              14,
+              6
+            ]
+          ]
+        }
+      ],
+      "implied": []
+    }
+  }
+}

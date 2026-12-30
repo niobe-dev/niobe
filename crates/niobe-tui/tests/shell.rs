@@ -11376,6 +11376,79 @@ fn logos_level() -> niobe_tui::logos::Level {
     }
 }
 
+/// The Logos view on the code graph's root, which it has asked for: opened,
+/// as it opens, on the structure, and turned over to the folders.
+fn logos_on_folders() -> App {
+    use niobe_tui::logos::{Answer, Asked};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = empty_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    assert_eq!(app.take_logos_asks(), [Asked::Structure(Vec::new())]);
+    app.logos_answered(Answer::Structure {
+        at: Vec::new(),
+        read: Err("not read here".to_owned()),
+    });
+    app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    app
+}
+
+/// What `logos structure --json` answered in the repository
+/// `niobe-cli/tests/fixtures/logos/` describes beside `structure.json`, as
+/// the binary reads it.
+fn logos_structure() -> niobe_tui::logos::Structure {
+    use niobe_tui::logos::{Boxes, Component, Drawing, Placed, Route, Structure, Uses};
+    Structure {
+        at: Vec::new(),
+        said: "named in .logos/structure.toml, a claim of whoever wrote it; the links are read off the code".to_owned(),
+        components: vec![
+            Component {name: "reports".to_owned(), kind: "component".to_owned(), purpose: Some("What is said of a shape: its area, once and twice.".to_owned()), label: vec!["reports".to_owned(), "What is said of a shape:".to_owned(), "its area, once and twice".to_owned()], holds: vec!["src".to_owned()], more_held: 0, part: None, files: 2, opens: true, tokens: 676, cache_read: 2296, lines: 16, },
+            Component {name: "shapes".to_owned(), kind: "component".to_owned(), purpose: Some("What a shape is.".to_owned()), label: vec!["shapes".to_owned(), "What a shape is".to_owned()], holds: vec!["src/shapes.py".to_owned()], more_held: 0, part: Some("src/shapes.py".to_owned()), files: 1, opens: false, tokens: 669, cache_read: 2292, lines: 9, },
+        ],
+        links: vec![
+            Uses { from: "reports".to_owned(), to: "shapes".to_owned(), uses: 6 },
+        ],
+        tests: 0,
+        unfit: Vec::new(),
+        left_out: 0,
+        drawing: Drawing::Boxes(Boxes {
+            columns: 28,
+            rows: 11,
+            boxes: vec![
+                Placed { part: "reports".to_owned(), column: 0, row: 0, width: 28, height: 5 },
+                Placed { part: "shapes".to_owned(), column: 5, row: 7, width: 19, height: 4 },
+            ],
+            lines: vec![
+                Route { rises: false, cells: vec![(14, 5), (14, 6)] },
+            ],
+        }),
+    }
+}
+
+#[test]
+fn the_logos_view_opens_on_what_the_repository_is_made_of_with_what_each_component_is_for() {
+    use niobe_tui::logos::{Answer, Asked};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = empty_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    assert_eq!(app.take_logos_asks(), [Asked::Structure(Vec::new())]);
+    app.logos_answered(Answer::Structure {
+        at: Vec::new(),
+        read: Ok(logos_structure()),
+    });
+
+    assert_snapshot("logos-view-structure-120x30", &screen(&mut app, 120, 30));
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    assert_snapshot(
+        "logos-view-structure-detail-120x30",
+        &screen(&mut app, 120, 30),
+    );
+}
+
 /// The facets `logos node src/shapes.py --json` answered for that scenario.
 fn logos_facets() -> niobe_tui::logos::Facets {
     use niobe_tui::logos::{Decided, Edits, Facets, ModelTokens, Whose, WorkRow};
@@ -11425,11 +11498,7 @@ fn logos_facets() -> niobe_tui::logos::Facets {
 #[test]
 fn the_logos_view_draws_a_level_as_logos_laid_it_out_and_the_chosen_parts_facets() {
     use niobe_tui::logos::{Answer, Asked};
-    let mut app = empty_session();
-    app.perform(niobe_tui::menu::Action::Screen(
-        niobe_tui::screen::Screen::Logos,
-    ));
-    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    let mut app = logos_on_folders();
     app.logos_answered(Answer::Level {
         at: None,
         read: Ok(logos_level()),
@@ -11492,12 +11561,8 @@ fn logos_facets_of_a_worked_part() -> niobe_tui::logos::Facets {
 
 #[test]
 fn the_logos_view_draws_a_worked_parts_figures_as_bars_beside_a_graph_in_the_middle() {
-    use niobe_tui::logos::{Answer, Asked};
-    let mut app = empty_session();
-    app.perform(niobe_tui::menu::Action::Screen(
-        niobe_tui::screen::Screen::Logos,
-    ));
-    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    use niobe_tui::logos::Answer;
+    let mut app = logos_on_folders();
     app.logos_answered(Answer::Level {
         at: None,
         read: Ok(logos_level()),
@@ -11561,13 +11626,9 @@ fn logos_decisions_of_each_owner() -> niobe_tui::logos::Facets {
 
 #[test]
 fn the_logos_view_says_whose_each_decision_is_and_draws_none_but_the_operators_as_theirs() {
-    use niobe_tui::logos::{Answer, Asked};
+    use niobe_tui::logos::Answer;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let mut app = empty_session();
-    app.perform(niobe_tui::menu::Action::Screen(
-        niobe_tui::screen::Screen::Logos,
-    ));
-    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    let mut app = logos_on_folders();
     app.logos_answered(Answer::Level {
         at: None,
         read: Ok(logos_level()),

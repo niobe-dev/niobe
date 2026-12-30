@@ -2,7 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! What `logos serve` answers the Logos view and the Editor with, read into
-//! the shell's plain types: a level laid out (`drawn`), a part's four facets
+//! the shell's plain types: a level laid out, of what the repository is made
+//! of (`structure`) or of its code graph (`drawn`), a part's four facets
 //! (`node`), and the lines of a file decisions stand on (`marks`).
 //!
 //! Every figure is Logos' own, carried over as it gave it: nothing is summed,
@@ -14,14 +15,64 @@
 //! layer.
 
 use niobe_tui::logos::{
-    Boxes, Decided, Drawing, Edits, Facets, FileMarks, Level, LevelPart, Matrix, ModelTokens,
-    PartMark, Placed, Route, Standing, Totals, Whose, WorkRow,
+    Boxes, Component, Decided, Drawing, Edits, Facets, FileMarks, Level, LevelPart, Matrix,
+    ModelTokens, PartMark, Placed, Route, Standing, Structure, Totals, Uses, Whose, WorkRow,
 };
 use serde_json::Value;
 
 /// The most parts, boxes, lines, rows of any facet or turns of one line read
 /// from an answer: Logos keeps an answer to its budget, far under this.
 const MOST_ITEMS: usize = 10_000;
+
+/// The level `answer`, the result of `structure`, holds.
+pub(crate) fn structure(answer: &Value) -> Result<Structure, String> {
+    let read = field(answer, "structure")?;
+    Ok(Structure {
+        at: texts(read, "at")?,
+        said: text(read, "said")?,
+        components: list(read, "components")?
+            .map(component)
+            .collect::<Result<_, _>>()?,
+        links: list(read, "links")?
+            .map(|link| {
+                Ok(Uses {
+                    from: text(link, "from")?,
+                    to: text(link, "to")?,
+                    uses: number(link, "uses")?,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        tests: count(read, "tests")?,
+        // Left out where everything written fits.
+        unfit: match read.get("unfit") {
+            Some(_) => texts(read, "unfit")?,
+            None => Vec::new(),
+        },
+        left_out: count(field(read, "left_out")?, "parts")?,
+        drawing: drawing(field(answer, "drawing")?)?,
+    })
+}
+
+fn component(one: &Value) -> Result<Component, String> {
+    let said = |key: &str| one.get(key).and_then(Value::as_str).map(str::to_owned);
+    Ok(Component {
+        name: text(one, "name")?,
+        kind: text(one, "is")?,
+        purpose: said("purpose"),
+        label: texts(one, "label")?,
+        holds: texts(one, "holds")?,
+        more_held: count(one, "more_held")?,
+        part: said("part"),
+        files: count(one, "files")?,
+        opens: one
+            .get("opens")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| unreadable("opens"))?,
+        tokens: number(one, "tokens")?,
+        cache_read: number(one, "cache_read")?,
+        lines: number(one, "lines")?,
+    })
+}
 
 /// The level `answer`, the result of `drawn`, holds under `at`.
 pub(crate) fn level(answer: &Value) -> Result<Level, String> {
@@ -274,6 +325,10 @@ fn bounded<'a>(
         .ok_or_else(|| unreadable(key))
 }
 
+fn texts(value: &Value, key: &str) -> Result<Vec<String>, String> {
+    list(value, key)?.map(|item| as_text(item, key)).collect()
+}
+
 fn text(value: &Value, key: &str) -> Result<String, String> {
     as_text(field(value, key)?, key)
 }
@@ -315,6 +370,7 @@ mod tests {
     use super::*;
 
     const DRAWN: &str = include_str!("../tests/fixtures/logos/drawn.json");
+    const STRUCTURE: &str = include_str!("../tests/fixtures/logos/structure.json");
     const NODE: &str = include_str!("../tests/fixtures/logos/node.json");
     const MARKS: &str = include_str!("../tests/fixtures/logos/marks.json");
     const WHOSE: &str = include_str!("../tests/fixtures/logos/whose.json");
@@ -367,6 +423,72 @@ mod tests {
         let why = marks(&answer).expect_err("a line is a number");
 
         assert!(why.contains("`first`"), "{why}");
+    }
+
+    #[test]
+    fn a_level_of_the_structure_is_read_with_what_each_component_is_for_as_logos_gave_it() {
+        let read = structure(&parsed(STRUCTURE)).expect("logos' own answer reads");
+
+        assert_eq!((read.at.len(), read.tests, read.left_out), (0, 0, 0));
+        assert_eq!(read.unfit, Vec::<String>::new());
+        let components: Vec<_> = read
+            .components
+            .iter()
+            .map(|one| {
+                (
+                    one.name.as_str(),
+                    one.kind.as_str(),
+                    one.purpose.as_deref(),
+                    one.label.len(),
+                    one.part.as_deref(),
+                    (one.files, one.opens),
+                    (one.tokens, one.cache_read, one.lines),
+                )
+            })
+            .collect();
+        assert_eq!(
+            components,
+            [
+                (
+                    "reports",
+                    "component",
+                    Some("What is said of a shape: its area, once and twice."),
+                    3,
+                    None,
+                    (2, true),
+                    (676, 2_296, 16)
+                ),
+                (
+                    "shapes",
+                    "component",
+                    Some("What a shape is."),
+                    2,
+                    Some("src/shapes.py"),
+                    (1, false),
+                    (669, 2_292, 9)
+                ),
+            ]
+        );
+        let links: Vec<_> = read
+            .links
+            .iter()
+            .map(|link| (link.from.as_str(), link.to.as_str(), link.uses))
+            .collect();
+        assert_eq!(links, [("reports", "shapes", 6)]);
+        let Drawing::Boxes(boxes) = read.drawing else {
+            panic!("two components and one link are drawn as boxes");
+        };
+        assert_eq!((boxes.columns, boxes.rows), (28, 11));
+    }
+
+    #[test]
+    fn a_structure_in_a_shape_this_niobe_does_not_read_says_where() {
+        let mut answer = parsed(STRUCTURE);
+        answer["structure"]["components"][0]["opens"] = Value::from("yes");
+
+        let why = structure(&answer).expect_err("it opens or it does not");
+
+        assert!(why.contains("`opens`"), "{why}");
     }
 
     #[test]
@@ -515,11 +637,19 @@ mod tests {
         app.perform(niobe_tui::menu::Action::Screen(
             niobe_tui::screen::Screen::Logos,
         ));
-        assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
-        app.logos_answered(Answer::Level {
-            at: None,
-            read: level(&parsed(DRAWN)),
+        let key = |code| {
+            ratatui::crossterm::event::KeyEvent::new(
+                code,
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            )
+        };
+        assert_eq!(app.take_logos_asks(), [Asked::Structure(Vec::new())]);
+        app.logos_answered(Answer::Structure {
+            at: Vec::new(),
+            read: structure(&parsed(STRUCTURE)),
         });
+        assert_eq!(app.take_logos_asks(), [], "`reports` is no one part");
+        app.on_key(key(ratatui::crossterm::event::KeyCode::Down));
         assert_eq!(
             app.take_logos_asks(),
             [Asked::Part("src/shapes.py".to_owned())]
@@ -529,12 +659,9 @@ mod tests {
             read: facets(&parsed(NODE)),
         });
         // The detail, which holds each model's tokens by kind.
-        app.on_key(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('d'),
-            ratatui::crossterm::event::KeyModifiers::NONE,
-        ));
+        app.on_key(key(ratatui::crossterm::event::KeyCode::Char('d')));
 
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 60))
             .expect("a terminal in memory");
         terminal
             .draw(|frame| niobe_tui::ui::draw(frame, &mut app))

@@ -7,9 +7,9 @@
 //! on each part of it among it — and runs as a process of its own, which the
 //! shell never names. What it is told comes from the events the session
 //! keeps, which the binary sees as they are kept. What the shell asks of it
-//! is what the Logos view draws: a level of the code graph, laid out by
-//! Logos, and the facets of the part chosen in it — and what the Editor
-//! draws: the card of the part under the cursor, and the marks of the lines
+//! is what the Logos view draws: a level of what the repository is made of or
+//! of its code graph, laid out by Logos, and the facets of the part chosen in
+//! it — and what the Editor draws: the card of the part under the cursor, and the marks of the lines
 //! of a file decisions stand on — each answered later on a tick, never
 //! waited on. The shell also hears what the operator should know
 //! — that Logos is not installed, that it stopped, that it refused what it
@@ -65,6 +65,9 @@ impl Logos for NoLogos {
 /// What the Logos view asks Logos for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Asked {
+    /// The level of the structure inside the component these name, from the
+    /// top down, laid out: the top where empty.
+    Structure(Vec<String>),
     /// The level under a part, laid out: the repository's root's where
     /// `None`.
     Level(Option<String>),
@@ -79,6 +82,12 @@ pub enum Asked {
 /// What Logos answered to something asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
+    /// The level of the structure inside the component `at` names, or why
+    /// it could not be read.
+    Structure {
+        at: Vec<String>,
+        read: Result<Structure, String>,
+    },
     /// The level under `at` (the root's where `None`), or why it could not
     /// be read.
     Level {
@@ -139,6 +148,69 @@ impl Standing {
     pub const fn all_theirs(&self) -> bool {
         self.decisions > 0 && self.theirs >= self.decisions
     }
+}
+
+/// One level of what the repository is made of, above its files and folders:
+/// its components, as someone wrote them or as Logos put them together, and
+/// the uses between the code they hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Structure {
+    /// The component it is inside of, by the names from the top down; empty
+    /// at the top.
+    pub at: Vec<String>,
+    /// Who named the components, in Logos' words.
+    pub said: String,
+    /// Its components, the most linked first.
+    pub components: Vec<Component>,
+    /// The uses between them, the most first.
+    pub links: Vec<Uses>,
+    /// How many files of tests and examples it holds, no part of the uses.
+    pub tests: usize,
+    /// Where what was written of the structure no longer fits the code, or
+    /// why it was not read, in Logos' words.
+    pub unfit: Vec<String>,
+    /// How many components Logos left out to keep to its budget.
+    pub left_out: usize,
+    /// Where each component is drawn, by its name, or the matrix of uses.
+    pub drawing: Drawing,
+}
+
+/// A component of the structure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    /// Its name, no other's on its level.
+    pub name: String,
+    /// What it is: a component, a group of modules or a module.
+    pub kind: String,
+    /// What it is for, as whoever named it wrote.
+    pub purpose: Option<String>,
+    /// The rows of text its box was laid out for: its name, then what it is
+    /// for, as much as fits.
+    pub label: Vec<String>,
+    /// The folders and files it holds, as many as Logos listed.
+    pub holds: Vec<String>,
+    /// How many more it holds.
+    pub more_held: usize,
+    /// The part of the code graph it is, where it is one.
+    pub part: Option<String>,
+    /// How many files of code it holds.
+    pub files: usize,
+    /// Whether there is a level of the structure inside it.
+    pub opens: bool,
+    /// Tokens shared out to it, as [`Totals::tokens`].
+    pub tokens: u64,
+    /// Tokens read from the cache shared out to it, apart.
+    pub cache_read: u64,
+    /// Lines the commits Logos read added and removed in it.
+    pub lines: u64,
+}
+
+/// The uses from one component's code to another's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uses {
+    pub from: String,
+    pub to: String,
+    pub uses: u64,
 }
 
 /// One level of the code graph: the parts directly under a part, each with

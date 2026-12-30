@@ -60,6 +60,7 @@ mod keys;
 pub mod logos;
 mod logos_facets;
 mod logos_paint;
+mod logos_structure;
 mod logos_view;
 mod markdown;
 pub mod mcp;

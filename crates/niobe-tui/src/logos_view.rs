@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! The Logos view: the code graph one level at a time, as Logos laid it
-//! out, each part's box coloured by one of its totals, and beside it a panel
-//! of the facets of the part chosen, drawn by [`crate::logos_facets`]. Each is
+//! The Logos view: what the repository is made of, one level at a time as
+//! Logos laid it out — its components, each box holding what its component
+//! is for, then the modules of one, and inside a module the parts of the code
+//! graph. Each box is coloured by one of its totals, and beside the drawing is
+//! a panel of what is chosen: a component's by [`crate::logos_structure`], a
+//! part's facets by [`crate::logos_facets`]. `f` draws the code graph from the
+//! repository's root instead, folder by folder. Each is
 //! a pane framed as the Session's are, the graph's with the keyboard, and a
 //! drawing smaller than its pane stands in the middle of it.
 //!
@@ -27,9 +31,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::logos::{Answer, Asked, Drawing, Facets, Level, LevelPart, Totals};
-use crate::logos_facets::{dim, facet_lines, part_title};
+use crate::logos::{Answer, Asked, Drawing, Facets, Level, Structure, Totals};
+use crate::logos_facets::{dim, facet_lines, part_title, rule};
 use crate::logos_paint::Canvas;
+use crate::logos_structure::component_lines;
 use crate::text;
 use crate::theme::Theme;
 use crate::ui::{Border, draw_scrollbar, pane, stack_columns};
@@ -56,9 +61,13 @@ pub(crate) enum Colour {
 }
 
 impl Colour {
-    const fn next(self) -> Self {
+    /// The next one the boxes of a level can be coloured by: a component's
+    /// commits and decisions would be counted once for each part of it they
+    /// are on, so Logos gives it neither.
+    const fn next(self, structure: bool) -> Self {
         match self {
             Self::Tokens => Self::Changes,
+            Self::Changes if structure => Self::Tokens,
             Self::Changes => Self::Fixes,
             Self::Fixes => Self::Decisions,
             Self::Decisions => Self::Tokens,
@@ -91,25 +100,141 @@ enum Reading<T> {
     Failed(String),
 }
 
+/// A level the view can be on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Place {
+    /// What the component these name is made of; the repository where empty.
+    Structure(Vec<String>),
+    /// The parts of the code graph under a part; the root's where `None`.
+    Folder(Option<String>),
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self::Structure(Vec::new())
+    }
+}
+
+impl Place {
+    fn asked(&self) -> Asked {
+        match self {
+            Self::Structure(at) => Asked::Structure(at.clone()),
+            Self::Folder(at) => Asked::Level(at.clone()),
+        }
+    }
+}
+
+/// One box of a level: a component of the structure or a part of the graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Node {
+    /// What the drawing names it by.
+    key: String,
+    /// The rows of text in its box, its name first.
+    label: Vec<String>,
+    /// What is said beside its name where the level is listed.
+    beside: String,
+    /// The level Enter goes to, where there is one.
+    inside: Option<Place>,
+    /// The part of the code graph whose facets the panel shows.
+    part: Option<String>,
+    kind: String,
+    totals: Totals,
+}
+
 /// A level read, with its canvas painted once.
 #[derive(Debug, Clone)]
 struct Shown {
-    level: Level,
+    nodes: Vec<Node>,
+    drawing: Drawing,
     /// The boxes painted, where the level is drawn in boxes and small enough.
     canvas: Option<Canvas>,
+    /// The structure it is a level of, for the panel; `None` for the graph's.
+    structure: Option<Structure>,
+}
+
+impl Shown {
+    fn new(nodes: Vec<Node>, drawing: Drawing, structure: Option<Structure>) -> Self {
+        Self {
+            nodes,
+            canvas: match &drawing {
+                Drawing::Boxes(boxes) => Canvas::painted(boxes),
+                Drawing::Matrix(_) => None,
+            },
+            drawing,
+            structure,
+        }
+    }
+
+    fn of_level(level: Level) -> Self {
+        let nodes = level
+            .parts
+            .into_iter()
+            .map(|part| Node {
+                label: vec![part.name],
+                beside: match part.children {
+                    0 => String::new(),
+                    children => format!(" ({children} under it)"),
+                },
+                inside: (part.children > 0).then(|| Place::Folder(Some(part.part.clone()))),
+                part: Some(part.part.clone()),
+                key: part.part,
+                kind: part.kind,
+                totals: part.totals,
+            })
+            .collect();
+        Self::new(nodes, level.drawing, None)
+    }
+
+    fn of_structure(structure: Structure) -> Self {
+        let nodes = structure
+            .components
+            .iter()
+            .map(|one| Node {
+                key: one.name.clone(),
+                label: match one.label.is_empty() {
+                    true => vec![one.name.clone()],
+                    false => one.label.clone(),
+                },
+                beside: one
+                    .purpose
+                    .as_ref()
+                    .map_or_else(String::new, |purpose| format!(" · {purpose}")),
+                inside: match one.opens {
+                    true => {
+                        let mut at = structure.at.clone();
+                        at.push(one.name.clone());
+                        Some(Place::Structure(at))
+                    }
+                    false => one.part.clone().map(|part| Place::Folder(Some(part))),
+                },
+                part: one.part.clone(),
+                kind: one.kind.clone(),
+                totals: Totals {
+                    tokens: one.tokens,
+                    cache_read: one.cache_read,
+                    lines: one.lines,
+                    ..Totals::default()
+                },
+            })
+            .collect();
+        Self::new(nodes, structure.drawing.clone(), Some(structure))
+    }
 }
 
 /// The Logos view's state.
 #[derive(Debug, Default)]
 pub(crate) struct LogosView {
-    /// The parts gone into from the root, the last the level on screen.
-    trail: Vec<String>,
-    /// The levels read, by the part they are under (`None` the root's).
-    levels: HashMap<Option<String>, Reading<Shown>>,
+    /// The level the view starts from: what the repository is made of, or,
+    /// once `f` turned to them, its folders and files.
+    top: Place,
+    /// The levels gone into from there, the last the one on screen.
+    trail: Vec<Place>,
+    /// The levels read.
+    levels: HashMap<Place, Reading<Shown>>,
     /// The facets read, by part.
     facets: HashMap<String, Reading<Facets>>,
-    /// The part chosen on each level, by the level.
-    chosen: HashMap<Option<String>, String>,
+    /// The box chosen on each level.
+    chosen: HashMap<Place, String>,
     colour: Colour,
     /// Whether the panel lists every decision and each model's tokens by kind.
     detail: bool,
@@ -118,16 +243,25 @@ pub(crate) struct LogosView {
     /// The top-left cell of the canvas on screen.
     offset: (u32, u32),
     /// What was asked and not answered yet: at most a level and a part.
-    level_asked: Option<Option<String>>,
+    level_asked: Option<Place>,
     part_asked: Option<String>,
     /// What the loop is to hand Logos next.
     wanted: Vec<Asked>,
 }
 
 impl LogosView {
-    /// The level on screen, by the part it is under.
-    fn at(&self) -> Option<String> {
-        self.trail.last().cloned()
+    /// The level on screen.
+    fn at(&self) -> Place {
+        self.trail.last().unwrap_or(&self.top).clone()
+    }
+
+    /// What the boxes on screen are coloured by: a structure's never by what
+    /// Logos does not give it.
+    fn colour(&self) -> Colour {
+        match (self.at(), self.colour) {
+            (Place::Structure(_), Colour::Fixes | Colour::Decisions) => Colour::Tokens,
+            (_, colour) => colour,
+        }
     }
 
     fn shown(&self) -> Option<&Shown> {
@@ -137,24 +271,24 @@ impl LogosView {
         }
     }
 
-    /// The part chosen on the level on screen: the one chosen last, or the
+    /// The box chosen on the level on screen: the one chosen last, or the
     /// level's first.
-    fn chosen_part(&self) -> Option<&LevelPart> {
+    fn chosen_node(&self) -> Option<&Node> {
         let shown = self.shown()?;
         let named = self.chosen.get(&self.at());
         named
-            .and_then(|named| shown.level.parts.iter().find(|part| &part.part == named))
-            .or_else(|| shown.level.parts.first())
+            .and_then(|named| shown.nodes.iter().find(|node| &node.key == named))
+            .or_else(|| shown.nodes.first())
     }
 
     /// Asks for whatever on screen is neither read nor being read.
     fn want_what_is_shown(&mut self) {
         let at = self.at();
         if self.level_asked.is_none() && !self.levels.contains_key(&at) {
-            self.level_asked = Some(at.clone());
-            self.wanted.push(Asked::Level(at));
+            self.wanted.push(at.asked());
+            self.level_asked = Some(at);
         }
-        let part = self.chosen_part().map(|part| part.part.clone());
+        let part = self.chosen_node().and_then(|node| node.part.clone());
         if let Some(part) = part
             && self.part_asked.is_none()
             && !self.facets.contains_key(&part)
@@ -174,27 +308,31 @@ impl LogosView {
         std::mem::take(&mut self.wanted)
     }
 
+    /// The level at `at` read, or why it was not.
+    fn level_read(&mut self, at: Place, read: Result<Shown, String>) {
+        if self.level_asked.as_ref() == Some(&at) {
+            self.level_asked = None;
+        }
+        if self.levels.len() >= LEVELS_KEPT {
+            self.levels.clear();
+        }
+        self.levels.insert(
+            at,
+            match read {
+                Ok(shown) => Reading::Read(shown),
+                Err(why) => Reading::Failed(why),
+            },
+        );
+    }
+
     /// `answer` taken in, and what is on screen and not read asked for.
     pub(crate) fn answered(&mut self, answer: Answer) {
         match answer {
+            Answer::Structure { at, read } => {
+                self.level_read(Place::Structure(at), read.map(Shown::of_structure));
+            }
             Answer::Level { at, read } => {
-                if self.level_asked.as_ref() == Some(&at) {
-                    self.level_asked = None;
-                }
-                if self.levels.len() >= LEVELS_KEPT {
-                    self.levels.clear();
-                }
-                let reading = match read {
-                    Ok(level) => Reading::Read(Shown {
-                        canvas: match &level.drawing {
-                            Drawing::Boxes(boxes) => Canvas::painted(boxes),
-                            Drawing::Matrix(_) => None,
-                        },
-                        level,
-                    }),
-                    Err(why) => Reading::Failed(why),
-                };
-                self.levels.insert(at, reading);
+                self.level_read(Place::Folder(at), read.map(Shown::of_level));
             }
             Answer::Part { part, read } => {
                 if self.part_asked.as_ref() == Some(&part) {
@@ -227,7 +365,11 @@ impl LogosView {
             KeyCode::Right => self.step(Way::Right),
             KeyCode::Enter => self.go_in(),
             KeyCode::Backspace => self.go_out(),
-            KeyCode::Char('c') => self.colour = self.colour.next(),
+            KeyCode::Char('c') => {
+                let structure = matches!(self.at(), Place::Structure(_));
+                self.colour = self.colour().next(structure);
+            }
+            KeyCode::Char('f') => self.turn_over(),
             KeyCode::Char('d') => {
                 self.detail = !self.detail;
                 self.panel_scroll = 0;
@@ -241,37 +383,51 @@ impl LogosView {
         true
     }
 
-    /// Goes into the chosen part, where it holds parts.
+    /// Goes into the chosen box, where there is a level inside it.
     fn go_in(&mut self) {
-        let Some(part) = self.chosen_part().filter(|part| part.children > 0) else {
+        let Some((key, inside)) = self
+            .chosen_node()
+            .and_then(|node| Some((node.key.clone(), node.inside.clone()?)))
+        else {
             return;
         };
-        let part = part.part.clone();
-        self.trail.push(part);
-        self.offset = (0, 0);
-        self.panel_scroll = 0;
+        // Said here, not left to the level's first, so that coming out finds
+        // it again whatever order the level is read in next.
+        self.chosen.insert(self.at(), key);
+        self.trail.push(inside);
+        self.at_another_level();
     }
 
-    /// Comes out to the level holding this one, the part come out of chosen.
+    /// Comes out to the level holding this one, the box come out of chosen.
     fn go_out(&mut self) {
-        if let Some(left) = self.trail.pop() {
-            self.chosen.insert(self.at(), left);
-            self.offset = (0, 0);
-            self.panel_scroll = 0;
+        if self.trail.pop().is_some() {
+            self.at_another_level();
         }
+    }
+
+    /// From what the repository is made of to its folders and files, or back,
+    /// each from its top.
+    fn turn_over(&mut self) {
+        self.top = match self.top {
+            Place::Structure(_) => Place::Folder(None),
+            Place::Folder(_) => Place::default(),
+        };
+        self.trail.clear();
+        self.at_another_level();
+    }
+
+    fn at_another_level(&mut self) {
+        self.offset = (0, 0);
+        self.panel_scroll = 0;
     }
 
     /// Forgets what was read of the level on screen and its chosen part, so
     /// both are asked again.
     fn read_again(&mut self) {
+        if let Some(part) = self.chosen_node().and_then(|node| node.part.clone()) {
+            self.facets.remove(&part);
+        }
         self.levels.remove(&self.at());
-        if let Some(part) = self.chosen_part().map(|part| part.part.clone()) {
-            self.facets.remove(&part);
-        }
-        let part = self.chosen.get(&self.at()).cloned();
-        if let Some(part) = part {
-            self.facets.remove(&part);
-        }
     }
 
     /// Chooses the part nearest the chosen one the way `way` points: on the
@@ -281,17 +437,17 @@ impl LogosView {
         let Some(shown) = self.shown() else {
             return;
         };
-        let parts = &shown.level.parts;
-        let Some(from) = self.chosen_part().map(|part| part.part.clone()) else {
+        let nodes = &shown.nodes;
+        let Some(from) = self.chosen_node().map(|node| node.key.clone()) else {
             return;
         };
-        let next = match &shown.level.drawing {
+        let next = match &shown.drawing {
             Drawing::Boxes(boxes) => {
-                let middle = |part: &str| {
+                let middle = |key: &str| {
                     boxes
                         .boxes
                         .iter()
-                        .find(|placed| placed.part == part)
+                        .find(|placed| placed.part == key)
                         .map(|placed| {
                             (
                                 i64::from(placed.column) * 2 + i64::from(placed.width),
@@ -300,31 +456,30 @@ impl LogosView {
                         })
                 };
                 middle(&from).and_then(|(x, y)| {
-                    parts
+                    nodes
                         .iter()
-                        .filter(|part| part.part != from)
-                        .filter_map(|part| middle(&part.part).map(|at| (part, at)))
-                        .filter_map(|(part, (px, py))| {
+                        .filter(|node| node.key != from)
+                        .filter_map(|node| middle(&node.key).map(|at| (&node.key, at)))
+                        .filter_map(|(key, (px, py))| {
                             let (along, across) = match way {
                                 Way::Up => (y - py, px - x),
                                 Way::Down => (py - y, px - x),
                                 Way::Left => (x - px, py - y),
                                 Way::Right => (px - x, py - y),
                             };
-                            (along > 0).then(|| (along + across.abs() * 2, part))
+                            (along > 0).then(|| (along + across.abs() * 2, key))
                         })
-                        .min_by_key(|(cost, part)| (*cost, part.part.clone()))
-                        .map(|(_, part)| part.part.clone())
+                        .min()
+                        .map(|(_, key)| key.clone())
                 })
             }
             Drawing::Matrix(_) => {
-                let at = parts.iter().position(|part| part.part == from);
+                let at = nodes.iter().position(|node| node.key == from);
                 let to = match way {
                     Way::Up | Way::Left => at.and_then(|at| at.checked_sub(1)),
                     Way::Down | Way::Right => at.map(|at| at.saturating_add(1)),
                 };
-                to.and_then(|to| parts.get(to))
-                    .map(|part| part.part.clone())
+                to.and_then(|to| nodes.get(to)).map(|node| node.key.clone())
             }
         };
         if let Some(next) = next {
@@ -379,16 +534,21 @@ pub(crate) struct Around<'a> {
     pub(crate) hint: Option<&'a str>,
 }
 
-const KEYS: &str = " ↑↓←→ choose · Enter in · Backspace out · c colour · d detail · r read again ";
+const KEYS: &str =
+    " ↑↓←→ choose · Enter in · Backspace out · f files · c colour · d detail · r read again ";
 
 /// The view's keys, as the shortcuts sheet lists them.
-pub(crate) const SHORTCUTS: [(&str, &str); 7] = [
-    ("↑↓←→", "choose the part that way"),
-    ("Enter", "go into the part chosen"),
+pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
+    ("↑↓←→", "choose the box that way"),
+    ("Enter", "go into the component, module or part chosen"),
     ("Backspace", "come out to the level holding this one"),
     (
+        "f",
+        "the folders and files instead of what they make up, and back",
+    ),
+    (
         "c",
-        "colour the boxes by tokens, lines changed, bug fixes or decisions",
+        "colour the boxes by tokens, lines changed, and a part's by bug fixes or decisions",
     ),
     (
         "d",
@@ -478,12 +638,14 @@ fn on_edge(words: &str, width: u16) -> String {
 /// The graph's frame, titled by the level on screen, what the boxes are
 /// coloured by on its foot; what is left inside it.
 fn draw_graph_frame(frame: &mut Frame, area: Rect, view: &LogosView, theme: &Theme) -> Rect {
-    let place = match view.trail.last() {
-        Some(part) => text::controls_shown(part).into_owned(),
-        None => "the repository's root".to_owned(),
+    let place = match view.at() {
+        Place::Structure(at) if at.is_empty() => "what it is made of".to_owned(),
+        Place::Structure(at) => text::controls_shown(&at.join(" › ")).into_owned(),
+        Place::Folder(Some(part)) => text::controls_shown(&part).into_owned(),
+        Place::Folder(None) => "the repository's root".to_owned(),
     };
-    let coloured = format!("coloured by {} · c", view.colour.name());
-    let block = pane(
+    let coloured = format!("coloured by {} · c", view.colour().name());
+    let mut block = pane(
         on_edge(&format!("Logos · {place}"), area.width),
         Border::of(true, theme),
         theme,
@@ -495,6 +657,20 @@ fn draw_graph_frame(frame: &mut Frame, area: Rect, view: &LogosView, theme: &The
         )
         .right_aligned(),
     );
+    // Said only where both fit the edge, and in full in the panel's detail.
+    let unfit = view
+        .shown()
+        .and_then(|shown| shown.structure.as_ref())
+        .map_or(0, |structure| structure.unfit.len());
+    if unfit > 0 {
+        let said = match unfit {
+            1 => " 1 claim no longer fits the code · d ".to_owned(),
+            _ => format!(" {unfit} claims no longer fit the code · d "),
+        };
+        if text::width(&said) + text::width(&coloured) + 6 <= usize::from(area.width) {
+            block = block.title_bottom(Line::styled(said, Style::default().fg(theme.warn)));
+        }
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     inner
@@ -522,19 +698,19 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
         }
         Some(Reading::Read(shown)) => shown,
     };
-    if shown.level.parts.is_empty() {
+    if shown.nodes.is_empty() {
         return note(frame, area, "Nothing is under this part.", theme);
     }
-    let chosen = view.chosen_part().map(|part| part.part.clone());
+    let chosen = view.chosen_node().map(|node| node.key.clone());
+    let colour = view.colour();
     let most = shown
-        .level
-        .parts
+        .nodes
         .iter()
-        .map(|part| view.colour.of(&part.totals))
+        .map(|node| colour.of(&node.totals))
         .max()
         .unwrap_or(0);
-    let colour_of = |part: &LevelPart| heat_colour(heat(view.colour.of(&part.totals), most), theme);
-    let offset = match (&shown.level.drawing, &shown.canvas) {
+    let colour_of = |node: &Node| heat_colour(heat(colour.of(&node.totals), most), theme);
+    let offset = match (&shown.drawing, &shown.canvas) {
         (Drawing::Boxes(boxes), Some(canvas)) => {
             let area = centred(area, canvas);
             let offset = followed(view.offset, boxes, chosen.as_deref(), area);
@@ -543,7 +719,7 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
                 area,
                 offset,
                 (boxes, canvas),
-                (&shown.level, chosen.as_deref()),
+                (&shown.nodes, chosen.as_deref()),
                 &colour_of,
                 theme,
             );
@@ -553,7 +729,7 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
             listed(
                 frame,
                 area,
-                &shown.level,
+                &shown.nodes,
                 chosen.as_deref(),
                 "too large to draw",
                 &colour_of,
@@ -565,7 +741,7 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
             listed(
                 frame,
                 area,
-                &shown.level,
+                &shown.nodes,
                 chosen.as_deref(),
                 &matrix.why,
                 &colour_of,
@@ -632,24 +808,25 @@ fn followed(
 }
 
 /// The canvas from `offset` copied into `area`, each box's frame in its
-/// colour, its name in its middle row, the chosen box's name reversed.
+/// colour, its rows of text from the one under its top edge, its name first
+/// and the chosen box's reversed.
 fn paint(
     frame: &mut Frame,
     area: Rect,
     offset: (u32, u32),
     (boxes, canvas): (&crate::logos::Boxes, &Canvas),
-    (level, chosen): (&Level, Option<&str>),
-    colour_of: &dyn Fn(&LevelPart) -> ratatui::style::Color,
+    (nodes, chosen): (&[Node], Option<&str>),
+    colour_of: &dyn Fn(&Node) -> ratatui::style::Color,
     theme: &Theme,
 ) {
-    let part_of = |at: usize| {
-        boxes
-            .boxes
-            .get(at)
-            .and_then(|placed| level.parts.iter().find(|part| part.part == placed.part))
-    };
-    let colours: Vec<ratatui::style::Color> = (0..boxes.boxes.len())
-        .map(|at| part_of(at).map_or(theme.dim, colour_of))
+    let drawn: Vec<Option<&Node>> = boxes
+        .boxes
+        .iter()
+        .map(|placed| nodes.iter().find(|node| node.key == placed.part))
+        .collect();
+    let colours: Vec<ratatui::style::Color> = drawn
+        .iter()
+        .map(|node| node.map_or(theme.dim, colour_of))
         .collect();
     let buffer = frame.buffer_mut();
     for row in 0..area.height {
@@ -673,52 +850,59 @@ fn paint(
             }
         }
     }
-    for (at, placed) in boxes.boxes.iter().enumerate() {
-        let Some(part) = part_of(at) else {
+    for ((placed, node), colour) in boxes.boxes.iter().zip(&drawn).zip(&colours) {
+        let Some(node) = node else {
             continue;
         };
-        let middle = placed.row.saturating_add(placed.height / 2);
-        let start = placed.column.saturating_add(2);
-        // A name is drawn only where its box's left edge is on screen, so a
-        // wide character is never cut at the view's edge.
-        let (Some(x), Some(y)) = (start.checked_sub(offset.0), middle.checked_sub(offset.1)) else {
-            continue;
-        };
-        if x >= u32::from(area.width) || y >= u32::from(area.height) {
-            continue;
-        }
-        let room = placed
-            .width
-            .saturating_sub(4)
-            .min(u32::from(area.width) - x);
-        let name = text::truncate(
-            &text::controls_shown(&part.name),
-            usize::try_from(room).unwrap_or(0),
-        );
-        let mut style = Style::default().fg(colours.get(at).copied().unwrap_or(theme.fg));
-        if chosen == Some(part.part.as_str()) {
-            style = style
+        let mut name = Style::default().fg(*colour);
+        if chosen == Some(node.key.as_str()) {
+            name = name
                 .bg(theme.cursor_bg)
                 .fg(theme.cursor_fg)
                 .add_modifier(Modifier::BOLD);
         }
-        let (x, y) = (
-            area.x + u16::try_from(x).unwrap_or(0),
-            area.y + u16::try_from(y).unwrap_or(0),
-        );
-        buffer.set_stringn(x, y, &name, usize::try_from(room).unwrap_or(0), style);
+        let purpose = Style::default().fg(theme.dim);
+        let styles = std::iter::once(name).chain(std::iter::repeat(purpose));
+        // The box's edges are its first and last row, whatever the label says.
+        let rows = 1..placed.height.saturating_sub(1);
+        for ((down, words), style) in rows.zip(&node.label).zip(styles) {
+            let at = (
+                placed.column.saturating_add(2),
+                placed.row.saturating_add(down),
+            );
+            // Drawn only where its box's left edge is on screen, so a wide
+            // character is never cut at the view's edge.
+            let (Some(x), Some(y)) = (at.0.checked_sub(offset.0), at.1.checked_sub(offset.1))
+            else {
+                continue;
+            };
+            if x >= u32::from(area.width) || y >= u32::from(area.height) {
+                continue;
+            }
+            let room = placed
+                .width
+                .saturating_sub(4)
+                .min(u32::from(area.width) - x);
+            let room = usize::try_from(room).unwrap_or(0);
+            let words = text::truncate(&text::controls_shown(words), room);
+            let (x, y) = (
+                area.x + u16::try_from(x).unwrap_or(0),
+                area.y + u16::try_from(y).unwrap_or(0),
+            );
+            buffer.set_stringn(x, y, &words, room, style);
+        }
     }
 }
 
-/// A level that is not drawn in boxes, as a list of its parts with their
-/// figure, and why it is not drawn.
+/// A level that is not drawn in boxes, as a list of what it holds, and why it
+/// is not drawn.
 fn listed(
     frame: &mut Frame,
     area: Rect,
-    level: &Level,
+    nodes: &[Node],
     chosen: Option<&str>,
     why: &str,
-    colour_of: &dyn Fn(&LevelPart) -> ratatui::style::Color,
+    colour_of: &dyn Fn(&Node) -> ratatui::style::Color,
     theme: &Theme,
 ) {
     let width = usize::from(area.width);
@@ -731,56 +915,62 @@ fn listed(
     )];
     let rows = usize::from(area.height).saturating_sub(1);
     let at = chosen
-        .and_then(|chosen| level.parts.iter().position(|part| part.part == chosen))
+        .and_then(|chosen| nodes.iter().position(|node| node.key == chosen))
         .unwrap_or(0);
     let first = at.saturating_sub(rows.saturating_sub(1));
-    for part in level.parts.iter().skip(first).take(rows) {
-        let mut style = Style::default().fg(colour_of(part));
-        if chosen == Some(part.part.as_str()) {
+    for node in nodes.iter().skip(first).take(rows) {
+        let mut style = Style::default().fg(colour_of(node));
+        if chosen == Some(node.key.as_str()) {
             style = style.bg(theme.cursor_bg).fg(theme.cursor_fg);
         }
-        let under = match part.children {
-            0 => String::new(),
-            children => format!(" ({children} under it)"),
-        };
+        let name = node.label.first().map_or("", String::as_str);
+        let said = format!("   {name}{}", node.beside);
         lines.push(Line::styled(
-            text::truncate(
-                &format!("   {}{under}", text::controls_shown(&part.name)),
-                width,
-            ),
+            text::truncate(&text::controls_shown(&said), width),
             style,
         ));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// The panel of the chosen part's facets, titled by the part.
+/// The panel of what is chosen, titled by it: of a component, what it is for
+/// and what it uses, and of a part of the graph its facets.
 fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme) {
-    let part = view.chosen_part().cloned();
-    let title = part.as_ref().map_or_else(
-        || "No part chosen".to_owned(),
-        |part| part_title(&part.part, &part.kind),
+    let node = view.chosen_node();
+    let title = node.map_or_else(
+        || "Nothing chosen".to_owned(),
+        |node| part_title(&node.key, &node.kind),
     );
     let border = Border::of(false, theme);
     let block = pane(on_edge(&title, area.width), border, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let Some(part) = part else {
+    let Some(node) = node else {
         return;
     };
     let width = usize::from(inner.width);
-    let lines = match view.facets.get(&part.part) {
-        None => vec![dim("Reading this part from Logos…", width, theme)],
-        Some(Reading::Failed(why)) => {
-            return note(
-                frame,
-                inner,
-                &format!("Logos could not read this part: {why}"),
-                theme,
-            );
+    let mut lines = view
+        .shown()
+        .and_then(|shown| shown.structure.as_ref())
+        .map_or_else(Vec::new, |structure| {
+            component_lines(structure, &node.key, view.detail, width, theme)
+        });
+    if let Some(part) = &node.part {
+        if !lines.is_empty() {
+            lines.push(rule(width, theme));
         }
-        Some(Reading::Read(facets)) => facet_lines(facets, view.detail, width, theme),
-    };
+        match view.facets.get(part) {
+            None => lines.push(dim("Reading this part from Logos…", width, theme)),
+            Some(Reading::Failed(why)) => {
+                let said = format!("Logos could not read this part: {why}");
+                let rows = text::wrap(&text::controls_shown(&said), width.max(1));
+                lines.extend(rows.iter().map(|row| dim(row, width, theme)));
+            }
+            Some(Reading::Read(facets)) => {
+                lines.extend(facet_lines(facets, view.detail, width, theme));
+            }
+        }
+    }
     let (held, rows) = (lines.len(), usize::from(inner.height));
     view.panel_scroll = view.panel_scroll.min(held.saturating_sub(rows));
     let shown: Vec<Line> = lines
@@ -801,7 +991,7 @@ fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::logos::{Boxes, Placed};
+    use crate::logos::{Boxes, Component, LevelPart, Placed, Uses};
 
     fn part(name: &str, children: usize, tokens: u64) -> LevelPart {
         LevelPart {
@@ -841,13 +1031,21 @@ mod tests {
         }
     }
 
+    /// The view turned to the folders before anything was asked.
+    fn on_folders() -> LogosView {
+        LogosView {
+            top: Place::Folder(None),
+            ..LogosView::default()
+        }
+    }
+
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     #[test]
     fn opening_asks_for_the_root_and_its_answer_asks_for_the_first_part() {
-        let mut view = LogosView::default();
+        let mut view = on_folders();
         view.opened();
         assert_eq!(view.take_asks(), [Asked::Level(None)]);
         view.opened();
@@ -861,7 +1059,7 @@ mod tests {
 
     #[test]
     fn holding_an_arrow_asks_for_one_part_at_a_time_and_the_one_on_screen_after() {
-        let mut view = LogosView::default();
+        let mut view = on_folders();
         view.opened();
         assert_eq!(view.take_asks(), [Asked::Level(None)]);
         view.answered(Answer::Level {
@@ -875,7 +1073,10 @@ mod tests {
         view.on_key(key(KeyCode::Right));
         view.on_key(key(KeyCode::Right));
         assert_eq!(view.take_asks(), [], "a is still being read");
-        assert_eq!(view.chosen_part().map(|part| part.name.as_str()), Some("c"));
+        assert_eq!(
+            view.chosen_node().map(|node| node.label[0].as_str()),
+            Some("c")
+        );
         view.answered(Answer::Part {
             part: "src/a".to_owned(),
             read: Err("stopped".to_owned()),
@@ -885,7 +1086,7 @@ mod tests {
 
     #[test]
     fn enter_goes_into_a_part_that_holds_parts_and_backspace_comes_out_to_it() {
-        let mut view = LogosView::default();
+        let mut view = on_folders();
         view.opened();
         view.answered(Answer::Level {
             at: None,
@@ -893,17 +1094,20 @@ mod tests {
         });
         let _ = view.take_asks();
         view.on_key(key(KeyCode::Enter));
-        assert_eq!(view.at(), None, "a holds nothing to go into");
+        assert_eq!(view.at(), Place::Folder(None), "a holds nothing to go into");
         view.on_key(key(KeyCode::Right));
         view.on_key(key(KeyCode::Enter));
-        assert_eq!(view.at().as_deref(), Some("src/b"));
+        assert_eq!(view.at(), Place::Folder(Some("src/b".to_owned())));
         assert!(
             view.take_asks()
                 .contains(&Asked::Level(Some("src/b".to_owned())))
         );
         view.on_key(key(KeyCode::Backspace));
-        assert_eq!(view.at(), None);
-        assert_eq!(view.chosen_part().map(|part| part.name.as_str()), Some("b"));
+        assert_eq!(view.at(), Place::Folder(None));
+        assert_eq!(
+            view.chosen_node().map(|node| node.label[0].as_str()),
+            Some("b")
+        );
     }
 
     #[test]
@@ -938,7 +1142,7 @@ mod tests {
 
     #[test]
     fn a_drawing_smaller_than_its_pane_stands_in_the_middle_of_it() {
-        let mut view = LogosView::default();
+        let mut view = on_folders();
         view.opened();
         view.answered(Answer::Level {
             at: None,
@@ -962,7 +1166,7 @@ mod tests {
 
     #[test]
     fn a_drawing_scrolled_in_a_small_pane_is_whole_again_in_a_large_one() {
-        let mut view = LogosView::default();
+        let mut view = on_folders();
         view.opened();
         view.answered(Answer::Level {
             at: None,
@@ -980,5 +1184,138 @@ mod tests {
         let large = drawn(&mut view, (200, 40));
         assert!(large.iter().any(|row| row.contains("p0")), "{large:#?}");
         assert!(large.iter().any(|row| row.contains("p8")), "{large:#?}");
+    }
+
+    /// A structure of `a` using `b`, `a` one folder that opens and `b` a
+    /// module of one file, each box with a row of what it is for.
+    fn structure(at: &[&str], unfit: &[&str]) -> Structure {
+        let component = |name: &str, opens, part: Option<&str>| Component {
+            name: name.to_owned(),
+            kind: "component".to_owned(),
+            purpose: Some(format!("What {name} is for.")),
+            label: vec![name.to_owned(), format!("What {name} is for")],
+            holds: vec![format!("src/{name}")],
+            more_held: 0,
+            part: part.map(str::to_owned),
+            files: 1,
+            opens,
+            tokens: 10,
+            cache_read: 0,
+            lines: 5,
+        };
+        let placed = |name: &str, row| Placed {
+            part: name.to_owned(),
+            column: 0,
+            row,
+            width: 21,
+            height: 4,
+        };
+        Structure {
+            at: at.iter().map(|&name| name.to_owned()).collect(),
+            said: "as written".to_owned(),
+            components: vec![
+                component("a", true, None),
+                component("b", false, Some("src/b.rs")),
+            ],
+            links: vec![Uses {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+                uses: 7,
+            }],
+            tests: 0,
+            unfit: unfit.iter().map(|&said| said.to_owned()).collect(),
+            left_out: 0,
+            drawing: Drawing::Boxes(Boxes {
+                columns: 21,
+                rows: 10,
+                boxes: vec![placed("a", 0), placed("b", 6)],
+                lines: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_view_opens_on_the_structure_and_goes_from_a_component_to_a_module_to_its_parts() {
+        let mut view = LogosView::default();
+        view.opened();
+        assert_eq!(view.take_asks(), [Asked::Structure(Vec::new())]);
+        view.answered(Answer::Structure {
+            at: Vec::new(),
+            read: Ok(structure(&[], &[])),
+        });
+        assert_eq!(view.take_asks(), [], "a is no one part of the graph");
+
+        view.on_key(key(KeyCode::Enter));
+        assert_eq!(view.take_asks(), [Asked::Structure(vec!["a".to_owned()])]);
+        view.answered(Answer::Structure {
+            at: vec!["a".to_owned()],
+            read: Ok(structure(&["a"], &[])),
+        });
+        view.on_key(key(KeyCode::Down));
+        assert_eq!(view.take_asks(), [Asked::Part("src/b.rs".to_owned())]);
+
+        view.on_key(key(KeyCode::Enter));
+        assert_eq!(view.at(), Place::Folder(Some("src/b.rs".to_owned())));
+        view.on_key(key(KeyCode::Backspace));
+        assert_eq!(
+            view.chosen_node().map(|node| node.key.as_str()),
+            Some("b"),
+            "the module come out of is chosen"
+        );
+        view.on_key(key(KeyCode::Backspace));
+        assert_eq!(view.at(), Place::default());
+    }
+
+    #[test]
+    fn f_turns_to_the_folders_from_their_root_and_back_to_the_top_of_the_structure() {
+        let mut view = LogosView::default();
+        view.opened();
+        view.answered(Answer::Structure {
+            at: Vec::new(),
+            read: Err("no such method".to_owned()),
+        });
+        let _ = view.take_asks();
+        view.on_key(key(KeyCode::Char('f')));
+        assert_eq!(view.take_asks(), [Asked::Level(None)]);
+        view.on_key(key(KeyCode::Char('f')));
+        assert_eq!(view.at(), Place::default());
+    }
+
+    #[test]
+    fn a_structure_is_never_coloured_by_what_logos_does_not_give_it() {
+        let mut view = on_folders();
+        for _ in 0..3 {
+            view.on_key(key(KeyCode::Char('c')));
+        }
+        assert_eq!(view.colour(), Colour::Decisions);
+        view.on_key(key(KeyCode::Char('f')));
+        assert_eq!(view.colour(), Colour::Tokens);
+        view.on_key(key(KeyCode::Char('c')));
+        assert_eq!(view.colour(), Colour::Changes);
+        view.on_key(key(KeyCode::Char('c')));
+        assert_eq!(view.colour(), Colour::Tokens);
+    }
+
+    #[test]
+    fn a_box_holds_what_its_component_is_for_and_the_foot_how_much_no_longer_fits() {
+        let mut view = LogosView::default();
+        view.opened();
+        view.answered(Answer::Structure {
+            at: Vec::new(),
+            read: Ok(structure(
+                &[],
+                &["`b` holds `src/c.rs`, and no code is there now"],
+            )),
+        });
+        let rows = drawn(&mut view, (120, 30));
+        assert!(
+            rows.iter().any(|row| row.contains("│ What b is for     │")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("1 claim no longer fits the code · d")),
+            "{rows:#?}"
+        );
     }
 }

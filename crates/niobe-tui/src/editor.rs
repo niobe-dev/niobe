@@ -1663,7 +1663,7 @@ impl Editor {
     }
 
     /// A key while the card is open and the file is read: Esc or `l` closes
-    /// it, `d` lists every decision or the newest few, and the page keys
+    /// it, `d` turns the detail on or off, and the page keys
     /// scroll it. Any other key is the file's, and a file being edited
     /// takes every key, as typing.
     fn on_card_key(&mut self, key: KeyEvent) -> bool {

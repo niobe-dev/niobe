@@ -1124,11 +1124,71 @@ fn logos_on(level: Result<niobe_tui::logos::Level, String>) -> App {
     app.perform(niobe_tui::menu::Action::Screen(
         niobe_tui::screen::Screen::Logos,
     ));
+    app.logos_answered(niobe_tui::logos::Answer::Structure {
+        at: Vec::new(),
+        read: Err("not read here".to_owned()),
+    });
+    app.on_key(key(KeyCode::Char('f')));
     let _ = app.take_logos_asks();
     app.logos_answered(niobe_tui::logos::Answer::Level {
         at: None,
         read: level,
     });
+    app
+}
+
+/// The Logos view on the structure, its detail open: a component's name, what
+/// it is for and what it holds are a file's a clone brings.
+fn logos_structure(p: &str) -> App {
+    use niobe_tui::logos::{Answer, Boxes, Component, Drawing, Placed, Structure, Uses};
+    let component = |name: &str| Component {
+        name: format!("{name}{p}"),
+        kind: format!("component{p}"),
+        purpose: Some(format!("runs {p}")),
+        label: vec![format!("{name}{p}"), format!("runs {p}")],
+        holds: vec![format!("src/{name}{p}")],
+        more_held: 0,
+        part: None,
+        files: 1,
+        opens: true,
+        tokens: 1,
+        cache_read: 0,
+        lines: 1,
+    };
+    let placed = |name: &str, column| Placed {
+        part: format!("{name}{p}"),
+        column,
+        row: 0,
+        width: 24,
+        height: 4,
+    };
+    let mut app = running_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    app.logos_answered(Answer::Structure {
+        at: Vec::new(),
+        read: Ok(Structure {
+            at: Vec::new(),
+            said: format!("written {p}"),
+            components: vec![component("alpha"), component("beta")],
+            links: vec![Uses {
+                from: format!("alpha{p}"),
+                to: format!("beta{p}"),
+                uses: 3,
+            }],
+            tests: 1,
+            unfit: vec![format!("gone {p}")],
+            left_out: 0,
+            drawing: Drawing::Boxes(Boxes {
+                columns: 60,
+                rows: 4,
+                boxes: vec![placed("alpha", 0), placed("beta", 30)],
+                lines: Vec::new(),
+            }),
+        }),
+    });
+    app.on_key(key(KeyCode::Char('d')));
     app
 }
 
@@ -1296,6 +1356,7 @@ const SITES: &[Site] = &[
     ),
     ("editor-conflict", editor_conflict, "Compare"),
     ("editor-compared", editor_compared, "on disk"),
+    ("logos-structure", logos_structure, "runs"),
     ("logos-boxes", logos_boxes, "alpha"),
     ("logos-matrix", logos_matrix, "tangled"),
     ("logos-panel", logos_panel, "because"),

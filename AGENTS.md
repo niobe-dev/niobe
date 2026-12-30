@@ -37,6 +37,10 @@ and is deliberately not part of the public repository. It never overrides §4.
 
 A Cargo workspace. The crate graph is the architecture: who may depend on whom is enforced in CI.
 
+`.logos/structure.toml` names what Niobe is made of — its crates and the groups of modules inside
+the larger ones, each with what it is for — for `logos structure` and the Logos view: a new file
+goes in the component it belongs to, and one none holds is drawn as `everything else`.
+
 At the root beside this file: `PRINCIPLES.md` is the binding standard a change is graded against —
 each principle with its trigger, its check and a Niobe example, the change-risk tiers, the review
 ownership matrix, the one severity rubric every reviewer cites, and the order a change is made
@@ -797,17 +801,25 @@ reviewers that encode both, for an agent working in this tree.
   time it opens, never waited on — read in `detail.rs`'s dialog, its lines broken
   between words. `logos.rs` is the trait the loop asks, once a tick and never waiting, what the
   binary has to tell the operator of Logos — not installed, stopped, refusing what it was told —
-  each said as a notice kept with the session, and what the Logos view draws — a level of the code
-  graph laid out and a part's four facets, asked and answered on a later tick, in plain types
+  each said as a notice kept with the session, and what the Logos view draws — a level of what
+  the repository is made of or of its code graph laid out, and a part's four facets, asked and answered on a later tick, in plain types
   whose every figure is Logos' own — and what the Editor draws — the card of the part under the
   cursor, asked by `<path>:<line>`, and the lines of a file decisions stand on (`FileMarks`) —
   or why it cannot be asked. `logos_view.rs` is that view, on
-  F4 and `/logos`, its graph and its panel each a pane framed as the Session's are: the level as
+  F4 and `/logos`, its graph and its panel each a pane framed as the Session's are, opening on what
+  the repository is made of (`Asked::Structure`), each component's box holding its name and what it
+  is for, Enter going into one, then a module, then the parts of the code graph under it, and `f`
+  turning to that graph from the repository's root (`Asked::Level`) and back: the level as
   boxes and lines where Logos placed them, in the middle of its pane where it is smaller, painted by
   `logos_paint.rs` as Logos paints its own drawing, a level Logos drew as a matrix or one past
   what a canvas holds listed instead, each box coloured in thirds of the level's largest total by
-  the figure `c` turns to, the box chosen kept on screen as the arrows move among them, Enter
-  going into a part and Backspace out, and beside it a panel of the chosen part's facets.
+  the figure `c` turns to — a component's its tokens or its lines alone, since Logos gives it no
+  count one commit or decision on two of its parts would be in twice — the box chosen kept on
+  screen as the arrows move among them, Backspace going out to the box come out of, and beside it a
+  panel of the box chosen. `logos_structure.rs` draws a component's: what it is for, as whoever
+  named it wrote, what it uses and what uses it, a bar beside each count on one scale, what it
+  holds and, in the detail, who named it and where what was written no longer fits the code, which
+  the graph's foot counts; one that is a single part of the graph has that part's facets under it.
   `logos_facets.rs` draws those, for the panel and for the Editor's card alike: its decisions — the
   newest few, or with the detail `d` shows all of them with why, each that is not the operator's by
   the commit that brought it in opening its byline with whose it is (someone else's, whose not
@@ -1058,13 +1070,13 @@ reviewers that encode both, for an agent working in this tree.
   owns it, at the head of a process group of its own the reaper is told of, each request answered
   within thirty seconds or the group stopped, and started again for the next; that it is not
   installed is said once, and a refusal, a stop or a hang each time, to the shell's `Logos`.
-  The Logos view's reads go to the same `logos serve` on the same thread — `drawn` for a level
-  and `node` for a part, and the Editor's `node` for its card and `marks` for a file's gutter, at the 20,000 tokens Logos allows at most — wherever `logos` is
+  The Logos view's reads go to the same `logos serve` on the same thread — `structure` for a level of
+  what the repository is made of, `drawn` for one of its code graph and `node` for a part, and the Editor's `node` for its card and `marks` for a file's gutter, at the 20,000 tokens Logos allows at most — wherever `logos` is
   installed, records kept or not, since a read writes nothing into the repository, each answered
   within two minutes, since a part's first read reads the history, and read by
   `logos_answers.rs` into the shell's plain types, each list held to ten thousand items and a
   facet Logos did not read carried as its reason, never a zero; its `tests/fixtures/logos/`
-  holds what `logos` printed for a level and a part, whose README carries the `jq` the figures
+  holds what `logos` printed for a level of each and a part, whose README carries the `jq` the figures
   its tests hold, and the panel drawn from them, were read off with. Where `logos` is not
   installed, the view says so and where it is installed from.
   Where `logos` is installed it also keeps a file for Logos' MCP server, which the CLI runs and
@@ -1834,7 +1846,8 @@ Where tests live:
     twenty sub-agents and among nearly as many as the calls, and with
     2,000 fragments of a reply folded before each, each against 16 ms — and the Logos view over
     the same 50,000 files, on a level of forty parts drawn and walked with the arrows, each part's
-    facets taken in as it is chosen, and on a level of 2,000 parts Logos sent as a matrix, listed,
+    facets taken in as it is chosen, on a level of forty components, each with its purpose in its
+    box, walked the same way, and on a level of 2,000 parts Logos sent as a matrix, listed,
     each against 16 ms. It is a test binary of its own and its
     tests take turns on a lock, so that nothing shares their cores, and each asserts the median
     of 31 frames so that a frame the scheduler interrupted cannot fail it. The frames are timed

@@ -108,7 +108,7 @@ pub(crate) fn facet_lines(
     lines
 }
 
-fn rule(width: usize, theme: &Theme) -> Line<'static> {
+pub(crate) fn rule(width: usize, theme: &Theme) -> Line<'static> {
     Line::styled("─".repeat(width), Style::default().fg(theme.frame))
 }
 
@@ -116,13 +116,17 @@ pub(crate) fn dim(words: &str, width: usize, theme: &Theme) -> Line<'static> {
     Line::styled(text::truncate(words, width), Style::default().fg(theme.dim))
 }
 
-fn plain(words: &str, width: usize, theme: &Theme) -> Line<'static> {
+pub(crate) fn plain(words: &str, width: usize, theme: &Theme) -> Line<'static> {
     Line::styled(text::truncate(words, width), Style::default().fg(theme.fg))
 }
 
 /// A row of `left` from its first cell and `right` against its last, `left`
 /// cut where the two would meet: the figures are what a row is read for.
-fn sided(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+pub(crate) fn sided(
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+) -> Line<'static> {
     let taken: usize = right.iter().map(|span| text::width(&span.content)).sum();
     let mut room = width.saturating_sub(taken + usize::from(taken > 0));
     let mut spans = Vec::with_capacity(left.len() + right.len() + 1);
@@ -139,7 +143,13 @@ fn sided(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> L
 /// Pushes a facet's heading: its name, and what is to be known of its
 /// figures beside it, or under it where the row has no room for both, since
 /// a figure's label is not to be cut away.
-fn heading(lines: &mut Vec<Line<'static>>, name: &str, note: &str, width: usize, theme: &Theme) {
+pub(crate) fn heading(
+    lines: &mut Vec<Line<'static>>,
+    name: &str,
+    note: &str,
+    width: usize,
+    theme: &Theme,
+) {
     let name_span = Span::styled(
         text::truncate(name, width),
         Style::default().fg(theme.hot).add_modifier(Modifier::BOLD),
@@ -154,7 +164,7 @@ fn heading(lines: &mut Vec<Line<'static>>, name: &str, note: &str, width: usize,
 }
 
 /// A figure as the panel writes it: grouped in thousands.
-fn figure(n: u64) -> String {
+pub(crate) fn figure(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (at, digit) in digits.chars().enumerate() {
@@ -167,7 +177,7 @@ fn figure(n: u64) -> String {
 }
 
 /// `n` of what `one` names, with an `s` where there are others than one.
-fn counted(n: u64, one: &str) -> String {
+pub(crate) fn counted(n: u64, one: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{} {one}{plural}", figure(n))
 }
@@ -176,7 +186,11 @@ fn counted(n: u64, one: &str) -> String {
 /// `most`: the first in its colour, then the second in its own. It is drawn
 /// to the half cell and in the upper half of its row, and a figure that is
 /// anything at all has some of it.
-fn bar((first, second): ((u64, Color), (u64, Color)), most: u64, width: usize) -> Line<'static> {
+pub(crate) fn bar(
+    (first, second): ((u64, Color), (u64, Color)),
+    most: u64,
+    width: usize,
+) -> Line<'static> {
     let total = u128::from(first.0) + u128::from(second.0);
     let cells = width as u128;
     // Counted in half cells, to the nearest, but some for any figure at all,

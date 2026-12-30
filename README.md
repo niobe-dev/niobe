@@ -169,10 +169,18 @@ changes, keeping your place, and the lines that changed flash for a moment; `f` 
 opening whichever file the newest call works in, at the first line the session changed there.
 
 F4 (or `/logos`) opens the Logos view, where [Logos](https://github.com/niobe-dev/logos) is
-installed: the repository's code graph one level at a time, each part a box where Logos laid it out
-and each use a line, coloured by what Logos knows of it — the tokens shared out to it, the lines
-changed, the bug fixes or the decisions, `c` turning between them. The arrows choose a part, Enter
-goes into it and Backspace back out. Beside the graph is what Logos knows of the part chosen: its
+installed. It opens on what the repository is made of: its components, each a box that says what it
+is for, laid out above the ones it uses. The names and what each is for come from
+`.logos/structure.toml`, which you or an agent write and review like code; the lines between them
+are read off the code, and the view says where the file no longer fits it. Without that file, the
+components are the packages the manifests name, and inside one the modules, put into groups by the
+uses between them. Enter goes into a component, then a module, then the types and functions in it,
+and Backspace back out. Beside it is what the component chosen is for, what it uses and what uses
+it, each a bar beside its count, and what it holds. `f` turns to the folders and files instead.
+
+The arrows choose a box, and each is coloured by what Logos knows of it: the tokens shared out to
+it or the lines changed, and in the code graph the bug fixes or the decisions too, `c` turning
+between them. For a part of the code, the panel shows its
 decisions, the work done on it, and the tokens each model spent on it. The work is a bar for each
 type of work, as long as the lines its commits added and removed, then the agents' own edits. The
 tokens are a bar for each model, the most first, shared out among the places each turn worked on —

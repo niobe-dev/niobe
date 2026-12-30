@@ -113,7 +113,7 @@ impl Decided {
                 }
                 Some(_) | None => Some(Answer::Part { part, read }),
             },
-            Answer::Level { .. } => Some(answer),
+            Answer::Structure { .. } | Answer::Level { .. } => Some(answer),
         }
     }
 

@@ -2101,7 +2101,7 @@ mod tests {
         }
     }
 
-    /// Logos answering each level asked with no parts, a tick later.
+    /// Logos answering each level asked with why it could not be read, a tick later.
     #[derive(Debug, Default)]
     struct Answering {
         asked: Vec<crate::logos::Asked>,
@@ -2118,8 +2118,8 @@ mod tests {
         }
 
         fn ask(&mut self, asked: crate::logos::Asked) {
-            if let crate::logos::Asked::Level(at) = &asked {
-                self.owed.push_back(crate::logos::Answer::Level {
+            if let crate::logos::Asked::Structure(at) = &asked {
+                self.owed.push_back(crate::logos::Answer::Structure {
                     at: at.clone(),
                     read: Err("no index".to_owned()),
                 });
@@ -2142,7 +2142,7 @@ mod tests {
         fold_logos(&mut app, &mut kept, &mut logos);
         fold_logos(&mut app, &mut kept, &mut logos);
 
-        assert_eq!(logos.asked, [crate::logos::Asked::Level(None)]);
+        assert_eq!(logos.asked, [crate::logos::Asked::Structure(Vec::new())]);
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
         terminal

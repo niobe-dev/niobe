@@ -2967,7 +2967,7 @@ fn a_hundred_thousand_line_file_marked_with_decisions_scrolls_and_takes_keys_ins
         .into_iter()
         .filter_map(|asked| match asked {
             Asked::Marks(path) => Some(path),
-            Asked::Level(_) | Asked::Part(_) => None,
+            Asked::Structure(_) | Asked::Level(_) | Asked::Part(_) => None,
         })
         .collect();
     assert_eq!(
@@ -3445,6 +3445,11 @@ fn logos_over_a_large_repository(level: niobe_tui::logos::Level) -> App {
     app.perform(niobe_tui::menu::Action::Screen(
         niobe_tui::screen::Screen::Logos,
     ));
+    app.logos_answered(niobe_tui::logos::Answer::Structure {
+        at: Vec::new(),
+        read: Err("not read here".to_owned()),
+    });
+    app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
     let _ = app.take_logos_asks();
     app.logos_answered(niobe_tui::logos::Answer::Level {
         at: None,
@@ -3498,6 +3503,102 @@ fn a_logos_level_of_forty_parts_over_fifty_thousand_files_redraws_and_moves_insi
         still <= FRAME_BUDGET && moving <= FRAME_BUDGET,
         "a Logos level of {LOGOS_PARTS} parts over {EDITOR_FILES} files took {still:?} a \
          frame and {moving:?} a frame with an arrow, over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A structure of as many components as Logos draws, each with what it is
+/// for in its box and using every one after it, so the panel's bars are as
+/// many as they can be.
+fn logos_structure(components: usize) -> niobe_tui::logos::Structure {
+    use niobe_tui::logos::{Boxes, Component, Drawing, Placed, Structure, Uses};
+    let name = |n: usize| format!("component_{n:02}");
+    let at = |n: usize| u32::try_from(n).expect("a few components");
+    Structure {
+        at: Vec::new(),
+        said: "named in .logos/structure.toml".to_owned(),
+        components: (0..components)
+            .map(|n| Component {
+                name: name(n),
+                kind: "component".to_owned(),
+                purpose: Some("Keeps one thing the others ask it for. ".repeat(4)),
+                label: vec![
+                    name(n),
+                    "Keeps one thing the".to_owned(),
+                    "others ask it for".to_owned(),
+                ],
+                holds: (0..50).map(|file| format!("src/{n}/{file}.rs")).collect(),
+                more_held: 1_200,
+                part: None,
+                files: 1_250,
+                opens: true,
+                tokens: 1_000 * u64::from(at(n)),
+                cache_read: 0,
+                lines: 7,
+            })
+            .collect(),
+        links: (0..components)
+            .flat_map(|from| (from + 1..components).map(move |to| (from, to)))
+            .map(|(from, to)| Uses {
+                from: name(from),
+                to: name(to),
+                uses: 12,
+            })
+            .collect(),
+        tests: 900,
+        unfit: Vec::new(),
+        left_out: 0,
+        drawing: Drawing::Boxes(Boxes {
+            columns: 8 * 26,
+            rows: at(components.div_ceil(8)) * 7,
+            boxes: (0..components)
+                .map(|n| Placed {
+                    part: name(n),
+                    column: at(n % 8) * 26,
+                    row: at(n / 8) * 7,
+                    width: 24,
+                    height: 5,
+                })
+                .collect(),
+            lines: Vec::new(),
+        }),
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_structure_of_forty_components_redraws_and_moves_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = editor_over_a_large_repository();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    app.logos_answered(niobe_tui::logos::Answer::Structure {
+        at: Vec::new(),
+        read: Ok(logos_structure(LOGOS_PARTS)),
+    });
+    app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let first = screen(&mut app, 200, 60);
+    assert!(
+        first.contains("others ask it for") && first.contains("Uses"),
+        "the components and the panel are what is timed:\n{first}"
+    );
+    let mut frames: Vec<Duration> = (0..FRAMES)
+        .map(|_| {
+            let started = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    frames.sort_unstable();
+    let moving = frames[FRAMES / 2];
+
+    assert!(
+        moving <= FRAME_BUDGET,
+        "a structure of {LOGOS_PARTS} components took {moving:?} a frame with an arrow, over the \
+         {FRAME_BUDGET:?} budget"
     );
 }
 
