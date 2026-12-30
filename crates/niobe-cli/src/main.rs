@@ -2231,14 +2231,10 @@ again, and `niobe trust` shows what it sets, values included, and asks too.";
 /// is more than their hooks, and a session missing the project's
 /// instructions has no other explanation on screen.
 const PROJECT_WITHHELD: &str = "\
-The claude CLI was started without this repository's \
-.claude/settings.json, .claude/settings.local.json and .mcp.json, or the .mcp.json of \
-any directory above it: none of their \
-hooks, MCP servers, environment or permission rules are in force, and nor are the \
-project's CLAUDE.md, skills, agents and commands, which the CLI loads with them. It was \
-started with CLAUDE_CODE_DISABLE_CRON=1 too, whatever your config says, which turns off \
-the scheduler that fires the tasks in .claude/scheduled_tasks.json unless a settings file \
-it loads sets the variable back.";
+The claude CLI was started without this repository's settings for it (.claude/settings.json, \
+.claude/settings.local.json, .mcp.json): none of its hooks, MCP servers, environment, permission \
+rules, CLAUDE.md, skills, agents or commands are in force. Its scheduler was started off too \
+(CLAUDE_CODE_DISABLE_CRON=1).";
 
 /// What a session began on: whether under a repository config trusted as
 /// it stood, the profile it runs, and what it read of the repository then.
@@ -2467,17 +2463,17 @@ fn say_untrusted(app: App, loaded: &config::Loaded, refused: Option<&str>) -> Ap
 }
 
 /// What is said where the CLI is started without the repository's own
-/// settings ([`PROJECT_WITHHELD`]), and, where some of them cannot be agreed
-/// to as they stand, which and why: no question about them comes again
-/// until they can be agreed to or are gone, so this is where the operator
-/// learns it.
+/// settings ([`PROJECT_WITHHELD`]), and, before it, where some of them
+/// cannot be agreed to as they stand, which and why: no question about them
+/// comes again until they can be agreed to or are gone, so this is where the
+/// operator learns it, and it is what they can put right.
 fn withheld(loaded: &config::Loaded) -> String {
     let left_out = consent::left_out(&loaded.unagreeable);
     match left_out.is_empty() {
         true => PROJECT_WITHHELD.to_owned(),
         false => format!(
-            "{PROJECT_WITHHELD} Some of them cannot be agreed to as they stand, and none of \
-             them is asked about again until those can be agreed to or are gone: {}",
+            "Not trusted, and not asked about again while it stands like this: {}. \
+             {PROJECT_WITHHELD}",
             left_out.join("; ")
         ),
     }
@@ -4024,6 +4020,33 @@ mod tests {
             !attach.project_settings,
             "the backend would load them anyway"
         );
+    }
+
+    /// Where one of the settings cannot be agreed to, that file and why are
+    /// what the notice opens on, since nothing else in it can be put right.
+    #[test]
+    fn a_setting_that_cannot_be_agreed_to_is_said_before_what_was_left_out() {
+        let loaded = config::Loaded {
+            config: niobe_config::Config::default(),
+            searched: Vec::new(),
+            untrusted: None,
+            implied: false,
+            unagreeable: vec![config::Attached {
+                path: PathBuf::from("/r/hooks/run"),
+                text: config::Contents::Unreadable("it is not text".to_owned()),
+                profiles: vec![".claude/settings.json".to_owned()],
+                settings: false,
+                json: false,
+                project: Some(".claude/settings.json".to_owned()),
+            }],
+            snapshot: config::Snapshot::default(),
+        };
+
+        let said = withheld(&loaded);
+
+        let why = said.find("/r/hooks/run cannot be read: it is not text");
+        let left_out = said.find(PROJECT_WITHHELD);
+        assert!(why.is_some() && why < left_out, "{said}");
     }
 
     /// A file of the repository's as a snapshot holds it, holding `held`:
