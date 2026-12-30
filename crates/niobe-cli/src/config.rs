@@ -31,6 +31,7 @@ use niobe_config::trust::Trusted;
 use niobe_config::{Config, FILE_NAME, Selected, Settings};
 use niobe_tui::app::SelectedProfile;
 
+use crate::command_words::{KEYWORDS, REDIRECT, SEPARATOR, shell_words};
 use crate::manifest::{Followed, UNFOLLOWED};
 use crate::repo;
 
@@ -5030,7 +5031,8 @@ impl<'a> Gather<'a> {
 /// puts it on `@INC`, are not covered. A command's words are read as a shell
 /// reads them ([`shell_words`]): its quotes, escapes, continued lines and
 /// `$'…'`, a string handed to `sh -c` or `eval`, and what an unquoted
-/// `$(…)`, `` `…` ``, subshell or function body holds; the spellings of the
+/// `$(…)`, `` `…` ``, subshell or function body holds, and neither its
+/// comments nor a `case`'s patterns; the spellings of the
 /// repository's root a hook runs from ([`ROOT_SPELLINGS`]) —
 /// `$CLAUDE_PROJECT_DIR`, `$PWD`, `$(pwd)`, `$(git rev-parse
 /// --show-toplevel)`, either variable with a default, `${PWD:-.}`, and a
@@ -5584,14 +5586,6 @@ fn first_brace(word: &str) -> Option<(usize, usize, Vec<usize>)> {
     None
 }
 
-/// The words of the shell command `command` as a shell reads them: split at
-/// unquoted blanks and the characters that end a command or start a
-/// redirection, with the quotes and escapes that hold a word together taken
-/// out, a line continued with a backslash joined, and `$'…'` decoded. A
-/// no-break space or a colon is part of a word, as it is to a shell. A
-/// string handed to `sh -c` or to `eval` is a command of its own, whose
-/// words follow it, two deep, and so is what an unquoted `$(…)`, `` `…` ``,
-/// subshell or function body holds.
 /// Whether a word is what its command runs, and how.
 enum Runs {
     /// It is not.
@@ -5759,12 +5753,6 @@ impl Position {
     /// directory they are run from, and an interpreter by its version too:
     /// `/usr/bin/env`, `python3.11`.
     fn read(self, word: &str) -> (Runs, Self) {
-        // The shell's words before a command, and `export`, whose
-        // assignments hold for the commands after it.
-        const KEYWORDS: [&str; 14] = [
-            "if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "fi", "done",
-            "}", "export",
-        ];
         // Programs that run the program after them, a runner's among them,
         // after its subcommand: `bundle exec`, `pipenv run`, `mise exec --`.
         const WRAPPERS: [&str; 36] = [
@@ -5976,108 +5964,6 @@ impl Position {
             Self::Arguments => (Runs::No, Self::Arguments),
         }
     }
-}
-
-/// The word [`split_words`] puts where output was redirected.
-const REDIRECT: &str = ">";
-
-/// The word [`split_words`] puts where a command ended.
-const SEPARATOR: &str = ";";
-
-fn shell_words(command: &str) -> Vec<String> {
-    nested_words(command, 0)
-}
-
-fn nested_words(command: &str, depth: usize) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    for word in split_words(command) {
-        let nested = depth < 2 && words.last().is_some_and(|last| runs_next(last.as_str()));
-        let inner = nested.then(|| nested_words(&word, depth + 1));
-        words.push(word);
-        if let Some(inner) = inner {
-            words.push(SEPARATOR.to_owned());
-            words.extend(inner);
-        }
-    }
-    words
-}
-
-/// Whether the word `word` makes the next one a command of its own: `eval`,
-/// or a shell's `-c` alone or among other one-letter flags, as `-lc` is.
-fn runs_next(word: &str) -> bool {
-    word == "eval"
-        || word.strip_prefix('-').is_some_and(|flags| {
-            !flags.starts_with('-')
-                && flags.contains('c')
-                && flags.chars().all(|c| c.is_ascii_alphabetic())
-        })
-}
-
-fn split_words(command: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    // The quote a word is inside, where it is: `'`, `"`, or `$` for `$'…'`.
-    let mut quote: Option<char> = None;
-    let mut chars = command.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some('$'), '\'') => quote = None,
-            (Some(q), c) if q != '$' && c == q => quote = None,
-            (Some('$'), '\\') => match chars.next() {
-                Some('n') => word.push('\n'),
-                Some('t') => word.push('\t'),
-                Some(escaped) => word.push(escaped),
-                None => {}
-            },
-            (Some('"') | None, '\\') => match chars.next() {
-                // A backslash before a line break continues the line.
-                Some('\n') | None => {}
-                Some(escaped) => word.push(escaped),
-            },
-            (Some(_), c) => word.push(c),
-            (None, '$') if chars.peek() == Some(&'\'') => {
-                chars.next();
-                quote = Some('$');
-            }
-            (None, '"' | '\'') => quote = Some(c),
-            (None, c) if c.is_ascii_whitespace() || ";|&()<>`".contains(c) => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                // A redirection names what the command writes or reads, and a
-                // separator ends a command: each is kept as a word of its own
-                // that no path is, once however many characters spell it.
-                // What `<` names is what the command reads, which `sh < x.sh`
-                // runs, so only what `>` names is left out.
-                // A parenthesis or a backquote opens or closes a command of
-                // its own: `$(./x.sh)` runs `./x.sh`, and so does a
-                // function's body, `f() { ./x.sh; }`.
-                // `>(./x.sh)` is a process substitution, a command of its own
-                // whatever redirection writes to it: `2> >(./x.sh)` runs
-                // `./x.sh`.
-                let substitution = c == '>' && chars.peek() == Some(&'(');
-                if substitution && words.last().map(String::as_str) == Some(REDIRECT) {
-                    words.pop();
-                }
-                let marker = match c {
-                    '>' if substitution => Some(SEPARATOR),
-                    '>' => Some(REDIRECT),
-                    ';' | '|' | '&' | '\n' | '(' | ')' | '`' => Some(SEPARATOR),
-                    _ => None,
-                };
-                if let Some(marker) = marker
-                    && words.last().map(String::as_str) != Some(marker)
-                {
-                    words.push(marker.to_owned());
-                }
-            }
-            (None, c) => word.push(c),
-        }
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
 }
 
 /// `word` quoted for a shell, as one word whatever it holds.
@@ -11271,6 +11157,65 @@ mod tests {
         );
     }
 
+    /// A hook's script that tells files apart with `case` names none of them:
+    /// its patterns are matched against a word, not against the repository's
+    /// files, so a picture in the root, which nobody could be shown, does not
+    /// keep the CLI off its settings, and an edit to a file a pattern would
+    /// match asks nothing.
+    #[test]
+    fn a_case_pattern_in_a_hooks_script_names_no_file() {
+        let clone = Cloned::bare();
+        clone.write(
+            ".claude/settings.json",
+            r#"{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"\"${CLAUDE_PROJECT_DIR}/.claude/hooks/format.sh\""}]}]}}"#,
+        );
+        clone.write(
+            ".claude/hooks/format.sh",
+            "#!/usr/bin/env bash\n# Formats what changed; any other file is left.\n\
+             case \"$1\" in\n  *.rs) ;;\n  *.md | *.lock) exit 0 ;;\n  *) exit 0 ;;\nesac\n\
+             rustfmt \"$1\"\n",
+        );
+        clone.write("build.rs", "one");
+        clone.write("README.md", "one");
+        std::fs::write(clone.root().join("banner.png"), b"\x89PNG\r\n\x1a\n\xff")
+            .expect("the temporary directory is writable");
+
+        clone.trust();
+        let trusted = clone.load();
+        assert_eq!(trusted.unagreeable, [], "the picture is asked about");
+        assert!(!trusted.withholds_project_settings(), "in force");
+
+        clone.write("build.rs", "two");
+        clone.write("README.md", "two");
+        let edited = clone.load();
+        assert!(
+            edited.untrusted.is_none(),
+            "a pattern's file is asked about"
+        );
+        assert!(!edited.withholds_project_settings(), "still in force");
+    }
+
+    /// What an arm of a `case` runs is run, and so is what follows the
+    /// `case`, what follows a comment holding an apostrophe, and what a
+    /// here-document expands: each is asked about again as it changes.
+    #[test]
+    fn what_a_script_runs_around_its_cases_and_comments_asks_again() {
+        for script in [
+            "case $1 in\n*.rs) ./tools/step.sh ;;\nesac\n",
+            "case $1 in *) true ;; esac; (./tools/step.sh)\n",
+            "# it doesn't matter\n./tools/step.sh\n",
+            "cat <<E\n# as of $(./tools/step.sh)\nE\n",
+        ] {
+            let clone = Cloned::bare();
+            clone.write(
+                ".claude/settings.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash hooks/run.sh"}]}]}}"#,
+            );
+            clone.write("hooks/run.sh", script);
+            each_change_is_asked_about(&clone, &["tools/step.sh"], script);
+        }
+    }
+
     #[test]
     fn a_scripts_own_directory_is_read_however_it_is_spelled() {
         let spelled = |text: &str| own_directory_spelled(text, "/r/hooks");
@@ -11601,27 +11546,6 @@ mod tests {
             &format!(r#"{{"statusLine":{{"command":"sh{words}"}}}}"#),
         );
         loaded_within(5, || clone.load());
-    }
-
-    #[test]
-    fn a_commands_words_are_split_as_a_shell_splits_them() {
-        assert_eq!(
-            split_words("sh 'a b' \"c d\" e\\ f $'g$h' i\\\nj"),
-            ["sh", "a b", "c d", "e f", "g$h", "ij"]
-        );
-        assert_eq!(
-            shell_words("bash -c 'cd s; ./x.sh'"),
-            [
-                "bash",
-                "-c",
-                "cd s; ./x.sh",
-                SEPARATOR,
-                "cd",
-                "s",
-                SEPARATOR,
-                "./x.sh"
-            ]
-        );
     }
 
     #[test]

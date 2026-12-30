@@ -19,6 +19,7 @@ mod alerts;
 mod args;
 mod backend;
 mod bench;
+mod command_words;
 mod commands;
 mod config;
 mod consent;

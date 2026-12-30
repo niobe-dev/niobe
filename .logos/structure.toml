@@ -238,6 +238,7 @@ name = "config and trust"
 within = "cli"
 purpose = "Which files are in force, and what the operator agreed a clone may run."
 holds = [
+    "crates/niobe-cli/src/command_words.rs",
     "crates/niobe-cli/src/config.rs",
     "crates/niobe-cli/src/consent.rs",
     "crates/niobe-cli/src/manifest.rs",
