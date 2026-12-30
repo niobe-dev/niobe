@@ -1725,8 +1725,10 @@ fn choose_theme(terminal: &Terminal, step: &[u8]) {
     let mark = terminal.mark();
     terminal.typed(ALT_V);
     // An item's hot letter is drawn in a colour of its own, so a label is
-    // never one run of text on the wire; the keys beside one are.
-    terminal.shows_since(mark, "Ctrl+T");
+    // never one run of text on the wire. The keys beside one are, but for a
+    // `+` the glyph rain under the menu already drew there in their colour,
+    // which a frame has no reason to send again; it draws none of the letters.
+    terminal.shows_since(mark, "Ctrl");
     terminal.typed(b"t");
     terminal.typed(ENTER);
     terminal.shows_since(mark, "Esc keep");
