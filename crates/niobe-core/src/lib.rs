@@ -9,6 +9,7 @@
 //! fold every consumer derives from.
 
 pub mod attention;
+pub mod base64;
 pub mod decision;
 pub mod diff;
 pub mod event;

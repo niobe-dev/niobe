@@ -47,7 +47,6 @@
 
 mod agents;
 mod backward;
-mod base64;
 mod driver;
 mod goal;
 mod group;

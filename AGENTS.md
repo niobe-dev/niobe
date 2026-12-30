@@ -148,7 +148,8 @@ reviewers that encode both, for an agent working in this tree.
   only where its header says it holds no more than 24 million pixels, shrunk to at most 48
   pixels a side by averaging the pixels each covers, weighted by their opacity, and kept in a
   record as its sides and its pixels in hex — a GIF or a WebP having none — which a call's end
-  carries for each image the tool returned; `attention.rs` is how much an event asks of the operator — it needs them, it is notable,
+  carries for each image the tool returned; `base64.rs` is standard base64, both ways, for the
+  CLI's protocol; `attention.rs` is how much an event asks of the operator — it needs them, it is notable,
   or it is routine — read from the event alone, never by a model, so the shell's transcript can
   leave the routine out and a session read back reads as it did live. `literal.rs` is the one rule a
   search of the repository, what the shell lists of it and previews replaced, and the replacement
@@ -841,7 +842,7 @@ reviewers that encode both, for an agent working in this tree.
   servers every `init` lists, each with the tools of the session's that are its own, and the
   CLI's answer to `mcp_status` — why a server failed, its scope, its transport and command or
   address (never its arguments, environment or headers) — which it keeps for every later
-  `init`, and reads each image a tool's result holds as base64 (`base64.rs` decodes it, 16 MiB of
+  `init`, and reads each image a tool's result holds as base64 (`niobe-core`'s `base64.rs` decodes it, 16 MiB of
   it at most) into a thumbnail on the call's end, and words a `SendMessage` as its message's first line and says the agent it
   addresses (`Addressed`) where its `to` is a task id an agent's start was joined to, and reads
   a tool it does not know as its arguments with any that repeats another's words — the same,
@@ -874,7 +875,7 @@ reviewers that encode both, for an agent working in this tree.
   by `transcript::worktree`) — stops a
   turn with the prompts queued behind it cancelled (`cancel_queued`), so the
   agent does not go on with one once the stop ends the turn, writes a turn with its attached images as base64 image blocks after the text, as the
-  CLI's own transcripts hold a pasted screenshot (`base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
+  CLI's own transcripts hold a pasted screenshot (`niobe-core`'s `base64.rs` encodes them), looks, as a `Write` is asked about, whether a file is at the path it would replace, asks it with
   `initialize` what it offers — where the caller names words to append unless an MCP server
   connects (`UnlessConnected`), only once `mcp_status`, asked every tenth of a second while a
   server whose command has that name is still pending and for no longer than the caller allows,

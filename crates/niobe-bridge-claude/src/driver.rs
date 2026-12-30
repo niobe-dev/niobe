@@ -61,12 +61,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use niobe_core::Answered;
+use niobe_core::base64;
 use niobe_core::event::{
     AgentId, AgentOutcome, Billing, Event, Mode, PermissionDecision, ToolCallId,
 };
 use niobe_core::image::Image;
 
-use crate::base64;
 use crate::group::Keeper;
 use crate::sources::{self, SettingSources};
 use crate::spilled;

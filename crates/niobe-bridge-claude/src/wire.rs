@@ -731,7 +731,7 @@ impl Block {
             return None;
         }
         let data = source.get("data").and_then(serde_json::Value::as_str)?;
-        crate::base64::decode(data, most)
+        niobe_core::base64::decode(data, most)
     }
 }
 

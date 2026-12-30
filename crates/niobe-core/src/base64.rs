@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Standard base64 with padding, which is how the CLI's protocol carries the
-//! bytes of an image, both ways: an image the operator attached, and one a
-//! tool returned.
+//! Standard base64 with padding, which is how the bytes of an image travel
+//! as text: in the CLI's protocol, both ways, and to a terminal that draws
+//! it.
 //!
 //! Written here rather than taken from a crate: it is an encoder and a
-//! decoder of a dozen lines each, and every crate in the tree is one the release has to carry and the
-//! dependency check has to allow.
+//! decoder of a dozen lines each, and every crate in the tree is one the
+//! release has to carry and the dependency check has to allow.
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// `bytes` in standard base64, padded, with no line breaks: the protocol
-/// takes the string whole.
-pub(crate) fn encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(niobe_core::image::encoded_len(bytes.len()));
+/// `bytes` in standard base64, padded, with no line breaks: whoever
+/// reads it takes the string whole.
+pub fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(crate::image::encoded_len(bytes.len()));
     for chunk in bytes.chunks(3) {
         let b = [
             chunk[0],
@@ -33,9 +33,9 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 
 /// The bytes standard base64 `text` holds, or `None` where it is longer than
 /// `most` characters or is not base64: a character outside the alphabet, or
-/// a length padding cannot end. Line breaks are not base64 here: the
-/// protocol carries the string whole.
-pub(crate) fn decode(text: &str, most: usize) -> Option<Vec<u8>> {
+/// a length padding cannot end. Line breaks are not base64 here:
+/// every string read is carried whole.
+pub fn decode(text: &str, most: usize) -> Option<Vec<u8>> {
     let text = text.as_bytes();
     if text.len() > most || !text.len().is_multiple_of(4) {
         return None;
@@ -127,7 +127,7 @@ mod tests {
     fn every_byte_value_uses_the_standard_alphabet() {
         let every: Vec<u8> = (0..=255).collect();
         let encoded = encode(&every);
-        assert_eq!(encoded.len(), niobe_core::image::encoded_len(every.len()));
+        assert_eq!(encoded.len(), crate::image::encoded_len(every.len()));
         assert!(encoded.starts_with("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g"));
         assert!(encoded.ends_with("/P3+/w=="), "{encoded}");
     }
