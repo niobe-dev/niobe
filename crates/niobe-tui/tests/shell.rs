@@ -11446,6 +11446,71 @@ fn the_logos_view_draws_a_level_as_logos_laid_it_out_and_the_chosen_parts_facets
     assert_snapshot("logos-view-120x30", &screen(&mut app, 120, 30));
 }
 
+/// A part of a repository with a year's work on it, as large as real ones
+/// are: eight models, most of the tokens one's, and five types of work.
+fn logos_facets_of_a_worked_part() -> niobe_tui::logos::Facets {
+    use niobe_tui::logos::{Edits, ModelTokens, WorkRow};
+    let work = |work: &str, commits, added, removed| WorkRow {
+        work: work.to_owned(),
+        commits,
+        added,
+        removed,
+    };
+    let tokens = |model: &str, [input, output, cache_write, cache_read]: [u64; 4]| ModelTokens {
+        model: model.to_owned(),
+        input,
+        output,
+        cache_write,
+        cache_read,
+    };
+    niobe_tui::logos::Facets {
+        work: vec![
+            work("feature", 36, 5_136, 381),
+            work("bug fix", 45, 3_124, 351),
+            work("refactoring", 3, 598, 558),
+            work("tests", 5, 212, 14),
+            work("docs", 4, 91, 0),
+        ],
+        commits_read: 1_449,
+        commits_in_all: 1_449,
+        tokens: vec![
+            tokens("claude-haiku-4-5-20251001", [35, 1_064, 12_926, 202_306]),
+            tokens("claude-haiku-5-5", [7_926, 13_537, 376_418, 1_575_476]),
+            tokens("claude-opus-4-8", [0, 335, 5_752, 17_392]),
+            tokens("claude-opus-5-5", [15_944, 400_956, 3_409_200, 144_319_769]),
+            tokens("claude-sonnet-5-5", [203, 78_442, 515_672, 12_304_809]),
+        ],
+        agents: Edits {
+            edits: 412,
+            counted: 409,
+            added: 6_020,
+            removed: 1_870,
+        },
+        ..logos_facets()
+    }
+}
+
+#[test]
+fn the_logos_view_draws_a_worked_parts_figures_as_bars_beside_a_graph_in_the_middle() {
+    use niobe_tui::logos::{Answer, Asked};
+    let mut app = empty_session();
+    app.perform(niobe_tui::menu::Action::Screen(
+        niobe_tui::screen::Screen::Logos,
+    ));
+    assert_eq!(app.take_logos_asks(), [Asked::Level(None)]);
+    app.logos_answered(Answer::Level {
+        at: None,
+        read: Ok(logos_level()),
+    });
+    app.take_logos_asks();
+    app.logos_answered(Answer::Part {
+        part: "src/shapes.py".to_owned(),
+        read: Ok(logos_facets_of_a_worked_part()),
+    });
+
+    assert_snapshot("logos-view-worked-200x60", &screen(&mut app, 200, 60));
+}
+
 /// The decisions `logos node src/shapes.py --json` answered for a part with
 /// one of each owner Logos tells apart, newest first: the scenario is in
 /// niobe-cli's `tests/fixtures/logos/README.md`, beside its `whose.json`.

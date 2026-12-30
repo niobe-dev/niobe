@@ -3,13 +3,13 @@
 
 //! The Logos view: the code graph one level at a time, as Logos laid it
 //! out, each part's box coloured by one of its totals, and beside it a panel
-//! of the four facets of the part chosen — its decisions, its type of work,
-//! the tokens shared out to it by model, and its code changes from git and
-//! from the agents.
+//! of the facets of the part chosen, drawn by [`crate::logos_facets`]. Each is
+//! a pane framed as the Session's are, the graph's with the keyboard, and a
+//! drawing smaller than its pane stands in the middle of it.
 //!
 //! Every figure is Logos' answer as it came: a box's colour is its total
-//! against the level's largest, and nothing is summed, shared out or worked
-//! out here. What Logos was not asked yet, or has not answered, reads as
+//! against the level's largest, and nothing is shared out or worked out
+//! here. What Logos was not asked yet, or has not answered, reads as
 //! being read; what it could not read says why.
 //!
 //! The view asks for a level when it is opened or entered, and for a part's
@@ -24,13 +24,15 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::logos::{Answer, Asked, Drawing, Facets, Level, LevelPart, Totals, Whose};
+use crate::logos::{Answer, Asked, Drawing, Facets, Level, LevelPart, Totals};
+use crate::logos_facets::{dim, facet_lines, part_title};
 use crate::logos_paint::Canvas;
 use crate::text;
 use crate::theme::Theme;
+use crate::ui::{Border, draw_scrollbar, pane, stack_columns};
 
 /// How many parts' facets are kept while the view is open, so going back to
 /// a part shows it at once.
@@ -39,11 +41,9 @@ const FACETS_KEPT: usize = 64;
 /// How many levels are kept, for the same reason.
 const LEVELS_KEPT: usize = 16;
 
-/// How many decisions the panel lists before `d` lists them all.
-const DECISIONS_SHOWN: usize = 3;
-
-/// The panel's width beside the graph, where the body has room for both.
-const PANEL_COLUMNS: u16 = 50;
+/// The rows a body needs before there is anything to frame: a pane's two
+/// edges, a row in it, and the row of keys.
+const LEAST_ROWS: u16 = 4;
 
 /// What the boxes are coloured by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,8 +111,8 @@ pub(crate) struct LogosView {
     /// The part chosen on each level, by the level.
     chosen: HashMap<Option<String>, String>,
     colour: Colour,
-    /// Whether the panel lists every decision.
-    all_decisions: bool,
+    /// Whether the panel lists every decision and each model's tokens by kind.
+    detail: bool,
     /// How far the panel is scrolled.
     panel_scroll: usize,
     /// The top-left cell of the canvas on screen.
@@ -229,7 +229,7 @@ impl LogosView {
             KeyCode::Backspace => self.go_out(),
             KeyCode::Char('c') => self.colour = self.colour.next(),
             KeyCode::Char('d') => {
-                self.all_decisions = !self.all_decisions;
+                self.detail = !self.detail;
                 self.panel_scroll = 0;
             }
             KeyCode::Char('r') => self.read_again(),
@@ -379,8 +379,7 @@ pub(crate) struct Around<'a> {
     pub(crate) hint: Option<&'a str>,
 }
 
-const KEYS: &str =
-    " ↑↓←→ choose · Enter in · Backspace out · c colour · d decisions · r read again ";
+const KEYS: &str = " ↑↓←→ choose · Enter in · Backspace out · c colour · d detail · r read again ";
 
 /// The view's keys, as the shortcuts sheet lists them.
 pub(crate) const SHORTCUTS: [(&str, &str); 7] = [
@@ -391,7 +390,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 7] = [
         "c",
         "colour the boxes by tokens, lines changed, bug fixes or decisions",
     ),
-    ("d", "list every decision on the part, or the newest few"),
+    (
+        "d",
+        "list every decision with why, and each model's tokens by kind",
+    ),
     ("r", "read the level and the part from Logos again"),
     ("PgUp PgDn", "scroll the panel"),
 ];
@@ -429,24 +431,20 @@ pub(crate) fn draw(
         frame.render_widget(Paragraph::new(drawn), area);
         return;
     }
-    if area.height < 4 || area.width < 10 {
+    if area.height < LEAST_ROWS || area.width < 10 {
         return;
     }
-    let header = Rect { height: 1, ..area };
     let footer = Rect {
         y: area.y + area.height - 1,
         height: 1,
         ..area
     };
     let body = Rect {
-        y: area.y + 1,
-        height: area.height - 2,
+        height: area.height - 1,
         ..area
     };
-    let panel_width = match body.width {
-        width if width >= PANEL_COLUMNS * 2 => PANEL_COLUMNS,
-        width => width / 2,
-    };
+    // The Session's stack, but never more than half of a narrow body.
+    let panel_width = stack_columns(body.width).min(body.width / 2);
     let graph = Rect {
         width: body.width - panel_width,
         ..body
@@ -456,7 +454,6 @@ pub(crate) fn draw(
         width: panel_width,
         ..body
     };
-    draw_header(frame, header, view, theme);
     let keys = around
         .hint
         .map_or_else(|| KEYS.to_owned(), |hint| format!(" {hint} "));
@@ -467,44 +464,47 @@ pub(crate) fn draw(
         )),
         footer,
     );
-    draw_level(frame, graph, view, theme);
+    let inner = draw_graph_frame(frame, graph, view, theme);
+    draw_level(frame, inner, view, theme);
     draw_panel(frame, panel, view, theme);
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, view: &LogosView, theme: &Theme) {
+/// `words` cut to what the top or bottom edge of a pane `width` columns wide
+/// holds, a corner and a space kept at each end.
+fn on_edge(words: &str, width: u16) -> String {
+    text::truncate(words, usize::from(width.saturating_sub(4)))
+}
+
+/// The graph's frame, titled by the level on screen, what the boxes are
+/// coloured by on its foot; what is left inside it.
+fn draw_graph_frame(frame: &mut Frame, area: Rect, view: &LogosView, theme: &Theme) -> Rect {
     let place = match view.trail.last() {
         Some(part) => text::controls_shown(part).into_owned(),
         None => "the repository's root".to_owned(),
     };
-    let left = format!(" Logos · {place}");
-    let right = format!("coloured by {} (c) ", view.colour.name());
-    let width = usize::from(area.width);
-    let room = width.saturating_sub(text::width(&right) + 1);
-    let left = text::truncate(&left, room);
-    let gap = width.saturating_sub(text::width(&left) + text::width(&right));
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                left,
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(right, Style::default().fg(theme.dim)),
-        ])),
-        area,
+    let coloured = format!("coloured by {} · c", view.colour.name());
+    let block = pane(
+        on_edge(&format!("Logos · {place}"), area.width),
+        Border::of(true, theme),
+        theme,
+    )
+    .title_bottom(
+        Line::styled(
+            format!(" {} ", on_edge(&coloured, area.width)),
+            Style::default().fg(theme.dim),
+        )
+        .right_aligned(),
     );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
 }
 
 fn note(frame: &mut Frame, area: Rect, words: &str, theme: &Theme) {
-    let rows: Vec<Line> = text::wrap(
-        &text::controls_shown(words),
-        usize::from(area.width.saturating_sub(2)).max(1),
-    )
-    .into_iter()
-    .map(|row| Line::styled(format!(" {row}"), Style::default().fg(theme.dim)))
-    .collect();
+    let rows: Vec<Line> = text::wrap(&text::controls_shown(words), usize::from(area.width).max(1))
+        .into_iter()
+        .map(|row| Line::styled(row, Style::default().fg(theme.dim)))
+        .collect();
     frame.render_widget(Paragraph::new(rows), area);
 }
 
@@ -536,6 +536,7 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
     let colour_of = |part: &LevelPart| heat_colour(heat(view.colour.of(&part.totals), most), theme);
     let offset = match (&shown.level.drawing, &shown.canvas) {
         (Drawing::Boxes(boxes), Some(canvas)) => {
+            let area = centred(area, canvas);
             let offset = followed(view.offset, boxes, chosen.as_deref(), area);
             paint(
                 frame,
@@ -578,8 +579,27 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
     }
 }
 
+/// The middle of `area` that `canvas` fills, across and down: all of it where
+/// the canvas is as large or larger, which is then scrolled.
+fn centred(area: Rect, canvas: &Canvas) -> Rect {
+    let across = u16::try_from(canvas.columns)
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    let down = u16::try_from(canvas.rows)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    Rect {
+        x: area.x + (area.width - across) / 2,
+        y: area.y + (area.height - down) / 2,
+        width: across,
+        height: down,
+    }
+}
+
 /// The canvas's top-left cell on screen: `offset`, moved as little as keeps
-/// the chosen box whole in `area` where it fits.
+/// the chosen box whole in `area` where it fits, and never so far that `area`
+/// runs past the end of the drawing, as an offset kept from a smaller window
+/// would have it.
 fn followed(
     offset: (u32, u32),
     boxes: &crate::logos::Boxes,
@@ -600,9 +620,14 @@ fn followed(
             start
         }
     };
+    let (width, height) = (u32::from(area.width), u32::from(area.height));
+    let within = (
+        offset.0.min(boxes.columns.saturating_sub(width)),
+        offset.1.min(boxes.rows.saturating_sub(height)),
+    );
     (
-        fit(offset.0, u32::from(area.width), placed.column, placed.width),
-        fit(offset.1, u32::from(area.height), placed.row, placed.height),
+        fit(within.0, width, placed.column, placed.width),
+        fit(within.1, height, placed.row, placed.height),
     )
 }
 
@@ -729,389 +754,48 @@ fn listed(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// The panel of the chosen part's facets.
+/// The panel of the chosen part's facets, titled by the part.
 fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme) {
-    let width = usize::from(area.width).saturating_sub(2);
-    let Some(part) = view.chosen_part().cloned() else {
+    let part = view.chosen_part().cloned();
+    let title = part.as_ref().map_or_else(
+        || "No part chosen".to_owned(),
+        |part| part_title(&part.part, &part.kind),
+    );
+    let border = Border::of(false, theme);
+    let block = pane(on_edge(&title, area.width), border, theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let Some(part) = part else {
         return;
     };
+    let width = usize::from(inner.width);
     let lines = match view.facets.get(&part.part) {
-        None => vec![
-            head(&part, width, theme),
-            dim("Reading this part from Logos…", width, theme),
-        ],
+        None => vec![dim("Reading this part from Logos…", width, theme)],
         Some(Reading::Failed(why)) => {
-            vec![
-                head(&part, width, theme),
-                dim(
-                    &format!("Logos could not read this part: {why}"),
-                    width,
-                    theme,
-                ),
-            ]
+            return note(
+                frame,
+                inner,
+                &format!("Logos could not read this part: {why}"),
+                theme,
+            );
         }
-        Some(Reading::Read(facets)) => facet_lines(
-            head(&part, width, theme),
-            facets,
-            view.all_decisions,
-            width,
-            theme,
-        ),
+        Some(Reading::Read(facets)) => facet_lines(facets, view.detail, width, theme),
     };
-    let rows = usize::from(area.height);
-    view.panel_scroll = view.panel_scroll.min(lines.len().saturating_sub(rows));
+    let (held, rows) = (lines.len(), usize::from(inner.height));
+    view.panel_scroll = view.panel_scroll.min(held.saturating_sub(rows));
     let shown: Vec<Line> = lines
         .into_iter()
         .skip(view.panel_scroll)
         .take(rows)
         .collect();
-    let inner = Rect {
-        x: area.x + 1,
-        width: area.width.saturating_sub(1),
-        ..area
-    };
     frame.render_widget(Paragraph::new(shown), inner);
-}
-
-fn head(part: &LevelPart, width: usize, theme: &Theme) -> Line<'static> {
-    named(&part.part, &part.kind, width, theme)
-}
-
-/// A part's name and kind, as the panel opens with them.
-fn named(part: &str, kind: &str, width: usize, theme: &Theme) -> Line<'static> {
-    Line::styled(
-        text::truncate(&format!("{} · {}", text::controls_shown(part), kind), width),
-        Style::default()
-            .fg(theme.title)
-            .add_modifier(Modifier::BOLD),
-    )
-}
-
-/// The Editor's card as the lines it draws, `width` cells wide: the four
-/// facets of the part `asked` names, as the view's panel draws a part's,
-/// under the part Logos found holding the line, or that it is being read,
-/// or why it could not be.
-pub(crate) fn card_lines(
-    asked: &str,
-    read: Option<&Result<Facets, String>>,
-    all_decisions: bool,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let asked_line = |kind: &str| named(asked, kind, width, theme);
-    match read {
-        None => vec![
-            asked_line("card"),
-            dim("Reading the part from Logos…", width, theme),
-        ],
-        Some(Err(why)) => vec![
-            asked_line("card"),
-            dim(
-                &format!("Logos could not read the part: {why}"),
-                width,
-                theme,
-            ),
-        ],
-        Some(Ok(facets)) => {
-            let mut lines = facet_lines(
-                named(&facets.part, &facets.kind, width, theme),
-                facets,
-                all_decisions,
-                width,
-                theme,
-            );
-            lines.push(Line::default());
-            lines.push(dim(
-                "d every decision · PgUp PgDn scroll · l or Esc closes",
-                width,
-                theme,
-            ));
-            lines
-        }
-    }
-}
-
-fn dim(words: &str, width: usize, theme: &Theme) -> Line<'static> {
-    Line::styled(text::truncate(words, width), Style::default().fg(theme.dim))
-}
-
-fn title(words: &str, width: usize, theme: &Theme) -> Line<'static> {
-    Line::styled(
-        text::truncate(words, width),
-        Style::default().fg(theme.hot).add_modifier(Modifier::BOLD),
-    )
-}
-
-fn plain(words: &str, width: usize, theme: &Theme) -> Line<'static> {
-    Line::styled(text::truncate(words, width), Style::default().fg(theme.fg))
-}
-
-/// A figure as the panel writes it: grouped in thousands.
-fn figure(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
-/// The four facets of a part as the panel's lines, under `head`.
-fn facet_lines(
-    head: Line<'static>,
-    facets: &Facets,
-    all_decisions: bool,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let mut lines = vec![head, Line::default()];
-    decision_lines(&mut lines, facets, all_decisions, width, theme);
-    lines.push(Line::default());
-    work_lines(&mut lines, facets, width, theme);
-    lines.push(Line::default());
-    token_lines(&mut lines, facets, width, theme);
-    lines.push(Line::default());
-    change_lines(&mut lines, facets, width, theme);
-    lines
-}
-
-fn decision_lines(
-    lines: &mut Vec<Line<'static>>,
-    facets: &Facets,
-    all: bool,
-    width: usize,
-    theme: &Theme,
-) {
-    let more = match all {
-        true => " (d: fewer)",
-        false if facets.decisions_total > DECISIONS_SHOWN => " (d: all)",
-        false => "",
-    };
-    lines.push(title(
-        &format!("Decisions {}{more}", figure(facets.decisions_total as u64)),
-        width,
+    draw_scrollbar(
+        frame,
+        inner,
+        (area.right().saturating_sub(1), border),
+        (view.panel_scroll, held, rows),
         theme,
-    ));
-    if facets.decisions.is_empty() {
-        lines.push(dim("—", width, theme));
-        return;
-    }
-    let shown = if all {
-        facets.decisions.len()
-    } else {
-        DECISIONS_SHOWN
-    };
-    for decided in facets.decisions.iter().take(shown) {
-        let rows = text::wrap(
-            &text::controls_shown(&decided.what),
-            width.saturating_sub(2).max(1),
-        );
-        let kept = if all { rows.len() } else { 2 };
-        for (at, row) in rows.iter().take(kept).enumerate() {
-            let mark = if at == 0 { "• " } else { "  " };
-            lines.push(plain(&format!("{mark}{row}"), width, theme));
-        }
-        if all && let Some(why) = &decided.why {
-            for row in text::wrap(&text::controls_shown(why), width.saturating_sub(4).max(1)) {
-                lines.push(dim(&format!("    {row}"), width, theme));
-            }
-        }
-        let whose = whose_said(decided.whose).map_or_else(String::new, |said| format!("{said} · "));
-        lines.push(dim(
-            &format!(
-                "  {whose}{}, {}",
-                text::controls_shown(&decided.by),
-                text::controls_shown(&decided.at)
-            ),
-            width,
-            theme,
-        ));
-        if decided.superseded_by_others > 0 {
-            let records = match decided.superseded_by_others {
-                1 => "1 record not yours claims".to_owned(),
-                n => format!("{} records not yours claim", figure(n as u64)),
-            };
-            lines.push(dim(&format!("  {records} to supersede it"), width, theme));
-        }
-    }
-    let listed = facets.decisions.len();
-    if all && listed < facets.decisions_total {
-        lines.push(dim(
-            &format!(
-                "  {} more Logos did not list",
-                figure((facets.decisions_total - listed) as u64)
-            ),
-            width,
-            theme,
-        ));
-    }
-}
-
-/// Whose a decision is, in the words its byline opens with — first, so a
-/// narrow panel cuts the time rather than them — or nothing where it is the
-/// operator's: a decision is drawn as theirs only where Logos said it is.
-fn whose_said(whose: Whose) -> Option<&'static str> {
-    match whose {
-        Whose::Yours => None,
-        Whose::SomeoneElse => Some("someone else's"),
-        Whose::NotKnown => Some("whose not known"),
-        Whose::NotCommitted => Some("not committed"),
-        Whose::ThisMachine => Some("this machine only"),
-    }
-}
-
-fn work_lines(lines: &mut Vec<Line<'static>>, facets: &Facets, width: usize, theme: &Theme) {
-    if let Some(why) = &facets.work_unread {
-        lines.push(title("Type of work · — commits read", width, theme));
-        unread(lines, why, width, theme);
-        return;
-    }
-    lines.push(title(
-        &format!(
-            "Type of work · {} of {} commits read",
-            figure(facets.commits_read),
-            figure(facets.commits_in_all)
-        ),
-        width,
-        theme,
-    ));
-    if facets.work.is_empty() {
-        lines.push(dim("—", width, theme));
-        return;
-    }
-    let most = facets
-        .work
-        .iter()
-        .map(|row| row.commits)
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let label = 12;
-    let room = width.saturating_sub(label + 8).max(1) as u64;
-    for row in &facets.work {
-        let bar = usize::try_from(
-            (u128::from(row.commits) * u128::from(room)).div_ceil(u128::from(most)),
-        )
-        .unwrap_or(0);
-        let name = text::pad(
-            &text::truncate(&text::controls_shown(&row.work), label - 1),
-            label,
-        );
-        lines.push(Line::from(vec![
-            Span::styled(name, Style::default().fg(theme.fg)),
-            Span::styled("█".repeat(bar), Style::default().fg(theme.tool)),
-            Span::styled(
-                format!(" {}", figure(row.commits)),
-                Style::default().fg(theme.dim),
-            ),
-        ]));
-    }
-}
-
-fn token_lines(lines: &mut Vec<Line<'static>>, facets: &Facets, width: usize, theme: &Theme) {
-    lines.push(title("Tokens, shared out · an estimate", width, theme));
-    if let Some(why) = &facets.tokens_unread {
-        unread(lines, why, width, theme);
-        return;
-    }
-    if facets.tokens.is_empty() {
-        lines.push(dim("—", width, theme));
-        return;
-    }
-    for row in &facets.tokens {
-        lines.push(plain(&text::controls_shown(&row.model), width, theme));
-        lines.push(dim(
-            &format!(
-                "  in {} · out {} · cache write {}",
-                figure(row.input),
-                figure(row.output),
-                figure(row.cache_write)
-            ),
-            width,
-            theme,
-        ));
-        lines.push(dim(
-            &format!("  cache read {}", figure(row.cache_read)),
-            width,
-            theme,
-        ));
-    }
-}
-
-/// An em dash, and why Logos did not read what the facet is drawn from.
-fn unread(lines: &mut Vec<Line<'static>>, why: &str, width: usize, theme: &Theme) {
-    lines.push(dim("—", width, theme));
-    for row in text::wrap(&text::controls_shown(why), width.saturating_sub(2).max(1)) {
-        lines.push(dim(&format!("  {row}"), width, theme));
-    }
-}
-
-fn change_lines(lines: &mut Vec<Line<'static>>, facets: &Facets, width: usize, theme: &Theme) {
-    lines.push(title("Code changes", width, theme));
-    if facets.work_unread.is_some() {
-        lines.push(dim("git     —", width, theme));
-    } else if facets.work.is_empty() {
-        lines.push(dim("git     no commits", width, theme));
-    }
-    for row in facets.work.iter().filter(|_| facets.work_unread.is_none()) {
-        lines.push(Line::from(vec![
-            Span::styled(
-                text::pad(
-                    &format!(
-                        "git     {}",
-                        text::truncate(&text::controls_shown(&row.work), 14)
-                    ),
-                    24,
-                ),
-                Style::default().fg(theme.fg),
-            ),
-            Span::styled(
-                format!("+{}", figure(row.added)),
-                Style::default().fg(theme.add),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("−{}", figure(row.removed)),
-                Style::default().fg(theme.del),
-            ),
-        ]));
-    }
-    let agents = facets.agents;
-    match agents.edits {
-        _ if facets.tokens_unread.is_some() => lines.push(dim("agents  —", width, theme)),
-        0 => lines.push(dim("agents  no edits", width, theme)),
-        edits => {
-            let counted = match agents.counted == edits {
-                true => String::new(),
-                false => format!(", {} counted", figure(agents.counted)),
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    text::pad(
-                        &format!(
-                            "agents  {} edit{}{counted}",
-                            figure(edits),
-                            if edits == 1 { "" } else { "s" }
-                        ),
-                        24,
-                    ),
-                    Style::default().fg(theme.fg),
-                ),
-                Span::styled(
-                    format!("+{}", figure(agents.added)),
-                    Style::default().fg(theme.add),
-                ),
-                Span::raw(" "),
-                Span::styled(
-                    format!("−{}", figure(agents.removed)),
-                    Style::default().fg(theme.del),
-                ),
-            ]));
-        }
-    }
+    );
 }
 
 #[cfg(test)]
@@ -1159,87 +843,6 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    fn decided(whose: Whose, superseded_by_others: usize) -> crate::logos::Decided {
-        crate::logos::Decided {
-            what: "Keep it.".to_owned(),
-            why: None,
-            by: "a person".to_owned(),
-            at: "2026-12-27T07:24:38.196Z".to_owned(),
-            whose,
-            superseded_by_others,
-        }
-    }
-
-    fn decisions_drawn(decisions: Vec<crate::logos::Decided>, width: usize) -> Vec<String> {
-        let facets = Facets {
-            part: "src/a.rs".to_owned(),
-            kind: "file".to_owned(),
-            decisions_total: decisions.len(),
-            decisions,
-            work: Vec::new(),
-            commits_read: 0,
-            commits_in_all: 0,
-            work_unread: None,
-            tokens: Vec::new(),
-            tokens_unread: None,
-            agents: crate::logos::Edits::default(),
-        };
-        let mut lines = Vec::new();
-        decision_lines(&mut lines, &facets, true, width, &Theme::default());
-        lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_decision_not_the_operators_opens_its_byline_with_whose_however_narrow_the_panel() {
-        let drawn = decisions_drawn(
-            vec![
-                decided(Whose::SomeoneElse, 0),
-                decided(Whose::NotKnown, 0),
-                decided(Whose::Yours, 0),
-            ],
-            24,
-        );
-        let bylines: Vec<_> = drawn
-            .iter()
-            .filter(|line| line.starts_with("  ") && !line.starts_with("  Keep"))
-            .map(|line| line.trim_end())
-            .collect();
-        assert_eq!(
-            bylines,
-            [
-                "  someone else's · a pe…",
-                "  whose not known · a p…",
-                "  a person, 2026-12-27T…",
-            ],
-            "{drawn:#?}"
-        );
-    }
-
-    #[test]
-    fn records_not_the_operators_that_claim_to_supersede_a_decision_are_counted() {
-        let drawn = decisions_drawn(vec![decided(Whose::Yours, 1), decided(Whose::Yours, 2)], 60);
-        let claims: Vec<_> = drawn
-            .iter()
-            .filter(|line| line.contains("supersede"))
-            .map(|line| line.trim_end())
-            .collect();
-        assert_eq!(
-            claims,
-            [
-                "  1 record not yours claims to supersede it",
-                "  2 records not yours claim to supersede it",
-            ]
-        );
     }
 
     #[test]
@@ -1314,11 +917,68 @@ mod tests {
         assert_eq!(heat(u64::MAX, u64::MAX), Heat::High);
     }
 
+    /// The view with a level of one box, `columns` by `rows`, drawn over an
+    /// area `width` by `height`, row by row.
+    fn drawn(view: &mut LogosView, (width, height): (u16, u16)) -> Vec<String> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("a terminal in memory");
+        let around = Around {
+            absent: None,
+            hint: None,
+        };
+        terminal
+            .draw(|frame| draw(frame, frame.area(), view, &around, &Theme::default()))
+            .expect("drawn in memory");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
     #[test]
-    fn figures_are_grouped_in_thousands() {
-        assert_eq!(figure(0), "0");
-        assert_eq!(figure(999), "999");
-        assert_eq!(figure(1_000), "1,000");
-        assert_eq!(figure(1_234_567), "1,234,567");
+    fn a_drawing_smaller_than_its_pane_stands_in_the_middle_of_it() {
+        let mut view = LogosView::default();
+        view.opened();
+        view.answered(Answer::Level {
+            at: None,
+            read: Ok(level(".", vec![part("a", 0, 0)])),
+        });
+        // The stack takes 40 of 120 columns, the graph's pane 80: 76 inside
+        // it, of which a drawing 10 wide and 3 high leaves 33 a side, and of
+        // 27 rows 12 above it.
+        let rows = drawn(&mut view, (120, 30));
+        let top = rows
+            .iter()
+            .position(|row| row.contains('╭'))
+            .expect("the box's top");
+        assert_eq!(top, 1 + 12, "{rows:#?}");
+        let column = rows[top]
+            .chars()
+            .position(|glyph| glyph == '╭')
+            .expect("the box's corner");
+        assert_eq!(column, 2 + 33, "{rows:#?}");
+    }
+
+    #[test]
+    fn a_drawing_scrolled_in_a_small_pane_is_whole_again_in_a_large_one() {
+        let mut view = LogosView::default();
+        view.opened();
+        view.answered(Answer::Level {
+            at: None,
+            read: Ok(level(
+                ".",
+                (0..9).map(|n| part(&format!("p{n}"), 0, 0)).collect(),
+            )),
+        });
+        for _ in 0..8 {
+            view.on_key(key(KeyCode::Right));
+        }
+        let small = drawn(&mut view, (80, 20));
+        assert!(!small.iter().any(|row| row.contains("p0")), "{small:#?}");
+        assert!(small.iter().any(|row| row.contains("p8")), "{small:#?}");
+        let large = drawn(&mut view, (200, 40));
+        assert!(large.iter().any(|row| row.contains("p0")), "{large:#?}");
+        assert!(large.iter().any(|row| row.contains("p8")), "{large:#?}");
     }
 }

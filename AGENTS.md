@@ -802,16 +802,22 @@ reviewers that encode both, for an agent working in this tree.
   whose every figure is Logos' own — and what the Editor draws — the card of the part under the
   cursor, asked by `<path>:<line>`, and the lines of a file decisions stand on (`FileMarks`) —
   or why it cannot be asked. `logos_view.rs` is that view, on
-  F4 and `/logos`: the level as boxes and lines where Logos placed them, painted by
+  F4 and `/logos`, its graph and its panel each a pane framed as the Session's are: the level as
+  boxes and lines where Logos placed them, in the middle of its pane where it is smaller, painted by
   `logos_paint.rs` as Logos paints its own drawing, a level Logos drew as a matrix or one past
   what a canvas holds listed instead, each box coloured in thirds of the level's largest total by
   the figure `c` turns to, the box chosen kept on screen as the arrows move among them, Enter
-  going into a part and Backspace out, and beside it a panel of the chosen part's decisions —
-  `d` all of them with why, each that is not the operator's by the commit that brought it in
-  opening its byline with whose it is (someone else's, whose not known — which an answer that
-  does not say reads as — not committed, this machine only), and how many records not theirs
-  claim to supersede it — its commits by type of work, the tokens each model spent on it,
-  marked as shared out, and its changes from git and from the agents, a figure Logos did not read
+  going into a part and Backspace out, and beside it a panel of the chosen part's facets.
+  `logos_facets.rs` draws those, for the panel and for the Editor's card alike: its decisions — the
+  newest few, or with the detail `d` shows all of them with why, each that is not the operator's by
+  the commit that brought it in opening its byline with whose it is (someone else's, whose not
+  known — which an answer that does not say reads as — not committed, this machine only), and how
+  many records not theirs claim to supersede it — its work, a bar for each type of work as long as
+  the lines its commits added and removed, in a diff's colours, then the agents' own edits with no
+  bar, since the commits hold most of the same lines — and its tokens, marked as shared out and an
+  estimate, a bar for each model, the most first, of what it read fresh, wrote and wrote to the
+  cache, with the cache reads said beside it and the four kinds in the detail; each bar the upper
+  half of the row under the one naming it, so no two touch; a figure Logos did not read
   an em dash beside its reason; at most one level and one part asked at once, so held arrows ask
   for the part they land on, and the levels and facets read kept, a bounded few, until `r` asks
   again. A dialog, and a

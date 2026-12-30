@@ -528,6 +528,11 @@ mod tests {
             part: "src/shapes.py".to_owned(),
             read: facets(&parsed(NODE)),
         });
+        // The detail, which holds each model's tokens by kind.
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('d'),
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
 
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
             .expect("a terminal in memory");
@@ -547,12 +552,12 @@ mod tests {
             "Decisions 1",
             "Area is width times height.",
             "a person",
-            "2 of 2 commits read",
+            "2 commits read",
             "unknown",
-            "claude-haiku-5-5",
+            "haiku-5-5",
             "in 6 · out 6 · cache write 8",
             "cache read 8",
-            "claude-opus-5-5",
+            "opus-5-5",
             "in 61 · out 64 · cache write 524",
             "cache read 2,284",
             "+9 −0",

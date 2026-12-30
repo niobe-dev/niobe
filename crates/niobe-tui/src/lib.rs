@@ -58,6 +58,7 @@ mod console_view;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod keys;
 pub mod logos;
+mod logos_facets;
 mod logos_paint;
 mod logos_view;
 mod markdown;

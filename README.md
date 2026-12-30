@@ -172,10 +172,12 @@ F4 (or `/logos`) opens the Logos view, where [Logos](https://github.com/niobe-de
 installed: the repository's code graph one level at a time, each part a box where Logos laid it out
 and each use a line, coloured by what Logos knows of it — the tokens shared out to it, the lines
 changed, the bug fixes or the decisions, `c` turning between them. The arrows choose a part, Enter
-goes into it and Backspace back out. Beside the graph are the four facets of the part chosen, as
-Logos answers them: its decisions (`d` lists them all, with why), the commits that changed it by
-type of work, the tokens each model spent on it — shared out among the places each turn worked on,
-an estimate, with the cache reads apart — and its code changes from git and from the agents' edits.
+goes into it and Backspace back out. Beside the graph is what Logos knows of the part chosen: its
+decisions, the work done on it, and the tokens each model spent on it. The work is a bar for each
+type of work, as long as the lines its commits added and removed, then the agents' own edits. The
+tokens are a bar for each model, the most first, shared out among the places each turn worked on —
+an estimate, with the cache reads said beside the bar and in none of it. `d` shows the detail:
+every decision with why, and each model's tokens by kind.
 Niobe works out no figure there; one Logos did not read is an em dash. Each answer comes from the
 `logos serve` the session already runs, never waited on, and nothing is written into the repository
 to read it. Without Logos, the view says so and where it is installed from.

@@ -1086,7 +1086,7 @@ fn draw_card(frame: &mut Frame, body: Rect, editor: &Editor, theme: &Theme) -> R
     };
     let width = usize::from(panel.width).saturating_sub(2);
     let lines =
-        crate::logos_view::card_lines(&card.asked, card.read.as_ref(), card.all, width, theme);
+        crate::logos_facets::card_lines(&card.asked, card.read.as_ref(), card.all, width, theme);
     let rows = usize::from(panel.height);
     let scroll = card.scroll.min(lines.len().saturating_sub(rows));
     let shown: Vec<Line> = lines.into_iter().skip(scroll).take(rows).collect();
