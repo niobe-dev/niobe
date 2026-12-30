@@ -7,6 +7,7 @@
 //! keyboard while no bridge produces events, and a runtime it does not need is
 //! a runtime in the binary and in the backtrace.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use crate::journal::{Journal, Unrecorded};
 use crate::logos::{Logos, NoLogos};
 use crate::memory::{Memory, NoMemory};
 use crate::overview::{NoOverview, Overview};
+use crate::picture::{Drawing, Loaded, Named};
 use crate::preferences::{Preferences, Unkept};
 use crate::resources::{Resources, Unmeasured};
 use crate::rules::{Forgotten, Reach, Rules};
@@ -256,7 +258,7 @@ fn open(app: App, around: Around<'_>) -> io::Result<(Ended, App)> {
     ));
     let app = app;
 
-    let mut guard = TerminalGuard::enter(io::stdout())?;
+    let mut guard = TerminalGuard::enter(io::stdout(), app.pictures_drawn())?;
     // The bar names the key that opens a line, and on a terminal that cannot
     // tell Shift+Enter from Enter, naming it would be naming the key that
     // sends.
@@ -265,6 +267,9 @@ fn open(app: App, around: Around<'_>) -> io::Result<(Ended, App)> {
     } else {
         app
     };
+    // Known by name to draw a picture's own pixels, and asked: a terminal that
+    // does not say so is drawn coloured halves.
+    app = app.with_pictures(guard.draws_pictures());
     // Keys typed while the terminal was asked about its keyboard were read
     // with its answer; they are the session's first keys, not lost ones.
     let mut typed = Vec::new();
@@ -448,6 +453,10 @@ fn event_loop<B: Backend<Error = io::Error>>(
     // only where it changed or is due again; forgotten as the title is, since
     // handing the terminal back took it away.
     let mut progressed: Option<Said> = None;
+    // The pictures the terminal holds, so that each is sent once; taken back
+    // whenever the terminal was handed back, since whatever had it meanwhile
+    // may have cleared some of them.
+    let mut pictures = Loaded::default();
 
     // A closure, so that a loop that fails — the terminal it draws on closing
     // under it — is still followed by what ends a session: the commands it
@@ -522,8 +531,13 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 terminal.resize(area.into())?;
                 titled = None;
                 progressed = None;
+                take_back_pictures(&mut pictures, machine.ring)?;
             }
-            draw_frame(terminal, app, machine.shape)?;
+            // After the frame that names them: a terminal fills the cells of
+            // a picture as it arrives, and only the frame says which are on
+            // screen.
+            let named = draw_frame(terminal, app, machine.shape)?;
+            send_pictures(app, &mut pictures, &named, machine.ring)?;
             // After the draw, so that the question the operator is called back
             // for is on screen by the time the bell reaches them.
             ring_for(app, machine.ring)?;
@@ -574,6 +588,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 app.not_suspended();
             }
             if suspended {
+                take_back_pictures(&mut pictures, machine.ring)?;
                 (machine.suspend)(Hold::Suspend)?;
                 // A signal sent while the shell was stopped is the session's
                 // end, and the terminal it left handed back is not drawn on.
@@ -594,9 +609,15 @@ fn event_loop<B: Backend<Error = io::Error>>(
                 terminal.resize(area.into())?;
                 titled = None;
                 progressed = None;
+                take_back_pictures(&mut pictures, machine.ring)?;
             }
         }
-        Ok(())
+        // A terminal that has gone has nothing to be tidied, and its error
+        // would be read as the session failing.
+        match ended {
+            Ended::TerminalGone => Ok(()),
+            Ended::Quit | Ended::Open(_) => take_back_pictures(&mut pictures, machine.ring),
+        }
     })();
 
     close_out(app, shell, watch, journal, backend, rules);
@@ -623,14 +644,49 @@ fn event_loop<B: Backend<Error = io::Error>>(
 /// size the frame is drawn at is the only word of one. The read is one
 /// `ioctl` on the descriptor the shell draws on, which opens, starts and
 /// signals nothing.
+///
+/// Hands back the pictures the frame left for the terminal to fill in, none
+/// where it draws pictures as coloured cells.
 fn draw_frame<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     shape: fn() -> Option<f32>,
-) -> Result<(), B::Error> {
+) -> Result<BTreeSet<Named>, B::Error> {
     app.shape_cells(shape());
-    terminal.draw(|frame| ui::draw(frame, app))?;
-    Ok(())
+    let drawn = terminal.draw(|frame| ui::draw(frame, app))?;
+    Ok(match app.pictures_drawn() {
+        Drawing::Halves => BTreeSet::new(),
+        Drawing::Pixels => crate::picture::named_in(drawn.buffer),
+    })
+}
+
+/// Sends the terminal what it needs to fill in the pictures `named` by the
+/// frame just drawn and does not hold, written beside the frames, as a bell
+/// is, since a picture is no cell of the screen.
+fn send_pictures(
+    app: &App,
+    pictures: &mut Loaded,
+    named: &BTreeSet<Named>,
+    ring: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let owed = pictures.owed(named, |id| app.sharp_picture(id));
+    match owed.is_empty() {
+        true => Ok(()),
+        false => ring(&owed),
+    }
+}
+
+/// Has the terminal let go of the pictures it holds, before it is handed back
+/// and once it is taken again: see [`Loaded::taken_back`].
+fn take_back_pictures(
+    pictures: &mut Loaded,
+    ring: &mut dyn FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let back = pictures.taken_back();
+    match back.is_empty() {
+        true => Ok(()),
+        false => ring(&back),
+    }
 }
 
 /// How long the loop waits for a key before it draws again.
@@ -1500,6 +1556,104 @@ mod tests {
             [idle, idle],
             "a title that did not change was written"
         );
+    }
+
+    /// A session that read a picture of 360 × 180 pixels, on a terminal that
+    /// draws one as `drawing` says.
+    fn read_a_picture(drawing: Drawing) -> App {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 360, 180);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        writer
+            .write_image_data(&[200, 30, 30].repeat(360 * 180))
+            .expect("as many pixels as the sides say");
+        writer.finish().expect("an image written whole");
+        let picture = niobe_core::thumbnail::Thumbnail::of(&bytes).expect("a PNG decodes");
+        let mut app = App::new(Repo::default())
+            .with_depth(crate::theme::Depth::TrueColour)
+            .with_pictures(drawing);
+        app.apply(&SessionEvent::ToolCallStart {
+            id: ToolCallId::new("toolu_shot"),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            summary: None,
+            agent: None,
+            touches: Vec::new(),
+        });
+        app.apply(&SessionEvent::ToolCallEnd {
+            id: ToolCallId::new("toolu_shot"),
+            name: "Read".to_owned(),
+            input: "{}".to_owned(),
+            output: String::new(),
+            bytes: 0,
+            outcome: ToolOutcome::Ok,
+            summary: None,
+            exit_code: None,
+            error: None,
+            command: None,
+            untrimmed: None,
+            decided: None,
+            images: vec![picture],
+        });
+        app
+    }
+
+    /// What the terminal is sent beside each of `frames` frames of a session
+    /// that read a picture.
+    fn sent_beside(drawing: Drawing, frames: usize) -> Vec<String> {
+        let mut app = read_a_picture(drawing);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30))
+            .expect("a test backend always opens");
+        let mut pictures = Loaded::default();
+        let mut written = Vec::new();
+        let mut ring = |bytes: &str| -> io::Result<()> {
+            written.push(bytes.to_owned());
+            Ok(())
+        };
+        for _ in 0..frames {
+            let named =
+                draw_frame(&mut terminal, &mut app, || None).expect("a test backend always draws");
+            send_pictures(&app, &mut pictures, &named, &mut ring).expect("the sink takes it");
+        }
+        take_back_pictures(&mut pictures, &mut ring).expect("the sink takes it");
+        take_back_pictures(&mut pictures, &mut ring).expect("the sink takes it");
+        written
+    }
+
+    #[test]
+    fn a_picture_on_screen_is_sent_once_and_let_go_of_as_the_terminal_is_handed_back() {
+        let written = sent_beside(Drawing::Pixels, 3);
+
+        let [sent, back] = written.as_slice() else {
+            panic!("sent once and taken back once: {written:?}");
+        };
+        assert!(sent.starts_with("\x1b_Ga=t,f=100,"), "{sent:?}");
+        assert!(sent.ends_with("c=40,r=10\x1b\\"), "{sent:?}");
+        assert!(back.starts_with("\x1b_Ga=d,d=I,"), "{back:?}");
+    }
+
+    #[test]
+    fn a_terminal_that_draws_no_pixels_is_sent_no_picture() {
+        assert_eq!(sent_beside(Drawing::Halves, 3), Vec::<String>::new());
+    }
+
+    /// Megabytes of a session's pictures would be held for nothing there.
+    #[test]
+    fn a_shell_holds_sharp_pictures_only_where_the_terminal_draws_them() {
+        for (drawing, held) in [(Drawing::Pixels, 1), (Drawing::Halves, 0)] {
+            let app = read_a_picture(drawing);
+
+            let sharp = app
+                .entries()
+                .iter()
+                .flat_map(|entry| &entry.calls)
+                .flat_map(|call| &call.images)
+                .filter(|picture| picture.sharp().is_some())
+                .count();
+            assert_eq!(sharp, held, "{drawing:?}");
+        }
     }
 
     /// Ghostty stops showing a progress it has not heard of for about

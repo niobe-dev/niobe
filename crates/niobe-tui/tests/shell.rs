@@ -29,11 +29,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{
-    activity_pane, at_work, metered_session, paint, running_session, screen,
+    PLACEHOLDER, activity_pane, at_work, metered_session, paint, running_session, screen,
     session_whose_turn_total_differs, session_with_a_long_write, session_with_a_markdown_reply,
     session_with_a_tab_indented_reply, session_with_finished_turns, session_with_four_agents,
     session_with_test_records, session_with_two_agents_at_work, session_with_work_of_mixed_widths,
-    style_at, styles, styles_at, svg, unmetered_session,
+    sharp_picture, style_at, styles, styles_at, svg, unmetered_session,
 };
 use niobe_core::event::{
     AgentId, Backend, CompactTrigger, Event, Mode, PermissionDecision, Usage, UsageWindow,
@@ -11798,7 +11798,20 @@ fn session_that_read_a_picture(depth: Depth) -> niobe_tui::app::App {
     let picture: niobe_core::thumbnail::Thumbnail =
         serde_json::from_str(r#"{"width":2,"height":2,"rgba":"c81e1eff1e1ec8ff1ec81effffffffff"}"#)
             .expect("a 2x2 record of sixteen bytes reads back");
-    let mut app = running_session().with_depth(depth).with_theme(cyber());
+    session_that_read(picture, depth, niobe_tui::Drawing::Halves)
+}
+
+/// A session in which the agent read `picture`, on a terminal that draws one
+/// as `drawing` says.
+fn session_that_read(
+    picture: niobe_core::thumbnail::Thumbnail,
+    depth: Depth,
+    drawing: niobe_tui::Drawing,
+) -> niobe_tui::app::App {
+    let mut app = running_session()
+        .with_depth(depth)
+        .with_theme(cyber())
+        .with_pictures(drawing);
     app.apply(&Event::ToolCallStart {
         id: "toolu_shot".into(),
         name: "Read".to_owned(),
@@ -11854,6 +11867,33 @@ fn a_picture_the_agent_read_is_drawn_under_its_call_in_24_bit_colour() {
         .filter_map(|style| style.bg)
         .collect::<Vec<_>>();
     assert!(lower.contains(&Color::Rgb(30, 200, 30)), "{frame}");
+}
+
+/// On a terminal that draws pixels every cell of the picture is one the
+/// terminal fills, and none is a coloured half.
+#[test]
+fn a_picture_is_drawn_in_its_own_pixels_where_the_terminal_draws_them() {
+    let halves = |frame: &str| frame.matches('▀').count();
+    let mut plain = running_session()
+        .with_depth(Depth::TrueColour)
+        .with_theme(cyber());
+    let around = halves(&screen(&mut plain, 120, 30));
+    let mut app = session_that_read(
+        sharp_picture(),
+        Depth::TrueColour,
+        niobe_tui::Drawing::Pixels,
+    );
+
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(frame.contains("shot.png"), "{frame}");
+    assert_eq!(frame.matches(PLACEHOLDER).count(), 400, "40 × 10:\n{frame}");
+    assert!(halves(&frame) <= around, "{frame}");
+    let styles = styles_at(&mut app, 120, 30, &PLACEHOLDER.to_string());
+    assert!(
+        styles.windows(2).all(|pair| pair[0] == pair[1]),
+        "every cell names the one picture"
+    );
 }
 
 /// The sixteen names hold no colour to draw a picture in, so none is drawn,

@@ -35,6 +35,7 @@ use crate::alert::{Alert, Alerts, Situation};
 use crate::clock::{Clock, LocalTime, Stamp};
 use crate::history::{Browser, Listed, Newer, PromptRow, Recall, SessionRow, Target, View};
 use crate::images::{Attachments, DraftId, Fetched, Source, image_path};
+use crate::picture::Drawing;
 use crate::preferences::Preference;
 use crate::prices::Prices;
 use crate::proposed::Proposed;
@@ -1387,6 +1388,16 @@ impl Entries {
         self.list.get_mut(at)
     }
 
+    /// Every picture an entry draws, to change; the revision moves on whether
+    /// or not one is changed.
+    fn pictures_mut(&mut self) -> impl Iterator<Item = &mut niobe_core::thumbnail::Thumbnail> {
+        self.moved_on();
+        self.list.iter_mut().flat_map(|entry| {
+            let read = entry.calls.iter_mut().flat_map(|call| &mut call.images);
+            entry.pictures.iter_mut().chain(read)
+        })
+    }
+
     /// Takes the last entry out, where there is one.
     fn pop(&mut self) {
         self.moved_on();
@@ -2666,6 +2677,10 @@ pub struct App {
     /// What the shell sends to call the operator back, and what it has
     /// already called them back for.
     alerts: Alerts,
+    /// How the terminal draws a picture.
+    pictures_drawn: Drawing,
+    /// The sharp pictures held, so that they stay within a bound.
+    pictures_kept: crate::picture::Kept,
     /// Whether the backend was asked to state its decisions, which is what an
     /// empty Decisions section means: none stated, or none asked for.
     decisions_asked: bool,
@@ -3386,6 +3401,8 @@ impl App {
             arrival: None,
             asks: VecDeque::new(),
             alerts: Alerts::none(),
+            pictures_drawn: Drawing::default(),
+            pictures_kept: crate::picture::Kept::default(),
             decisions_asked: true,
             called: Called::default(),
             taken_up: false,
@@ -4453,6 +4470,7 @@ impl App {
                         call.command = command.clone();
                     }
                 }
+                self.keep_pictures(images);
                 if let Some(call) = ended
                     .and_then(|(at, index)| self.entries.get(at).and_then(|e| e.calls.get(index)))
                     && self.shell_calls.contains_key(id)
@@ -8882,6 +8900,15 @@ impl App {
         self
     }
 
+    /// The same shell on a terminal that draws a picture as `drawing` says.
+    /// In coloured halves of cells unless told otherwise, which any terminal
+    /// draws.
+    #[must_use]
+    pub fn with_pictures(mut self, drawing: Drawing) -> Self {
+        self.pictures_drawn = drawing;
+        self
+    }
+
     /// The same shell, knowing whether the backend was asked to state the
     /// decisions it makes. Asked unless this says otherwise.
     #[must_use]
@@ -8976,6 +9003,31 @@ impl App {
     /// Whether the backend was asked to state the decisions it makes.
     pub fn decisions_asked(&self) -> bool {
         self.decisions_asked
+    }
+
+    /// How the terminal draws a picture.
+    pub(crate) fn pictures_drawn(&self) -> Drawing {
+        self.pictures_drawn
+    }
+
+    /// The sharp picture in the transcript the terminal knows by `id`, the
+    /// newest first, since the end of it is what is most often on screen.
+    pub(crate) fn sharp_picture(&self, id: u32) -> Option<&niobe_core::thumbnail::Sharp> {
+        let pictures = self.entries.iter().rev().flat_map(|entry| {
+            let read = entry.calls.iter().flat_map(|call| &call.images);
+            entry.pictures.iter().chain(read)
+        });
+        crate::picture::find(pictures, id)
+    }
+
+    /// Counts `pictures`, which just came and are held where they are drawn
+    /// from, and lets go of the sharp ones a session is no longer to hold.
+    fn keep_pictures(&mut self, pictures: &[niobe_core::thumbnail::Thumbnail]) {
+        let gone = self.pictures_kept.keep(pictures, self.pictures_drawn);
+        if !gone.is_empty() {
+            crate::picture::let_go_of(self.entries.pictures_mut(), &gone);
+            crate::picture::let_go_of(self.images.pictures_mut(), &gone);
+        }
     }
 
     /// What the shell sends to call the operator back.
@@ -10785,7 +10837,9 @@ impl App {
             // its own out of the prompt would still send it.
             (Ok(image), _) => {
                 self.images.seen(&self.composed());
+                let picture = image.thumbnail().cloned();
                 let placeholder = self.images.attach(image);
+                self.keep_pictures(picture.as_slice());
                 self.hint = None;
                 self.insert_into_composer(&format!("{placeholder} "));
             }

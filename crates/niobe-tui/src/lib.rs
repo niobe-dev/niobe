@@ -116,6 +116,7 @@ pub use journal::{Journal, JournalError, Unrecorded};
 pub use logos::{Logos, NoLogos};
 pub use memory::{Memory, MemoryFile, NoMemory};
 pub use overview::{NoOverview, Overview};
+pub use picture::Drawing;
 pub use prices::Prices;
 pub use resources::{Resources, Unmeasured};
 pub use rules::{Forgotten, Rules, RulesError};

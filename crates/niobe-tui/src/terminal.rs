@@ -57,6 +57,8 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 
+use crate::picture::Drawing;
+
 /// Whether a guard has put the process's terminal into the drawing mode.
 ///
 /// Read only by the panic hook, which has no guard to ask: a panic in a unit
@@ -180,6 +182,17 @@ pub fn progress_shown(shown: bool) {
 #[cfg_attr(not(unix), allow(dead_code))]
 const KEYBOARD_QUERY: &[u8] = b"\x1b[?u\x1b[c";
 
+/// Asks whether the terminal takes a picture by the kitty graphics protocol,
+/// with one of a single pixel it is to check and not keep (`a=q`). Written
+/// before [`KEYBOARD_QUERY`], so that the attributes every terminal answers
+/// that with come after the answer to this, where there is one.
+#[cfg_attr(not(unix), allow(dead_code))]
+const PICTURES_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+
+/// What a terminal that takes one answers [`PICTURES_QUERY`] with.
+#[cfg_attr(not(unix), allow(dead_code))]
+const PICTURES_TAKEN: &[u8] = b"\x1b_Gi=31;OK\x1b\\";
+
 /// Pushes the one enhancement the shell needs onto the terminal's stack:
 /// disambiguating escape codes, which is what makes Shift+Enter arrive as
 /// itself rather than as the carriage return Enter sends. Nothing else is
@@ -260,6 +273,34 @@ fn answer(heard: &[u8]) -> Answer {
     Answer::Waiting
 }
 
+/// `heard` without the answers to [`PICTURES_QUERY`] in it, each from
+/// `ESC _ G` to the string terminator, and whether one of them took the
+/// picture. One cut off is left as it is.
+// Asked only where the shell reads the terminal itself, on Unix; built and
+// tested everywhere.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn without_pictures(heard: &[u8]) -> (Vec<u8>, bool) {
+    const OPENS: &[u8] = b"\x1b_G";
+    const ENDS: &[u8] = b"\x1b\\";
+    let find = |bytes: &[u8], wanted: &[u8]| {
+        bytes
+            .windows(wanted.len())
+            .position(|window| window == wanted)
+    };
+    let (mut around, mut taken) = (Vec::new(), false);
+    let mut rest = heard;
+    while let Some(start) = find(rest, OPENS)
+        && let Some(length) = find(&rest[start..], ENDS)
+    {
+        let end = start + length + ENDS.len();
+        around.extend_from_slice(&rest[..start]);
+        taken |= &rest[start..end] == PICTURES_TAKEN;
+        rest = &rest[end..];
+    }
+    around.extend_from_slice(rest);
+    (around, taken)
+}
+
 /// What was typed around the replies in `heard`: every byte but those of an
 /// `ESC [ ? … u` or `ESC [ ? … c` reply, in the order it came.
 // Asked only where the shell reads the terminal itself, on Unix; built and
@@ -291,8 +332,35 @@ fn typed_around(heard: &[u8]) -> Vec<u8> {
     typed
 }
 
-/// Asks the terminal whether it can report Shift+Enter, and waits for the
-/// answer on standard input. [`Answer::Waiting`] is none having come.
+/// What a terminal said as the shell took it.
+struct Replied {
+    /// Whether it can report Shift+Enter; [`Answer::Waiting`] where no answer
+    /// came.
+    keyboard: Answer,
+    /// How it draws a picture.
+    drawing: Drawing,
+    /// What the operator typed meanwhile.
+    typed: Vec<u8>,
+}
+
+impl Replied {
+    /// What is taken of a terminal that answered nothing.
+    fn nothing() -> Self {
+        Self {
+            keyboard: Answer::Waiting,
+            drawing: Drawing::Halves,
+            typed: Vec::new(),
+        }
+    }
+}
+
+/// Asks the terminal whether it can report Shift+Enter and, where `drawing`
+/// says it is known to draw a picture's own pixels, whether it takes one, and
+/// waits for the answers on standard input.
+///
+/// Asked about pictures only where its name says it draws them: the name can
+/// be another terminal's, left in the environment of one started from it, and
+/// the answer alone does not say whether it fills placeholders.
 ///
 /// Asked here rather than with crossterm's own query, which writes to
 /// `/dev/tty` whenever it can open it: that is the controlling terminal, and a
@@ -307,26 +375,31 @@ fn typed_around(heard: &[u8]) -> Vec<u8> {
 /// not; where it is still none, the keys come from wherever crossterm finds
 /// them, and the legacy keys are what the shell falls back on.
 #[cfg(unix)]
-fn reports_keys(out: &mut impl Write) -> (Answer, Vec<u8>) {
+fn ask(out: &mut impl Write, drawing: Drawing) -> Replied {
     use std::io::IsTerminal;
     use std::os::fd::AsFd;
 
     let stdin = io::stdin();
     if !stdin.is_terminal() {
-        return (Answer::Waiting, Vec::new());
+        return Replied::nothing();
     }
+    let pictures = match drawing {
+        Drawing::Halves => &b""[..],
+        Drawing::Pixels => PICTURES_QUERY,
+    };
     if out
-        .write_all(KEYBOARD_QUERY)
+        .write_all(pictures)
+        .and_then(|()| out.write_all(KEYBOARD_QUERY))
         .and_then(|()| out.flush())
         .is_err()
     {
-        return (Answer::Waiting, Vec::new());
+        return Replied::nothing();
     }
 
     let deadline = std::time::Instant::now() + KEYBOARD_PATIENCE;
     let mut heard = Vec::new();
     let mut buffer = [0u8; 256];
-    let answered = loop {
+    let keyboard = loop {
         match answer(&heard) {
             Answer::Waiting => {}
             // Whatever the terminal answered, it is the answer.
@@ -348,14 +421,22 @@ fn reports_keys(out: &mut impl Write) -> (Answer, Vec<u8>) {
             Ok(read) => heard.extend_from_slice(&buffer[..read]),
         }
     };
-    (answered, typed_around(&heard))
+    let (heard, taken) = without_pictures(&heard);
+    Replied {
+        keyboard,
+        drawing: match taken {
+            true => drawing,
+            false => Drawing::Halves,
+        },
+        typed: typed_around(&heard),
+    }
 }
 
-/// Asks the terminal whether it can report Shift+Enter. Only the POSIX side
-/// asks; elsewhere the legacy keys are what the shell uses.
+/// Asks the terminal nothing. Only the POSIX side asks; elsewhere the legacy
+/// keys and coloured halves are what the shell uses.
 #[cfg(not(unix))]
-fn reports_keys(_out: &mut impl Write) -> (Answer, Vec<u8>) {
-    (Answer::Waiting, Vec::new())
+fn ask(_out: &mut impl Write, _drawing: Drawing) -> Replied {
+    Replied::nothing()
 }
 
 /// Saves the terminal's title and puts it into the drawing mode: what the
@@ -426,6 +507,8 @@ pub struct TerminalGuard<W: Write> {
     /// What the operator typed while the shell waited for the terminal's
     /// answer about its keyboard, not yet read as keys.
     typed: Vec<u8>,
+    /// How it draws a picture, by what it answered.
+    drawing: Drawing,
 }
 
 /// The modes of the terminal raw mode is asked of — standard input, where it
@@ -482,8 +565,9 @@ impl<W: Write> TerminalGuard<W> {
     /// the mouse wheel and clicks, for pastes to be bracketed, and for
     /// Shift+Enter to be told from Enter: with the kitty protocol where the
     /// terminal says it knows it, and with modifyOtherKeys where it answered
-    /// without saying so.
-    pub fn enter(out: W) -> io::Result<Self> {
+    /// without saying so. Asks it too, where `drawing` says it is known to
+    /// draw a picture's own pixels, whether it does.
+    pub fn enter(out: W, drawing: Drawing) -> io::Result<Self> {
         enable_raw_mode()?;
 
         // The guard exists before the alternate screen is entered, so that a
@@ -497,6 +581,7 @@ impl<W: Write> TerminalGuard<W> {
             restored: false,
             handed: Handed::default(),
             typed: Vec::new(),
+            drawing: Drawing::Halves,
         };
         // Set before the screen is entered, not after: it is what
         // `restore` checks, and a failure on the next line has to undo raw
@@ -508,9 +593,10 @@ impl<W: Write> TerminalGuard<W> {
         // answer came, which is where standard input is a terminal `poll(2)`
         // sees — the one whose keys the shell reads itself, and so the one
         // where the form it arrives in is read rather than dropped.
-        let (answered, typed) = reports_keys(&mut guard.out);
-        guard.typed = typed;
-        match answered {
+        let replied = ask(&mut guard.out, drawing);
+        guard.typed = replied.typed;
+        guard.drawing = replied.drawing;
+        match replied.keyboard {
             Answer::Reports => guard.ask_keyboard(Asked::Enhancement)?,
             Answer::DoesNot => guard.ask_keyboard(Asked::OtherKeys)?,
             Answer::Waiting => {}
@@ -546,6 +632,12 @@ impl<W: Write> TerminalGuard<W> {
         self.keyboard == Asked::Enhancement
     }
 
+    /// How the terminal draws a picture: in its own pixels only where it was
+    /// known to and said it takes one.
+    pub fn draws_pictures(&self) -> Drawing {
+        self.drawing
+    }
+
     /// What the operator typed while the terminal was being asked about its
     /// keyboard, for the shell to read before anything it reads after.
     pub fn take_typed(&mut self) -> Vec<u8> {
@@ -568,6 +660,7 @@ impl<W: Write> TerminalGuard<W> {
             restored: false,
             handed: Handed::default(),
             typed: Vec::new(),
+            drawing: Drawing::Halves,
         })
     }
 
@@ -1332,6 +1425,29 @@ mod tests {
         assert_eq!(typed_around(b"\x1b[?62;22c"), Vec::<u8>::new());
         assert_eq!(typed_around(b"\x11"), b"\x11".to_vec(), "a Ctrl+Q alone");
         assert_eq!(typed_around(b"\x1b[?x"), b"\x1b[?x".to_vec(), "not a reply");
+    }
+
+    #[test]
+    fn a_terminal_takes_a_picture_only_where_it_answers_that_it_does() {
+        let attributes = b"\x1b[?0u\x1b[?62;22c".to_vec();
+        for (heard, taken) in [
+            (&b"\x1b_Gi=31;OK\x1b\\"[..], true),
+            (b"\x1b_Gi=31;ENOTSUPPORTED:no\x1b\\", false),
+            (b"", false),
+        ] {
+            let heard = [heard, &attributes].concat();
+            assert_eq!(without_pictures(&heard), (attributes.clone(), taken));
+        }
+    }
+
+    #[test]
+    fn keys_typed_around_the_answer_about_pictures_are_kept() {
+        let (around, taken) = without_pictures(b"a\x1b_Gi=31;OK\x1b\\b\x1b[?62cc");
+
+        assert!(taken);
+        assert_eq!(typed_around(&around), b"abc".to_vec());
+        let cut = b"a\x1b_Gi=31;O".to_vec();
+        assert_eq!(without_pictures(&cut), (cut.clone(), false), "cut off");
     }
 
     #[test]

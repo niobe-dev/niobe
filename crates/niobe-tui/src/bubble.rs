@@ -19,6 +19,7 @@ use ratatui::text::{Line, Span};
 
 use niobe_core::thumbnail::Thumbnail;
 
+use crate::picture::Drawing;
 use crate::text;
 use crate::theme::Theme;
 
@@ -58,14 +59,14 @@ pub(crate) fn room(width: usize) -> usize {
 /// `words` are its rows, wrapped to [`room`] and styled; each is laid on the
 /// bubble's colour. `quote` is the question it answers, or empty, drawn dim
 /// at its top. `note` is what became of it, or empty, drawn dim under the
-/// bubble at its right end. `pictures` are the images it was sent with,
-/// each under it against its right edge, as a messenger sets a photo sent
-/// under the words it came with.
+/// bubble at its right end. `pictures` are the images it was sent with, and
+/// how the terminal draws one: each under it against its right edge, as a
+/// messenger sets a photo sent under the words it came with.
 pub(crate) fn lines(
     quote: &str,
     words: Vec<Line<'static>>,
     note: &str,
-    pictures: &[Thumbnail],
+    (pictures, drawing): (&[Thumbnail], Drawing),
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -133,7 +134,7 @@ pub(crate) fn lines(
     for picture in pictures {
         lines.push(Line::from(""));
         lines.extend(
-            crate::picture::lines(picture, room, theme)
+            crate::picture::lines(picture, room, drawing, theme)
                 .into_iter()
                 .map(|row| {
                     let used = cells(&row);
@@ -165,7 +166,7 @@ pub(crate) fn lines(
 /// short prompt's row.
 pub(crate) fn is_end(line: &Line<'_>) -> bool {
     match line.spans.as_slice() {
-        [_, end, ..] => end.content.starts_with(['▄', '▀']),
+        [_, end, ..] => end.content.starts_with('▄') || crate::picture::opens_row(&end.content),
         _ => false,
     }
 }
@@ -226,7 +227,7 @@ mod tests {
             "",
             vec![Line::from("hi there")],
             "",
-            &[],
+            (&[], Drawing::Halves),
             40,
             &cyber(),
         ));
@@ -247,7 +248,14 @@ mod tests {
     #[test]
     fn the_bubble_casts_a_shadow_a_column_right_and_half_a_row_down() {
         let theme = classic();
-        let drawn = lines("", vec![Line::from("go")], "", &[], 20, &theme);
+        let drawn = lines(
+            "",
+            vec![Line::from("go")],
+            "",
+            (&[], Drawing::Halves),
+            20,
+            &theme,
+        );
         let cells = |line: &Line<'_>| -> Vec<(char, Style)> {
             line.spans
                 .iter()
@@ -290,7 +298,7 @@ mod tests {
             "Which platforms?",
             vec![Line::from("macOS")],
             "",
-            &[],
+            (&[], Drawing::Halves),
             40,
             &cyber(),
         ));
@@ -307,7 +315,7 @@ mod tests {
             "",
             vec![Line::from("go")],
             "queued",
-            &[],
+            (&[], Drawing::Halves),
             20,
             &cyber(),
         ));
@@ -320,7 +328,7 @@ mod tests {
             "Which?",
             vec![Line::from("go")],
             "queued",
-            &[],
+            (&[], Drawing::Halves),
             30,
             &cyber(),
         );
@@ -351,7 +359,14 @@ mod tests {
 
     #[test]
     fn the_words_are_laid_on_the_bubble_and_its_ends_are_drawn_in_its_colour() {
-        let drawn = lines("", vec![Line::from("go")], "", &[], 20, &cyber());
+        let drawn = lines(
+            "",
+            vec![Line::from("go")],
+            "",
+            (&[], Drawing::Halves),
+            20,
+            &cyber(),
+        );
         let ends = [&drawn[0], &drawn[2]];
         for end in ends {
             assert_eq!(end.spans[1].style.fg, Some(cyber().user_bg));

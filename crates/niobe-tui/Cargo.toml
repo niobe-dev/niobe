@@ -36,5 +36,9 @@ rustix = { workspace = true, features = ["event", "process", "termios"] }
 # A pty to wait on, so that a hangup is tested against a real terminal.
 rustix = { workspace = true, features = ["event", "pty", "termios"] }
 
+[dev-dependencies]
+# Makes the images the tests of a picture's drawing are drawn from.
+png.workspace = true
+
 [lints]
 workspace = true

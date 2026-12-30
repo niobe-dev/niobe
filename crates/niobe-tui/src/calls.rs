@@ -52,6 +52,7 @@ use ratatui::text::{Line, Span};
 use crate::app::{Call, Entry, EntryKind, Gate, human_bytes};
 use crate::clock::{self, Stamp};
 use crate::counts::count;
+use crate::picture::Drawing;
 use crate::text;
 use crate::theme::Theme;
 use niobe_core::event::ToolOutcome;
@@ -79,6 +80,8 @@ pub(crate) struct Detail {
     /// The moment being drawn, which a test run in progress is timed
     /// against. `None` where the shell has not read its clock.
     pub(crate) now: Option<Stamp>,
+    /// How the terminal draws a picture.
+    pub(crate) pictures: Drawing,
 }
 
 /// How wide the tool's name and the sub-agent's tag are drawn, so that what
@@ -465,7 +468,7 @@ fn under(
     let pictures = call
         .images
         .iter()
-        .flat_map(|picture| crate::picture::lines(picture, room, theme));
+        .flat_map(|picture| crate::picture::lines(picture, room, detail.pictures, theme));
     command
         .into_iter()
         .chain(progress)
@@ -1355,6 +1358,7 @@ mod tests {
             grouped: false,
             notable_only: false,
             now: None,
+            pictures: Drawing::Halves,
         };
         lines(&app.entries()[0], 80, detail, &Theme::default())
             .into_iter()

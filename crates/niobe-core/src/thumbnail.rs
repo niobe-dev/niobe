@@ -5,15 +5,26 @@
 //!
 //! An image reaches the session whole — attached to a prompt, or read by the
 //! agent's tool — and is megabytes a screenshot. What the shell draws of it is
-//! a few dozen cells, so it is shrunk once, where it arrives, to at most
-//! [`MAX_SIDE`] pixels a side, and only that is carried in an event and kept
-//! in the store. It is made here, beside [`crate::image`], because a bridge
-//! makes one of what its agent read and the shell of what the operator
-//! attached, and neither may depend on the other.
+//! a few dozen cells, so it is shrunk once, where it arrives, and only that is
+//! carried in an event and kept in the store. It is made here, beside
+//! [`crate::image`], because a bridge makes one of what its agent read and the
+//! shell of what the operator attached, and neither may depend on the other.
+//!
+//! It is shrunk twice, because terminals draw two ways. One that draws only
+//! coloured cells gets two pixels to a cell, and [`MAX_SIDE`] pixels a side is
+//! more than those hold. One that draws an image's own pixels in those cells
+//! fits hundreds, and a picture of 48 enlarged to fill them is a blur, so an
+//! image larger than that is made [`Sharp`] too. That one is the session's
+//! while it runs and is in no record of it: a session read back draws the
+//! thumbnail, and the store holds a few kilobytes an image whatever the
+//! terminal.
 //!
 //! Only PNG and JPEG are decoded: screenshots and photographs, which is what
 //! an operator attaches and an agent reads. A GIF or a WebP has no picture and
 //! is shown as its placeholder.
+
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +33,15 @@ use crate::image::{MediaType, dimensions};
 /// The most pixels a thumbnail is on either side.
 pub const MAX_SIDE: u16 = 48;
 
+/// The most pixels a [`Sharp`] picture is across, and [`SHARP_HEIGHT`] down:
+/// what forty columns and ten rows hold on a display of two device pixels to
+/// a point, in cells of 18 by 42, which is as large as the shell draws one.
+/// More would be thrown away by the terminal.
+pub const SHARP_WIDTH: u16 = 720;
+
+/// The most pixels a [`Sharp`] picture is down: see [`SHARP_WIDTH`].
+pub const SHARP_HEIGHT: u16 = 420;
+
 /// The most pixels an image may hold to be decoded at all: its decoded
 /// pixels are held whole while it is shrunk, four bytes each, and an image
 /// that says it is larger is either a decompression bomb or more than any
@@ -29,7 +49,8 @@ pub const MAX_SIDE: u16 = 48;
 pub const MAX_DECODED_PIXELS: u64 = 24_000_000;
 
 /// A picture of an image at most [`MAX_SIDE`] pixels a side, each pixel its
-/// red, green, blue and opacity.
+/// red, green, blue and opacity, and the same picture [`Sharp`] where the
+/// image held more than that.
 ///
 /// Only [`Thumbnail::of`] and a record that holds as many pixels as its sides
 /// say make one, so every pixel the sides name is there.
@@ -39,6 +60,80 @@ pub struct Thumbnail {
     width: u16,
     height: u16,
     rgba: Vec<u8>,
+    sharp: Option<Sharp>,
+}
+
+/// The same picture for a terminal that draws an image's own pixels: a PNG
+/// at most [`SHARP_WIDTH`] by [`SHARP_HEIGHT`] pixels.
+///
+/// Always one encoded here: the image's own bytes, which came from a file a
+/// tool read, are never what a terminal is handed to decode. Shared rather
+/// than copied, since an entry of the transcript is cloned with its pictures.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sharp {
+    width: u16,
+    height: u16,
+    png: Arc<[u8]>,
+    mark: u32,
+}
+
+impl Sharp {
+    /// `decoded`, already no larger than one is kept, as a PNG; `None` where
+    /// it could not be encoded.
+    fn of(decoded: &Decoded) -> Option<Self> {
+        let png = decoded.png()?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        png.hash(&mut hasher);
+        Some(Self {
+            width: u16::try_from(decoded.width).ok()?,
+            height: u16::try_from(decoded.height).ok()?,
+            png: png.into(),
+            // The low half of the hash; the mark only tells pictures apart.
+            mark: hasher.finish() as u32,
+        })
+    }
+
+    /// Its width in pixels.
+    pub fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Its height in pixels.
+    pub fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// The picture, as a PNG.
+    pub fn png(&self) -> &[u8] {
+        &self.png
+    }
+
+    /// A number worked out from the picture's bytes, the same for the same
+    /// picture and all but certainly another for another.
+    pub fn mark(&self) -> u32 {
+        self.mark
+    }
+}
+
+// By the mark alone, which stands for the bytes: what an entry of the
+// transcript is drawn from is hashed again on every change to a session, and
+// a session of pictures would hash megabytes each time.
+impl Hash for Sharp {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.mark.hash(state);
+    }
+}
+
+// By hand, because the bytes would fill a screen.
+impl std::fmt::Debug for Sharp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sharp")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.png.len())
+            .field("mark", &self.mark)
+            .finish()
+    }
 }
 
 impl Thumbnail {
@@ -59,7 +154,7 @@ impl Thumbnail {
             MediaType::Jpeg => decode_jpeg(bytes)?,
             MediaType::Gif | MediaType::Webp => return None,
         };
-        Some(decoded.shrunk())
+        Some(decoded.thumbnail())
     }
 
     /// Its width in pixels, at least one.
@@ -84,6 +179,19 @@ impl Thumbnail {
             .and_then(|pixel| pixel.try_into().ok())
             .unwrap_or([0; 4])
     }
+
+    /// The picture at the size a terminal that draws an image's own pixels
+    /// shows it. `None` where the image held no more than the thumbnail does,
+    /// in one read back from a record, where it could not be encoded, and once
+    /// it was let go of: the thumbnail is then all there is to draw.
+    pub fn sharp(&self) -> Option<&Sharp> {
+        self.sharp.as_ref()
+    }
+
+    /// Lets go of the sharp picture, leaving the thumbnail to draw.
+    pub fn drop_sharp(&mut self) {
+        self.sharp = None;
+    }
 }
 
 // By hand, because the pixels would fill a screen.
@@ -92,6 +200,7 @@ impl std::fmt::Debug for Thumbnail {
         f.debug_struct("Thumbnail")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("sharp", &self.sharp)
             .finish_non_exhaustive()
     }
 }
@@ -104,21 +213,75 @@ struct Decoded {
 }
 
 impl Decoded {
-    /// The picture shrunk to fit [`MAX_SIDE`] on its longer side, its shape
-    /// kept, each pixel the average of the pixels it covers, weighted by
-    /// their opacity so a transparent pixel's colour does not tint its
-    /// neighbours. An image no larger is kept as it is.
-    fn shrunk(&self) -> Thumbnail {
-        let max = usize::from(MAX_SIDE);
-        let longer = self.width.max(self.height);
-        let (width, height) = if longer <= max {
-            (self.width, self.height)
-        } else {
-            (
-                (self.width * max / longer).max(1),
-                (self.height * max / longer).max(1),
-            )
+    /// The picture as a terminal draws it, both ways: see [`Sharp`]. The
+    /// small one is shrunk from the sharp one rather than from the image, so
+    /// that the image's millions of pixels are gone over once.
+    fn thumbnail(self) -> Thumbnail {
+        let side = usize::from(MAX_SIDE);
+        if self.width <= side && self.height <= side {
+            return self.small(None);
+        }
+        let (across, down) = (usize::from(SHARP_WIDTH), usize::from(SHARP_HEIGHT));
+        let sharp = match self.width <= across && self.height <= down {
+            true => self,
+            false => self.shrunk(across, down),
         };
+        let kept = Sharp::of(&sharp);
+        sharp.shrunk(side, side).small(kept)
+    }
+
+    /// A thumbnail of these pixels as they are, no more than [`MAX_SIDE`] a
+    /// side.
+    fn small(self, sharp: Option<Sharp>) -> Thumbnail {
+        Thumbnail {
+            width: u16::try_from(self.width).unwrap_or(MAX_SIDE),
+            height: u16::try_from(self.height).unwrap_or(MAX_SIDE),
+            rgba: self.rgba,
+            sharp,
+        }
+    }
+
+    /// These pixels as a PNG, without their opacity where every one is
+    /// opaque, as a screenshot's and a photograph's are: a quarter less to
+    /// compress, and to send.
+    fn png(&self) -> Option<Vec<u8>> {
+        let pixels = self.rgba.as_chunks::<4>().0;
+        let opaque = pixels.iter().all(|&[.., a]| a == u8::MAX);
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(
+            &mut bytes,
+            u32::try_from(self.width).ok()?,
+            u32::try_from(self.height).ok()?,
+        );
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_color(match opaque {
+            true => png::ColorType::Rgb,
+            false => png::ColorType::Rgba,
+        });
+        let mut writer = encoder.write_header().ok()?;
+        match opaque {
+            true => {
+                let rgb: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+                writer.write_image_data(&rgb).ok()?;
+            }
+            false => writer.write_image_data(&self.rgba).ok()?,
+        }
+        writer.finish().ok()?;
+        Some(bytes)
+    }
+
+    /// The picture shrunk to fit `across` by `down` pixels, its shape kept,
+    /// each pixel the average of the pixels it covers, weighted by their
+    /// opacity so a transparent pixel's colour does not tint its neighbours.
+    /// Asked only of a picture larger than that on some side.
+    fn shrunk(&self, across: usize, down: usize) -> Decoded {
+        // Whichever side is furthest over its limit sets the scale.
+        let (width, height) = match self.width * down >= self.height * across {
+            true => (across, self.height * across / self.width),
+            false => (self.width * down / self.height, down),
+        };
+        let (width, height) = (width.max(1), height.max(1));
         let mut rgba = Vec::with_capacity(width * height * 4);
         for y in 0..height {
             let rows = y * self.height / height
@@ -129,9 +292,9 @@ impl Decoded {
                 rgba.extend(self.average(rows.clone(), columns));
             }
         }
-        Thumbnail {
-            width: u16::try_from(width).unwrap_or(MAX_SIDE),
-            height: u16::try_from(height).unwrap_or(MAX_SIDE),
+        Decoded {
+            width,
+            height,
             rgba,
         }
     }
@@ -222,7 +385,8 @@ fn decode_jpeg(bytes: &[u8]) -> Option<Decoded> {
 }
 
 /// A thumbnail as the store keeps it: its sides and its pixels in hex, which
-/// is half the size of the same bytes as a JSON array of numbers.
+/// is half the size of the same bytes as a JSON array of numbers, and nothing
+/// of the sharp picture.
 #[derive(Serialize, Deserialize)]
 struct Recorded {
     width: u16,
@@ -285,6 +449,7 @@ impl TryFrom<Recorded> for Thumbnail {
             width,
             height,
             rgba,
+            sharp: None,
         })
     }
 }
@@ -421,6 +586,99 @@ mod tests {
                 "{record}"
             );
         }
+    }
+
+    /// A screenshot's worth of pixels, each unlike its neighbours, as text on
+    /// a page is.
+    fn page(width: u32, height: u32) -> Vec<u8> {
+        png_of(width, height, |x, y| match (x / 2 + y / 3) % 2 {
+            0 => [20, 20, 24, 255],
+            _ => [235, 235, (x % 256) as u8, 255],
+        })
+    }
+
+    fn sharp_of(bytes: &[u8]) -> Decoded {
+        let thumbnail = Thumbnail::of(bytes).expect("a PNG decodes");
+        let sharp = thumbnail.sharp().expect("a sharp picture is kept");
+        decode_png(sharp.png()).expect("the sharp picture is a PNG")
+    }
+
+    /// 1440 × 900 fits 720 × 420 by its height: 900 to 420 and 1440 to 672.
+    #[test]
+    fn an_image_larger_than_a_thumbnail_is_kept_sharp_at_the_size_it_is_drawn() {
+        for ((width, height), kept) in [
+            ((1440, 900), (672, 420)),
+            ((1440, 480), (720, 240)),
+            ((400, 1680), (100, 420)),
+            ((300, 200), (300, 200)),
+            ((49, 10), (49, 10)),
+        ] {
+            let sharp = sharp_of(&page(width, height));
+
+            assert_eq!((sharp.width, sharp.height), kept, "{width}×{height}");
+        }
+    }
+
+    #[test]
+    fn a_sharp_picture_no_larger_than_it_may_be_keeps_every_pixel() {
+        let sharp = sharp_of(&page(300, 200));
+
+        for (x, y) in [(0, 0), (2, 0), (299, 199), (150, 77)] {
+            let at = (y * 300 + x) * 4;
+            let painted: [u8; 4] = match (x / 2 + y / 3) % 2 {
+                0 => [20, 20, 24, 255],
+                _ => [235, 235, (x % 256) as u8, 255],
+            };
+            assert_eq!(sharp.rgba[at..at + 4], painted, "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_sharp_picture_keeps_how_opaque_each_pixel_is() {
+        let faded = png_of(100, 60, |x, _| [200, 30, 30, if x < 50 { 255 } else { 64 }]);
+
+        let sharp = sharp_of(&faded);
+
+        assert_eq!(sharp.rgba[..4], [200, 30, 30, 255]);
+        assert_eq!(sharp.rgba[99 * 4..100 * 4], [200, 30, 30, 64]);
+    }
+
+    /// Its own pixels are all there are, and a terminal asked to enlarge them
+    /// would smooth an icon into a blur.
+    #[test]
+    fn an_image_a_thumbnail_holds_whole_has_no_sharp_picture() {
+        let icon = Thumbnail::of(&png_of(48, 48, |_, _| RED)).expect("a PNG decodes");
+
+        assert_eq!(icon.sharp(), None);
+    }
+
+    /// The store is not made to hold what only a running session draws.
+    #[test]
+    fn a_record_holds_the_thumbnail_and_nothing_of_the_sharp_picture() {
+        let mut thumbnail = Thumbnail::of(&page(300, 200)).expect("a PNG decodes");
+        assert!(thumbnail.sharp().is_some());
+
+        let recorded = serde_json::to_string(&thumbnail).expect("a thumbnail serialises");
+        let read: Thumbnail = serde_json::from_str(&recorded).expect("its own record reads back");
+
+        thumbnail.drop_sharp();
+        assert_eq!(read, thumbnail);
+        let alone = serde_json::to_string(&thumbnail).expect("a thumbnail serialises");
+        assert_eq!(recorded, alone);
+    }
+
+    #[test]
+    fn a_sharp_pictures_mark_is_its_own() {
+        let mark = |height| {
+            let thumbnail = Thumbnail::of(&page(300, height)).expect("a PNG decodes");
+            thumbnail
+                .sharp()
+                .map(Sharp::mark)
+                .expect("larger than a thumbnail")
+        };
+
+        assert_eq!(mark(200), mark(200));
+        assert_ne!(mark(200), mark(201));
     }
 
     #[test]

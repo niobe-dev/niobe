@@ -205,6 +205,24 @@ fn run(
     }: Invocation,
 ) -> Result<u8, String> {
     let profile = profile.as_deref();
+    let env = |name| std::env::var(name).ok();
+    let (program, version, features) = (
+        env("TERM_PROGRAM"),
+        env("TERM_PROGRAM_VERSION"),
+        env("TERM_FEATURES"),
+    );
+    let (windows_terminal, term) = (env("WT_SESSION"), env("TERM"));
+    let (tmux, sty, zellij) = (env("TMUX"), env("STY"), env("ZELLIJ"));
+    let said = alerts::Said {
+        program: program.as_deref(),
+        version: version.as_deref(),
+        features: features.as_deref(),
+        windows_terminal: windows_terminal.as_deref(),
+        term: term.as_deref(),
+        tmux: tmux.as_deref(),
+        sty: sty.as_deref(),
+        zellij: zellij.as_deref(),
+    };
     let asked = Asked {
         budget,
         theme,
@@ -213,21 +231,9 @@ fn run(
             std::env::var("COLORTERM").ok().as_deref(),
             std::env::var("NO_COLOR").ok().as_deref(),
         ),
-        notification: alerts::notification_for(
-            std::env::var("TERM_PROGRAM").ok().as_deref(),
-            std::env::var("TERM").ok().as_deref(),
-            std::env::var("TMUX").ok().as_deref(),
-            std::env::var("STY").ok().as_deref(),
-        ),
-        progress: alerts::progress_for(alerts::Said {
-            program: std::env::var("TERM_PROGRAM").ok().as_deref(),
-            version: std::env::var("TERM_PROGRAM_VERSION").ok().as_deref(),
-            features: std::env::var("TERM_FEATURES").ok().as_deref(),
-            windows_terminal: std::env::var("WT_SESSION").ok().as_deref(),
-            term: std::env::var("TERM").ok().as_deref(),
-            tmux: std::env::var("TMUX").ok().as_deref(),
-            sty: std::env::var("STY").ok().as_deref(),
-        }),
+        notification: alerts::notification_for(said.program, said.term, said.tmux, said.sty),
+        progress: alerts::progress_for(said),
+        pictures: alerts::pictures_for(said),
     };
     let mut next = match command {
         Command::Shell => shell(profile, &asked, Opening::New)?,
@@ -467,6 +473,9 @@ struct Asked {
     /// Whether the terminal shows the progress `OSC 9;4` sets. Read from the
     /// environment here for the same reason.
     progress: bool,
+    /// How the terminal draws a picture. Read from the environment here for
+    /// the same reason.
+    pictures: niobe_tui::Drawing,
 }
 
 /// The palette a session opens in at `root`: see [`theme_in_force`].
@@ -699,6 +708,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
+                    .with_pictures(asked.pictures)
                     .with_alerts(alerts::alerts(
                         loaded.config.notify(),
                         asked.notification,
@@ -1134,6 +1144,7 @@ fn resume(
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
+                    .with_pictures(asked.pictures)
                     .with_alerts(alerts::alerts(
                         loaded.config.notify(),
                         asked.notification,
@@ -1543,6 +1554,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                     .with_places(places(&loaded))
                     .with_depth(asked.depth)
                     .with_keymap(loaded.config.keys().clone())
+                    .with_pictures(asked.pictures)
                     .with_alerts(alerts::alerts(
                         loaded.config.notify(),
                         asked.notification,
@@ -2795,7 +2807,9 @@ fn replay(log: &Path, speed: Option<playback::Speed>, asked: &Asked) -> Result<(
     );
     let app = say_prices(
         spent,
-        App::new(repo::describe(&cwd()?)).with_depth(asked.depth),
+        App::new(repo::describe(&cwd()?))
+            .with_depth(asked.depth)
+            .with_pictures(asked.pictures),
     );
     let mut app = match asked.theme {
         Some(args::ThemeAsked::Named(theme)) => app.with_theme(theme),
@@ -4000,6 +4014,7 @@ mod tests {
                 depth: Depth::Sixteen,
                 notification: None,
                 progress: false,
+                pictures: niobe_tui::Drawing::Halves,
             },
             Path::new("/r"),
             None,
@@ -4123,6 +4138,7 @@ mod tests {
                     depth: Depth::Sixteen,
                     notification: None,
                     progress: false,
+                    pictures: niobe_tui::Drawing::Halves,
                 },
                 Path::new("/r"),
                 None,

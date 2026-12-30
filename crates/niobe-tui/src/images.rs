@@ -164,7 +164,8 @@ pub(crate) struct Attachments {
 }
 
 /// The most pictures of attached images a session keeps to draw under the
-/// prompts they were sent with: each is at most a few kilobytes, and a
+/// prompts they were sent with: each is a few kilobytes beside its sharp
+/// picture, which [`crate::picture::Kept`] holds to a bound of its own, and a
 /// prompt older than these is far up the transcript.
 const MOST_PICTURES: usize = 256;
 
@@ -231,6 +232,11 @@ impl Attachments {
                     .map(|(_, picture)| picture.clone())
             })
             .collect()
+    }
+
+    /// The pictures kept, to let go of the sharp ones among them.
+    pub(crate) fn pictures_mut(&mut self) -> impl Iterator<Item = &mut Thumbnail> {
+        self.pictures.iter_mut().map(|(_, picture)| picture)
     }
 
     /// The text the composer holds, which the images attached now belong to.

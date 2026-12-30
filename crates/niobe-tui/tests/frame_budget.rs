@@ -19,7 +19,7 @@ mod common;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen};
+use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen, sharp_picture};
 use niobe_core::event::Event;
 use niobe_tui::app::{App, Arrival, COMPOSER_CAP, WorkingFile};
 use niobe_tui::theme::{Depth, builtins};
@@ -3539,15 +3539,52 @@ fn a_session_of_pictures_resizes_inside_a_frame_budget() {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let median = resized_pictures(largest_thumbnail(), niobe_tui::Drawing::Halves);
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median resized frame of {PICTURES_READ} pictures at 200x60 took {median:?}, over \
+         the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// The same session on a terminal that draws the pictures' own pixels, each
+/// kept as a terminal is sent it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn a_session_of_sharp_pictures_resizes_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let median = resized_pictures(sharp_picture(), niobe_tui::Drawing::Pixels);
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "the median resized frame of {PICTURES_READ} sharp pictures at 200x60 took {median:?}, \
+         over the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// A thumbnail as large as one is kept, no two neighbours alike.
+fn largest_thumbnail() -> niobe_core::thumbnail::Thumbnail {
     let side = usize::from(niobe_core::thumbnail::MAX_SIDE);
     let rgba: String = (0..side * side)
         .map(|at| format!("{:02x}{:02x}{:02x}ff", at % 251, at % 241, at % 239))
         .collect();
-    let picture: niobe_core::thumbnail::Thumbnail = serde_json::from_str(&format!(
+    serde_json::from_str(&format!(
         r#"{{"width":{side},"height":{side},"rgba":"{rgba}"}}"#
     ))
-    .expect("a record of the largest thumbnail reads back");
+    .expect("a record of the largest thumbnail reads back")
+}
+
+/// The median frame of a session that read [`PICTURES_READ`] of `picture`,
+/// resized before each.
+fn resized_pictures(
+    picture: niobe_core::thumbnail::Thumbnail,
+    drawing: niobe_tui::Drawing,
+) -> std::time::Duration {
     let mut app = running_session()
+        .with_pictures(drawing)
         .with_depth(Depth::TrueColour)
         .with_theme(niobe_tui::theme::cyber());
     for at in 0..PICTURES_READ {
@@ -3579,13 +3616,7 @@ fn a_session_of_pictures_resizes_inside_a_frame_budget() {
     }
     let _ = screen(&mut app, 200, 60);
 
-    let median = median_frame(&mut app, &[(200, 60), (180, 60)]);
-
-    assert!(
-        median <= FRAME_BUDGET,
-        "the median resized frame of {PICTURES_READ} pictures at 200x60 took {median:?}, over \
-         the {FRAME_BUDGET:?} budget"
-    );
+    median_frame(&mut app, &[(200, 60), (180, 60)])
 }
 
 /// The operator's shell running a full-screen program in the Terminal view

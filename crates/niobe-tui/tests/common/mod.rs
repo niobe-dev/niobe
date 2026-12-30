@@ -1608,3 +1608,29 @@ pub fn svg(app: &mut App, width: u16, height: u16) -> String {
     out.push_str("</svg>\n");
     out
 }
+
+/// A picture of 960 × 480 pixels, red on its left and blue on its right, as a
+/// bridge makes one of an image a tool returned: larger than a thumbnail, so
+/// one a terminal that draws pixels is sent.
+pub fn sharp_picture() -> niobe_core::thumbnail::Thumbnail {
+    let row: Vec<u8> = (0..960)
+        .flat_map(|x| match x < 480 {
+            true => [200, 30, 30],
+            false => [30, 30, 200],
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 960, 480);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("sides above zero");
+    writer
+        .write_image_data(&row.repeat(480))
+        .expect("as many pixels as the sides say");
+    writer.finish().expect("an image written whole");
+    niobe_core::thumbnail::Thumbnail::of(&bytes).expect("a PNG decodes")
+}
+
+/// The character a terminal fills with a part of a picture, by the kitty
+/// graphics protocol.
+pub const PLACEHOLDER: char = '\u{10eeee}';

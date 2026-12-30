@@ -1161,8 +1161,9 @@ pub enum Event {
         /// A thumbnail of each image the tool returned, in the order it
         /// returned them — a file the agent read that is a picture — where the
         /// backend carried the image's bytes and they decode
-        /// ([`crate::thumbnail`]). Empty for every other call, and in a record
-        /// kept before calls carried them.
+        /// ([`crate::thumbnail`]), a few kilobytes each in a record, which
+        /// leaves out the sharp picture one carries live. Empty for every
+        /// other call, and in a record kept before calls carried them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<crate::thumbnail::Thumbnail>,
     },

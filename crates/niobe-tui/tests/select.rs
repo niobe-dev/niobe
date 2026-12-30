@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{running_session, screen, style_at};
+use common::{PLACEHOLDER, running_session, screen, sharp_picture, style_at, styles_at};
 use niobe_core::event::Event;
 use niobe_tui::Handoff;
 use niobe_tui::app::App;
@@ -918,10 +918,55 @@ fn a_drag_from_a_reply_into_the_prompt_under_it_copies_both_without_the_bubbles_
 /// edges: a drag across it copies the words around it and none of its cells.
 #[test]
 fn a_drag_across_a_picture_copies_the_words_around_it_and_not_the_picture() {
-    let picture: niobe_core::thumbnail::Thumbnail =
-        serde_json::from_str(r#"{"width":1,"height":1,"rgba":"c81e1eff"}"#)
-            .expect("a 1x1 record of four bytes reads back");
+    for drawing in [niobe_tui::Drawing::Halves, niobe_tui::Drawing::Pixels] {
+        let mut app = said_around_a_picture(drawing);
+        let frame = screen(&mut app, WIDTH, HEIGHT);
+        let from = cell_of(&frame, "Looking at");
+        let to = cell_of(&frame, "The button is red.");
+
+        drag(&mut app, from, (to.0 + 17, to.1));
+
+        let handoffs = app.take_handoffs();
+        let [Handoff::Copy(copied)] = handoffs.as_slice() else {
+            panic!("one copy:\n{frame}");
+        };
+        assert!(copied.contains("shot.png"), "{copied}");
+        assert!(copied.ends_with("The button is red."), "{copied}");
+        assert!(!copied.contains(['▀', PLACEHOLDER]), "{copied}");
+    }
+}
+
+/// The colour of a picture's cell says which picture it is a part of, so a
+/// selection that coloured it would take the picture off the screen.
+#[test]
+fn a_selection_over_a_picture_leaves_it_drawn() {
+    let mut app = said_around_a_picture(niobe_tui::Drawing::Pixels);
+    let frame = screen(&mut app, WIDTH, HEIGHT);
+    let before = styles_at(&mut app, WIDTH, HEIGHT, &PLACEHOLDER.to_string());
+    let from = cell_of(&frame, "Looking at");
+    let to = cell_of(&frame, "The button is red.");
+
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), from));
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), to));
+
+    let selected = styles_at(&mut app, WIDTH, HEIGHT, "Looking at");
+    assert_ne!(
+        selected[0].bg,
+        Some(niobe_tui::theme::cyber().pane_bg),
+        "the words around it are marked"
+    );
+    assert_eq!(before.len(), 400, "forty columns and ten rows:\n{frame}");
+    assert_eq!(
+        styles_at(&mut app, WIDTH, HEIGHT, &PLACEHOLDER.to_string()),
+        before
+    );
+}
+
+/// A session that read a picture between two things it said, on a terminal
+/// that draws one as `drawing` says.
+fn said_around_a_picture(drawing: niobe_tui::Drawing) -> App {
     let mut app = running_session()
+        .with_pictures(drawing)
         .with_depth(niobe_tui::theme::Depth::TrueColour)
         .with_theme(niobe_tui::theme::cyber());
     app.apply(&Event::AssistantMessage {
@@ -949,23 +994,11 @@ fn a_drag_across_a_picture_copies_the_words_around_it_and_not_the_picture() {
         command: None,
         untrimmed: None,
         decided: None,
-        images: vec![picture],
+        images: vec![sharp_picture()],
     });
     app.apply(&Event::AssistantMessage {
         text: "The button is red.".to_owned(),
         agent: None,
     });
-    let frame = screen(&mut app, WIDTH, HEIGHT);
-    let from = cell_of(&frame, "Looking at");
-    let to = cell_of(&frame, "The button is red.");
-
-    drag(&mut app, from, (to.0 + 17, to.1));
-
-    let handoffs = app.take_handoffs();
-    let [Handoff::Copy(copied)] = handoffs.as_slice() else {
-        panic!("one copy:\n{frame}");
-    };
-    assert!(copied.contains("shot.png"), "{copied}");
-    assert!(copied.ends_with("The button is red."), "{copied}");
-    assert!(!copied.contains('▀'), "{copied}");
+    app
 }

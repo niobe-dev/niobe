@@ -935,7 +935,8 @@ pub(crate) fn uncover_left_edge(buffer: &mut ratatui::buffer::Buffer, area: Rect
 ///
 /// Every cell under the shadow keeps its own character and is redrawn in the
 /// theme's shadow colours with no attribute of its own, so the text under it
-/// recedes and still reads. Nothing is drawn over a blank: a shading glyph
+/// recedes and still reads. A picture's keeps its foreground, which says
+/// which picture it is a part of. Nothing is drawn over a blank: a shading glyph
 /// there would join the words around it into one, and where the shadow is
 /// the panes' own colour the dialog's face is what marks its edge.
 pub(crate) fn cast_shadow(frame: &mut Frame, area: Rect, bounds: Rect, theme: &Theme) {
@@ -945,7 +946,10 @@ pub(crate) fn cast_shadow(frame: &mut Frame, area: Rect, bounds: Rect, theme: &T
     for strip in [right, below] {
         for at in strip.intersection(bounds).positions() {
             if let Some(cell) = buffer.cell_mut(at) {
-                cell.set_fg(theme.shadow_fg).set_bg(theme.shadow);
+                if !crate::picture::is_placeholder(cell) {
+                    cell.set_fg(theme.shadow_fg);
+                }
+                cell.set_bg(theme.shadow);
                 cell.modifier = Modifier::empty();
             }
         }
@@ -2709,7 +2713,9 @@ fn draw_jump(frame: &mut Frame, area: Rect, waiting: bool, theme: &Theme) -> Opt
 }
 
 /// Marks what the operator selected on the transcript lines drawn from line
-/// `start`, in reverse, as a terminal marks a selection of its own.
+/// `start`, in reverse, as a terminal marks a selection of its own. A
+/// picture's rows are left as they are: none of it is copied, and the colour
+/// a part of one is drawn in may be what says which picture it is.
 fn mark_selected(
     lines: &mut [Line<'static>],
     start: usize,
@@ -2721,6 +2727,9 @@ fn mark_selected(
         let Some((from, to)) = selection.columns_on(start + row) else {
             continue;
         };
+        if crate::picture::is_row(line) {
+            continue;
+        }
         let (first, count) = crate::select::chars_in(&crate::select::plain(line), from, to);
         if count > 0 {
             *line = crate::find::highlight(std::mem::take(line), &[(first, count, style)]);
@@ -3998,6 +4007,7 @@ fn transcript_detail(app: &App) -> Detail {
         grouped: false,
         notable_only: app.notable_only(),
         now: app.stamp(),
+        pictures: app.pictures_drawn(),
     }
 }
 
@@ -5908,7 +5918,7 @@ fn entry_lines(
                 &entry.head,
                 words,
                 &entry.meta,
-                &entry.pictures,
+                (&entry.pictures, detail.pictures),
                 width,
                 theme,
             );
@@ -11176,6 +11186,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The foreground of a picture's cell says which picture it is a part
+    /// of, so darkening it would leave a hole in the picture.
+    #[test]
+    fn a_shadow_leaves_the_picture_under_it_drawn() {
+        let theme = Theme::default();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6))
+            .expect("a test terminal");
+        let which = ratatui::style::Color::Rgb(1, 2, 3);
+        terminal
+            .draw(|frame| {
+                let body = frame.area();
+                let row = Line::from("\u{10eeee}\u{305}\u{305}\u{305}".repeat(20))
+                    .style(Style::new().fg(which));
+                frame.render_widget(Paragraph::new(vec![row; 6]), body);
+                cast_shadow(frame, Rect::new(2, 1, 10, 3), body, &theme);
+            })
+            .expect("drawing never fails on a test backend");
+        let cell = &terminal.backend().buffer()[(12, 2)];
+        assert_eq!((cell.fg, cell.bg), (which, theme.shadow));
     }
 
     #[test]

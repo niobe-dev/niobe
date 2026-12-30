@@ -18,7 +18,7 @@
 
 mod common;
 
-use common::{hunk, running_session};
+use common::{hunk, running_session, sharp_picture};
 use niobe_core::event::{AgentId, Event, SlashCommand, ToolOutcome};
 use niobe_core::{Action, Proposal};
 use niobe_tui::app::{App, Repo, WorkingFile};
@@ -593,40 +593,41 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
         app
     }));
     // A picture is drawn as colours on cells of its own, in 24-bit colour,
-    // under a call whose path is the payload.
-    all.extend(check("tool-end-picture", |p| {
-        let picture: niobe_core::thumbnail::Thumbnail =
-            serde_json::from_str(r#"{"width":2,"height":1,"rgba":"c81e1eff1b1b1b80"}"#)
-                .expect("a 2x1 record of eight bytes reads back");
-        let mut app = running_session()
-            .with_depth(niobe_tui::theme::Depth::TrueColour)
-            .with_theme(niobe_tui::theme::cyber());
-        let input = serde_json::json!({ "file_path": format!("/repo/{p}.png") }).to_string();
-        app.apply(&Event::ToolCallStart {
-            id: "q1".into(),
-            name: "Read".into(),
-            input: input.clone(),
-            summary: Some(format!("/repo/{p}.png")),
-            agent: None,
-            touches: Vec::new(),
-        });
-        app.apply(&Event::ToolCallEnd {
-            id: "q1".into(),
-            name: "Read".into(),
-            input,
-            output: String::new(),
-            bytes: 8,
-            outcome: ToolOutcome::Ok,
-            summary: Some(format!("/repo/{p}.png")),
-            exit_code: None,
-            error: None,
-            command: None,
-            untrimmed: None,
-            decided: None,
-            images: vec![picture],
-        });
-        app
-    }));
+    // under a call whose path is the payload, or as cells the terminal
+    // fills, which hold marks and no control.
+    for drawing in [niobe_tui::Drawing::Halves, niobe_tui::Drawing::Pixels] {
+        all.extend(check("tool-end-picture", |p| {
+            let mut app = running_session()
+                .with_pictures(drawing)
+                .with_depth(niobe_tui::theme::Depth::TrueColour)
+                .with_theme(niobe_tui::theme::cyber());
+            let input = serde_json::json!({ "file_path": format!("/repo/{p}.png") }).to_string();
+            app.apply(&Event::ToolCallStart {
+                id: "q1".into(),
+                name: "Read".into(),
+                input: input.clone(),
+                summary: Some(format!("/repo/{p}.png")),
+                agent: None,
+                touches: Vec::new(),
+            });
+            app.apply(&Event::ToolCallEnd {
+                id: "q1".into(),
+                name: "Read".into(),
+                input,
+                output: String::new(),
+                bytes: 8,
+                outcome: ToolOutcome::Ok,
+                summary: Some(format!("/repo/{p}.png")),
+                exit_code: None,
+                error: None,
+                command: None,
+                untrimmed: None,
+                decided: None,
+                images: vec![sharp_picture()],
+            });
+            app
+        }));
+    }
     assert!(all.is_empty(), "{all:#?}");
 }
 

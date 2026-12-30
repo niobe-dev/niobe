@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! How the shell calls the operator back: which desktop notification the
-//! terminal it runs in shows, read from the environment here because the
+//! What the terminal the shell runs in can do beyond drawing cells: which
+//! desktop notification it shows, whether it shows progress and whether it
+//! draws a picture's own pixels, read from the environment here because the
 //! shell does not read the environment, and what the config leaves on.
 
 use niobe_config::Notify;
-use niobe_tui::{Alerts, Notification};
+use niobe_tui::{Alerts, Drawing, Notification};
 
 /// The notification the terminal named by `term_program` and `term` shows,
 /// where it is one known to show one; inside tmux or GNU screen, none, where
@@ -57,7 +58,7 @@ fn multiplexed(
 }
 
 /// What a terminal says of itself in the environment, as far as whether it
-/// shows the progress `OSC 9;4` sets goes.
+/// shows the progress `OSC 9;4` sets, and draws a picture's pixels, goes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Said<'a> {
     /// `TERM_PROGRAM`.
@@ -74,6 +75,8 @@ pub struct Said<'a> {
     pub tmux: Option<&'a str>,
     /// GNU screen's `STY`.
     pub sty: Option<&'a str>,
+    /// Zellij's `ZELLIJ`.
+    pub zellij: Option<&'a str>,
 }
 
 /// Whether the terminal that `said` describes is one known to show the
@@ -90,11 +93,44 @@ pub fn progress_for(said: Said) -> bool {
         return false;
     }
     let features = said.features.is_some_and(lists_progress);
-    let ghostty = said.program == Some("ghostty") && said.version.is_some_and(from_one_two);
+    let ghostty = said.program == Some("ghostty")
+        && said.version.is_some_and(|version| from(version, [1, 2, 0]));
     let windows = said
         .windows_terminal
         .is_some_and(|session| !session.is_empty());
     features || ghostty || windows
+}
+
+/// How the terminal that `said` describes draws a picture: in its own pixels
+/// where it is known to fill the kitty graphics protocol's placeholders —
+/// kitty, whose they are, Ghostty, and iTerm2 from 3.7.9, before which one cut
+/// at the pane's edge was drawn wrongly — and in coloured halves of cells
+/// everywhere else, inside tmux, GNU screen and Zellij too, which pass no
+/// picture on.
+///
+/// Known by name rather than asked: WezTerm and Konsole answer the protocol's
+/// query and draw no placeholders, and would show the character itself. The
+/// shell asks a terminal named here as well before it draws one. A
+/// `TERM_PROGRAM` is taken at its word only beside a `TERM` of xterm's kind,
+/// which both that are known by it set: a terminal that sets none of its own,
+/// as Alacritty and foot do not, leaves that of the one it was started from.
+pub fn pictures_for(said: Said) -> Drawing {
+    if multiplexed(said.program, said.term, said.tmux, said.sty) || said.zellij.is_some() {
+        return Drawing::Halves;
+    }
+    if matches!(said.term, Some("xterm-kitty" | "xterm-ghostty")) {
+        return Drawing::Pixels;
+    }
+    let of_its_own = said.term.is_none_or(|term| term.starts_with("xterm"));
+    let known = match said.program {
+        Some("ghostty") => true,
+        Some("iTerm.app") => said.version.is_some_and(|version| from(version, [3, 7, 9])),
+        _ => false,
+    };
+    match known && of_its_own {
+        true => Drawing::Pixels,
+        false => Drawing::Halves,
+    }
 }
 
 /// Whether iTerm2's `TERM_FEATURES` lists the progress feature: a run of
@@ -117,16 +153,19 @@ fn lists_progress(features: &str) -> bool {
     current == "P"
 }
 
-/// Whether a version such as `1.2.3` or `1.3.0-main+abc` is 1.2 or later.
-fn from_one_two(version: &str) -> bool {
-    let mut parts = version
-        .split(['.', '-', '+'])
-        .map(|part| part.parse::<u32>().ok());
-    match (parts.next().flatten(), parts.next().flatten()) {
-        (Some(major), Some(minor)) => (major, minor) >= (1, 2),
-        (Some(major), None) => major > 1,
-        _ => false,
-    }
+/// Whether a version such as `1.2.3`, `1.3.0-main+abc`, `3.7.10beta1` or
+/// `2` is `least` or later, a part it leaves out read as zero; never where it
+/// opens with no number.
+fn from(version: &str, least: [u32; 3]) -> bool {
+    let mut parts = version.split(['.', '-', '+']).map(|part| {
+        let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        part[..digits].parse::<u32>().ok()
+    });
+    let Some(Some(major)) = parts.next() else {
+        return false;
+    };
+    let mut next = || parts.next().flatten().unwrap_or(0);
+    [major, next(), next()] >= least
 }
 
 /// What the shell sends to call the operator back, and whether it keeps the
@@ -182,6 +221,112 @@ mod tests {
             },
         ] {
             assert!(progress_for(said), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_known_to_fill_placeholders_is_drawn_a_pictures_pixels() {
+        let iterm = |version| Said {
+            program: Some("iTerm.app"),
+            version: Some(version),
+            term: Some("xterm-256color"),
+            ..Said::default()
+        };
+        for said in [
+            iterm("3.7.9"),
+            iterm("3.7.10beta1"),
+            iterm("3.7.20261230-nightly"),
+            iterm("3.8"),
+            Said {
+                program: Some("ghostty"),
+                ..Said::default()
+            },
+            // As one configured to be taken for xterm anywhere.
+            Said {
+                program: Some("ghostty"),
+                term: Some("xterm-256color"),
+                ..Said::default()
+            },
+            // Over ssh, where only TERM is passed on.
+            Said {
+                term: Some("xterm-ghostty"),
+                ..Said::default()
+            },
+            Said {
+                term: Some("xterm-kitty"),
+                ..Said::default()
+            },
+        ] {
+            assert_eq!(pictures_for(said), Drawing::Pixels, "{said:?}");
+        }
+    }
+
+    /// A terminal that does not fill them draws a wall of the character.
+    #[test]
+    fn a_terminal_not_known_to_fill_placeholders_is_drawn_halves() {
+        for said in [
+            Said::default(),
+            Said {
+                program: Some("iTerm.app"),
+                version: Some("3.7.5"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("iTerm.app"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("iTerm.app"),
+                version: Some("nightly"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("WezTerm"),
+                version: Some("20240203-110809-5046fc22"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("Apple_Terminal"),
+                version: Some("455"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("vscode"),
+                version: Some("9.0.0"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("ghostty"),
+                tmux: Some("/tmp/tmux-501/default,1,0"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("ghostty"),
+                sty: Some("1.pts-0"),
+                ..Said::default()
+            },
+            // Zellij leaves the outer terminal's names in place.
+            Said {
+                program: Some("ghostty"),
+                term: Some("xterm-ghostty"),
+                zellij: Some("0"),
+                ..Said::default()
+            },
+            // Terminals that name themselves in TERM alone, started from a
+            // shell in one that names itself in TERM_PROGRAM.
+            Said {
+                program: Some("ghostty"),
+                term: Some("alacritty"),
+                ..Said::default()
+            },
+            Said {
+                program: Some("iTerm.app"),
+                version: Some("3.7.9"),
+                term: Some("foot"),
+                ..Said::default()
+            },
+        ] {
+            assert_eq!(pictures_for(said), Drawing::Halves, "{said:?}");
         }
     }
 

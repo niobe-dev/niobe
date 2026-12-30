@@ -2,16 +2,28 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A picture drawn in the transcript's own cells: a thumbnail of an image the
-//! agent read or the operator attached, two pixels to a cell in `▀`, the upper
-//! pixel its foreground and the lower its background.
+//! agent read or the operator attached, so that it scrolls, wraps, redraws and
+//! is cut by the pane as text is, and a frame that changed nothing sends
+//! nothing.
 //!
-//! Drawn in cells rather than through a terminal's image protocol, so it
-//! scrolls, wraps, redraws and is cut by the pane as text is, on any terminal
-//! that draws 24-bit colour, inside tmux too, and a frame that changed nothing
-//! sends nothing. Where the theme is drawn in the sixteen names there is no
-//! colour to draw a picture in, and none is drawn.
+//! What the cells hold depends on the terminal ([`Drawing`]). On any that
+//! draws 24-bit colour, inside tmux too, a cell is two pixels in `▀`, the
+//! upper its foreground and the lower its background: eight hundred pixels to
+//! the largest picture, which shows its colours and none of its detail. On one
+//! that knows the kitty graphics protocol's placeholders a cell is
+//! [`PLACEHOLDER`], a character of text whose marks say which row and column
+//! of which picture it stands for, and the terminal draws that part of the
+//! picture's own pixels there. The picture is sent to it once, beside the
+//! frames, by what [`Loaded::owed`] says of each frame drawn.
+//!
+//! Where the theme is drawn in the sixteen names there is no colour to draw a
+//! picture in, and none is drawn.
 
-use niobe_core::thumbnail::Thumbnail;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use niobe_core::thumbnail::{Sharp, Thumbnail};
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
@@ -27,22 +39,90 @@ pub const MOST_ROWS: usize = 10;
 /// drawn as a wall of blocks.
 const MOST_ENLARGED: usize = 4;
 
+/// The pixels of its own a picture drawn in them has for each cell across, and
+/// for each half of one down, before it is drawn over fewer cells: a cell is
+/// some 18 device pixels across on a display of two to a point, where every
+/// program draws a picture two of them to its pixel. Over more cells the
+/// terminal would stretch it into a blur.
+const PIXELS_A_CELL: usize = 9;
+
 /// The upper half of a cell, coloured by its foreground.
 const UPPER_HALF: &str = "▀";
 
+/// The character a terminal that draws pixels fills with a part of a picture:
+/// which picture its foreground says, at which size its underline colour, and
+/// which part the [`MARKS`] after it.
+const PLACEHOLDER: char = '\u{10eeee}';
+
+/// The combining marks that number a [`PLACEHOLDER`]'s row and column, and
+/// the top byte of the picture's id, from 0: the first forty of the protocol's
+/// table, which is every column a picture has.
+const MARKS: [char; MOST_COLUMNS] = [
+    '\u{0305}', '\u{030d}', '\u{030e}', '\u{0310}', '\u{0312}', '\u{033d}', '\u{033e}', '\u{033f}',
+    '\u{0346}', '\u{034a}', '\u{034b}', '\u{034c}', '\u{0350}', '\u{0351}', '\u{0352}', '\u{0357}',
+    '\u{035b}', '\u{0363}', '\u{0364}', '\u{0365}', '\u{0366}', '\u{0367}', '\u{0368}', '\u{0369}',
+    '\u{036a}', '\u{036b}', '\u{036c}', '\u{036d}', '\u{036e}', '\u{036f}', '\u{0483}', '\u{0484}',
+    '\u{0485}', '\u{0486}', '\u{0487}', '\u{0592}', '\u{0593}', '\u{0594}', '\u{0595}', '\u{0597}',
+];
+
+/// The most pictures out of sight a terminal is left holding: enough to
+/// scroll back over without sending them again, and at a megabyte or so each
+/// once decoded, few enough that no terminal throws one out by itself, which
+/// it would not say.
+const MOST_HELD: usize = 32;
+
+/// The most bytes of sharp pictures a session holds while it runs, which no
+/// record of it does: some four hundred screenshots, past which the one that
+/// came longest ago is drawn from its thumbnail again.
+const MOST_KEPT: usize = 64 * 1024 * 1024;
+
+/// The most base64 one command to the terminal carries, by the protocol.
+const CHUNK: usize = 4096;
+
+/// How the terminal the shell runs on draws a picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Drawing {
+    /// Two coloured halves to a cell, which every terminal draws.
+    #[default]
+    Halves,
+    /// The picture's own pixels, in cells of [`PLACEHOLDER`]s: only a
+    /// terminal known to fill them, since any other draws the character.
+    Pixels,
+}
+
 /// The rows `picture` is drawn as in `room` columns: as large as fits
 /// [`MOST_COLUMNS`] and [`MOST_ROWS`], its shape kept, a transparent pixel
-/// showing the pane under it. None where the theme draws no 24-bit colour or
-/// there is no room.
-pub fn lines(picture: &Thumbnail, room: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// showing the pane under it. In its own pixels where `drawing` says so and
+/// it has more than the halves hold, over no more cells than those fill.
+/// None where the theme draws no 24-bit
+/// colour or there is no room.
+pub fn lines(
+    picture: &Thumbnail,
+    room: usize,
+    drawing: Drawing,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let Some(under) = rgb_of(theme.pane_bg).or(match theme.fg {
         Color::Rgb(..) => Some((0, 0, 0)),
         _ => None,
     }) else {
         return Vec::new();
     };
+    let room = room.min(MOST_COLUMNS);
+    if let (Drawing::Pixels, Some(sharp)) = (drawing, picture.sharp()) {
+        let sides = (usize::from(sharp.width()), usize::from(sharp.height()));
+        let most = (
+            room.min(sides.0.div_ceil(PIXELS_A_CELL)),
+            sides.1.div_ceil(PIXELS_A_CELL),
+        );
+        return match fitted(sides, most) {
+            Some((columns, down)) => placeholders(id_of(sharp), columns, down.div_ceil(2)),
+            None => Vec::new(),
+        };
+    }
     let (width, height) = (usize::from(picture.width()), usize::from(picture.height()));
-    let Some((columns, pixels_down)) = fitted(width, height, room.min(MOST_COLUMNS)) else {
+    let most = (room.min(width * MOST_ENLARGED), height * MOST_ENLARGED);
+    let Some((columns, pixels_down)) = fitted((width, height), most) else {
         return Vec::new();
     };
     let colour = |x: usize, y: usize| -> Color {
@@ -74,6 +154,254 @@ pub fn lines(picture: &Thumbnail, room: usize, theme: &Theme) -> Vec<Line<'stati
         .collect()
 }
 
+/// The rows of placeholders that stand for the picture `id` over `columns`
+/// and `rows`, no more than [`MOST_COLUMNS`] and [`MOST_ROWS`].
+fn placeholders(id: u32, columns: usize, rows: usize) -> Vec<Line<'static>> {
+    let [top, r, g, b] = id.to_be_bytes();
+    let size = |cells: usize| u8::try_from(cells).unwrap_or(u8::MAX);
+    let style = Style::new()
+        .fg(Color::Rgb(r, g, b))
+        .underline_color(Color::Rgb(0, size(columns), size(rows)));
+    let top = MARKS.get(usize::from(top)).copied();
+    MARKS
+        .iter()
+        .take(rows)
+        .map(|row| {
+            let cells: String = MARKS
+                .iter()
+                .take(columns)
+                .flat_map(|column| [Some(PLACEHOLDER), Some(*row), Some(*column), top])
+                .flatten()
+                .collect();
+            Line::from(Span::styled(cells, style))
+        })
+        .collect()
+}
+
+/// The number the terminal knows a picture by: its mark, the top byte brought
+/// within what [`MARKS`] can say, and never nothing, which the protocol reads
+/// as no number at all.
+fn id_of(sharp: &Sharp) -> u32 {
+    let [top, r, g, b] = sharp.mark().to_be_bytes();
+    let most = u8::try_from(MARKS.len()).unwrap_or(u8::MAX);
+    u32::from_be_bytes([top % most, r, g, b]).max(1)
+}
+
+/// Whether `cell` stands for a part of a picture, whose foreground says which
+/// picture rather than what colour it is drawn in.
+pub(crate) fn is_placeholder(cell: &Cell) -> bool {
+    cell.symbol().starts_with(PLACEHOLDER)
+}
+
+/// Whether `text` opens with cells of a picture, drawn either way.
+pub(crate) fn opens_row(text: &str) -> bool {
+    text.starts_with(UPPER_HALF) || text.starts_with(PLACEHOLDER)
+}
+
+/// The sharp pictures a session holds, each by its mark and its bytes, the
+/// one that came longest ago first. One the transcript no longer holds, as
+/// after a clear, is still counted, and is the first to be let go of.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    held: std::collections::VecDeque<(u32, usize)>,
+    bytes: usize,
+}
+
+impl Kept {
+    /// Counts the sharp pictures among `pictures`, which just came, and says
+    /// the marks of those to let go of for the rest to be no more than
+    /// [`MOST_KEPT`]: none of them kept where `drawing` draws no pixels.
+    #[must_use]
+    pub(crate) fn keep(&mut self, pictures: &[Thumbnail], drawing: Drawing) -> BTreeSet<u32> {
+        let most = match drawing {
+            Drawing::Halves => 0,
+            Drawing::Pixels => MOST_KEPT,
+        };
+        self.keep_at_most(pictures, most)
+    }
+
+    fn keep_at_most(&mut self, pictures: &[Thumbnail], most: usize) -> BTreeSet<u32> {
+        for sharp in pictures.iter().filter_map(Thumbnail::sharp) {
+            self.held.push_back((sharp.mark(), sharp.png().len()));
+            self.bytes = self.bytes.saturating_add(sharp.png().len());
+        }
+        let mut gone = BTreeSet::new();
+        while self.bytes > most
+            && let Some(&(mark, _)) = self.held.front()
+        {
+            // Every copy of it, since a copy is told from it by nothing.
+            self.held.retain(|(held, bytes)| {
+                let stays = *held != mark;
+                if !stays {
+                    self.bytes = self.bytes.saturating_sub(*bytes);
+                }
+                stays
+            });
+            gone.insert(mark);
+        }
+        gone
+    }
+}
+
+/// Lets go of the sharp picture of each of `pictures` whose mark is in `gone`.
+pub(crate) fn let_go_of<'a>(
+    pictures: impl Iterator<Item = &'a mut Thumbnail>,
+    gone: &BTreeSet<u32>,
+) {
+    for picture in pictures {
+        if picture
+            .sharp()
+            .is_some_and(|sharp| gone.contains(&sharp.mark()))
+        {
+            picture.drop_sharp();
+        }
+    }
+}
+
+/// A picture a frame drew placeholders for, at one size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Named {
+    id: u32,
+    columns: u8,
+    rows: u8,
+}
+
+impl Named {
+    /// What `cell` stands for a part of, where it is one of a picture
+    /// [`lines`] drew: a placeholder in someone's words has no size.
+    fn by(cell: &Cell) -> Option<Self> {
+        let top = cell.symbol().strip_prefix(PLACEHOLDER)?.chars().nth(2)?;
+        let top = MARKS.iter().position(|mark| *mark == top)?;
+        let (Color::Rgb(r, g, b), Color::Rgb(0, columns, rows)) = (cell.fg, cell.underline_color)
+        else {
+            return None;
+        };
+        Some(Self {
+            id: u32::from_be_bytes([u8::try_from(top).ok()?, r, g, b]),
+            columns,
+            rows,
+        })
+    }
+
+    /// The number the terminal knows the picture at this size by, which is
+    /// what the underline colour spells.
+    fn placement(self) -> u32 {
+        u32::from_be_bytes([0, 0, self.columns, self.rows])
+    }
+}
+
+/// Every picture the frame in `buffer` drew placeholders for.
+pub(crate) fn named_in(buffer: &Buffer) -> BTreeSet<Named> {
+    buffer.content.iter().filter_map(Named::by).collect()
+}
+
+/// The pictures the terminal was sent and still holds, the one drawn longest
+/// ago first.
+#[derive(Debug, Default)]
+pub(crate) struct Loaded {
+    held: Vec<Held>,
+}
+
+/// A picture the terminal holds, and the sizes it was told to draw it at.
+#[derive(Debug)]
+struct Held {
+    id: u32,
+    sizes: BTreeSet<Named>,
+}
+
+impl Loaded {
+    /// What to send the terminal for it to fill the placeholders `named` by
+    /// the frame it was just drawn: the pictures it does not hold, found by
+    /// `find`, the sizes it was not told, and which to let go of, now that
+    /// more than [`MOST_HELD`] of them are out of sight. Empty where it holds
+    /// them all, as after most frames.
+    pub(crate) fn owed<'a>(
+        &mut self,
+        named: &BTreeSet<Named>,
+        find: impl Fn(u32) -> Option<&'a Sharp>,
+    ) -> String {
+        let mut owed = String::new();
+        for &drawn in named {
+            let mut held = match self.held.iter().position(|held| held.id == drawn.id) {
+                Some(at) => self.held.remove(at),
+                None => {
+                    let Some(sharp) = find(drawn.id) else {
+                        continue;
+                    };
+                    send(&mut owed, drawn.id, sharp);
+                    Held {
+                        id: drawn.id,
+                        sizes: BTreeSet::new(),
+                    }
+                }
+            };
+            if held.sizes.insert(drawn) {
+                let Named { id, columns, rows } = drawn;
+                let placement = drawn.placement();
+                let _ = write!(
+                    owed,
+                    "\x1b_Ga=p,U=1,q=2,i={id},p={placement},c={columns},r={rows}\x1b\\"
+                );
+            }
+            self.held.push(held);
+        }
+        // Those just drawn were moved to the end, so none of them is let go.
+        let drawn: BTreeSet<u32> = named.iter().map(|named| named.id).collect();
+        let over = self
+            .held
+            .len()
+            .saturating_sub(drawn.len().saturating_add(MOST_HELD));
+        for held in self.held.drain(..over) {
+            let_go(&mut owed, held.id);
+        }
+        owed
+    }
+
+    /// What has the terminal let go of every picture it holds, after which it
+    /// is sent each again as it is drawn: before it is handed back, where
+    /// nothing would ever draw them again, and once it is taken again from
+    /// whatever may have cleared some of them meanwhile.
+    pub(crate) fn taken_back(&mut self) -> String {
+        let mut back = String::new();
+        for held in self.held.drain(..) {
+            let_go(&mut back, held.id);
+        }
+        back
+    }
+}
+
+/// Sends the terminal the picture `sharp` to know by `id`, in as many
+/// commands as its base64 takes, asking for no answer (`q=2`): one would be
+/// read as keys typed.
+fn send(owed: &mut String, id: u32, sharp: &Sharp) {
+    let encoded = niobe_core::base64::encode(sharp.png());
+    let mut rest = encoded.as_str();
+    let mut keys = format!("a=t,f=100,q=2,i={id},");
+    while !rest.is_empty() {
+        // Base64 is ASCII, so any length of it is whole characters.
+        let (chunk, after) = rest.split_at(rest.len().min(CHUNK));
+        let more = u8::from(!after.is_empty());
+        let _ = write!(owed, "\x1b_G{keys}m={more};{chunk}\x1b\\");
+        keys = "q=2,".to_owned();
+        rest = after;
+    }
+}
+
+/// Has the terminal delete the picture it knows by `id`, its pixels included.
+fn let_go(owed: &mut String, id: u32) {
+    let _ = write!(owed, "\x1b_Ga=d,d=I,q=2,i={id}\x1b\\");
+}
+
+/// The sharp picture among `pictures` the terminal knows by `id`.
+pub(crate) fn find<'a>(
+    pictures: impl Iterator<Item = &'a Thumbnail>,
+    id: u32,
+) -> Option<&'a Sharp> {
+    pictures
+        .filter_map(Thumbnail::sharp)
+        .find(|sharp| id_of(sharp) == id)
+}
+
 /// Whether `line` is a row of a picture [`lines`] drew, behind whatever
 /// blank lead set it in place: drawing, which a copy of the transcript
 /// leaves out as it leaves out a bubble's edges.
@@ -84,19 +412,24 @@ pub fn is_row(line: &Line<'_>) -> bool {
         .skip_while(|span| span.content.trim().is_empty())
         .peekable();
     cells.peek().is_some()
-        && cells.all(|span| span.content == UPPER_HALF && span.style.bg.is_some())
+        && cells.all(|span| match span.content.starts_with(PLACEHOLDER) {
+            true => span.style.underline_color.is_some(),
+            false => span.content == UPPER_HALF && span.style.bg.is_some(),
+        })
 }
 
 /// The columns a picture of `width` × `height` pixels is drawn across and
-/// the pixels it is drawn down, at most `room` columns and [`MOST_ROWS`]
-/// rows, its shape kept and enlarged at most [`MOST_ENLARGED`] times; `None`
-/// where there is no room.
-fn fitted(width: usize, height: usize, room: usize) -> Option<(usize, usize)> {
-    if room == 0 || width == 0 || height == 0 {
+/// the halves of rows it is drawn down, at most as many as `most_across` and
+/// `most_down` say and never more than [`MOST_ROWS`] rows, its shape kept;
+/// `None` where there is no room.
+fn fitted(
+    (width, height): (usize, usize),
+    (most_across, most_down): (usize, usize),
+) -> Option<(usize, usize)> {
+    if most_across == 0 || width == 0 || height == 0 {
         return None;
     }
-    let most_across = room.min(width * MOST_ENLARGED);
-    let most_down = (MOST_ROWS * 2).min(height * MOST_ENLARGED);
+    let most_down = most_down.min(MOST_ROWS * 2);
     // Whichever side meets its limit first sets the scale.
     let (across, down) = if most_across * height <= most_down * width {
         (most_across, most_across * height / width)
@@ -146,7 +479,7 @@ mod tests {
     fn a_picture_is_two_pixels_to_a_cell_its_upper_pixel_the_foreground() {
         let column: Thumbnail = thumbnail(r#"{"width":1,"height":2,"rgba":"ff0000ff0000ffff"}"#);
 
-        let lines = lines(&column, 80, &deep());
+        let lines = lines(&column, 80, Drawing::Halves, &deep());
 
         // Enlarged four times: four columns, eight pixels, four rows.
         assert_eq!(lines.len(), 4);
@@ -162,13 +495,13 @@ mod tests {
 
     #[test]
     fn a_picture_keeps_its_shape_inside_the_room_it_is_given() {
-        assert_eq!(fitted(48, 24, 80), Some((40, 20)));
-        assert_eq!(fitted(48, 24, 20), Some((20, 10)));
-        assert_eq!(fitted(24, 48, 80), Some((10, 20)));
-        assert_eq!(fitted(8, 6, 80), Some((26, 20)));
-        assert_eq!(fitted(2, 1, 80), Some((8, 4)));
-        assert_eq!(fitted(48, 1, 3), Some((3, 1)));
-        assert_eq!(fitted(8, 6, 0), None);
+        assert_eq!(fitted((48, 24), (40, 96)), Some((40, 20)));
+        assert_eq!(fitted((48, 24), (20, 96)), Some((20, 10)));
+        assert_eq!(fitted((24, 48), (40, 192)), Some((10, 20)));
+        assert_eq!(fitted((8, 6), (32, 24)), Some((26, 20)));
+        assert_eq!(fitted((2, 1), (8, 4)), Some((8, 4)));
+        assert_eq!(fitted((48, 1), (3, 4)), Some((3, 1)));
+        assert_eq!(fitted((8, 6), (0, 24)), None);
     }
 
     #[test]
@@ -182,7 +515,7 @@ mod tests {
         };
         let clear = thumbnail(r#"{"width":1,"height":2,"rgba":"ff00000000ff0080"}"#);
 
-        let lines = lines(&clear, 80, &theme);
+        let lines = lines(&clear, 80, Drawing::Halves, &theme);
 
         assert_eq!(lines[0].spans[0].style.fg, Some(Color::Rgb(r, g, b)));
         let (hr, hg, hb) = over((0, 255, 0), 0x80, (r, g, b));
@@ -196,7 +529,12 @@ mod tests {
 
     #[test]
     fn a_theme_in_the_sixteen_names_draws_no_picture() {
-        assert!(lines(&thumbnail(PAIR), 80, &Theme::default().at(Depth::Sixteen)).is_empty());
+        for drawing in [Drawing::Halves, Drawing::Pixels] {
+            for picture in [thumbnail(PAIR), sharp(0)] {
+                let drawn = lines(&picture, 80, drawing, &Theme::default().at(Depth::Sixteen));
+                assert!(drawn.is_empty(), "{drawing:?}");
+            }
+        }
     }
 
     /// Ten pixels across and three down, in ten columns: three pixels
@@ -209,7 +547,7 @@ mod tests {
             "ffffffff".repeat(30)
         ));
 
-        let lines = lines(&white, 10, &theme);
+        let lines = lines(&white, 10, Drawing::Halves, &theme);
 
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].spans.len(), 10);
@@ -225,6 +563,7 @@ mod tests {
         let drawn = lines(
             &picture,
             40,
+            Drawing::Halves,
             &crate::theme::cyber().at(crate::theme::Depth::TrueColour),
         );
         let mut led = vec![Span::raw("   ")];
@@ -236,5 +575,283 @@ mod tests {
         assert!(!is_row(&Line::from("▀")), "a glyph with no colour under it");
         assert!(!is_row(&Line::from("   ")));
         assert!(!is_row(&Line::from("")));
+    }
+
+    /// A picture of 360 × 180 pixels, each `shade` in its blue, which is as
+    /// small as one drawn as large as any is: made as a bridge makes one, from
+    /// a PNG.
+    fn sharp(shade: u8) -> Thumbnail {
+        sharp_of(360, 180, shade)
+    }
+
+    fn sharp_of(width: u32, height: u32, shade: u8) -> Thumbnail {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        writer
+            .write_image_data(&[200, 30, shade].repeat((width * height) as usize))
+            .expect("as many pixels as the sides say");
+        writer.finish().expect("an image written whole");
+        Thumbnail::of(&bytes).expect("a PNG decodes")
+    }
+
+    /// The frame `picture` is drawn on, in its own pixels, `room` wide.
+    fn frame(pictures: &[&Thumbnail], room: usize) -> Buffer {
+        use ratatui::widgets::Widget;
+        let rows: Vec<Line<'static>> = pictures
+            .iter()
+            .flat_map(|picture| lines(picture, room, Drawing::Pixels, &deep()))
+            .collect();
+        let height = u16::try_from(rows.len()).expect("a few rows");
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 60, height));
+        ratatui::widgets::Paragraph::new(rows).render(buffer.area, &mut buffer);
+        buffer
+    }
+
+    fn owed(sent: &mut Loaded, frame: &Buffer, pictures: &[&Thumbnail]) -> String {
+        sent.owed(&named_in(frame), |id| find(pictures.iter().copied(), id))
+    }
+
+    #[test]
+    fn a_sharp_picture_is_drawn_as_one_placeholder_to_a_cell_naming_its_row_and_column() {
+        let picture = sharp(0);
+        let id = id_of(picture.sharp().expect("larger than a thumbnail"));
+        let [top, r, g, b] = id.to_be_bytes();
+
+        let drawn = frame(&[&picture], 80);
+
+        assert_eq!(drawn.area.height, 10);
+        for (x, y) in [(0, 0), (39, 0), (0, 9), (17, 4)] {
+            let cell = &drawn[(x, y)];
+            let said: Vec<char> = cell.symbol().chars().collect();
+            let expected = [
+                PLACEHOLDER,
+                MARKS[usize::from(y)],
+                MARKS[usize::from(x)],
+                MARKS[usize::from(top)],
+            ];
+            assert_eq!(said, expected, "{x},{y}");
+            assert_eq!(cell.fg, Color::Rgb(r, g, b));
+            assert_eq!(cell.underline_color, Color::Rgb(0, 40, 10));
+        }
+        assert_eq!(drawn[(40, 0)].symbol(), " ", "a cell each, and no wider");
+    }
+
+    /// A cell is 18 device pixels across on a display of two to a point: a
+    /// picture stretched over more of them than it has pixels for is a blur,
+    /// however sharp it was sent.
+    #[test]
+    fn a_small_picture_takes_the_cells_its_own_pixels_fill_and_no_more() {
+        for ((width, height), (columns, rows)) in [
+            ((90, 90), (10, 5)),
+            ((180, 90), (20, 5)),
+            ((100, 60), (11, 4)),
+            ((720, 45), (40, 1)),
+            ((360, 180), (40, 10)),
+        ] {
+            let drawn = lines(&sharp_of(width, height, 0), 80, Drawing::Pixels, &deep());
+
+            assert_eq!(drawn.len(), rows, "{width}×{height}");
+            assert_eq!(drawn[0].width(), columns, "{width}×{height}");
+        }
+    }
+
+    /// The marks are the protocol's own table, whose order is the numbers:
+    /// spot-checked against its published ends of these forty.
+    #[test]
+    fn the_marks_number_rows_and_columns_as_the_protocol_does() {
+        assert_eq!(MARKS[0], '\u{305}');
+        assert_eq!(MARKS[1], '\u{30d}');
+        assert_eq!(MARKS[2], '\u{30e}');
+        assert_eq!(MARKS[39], '\u{0597}');
+        assert!(MARKS.is_sorted());
+    }
+
+    #[test]
+    fn a_picture_with_no_sharp_one_is_drawn_in_halves_wherever_it_is() {
+        let drawn = lines(&thumbnail(PAIR), 80, Drawing::Pixels, &deep());
+
+        assert_eq!(drawn, lines(&thumbnail(PAIR), 80, Drawing::Halves, &deep()));
+        assert_eq!(drawn[0].spans[0].content, UPPER_HALF);
+    }
+
+    #[test]
+    fn a_picture_is_sent_once_and_each_size_it_is_drawn_at_once() {
+        let picture = sharp(0);
+        let id = id_of(picture.sharp().expect("larger than a thumbnail"));
+        let mut sent = Loaded::default();
+
+        let first = owed(&mut sent, &frame(&[&picture], 80), &[&picture]);
+        let again = owed(&mut sent, &frame(&[&picture], 80), &[&picture]);
+        let narrower = owed(&mut sent, &frame(&[&picture], 20), &[&picture]);
+
+        assert!(
+            first.starts_with(&format!("\x1b_Ga=t,f=100,q=2,i={id},m=0;")),
+            "{first:?}"
+        );
+        assert!(
+            first.ends_with(&format!("\x1b_Ga=p,U=1,q=2,i={id},p=10250,c=40,r=10\x1b\\")),
+            "40 × 256 + 10: {first:?}"
+        );
+        assert_eq!(again, "");
+        assert_eq!(
+            narrower,
+            format!("\x1b_Ga=p,U=1,q=2,i={id},p=5125,c=20,r=5\x1b\\"),
+            "20 × 256 + 5"
+        );
+    }
+
+    /// The commands' payloads put together are the picture, none longer than
+    /// the protocol takes and each but the last saying another follows.
+    #[test]
+    fn a_picture_longer_than_one_command_is_sent_in_several_that_add_up_to_it() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 100, 100);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        // A linear congruence's bytes, which compress to about their size.
+        let noise: Vec<u8> = std::iter::successors(Some(1u32), |n| {
+            Some(n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223))
+        })
+        .map(|n| (n >> 24) as u8)
+        .take(30_000)
+        .collect();
+        writer.write_image_data(&noise).expect("30,000 samples");
+        writer.finish().expect("an image written whole");
+        let picture = Thumbnail::of(&bytes).expect("a PNG decodes");
+        let png = picture.sharp().expect("larger than a thumbnail").png();
+
+        let mut sent = String::new();
+        send(&mut sent, 7, picture.sharp().expect("the same"));
+
+        let commands: Vec<(&str, &str)> = sent
+            .split_terminator("\x1b\\")
+            .map(|command| {
+                command
+                    .strip_prefix("\x1b_G")
+                    .and_then(|command| command.split_once(';'))
+                    .expect("keys, then a payload")
+            })
+            .collect();
+        assert!(commands.len() > 5, "{}", commands.len());
+        let (last, before) = commands.split_last().expect("more than five");
+        assert!(before.iter().all(|(keys, _)| keys.ends_with("m=1")));
+        assert!(last.0.ends_with("m=0"));
+        assert!(commands.iter().all(|(_, payload)| payload.len() <= CHUNK));
+        let whole: String = commands.iter().map(|(_, payload)| *payload).collect();
+        assert_eq!(
+            niobe_core::base64::decode(&whole, usize::MAX).as_deref(),
+            Some(png)
+        );
+    }
+
+    #[test]
+    fn a_terminal_is_left_holding_few_pictures_out_of_sight_and_every_one_in_it() {
+        let pictures: Vec<Thumbnail> = (0..40).map(sharp).collect();
+        let all: Vec<&Thumbnail> = pictures.iter().collect();
+        let id = |at: usize| id_of(pictures[at].sharp().expect("larger than a thumbnail"));
+        let mut sent = Loaded::default();
+
+        // One after another, each out of sight once the next is drawn.
+        let mut let_go = Vec::new();
+        for picture in &all {
+            let said = owed(&mut sent, &frame(&[picture], 80), &all);
+            let_go.extend(
+                (0..40).filter(|at| said.contains(&format!("a=d,d=I,q=2,i={}\x1b", id(*at)))),
+            );
+        }
+
+        // Forty drawn: the last in sight, thirty-two behind it, seven gone.
+        assert_eq!(let_go, [0, 1, 2, 3, 4, 5, 6]);
+        let back = owed(&mut sent, &frame(&[all[0]], 80), &all);
+        assert!(back.contains(&format!("a=t,f=100,q=2,i={}", id(0))));
+        // All of them in one frame, and none of them is let go.
+        let crowded = owed(&mut sent, &frame(&all, 80), &all);
+        assert!(!crowded.contains("a=d"), "{}", crowded.len());
+    }
+
+    #[test]
+    fn a_terminal_handed_back_lets_go_of_what_it_holds_and_is_sent_it_again() {
+        let picture = sharp(0);
+        let id = id_of(picture.sharp().expect("larger than a thumbnail"));
+        let drawn = frame(&[&picture], 80);
+        let mut sent = Loaded::default();
+        let first = owed(&mut sent, &drawn, &[&picture]);
+
+        assert_eq!(sent.taken_back(), format!("\x1b_Ga=d,d=I,q=2,i={id}\x1b\\"));
+        assert_eq!(sent.taken_back(), "");
+        assert_eq!(owed(&mut sent, &drawn, &[&picture]), first);
+    }
+
+    /// The marks let go of as each of `pictures` comes, where the session
+    /// holds as many bytes as `most` of the largest.
+    fn gone(pictures: &[Thumbnail], most: usize) -> Vec<Vec<u32>> {
+        let sizes = pictures
+            .iter()
+            .map(|picture| picture.sharp().expect("a sharp picture").png().len());
+        let bytes = sizes.max().expect("some pictures");
+        let mut kept = Kept::default();
+        pictures
+            .iter()
+            .map(|picture| {
+                let one = std::slice::from_ref(picture);
+                kept.keep_at_most(one, bytes * most).into_iter().collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sharp_picture_that_came_longest_ago_is_let_go_of_past_what_a_session_holds() {
+        // One colour each, so within a few bytes of one size.
+        let pictures: Vec<Thumbnail> = (0..4).map(sharp).collect();
+        let mark = |at: usize| pictures[at].sharp().expect("a sharp picture").mark();
+
+        assert_eq!(
+            gone(&pictures, 2),
+            [vec![], vec![], vec![mark(0)], vec![mark(1)]]
+        );
+        // Read again, it is held twice, and both go together.
+        let again = [&pictures[..2], &pictures[..1]].concat();
+        assert_eq!(gone(&again, 2), [vec![], vec![], vec![mark(0)]]);
+    }
+
+    #[test]
+    fn a_shell_that_draws_no_pixels_holds_no_sharp_picture() {
+        let mut pictures = [sharp(0)];
+        let mark = pictures[0].sharp().expect("a sharp picture").mark();
+        let mut kept = Kept::default();
+
+        let gone = kept.keep(&pictures, Drawing::Halves);
+
+        assert_eq!(gone, BTreeSet::from([mark]));
+        let_go_of(pictures.iter_mut(), &gone);
+        assert_eq!(pictures[0].sharp(), None);
+        assert!(kept.keep(&[sharp(1)], Drawing::Pixels).is_empty());
+    }
+
+    /// A placeholder typed or printed by someone is in the colour its words
+    /// are, and names no picture of the shell's.
+    #[test]
+    fn a_placeholder_in_someones_words_asks_for_nothing() {
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 4, 1));
+        let typed: String = [PLACEHOLDER, MARKS[0], MARKS[0], MARKS[0]].iter().collect();
+        buffer.set_string(0, 0, typed, Style::new().fg(Color::Rgb(1, 2, 3)));
+
+        assert!(is_placeholder(&buffer[(0, 0)]));
+        assert!(named_in(&buffer).is_empty());
+    }
+
+    #[test]
+    fn a_row_of_placeholders_is_told_as_a_pictures() {
+        let drawn = lines(&sharp(0), 80, Drawing::Pixels, &deep());
+        let mut led = vec![Span::raw("   ")];
+        led.extend(drawn[0].spans.clone());
+
+        assert!(is_row(&drawn[0]));
+        assert!(is_row(&Line::from(led)));
+        assert!(!is_row(&Line::from(PLACEHOLDER.to_string())));
     }
 }

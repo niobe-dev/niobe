@@ -176,6 +176,8 @@ enum Keys {
     /// As one that knows the kitty keyboard protocol: its flags, none on yet,
     /// then its attributes.
     Reported,
+    /// As that one, first saying it takes a picture where the shell asks.
+    ReportedWithPictures,
     /// As one that does not: its attributes alone.
     Legacy,
 }
@@ -184,6 +186,7 @@ impl Keys {
     fn answer(self) -> &'static [u8] {
         match self {
             Self::Reported => b"\x1b[?0u\x1b[?62;22c",
+            Self::ReportedWithPictures => b"\x1b_Gi=31;OK\x1b\\\x1b[?0u\x1b[?62;22c",
             Self::Legacy => b"\x1b[?62;22c",
         }
     }
@@ -191,7 +194,7 @@ impl Keys {
     /// What every way out of the shell has to leave behind on this terminal.
     fn restored(self) -> &'static str {
         match self {
-            Self::Reported => RESTORED,
+            Self::Reported | Self::ReportedWithPictures => RESTORED,
             Self::Legacy => RESTORED_LEGACY,
         }
     }
@@ -199,7 +202,7 @@ impl Keys {
     /// The sequence that takes back what the shell asked this terminal for.
     fn taken_back(self) -> &'static str {
         match self {
-            Self::Reported => KEYBOARD_OFF,
+            Self::Reported | Self::ReportedWithPictures => KEYBOARD_OFF,
             Self::Legacy => OTHER_KEYS_OFF,
         }
     }
@@ -5942,6 +5945,96 @@ fn a_sigtstp_hands_the_terminal_back_and_a_sigcont_takes_it_again() {
     a_stop_hands_the_terminal_back_and_a_continue_takes_it_again("a SIGTSTP", |_, shell| {
         signal(shell, Signal::TSTP);
     });
+}
+
+/// Answers a turn by reading an image, sixty pixels across so that a sharp
+/// picture of it is made, and saying so.
+const READS_AN_IMAGE_CLAUDE: &str = "#!/bin/sh\n\
+    read -r first\n\
+    printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"conv-1\",\"model\":\"claude-opus-5\",\"permissionMode\":\"plan\"}'\n\
+    while read -r turn; do\n\
+    printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5\",\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/shot.png\"}}]}}'\n\
+    printf '%s\\n' '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAIAAAD/+uoYAAAAOUlEQVR4nO3OAQkAIBAAsU/y/aMYyxieMFiAzdn9zjwfSIdJS0sHSEtLB0hLSwdIS0sHSEtLB3yZvlBxJIoUXr6VAAAAAElFTkSuQmCC\"}}]}]}}'\n\
+    printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5\",\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"looked-at-the-shot\"}]}}'\n\
+    printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}'\n\
+    done\n";
+
+/// The commands of the kitty graphics protocol the shell writes: a picture's
+/// bytes, a size it is drawn at, and the word to let go of it.
+const PICTURE_SENT: &str = "\x1b_Ga=t,f=100,q=2,i=";
+const PICTURE_SIZED: &str = "\x1b_Ga=p,U=1,q=2,i=";
+const PICTURE_LET_GO: &str = "\x1b_Ga=d,d=I,q=2,i=";
+
+/// A session in which the agent read an image, on `slave`, a terminal that by
+/// its name is Ghostty.
+fn a_session_that_reads_an_image(slave: &File, cwd: &Path, home: &Path) -> Reaped {
+    let mut command = shell_driving_the_stand_in(slave, cwd, home);
+    command
+        .env("TERM", "xterm-ghostty")
+        .env("COLORTERM", "truecolor")
+        .env_remove("TMUX")
+        .env_remove("STY")
+        .env_remove("ZELLIJ");
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    Reaped(command.spawn().expect("the niobe binary runs"))
+}
+
+/// A picture is held by the terminal and not on its screen, so leaving the
+/// alternate screen takes nothing of it away: it is let go of before the
+/// terminal is handed back, at a stop and at the end, and sent again after a
+/// stop — once each time, however many frames it is on.
+#[test]
+fn a_picture_is_let_go_of_before_the_terminal_is_handed_back_and_sent_again_after() {
+    let repo = repo();
+    let home = stand_in(repo.path(), READS_AN_IMAGE_CLAUDE);
+    let (terminal, slave) = Terminal::answering(Keys::ReportedWithPictures);
+    let mut shell = a_session_that_reads_an_image(&slave, repo.path(), home.path());
+
+    terminal.shows(OPENING_FRAME);
+    terminal.typed(b"look\r");
+    terminal.shows("looked-at-the-shot");
+    terminal.shows(PICTURE_SIZED);
+    signal(&shell, Signal::TSTP);
+    stopped(&shell);
+    let before = terminal.caught_up();
+    let continued = terminal.mark();
+    signal(&shell, Signal::CONT);
+    terminal.shows_since(continued, PICTURE_SIZED);
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+
+    assert!(status.success(), "the session ended with {status}: {drawn}");
+    for (when, drawn) in [("the stop", &before[..]), ("the quit", &drawn[continued..])] {
+        for command in [PICTURE_SENT, PICTURE_SIZED, PICTURE_LET_GO] {
+            assert_eq!(drawn.matches(command).count(), 1, "{when}: {drawn:?}");
+        }
+        assert!(
+            drawn.find(PICTURE_LET_GO) < drawn.find(LEAVE_ALTERNATE_SCREEN),
+            "{when} handed the terminal back first: {drawn:?}"
+        );
+    }
+}
+
+/// A terminal started from a Ghostty's shell can carry its name, and a
+/// placeholder on one that fills none is a character of its own.
+#[test]
+fn a_terminal_that_does_not_say_it_takes_a_picture_is_sent_none() {
+    let repo = repo();
+    let home = stand_in(repo.path(), READS_AN_IMAGE_CLAUDE);
+    let (terminal, slave) = Terminal::open();
+    let mut shell = a_session_that_reads_an_image(&slave, repo.path(), home.path());
+
+    terminal.shows(OPENING_FRAME);
+    terminal.typed(b"look\r");
+    terminal.shows("looked-at-the-shot");
+    terminal.typed(CTRL_Q);
+    let (_, status) = ended(&mut shell);
+    let (drawn, _) = released(terminal, slave);
+
+    assert!(status.success(), "the session ended with {status}: {drawn}");
+    assert!(!drawn.contains(PICTURE_SENT), "{drawn:?}");
+    assert!(!drawn.contains('\u{10eeee}'), "{drawn:?}");
 }
 
 #[test]
