@@ -113,6 +113,10 @@ impl Decided {
                 }
                 Some(_) | None => Some(Answer::Part { part, read }),
             },
+            Answer::Withdrawn { .. } => {
+                self.read_card_again();
+                Some(answer)
+            }
             Answer::Structure { .. } | Answer::Level { .. } => Some(answer),
         }
     }
@@ -162,6 +166,15 @@ impl Decided {
             scroll: 0,
         });
         Ok(())
+    }
+
+    /// Asks for the card open again, where one is: a decision was taken back,
+    /// and it may list it.
+    fn read_card_again(&mut self) {
+        if let Some(card) = &mut self.card {
+            card.read = None;
+            self.wanted.push(Asked::Part(card.asked.clone()));
+        }
     }
 
     /// The card open, where one is.
@@ -272,6 +285,35 @@ mod tests {
             ],
             "two parts on line 6 are one mark, the operator's where one is"
         );
+    }
+
+    #[test]
+    fn a_decision_withdrawn_has_the_card_open_read_again_and_is_the_views_to_say() {
+        let withdrawn = || Answer::Withdrawn {
+            record: "aa.md".to_owned(),
+            done: Err("Logos did not withdraw it".to_owned()),
+        };
+        let mut decided = Decided::default();
+        assert_eq!(
+            decided.answered(withdrawn(), |_| true),
+            Some(withdrawn()),
+            "with no card open"
+        );
+        assert_eq!(decided.take_asks(), []);
+
+        decided.open_card("a.rs", 2).expect("logos can be asked");
+        let card = || Asked::Part("a.rs:3".to_owned());
+        assert_eq!(decided.take_asks(), [card()]);
+        let _ = decided.answered(
+            Answer::Part {
+                part: "a.rs:3".to_owned(),
+                read: Err("no part".to_owned()),
+            },
+            |_| true,
+        );
+        assert_eq!(decided.answered(withdrawn(), |_| true), Some(withdrawn()));
+        assert_eq!(decided.take_asks(), [card()]);
+        assert_eq!(decided.card().map(|card| card.read.is_none()), Some(true));
     }
 
     #[test]

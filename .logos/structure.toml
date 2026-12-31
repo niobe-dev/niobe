@@ -136,6 +136,7 @@ holds = [
     "crates/niobe-tui/src/logos_view.rs",
     "crates/niobe-tui/src/logos_structure.rs",
     "crates/niobe-tui/src/logos_facets.rs",
+    "crates/niobe-tui/src/logos_withdraw.rs",
     "crates/niobe-tui/src/logos_paint.rs",
 ]
 

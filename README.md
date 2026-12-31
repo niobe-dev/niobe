@@ -186,9 +186,15 @@ type of work, as long as the lines its commits added and removed, then the agent
 tokens are a bar for each model, the most first, shared out among the places each turn worked on —
 an estimate, with the cache reads said beside the bar and in none of it. `d` shows the detail:
 every decision with why, and each model's tokens by kind.
+
+`w` takes a decision back, for one you no longer hold. It lists the part's decisions, ↑↓ choose one,
+and before anything is done it says what becomes of the decision's file: one no commit holds is
+deleted, and one a commit holds is left as it is, with a withdrawal recorded beside it. Enter
+withdraws it and Esc keeps it, and the part is read again once Logos has answered.
+
 Niobe works out no figure there; one Logos did not read is an em dash. Each answer comes from the
 `logos serve` the session already runs, never waited on, and nothing is written into the repository
-to read it. Without Logos, the view says so and where it is installed from.
+to read it: only `w` changes what Logos keeps. Without Logos, the view says so and where it is installed from.
 
 The Editor asks Logos too. A line where a part with a decision recorded on it starts carries `◆`
 beside its number, in the accent; `◇`, dim, where every decision there may be someone else's,

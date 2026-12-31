@@ -555,6 +555,10 @@ fn unanswered(asked: Asked, why: String) -> Answer {
             path,
             read: Err(why),
         },
+        Asked::Withdraw(record) => Answer::Withdrawn {
+            record,
+            done: Err(why),
+        },
     }
 }
 
@@ -697,9 +701,11 @@ impl Server {
     /// read, or why there is none.
     fn read(&mut self, asked: Asked, command: &dyn Fn(&Path) -> Command) {
         let request = Request::read(&asked);
+        // A withdrawal has as long as a read: one stopped halfway is one
+        // nobody knows the end of.
         let read = match self.exchange(&request, self.serving.read_deadline, command) {
-            Ok((answer, id)) => answered(&answer, id),
-            Err(failure) => Err(self.failed(failure, "answered")),
+            Ok((answer, id)) => answered(&answer, id, not_done(&asked)),
+            Err(failure) => Err(self.failed(failure, did(&asked))),
         };
         let answer = match asked {
             Asked::Structure(at) => Answer::Structure {
@@ -717,6 +723,10 @@ impl Server {
             Asked::Marks(path) => Answer::Marks {
                 path,
                 read: read.and_then(|result| crate::logos_answers::marks(&result)),
+            },
+            Asked::Withdraw(record) => Answer::Withdrawn {
+                record,
+                done: read.and_then(|result| crate::logos_answers::withdrawn(&result)),
             },
         };
         // A session that let go of the view has nobody left to answer.
@@ -967,6 +977,13 @@ impl Request {
                 serde_json::json!({ "path": path }),
                 "the decisions on a file's lines".to_owned(),
             ),
+            // Said to be a person's, since a request that says nothing of who
+            // makes it is recorded as an agent's.
+            Asked::Withdraw(record) => (
+                "withdraw",
+                serde_json::json!({ "record": record, "by": { "kind": "person" } }),
+                "a decision taken back".to_owned(),
+            ),
         };
         Self {
             method,
@@ -1019,13 +1036,32 @@ impl Request {
 }
 
 /// The result `logos serve` answered the request numbered `id` with, from
-/// its `answer` line, or why it gave none.
-fn answered(answer: &str, id: u64) -> Result<serde_json::Value, String> {
+/// its `answer` line, or why it gave none, after `not_done`.
+fn answered(answer: &str, id: u64, not_done: &str) -> Result<serde_json::Value, String> {
     match refusal(answer, id) {
-        Some(refused) => Err(format!("Logos could not answer: {refused}")),
+        Some(refused) => Err(format!("{not_done}: {refused}")),
         None => serde_json::from_str::<serde_json::Value>(answer)
             .map(|mut answer| answer["result"].take())
             .map_err(|error| error.to_string()),
+    }
+}
+
+/// What Logos did not do where it refused `asked`, in words.
+const fn not_done(asked: &Asked) -> &'static str {
+    match asked {
+        Asked::Structure(_) | Asked::Level(_) | Asked::Part(_) | Asked::Marks(_) => {
+            "Logos could not answer"
+        }
+        Asked::Withdraw(_) => "Logos did not withdraw it",
+    }
+}
+
+/// What Logos had not done yet where it stopped before it answered `asked`:
+/// of a withdrawal, only that it never said, since it may have made it.
+const fn did(asked: &Asked) -> &'static str {
+    match asked {
+        Asked::Structure(_) | Asked::Level(_) | Asked::Part(_) | Asked::Marks(_) => "answered",
+        Asked::Withdraw(_) => "said whether the decision was withdrawn",
     }
 }
 
@@ -1373,6 +1409,72 @@ mod tests {
             said_within(&mut heard, Duration::from_millis(300)),
             None,
             "a decision recorded is not said"
+        );
+    }
+
+    /// What Logos answered `asked` through a stand-in that runs `body` for
+    /// each request, and what the stand-in was told.
+    fn asked_of(body: &str, asked: Asked) -> (Answer, Vec<String>) {
+        use niobe_tui::Logos;
+        let root = repository(true);
+        let bin = tempfile::tempdir().expect("a temporary directory can be created");
+        let logos = stand_in(bin.path(), body);
+        let (_teller, mut heard) = served(root.path(), Some(logos), DEADLINE);
+        heard.ask(asked);
+        let answer = heard
+            .answers
+            .recv_timeout(DEADLINE)
+            .expect("the view is answered");
+        (answer, told_lines(bin.path(), 1))
+    }
+
+    fn withdraw() -> Asked {
+        Asked::Withdraw("aa.md".to_owned())
+    }
+
+    fn not_withdrawn(why: &str) -> Answer {
+        Answer::Withdrawn {
+            record: "aa.md".to_owned(),
+            done: Err(why.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_decision_withdrawn_in_the_view_reaches_logos_serve_as_a_persons() {
+        let done = r#"printf '{"jsonrpc":"2.0","id":%s,"result":{"record":"aa.md","done":[{"how":"deleted","place":"shared","path":".logos/records/aa.md","said":"in no commit"}]}}\n' "$id""#;
+        let (answer, told) = asked_of(done, withdraw());
+
+        assert_eq!(
+            answer,
+            Answer::Withdrawn {
+                record: "aa.md".to_owned(),
+                done: Ok(niobe_tui::logos::Withdrawn {
+                    said: vec!["in no commit".to_owned()],
+                    stands_again: false,
+                }),
+            }
+        );
+        let told: serde_json::Value = serde_json::from_str(&told[0]).expect("a request is JSON");
+        assert_eq!(told["method"], "withdraw");
+        assert_eq!(
+            told["params"],
+            serde_json::json!({ "record": "aa.md", "by": { "kind": "person" } })
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_logos_refuses_or_never_answers_is_said_not_to_be_known_as_done() {
+        let refuses = r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"aa is already withdrawn"}}\n' "$id""#;
+        assert_eq!(
+            asked_of(refuses, withdraw()).0,
+            not_withdrawn("Logos did not withdraw it: aa is already withdrawn")
+        );
+        assert_eq!(
+            asked_of("exit 0", withdraw()).0,
+            not_withdrawn(
+                "Logos stopped before it said whether the decision was withdrawn; it is started \
+                 again for the next request"
+            )
         );
     }
 

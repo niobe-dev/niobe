@@ -1639,6 +1639,12 @@ impl Editor {
         answer: crate::logos::Answer,
     ) -> Option<crate::logos::Answer> {
         let buffers = &self.buffers;
+        if let crate::logos::Answer::Withdrawn { .. } = &answer {
+            // A file with unsaved edits asks as it is saved.
+            for buffer in buffers.iter().filter(|buffer| !buffer.is_dirty()) {
+                self.decided.want_marks(&buffer.path);
+            }
+        }
         self.decided.answered(answer, |path| {
             buffers
                 .iter()

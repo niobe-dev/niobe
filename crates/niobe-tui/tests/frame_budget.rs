@@ -2967,7 +2967,7 @@ fn a_hundred_thousand_line_file_marked_with_decisions_scrolls_and_takes_keys_ins
         .into_iter()
         .filter_map(|asked| match asked {
             Asked::Marks(path) => Some(path),
-            Asked::Structure(_) | Asked::Level(_) | Asked::Part(_) => None,
+            Asked::Structure(_) | Asked::Level(_) | Asked::Part(_) | Asked::Withdraw(_) => None,
         })
         .collect();
     assert_eq!(
@@ -3397,11 +3397,13 @@ fn logos_facets(part: &str) -> niobe_tui::logos::Facets {
         kind: "file".to_owned(),
         decisions: (0..20)
             .map(|n| Decided {
+                record: format!("{n:064}.md"),
                 what: format!("Decision {n}: keep the parser's state apart from the drawing, so a frame lays out nothing it read before."),
                 why: Some("A frame redraws on every key.".to_owned()),
                 by: "an agent, claude-opus-5-6".to_owned(),
                 at: "2026-12-24T23:50:05.052Z".to_owned(),
                 whose: Whose::Yours,
+                committed: true,
                 superseded_by_others: 0,
             })
             .collect(),

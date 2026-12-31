@@ -805,7 +805,8 @@ reviewers that encode both, for an agent working in this tree.
   the repository is made of or of its code graph laid out, and a part's four facets, asked and answered on a later tick, in plain types
   whose every figure is Logos' own — and what the Editor draws — the card of the part under the
   cursor, asked by `<path>:<line>`, and the lines of a file decisions stand on (`FileMarks`) —
-  or why it cannot be asked. `logos_view.rs` is that view, on
+  or why it cannot be asked, and the one thing asked that changes what Logos keeps, a decision
+  withdrawn (`Asked::Withdraw`), by the record holding it. `logos_view.rs` is that view, on
   F4 and `/logos`, its graph and its panel each a pane framed as the Session's are, opening on what
   the repository is made of (`Asked::Structure`), each component's box holding its name and what it
   is for, Enter going into one, then a module, then the parts of the code graph under it, and `f`
@@ -833,7 +834,11 @@ reviewers that encode both, for an agent working in this tree.
   an em dash beside its reason — the lines changed and the bug fixes among them in a folder that is
   in no git repository, where the graph's foot says so in place of colouring by them; at most one level and one part asked at once, so held arrows ask
   for the part they land on, and the levels and facets read kept, a bounded few, until `r` asks
-  again. A dialog, and a
+  again. `logos_withdraw.rs` is `w` there: the panel lists the part's decisions with one chosen by
+  its record, never by its place in the list, says under them what withdrawing it does to its file,
+  and has every key until Enter withdraws it or Esc keeps it; what Logos did, or that it is not
+  known to have, is said over the facets until the next key, and every level and facet read is
+  read again, as are the Editor's card and marks. A dialog, and a
   permission question in the transcript, casts a shadow on what is under it. Snapshot pictures of the screen live in
   `tests/snapshots/`, with the SVG picture of each theme the README shows, and `snapshots.rs` is the one switch that has a test rewrite them —
   `UPDATE_SNAPSHOTS=1` exactly, and never on a CI runner.
@@ -1074,7 +1079,8 @@ reviewers that encode both, for an agent working in this tree.
   The Logos view's reads go to the same `logos serve` on the same thread — `structure` for a level of
   what the repository is made of, `drawn` for one of its code graph and `node` for a part, and the Editor's `node` for its card and `marks` for a file's gutter, at the 20,000 tokens Logos allows at most — wherever `logos` is
   installed, records kept or not, since a read writes nothing into the repository, each answered
-  within two minutes, since a part's first read reads the history, and read by
+  within two minutes, since a part's first read reads the history — and so does `withdraw`, a
+  decision the operator took back in the view, sent as a person's, the one of these that writes — and read by
   `logos_answers.rs` into the shell's plain types, each list held to ten thousand items and a
   facet Logos did not read carried as its reason, never a zero; its `tests/fixtures/logos/`
   holds what `logos` printed for a level of each and a part, whose README carries the `jq` the figures

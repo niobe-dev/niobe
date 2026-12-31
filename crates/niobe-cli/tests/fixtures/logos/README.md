@@ -39,7 +39,12 @@ Niobe's store.
   operator's and was committed by `other@example.com`. `node.json` was printed by a Logos older
   than `introduced.whose`, which the view reads as not known.
 
-`src/logos_answers.rs` reads all five and draws the Logos view's panel from them.
+- `withdrawn.json` — what `logos serve`, as built on 31 Dec 2026, answered a `withdraw` request
+  made by a person with, in a scratch repository of one file, `src/shapes.py`: "Area is width plus
+  height.", committed, then "Area is width times height.", which supersedes it, committed too and
+  the one withdrawn. Its file is left as it is, and the first decision stands again.
+
+`src/logos_answers.rs` reads all six and draws the Logos view's panel from them.
 The figures its tests hold were read off the files with `jq`, never off the
 code under test:
 

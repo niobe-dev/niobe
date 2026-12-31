@@ -35,6 +35,7 @@ use crate::logos::{Answer, Asked, Drawing, Facets, Level, Structure, Totals};
 use crate::logos_facets::{dim, facet_lines, part_title, rule};
 use crate::logos_paint::Canvas;
 use crate::logos_structure::component_lines;
+use crate::logos_withdraw::{self, Did, Question, Withdrawing};
 use crate::text;
 use crate::theme::Theme;
 use crate::ui::{Border, draw_scrollbar, pane, stack_columns};
@@ -246,6 +247,8 @@ pub(crate) struct LogosView {
     /// What was asked and not answered yet: at most a level and a part.
     level_asked: Option<Place>,
     part_asked: Option<String>,
+    /// The decision being taken back, where one is.
+    withdrawing: Withdrawing,
     /// What the loop is to hand Logos next.
     wanted: Vec<Asked>,
 }
@@ -289,8 +292,7 @@ impl LogosView {
             self.wanted.push(at.asked());
             self.level_asked = Some(at);
         }
-        let part = self.chosen_node().and_then(|node| node.part.clone());
-        if let Some(part) = part
+        if let Some(part) = self.chosen_part()
             && self.part_asked.is_none()
             && !self.facets.contains_key(&part)
         {
@@ -350,6 +352,10 @@ impl LogosView {
             }
             // The Editor's, which the view never asks for.
             Answer::Marks { .. } => return,
+            Answer::Withdrawn { done, .. } => {
+                self.withdrawing.answered(done);
+                self.decisions_moved();
+            }
         }
         self.want_what_is_shown();
     }
@@ -358,6 +364,9 @@ impl LogosView {
     pub(crate) fn on_key(&mut self, key: KeyEvent) -> bool {
         if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
             return false;
+        }
+        if let Some(did) = self.on_withdrawing_key(key.code) {
+            return did;
         }
         match key.code {
             KeyCode::Up => self.step(Way::Up),
@@ -376,12 +385,50 @@ impl LogosView {
                 self.panel_scroll = 0;
             }
             KeyCode::Char('r') => self.read_again(),
+            KeyCode::Char('w') => {
+                let facets = chosen_facets(&self.facets, self.chosen_part().as_deref());
+                self.withdrawing.ask(facets);
+                self.panel_scroll = 0;
+            }
             KeyCode::PageDown => self.panel_scroll = self.panel_scroll.saturating_add(5),
             KeyCode::PageUp => self.panel_scroll = self.panel_scroll.saturating_sub(5),
             _ => return false,
         }
         self.want_what_is_shown();
         true
+    }
+
+    /// Handles `code` where the operator is asked which decision to withdraw;
+    /// `None` where they are not, and the key is the view's own.
+    fn on_withdrawing_key(&mut self, code: KeyCode) -> Option<bool> {
+        let facets = chosen_facets(&self.facets, self.chosen_part().as_deref());
+        match self.withdrawing.on_key(code, facets)? {
+            Did::Taken => {}
+            Did::Scrolled(by) => {
+                self.panel_scroll = self.panel_scroll.saturating_add_signed(by);
+            }
+            Did::Withdraw(record) => {
+                self.panel_scroll = 0;
+                self.wanted.push(Asked::Withdraw(record));
+            }
+        }
+        Some(true)
+    }
+
+    /// The part of the graph the panel shows, where the box chosen is one.
+    fn chosen_part(&self) -> Option<String> {
+        self.chosen_node().and_then(|node| node.part.clone())
+    }
+
+    /// Has everything read that counts or lists decisions read again, now
+    /// that one was taken back: a decision is counted on its part and on each
+    /// part above it. The level on screen stays there until it is.
+    fn decisions_moved(&mut self) {
+        let at = self.at();
+        self.facets.clear();
+        self.levels.retain(|place, _| *place == at);
+        self.wanted.push(at.asked());
+        self.level_asked = Some(at);
     }
 
     /// Goes into the chosen box, where there is a level inside it.
@@ -425,7 +472,7 @@ impl LogosView {
     /// Forgets what was read of the level on screen and its chosen part, so
     /// both are asked again.
     fn read_again(&mut self) {
-        if let Some(part) = self.chosen_node().and_then(|node| node.part.clone()) {
+        if let Some(part) = self.chosen_part() {
             self.facets.remove(&part);
         }
         self.levels.remove(&self.at());
@@ -490,6 +537,17 @@ impl LogosView {
     }
 }
 
+/// The facets of `part`, where they were read.
+fn chosen_facets<'a>(
+    facets: &'a HashMap<String, Reading<Facets>>,
+    part: Option<&str>,
+) -> Option<&'a Facets> {
+    match facets.get(part?)? {
+        Reading::Read(facets) => Some(facets),
+        Reading::Failed(_) => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Way {
     Up,
@@ -535,11 +593,10 @@ pub(crate) struct Around<'a> {
     pub(crate) hint: Option<&'a str>,
 }
 
-const KEYS: &str =
-    " ↑↓←→ choose · Enter in · Backspace out · f files · c colour · d detail · r read again ";
+const KEYS: &str = " ↑↓←→ choose · Enter in · Backspace out · f files · c colour · d detail · w withdraw · r read again ";
 
 /// The view's keys, as the shortcuts sheet lists them.
-pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 9] = [
     ("↑↓←→", "choose the box that way"),
     ("Enter", "go into the component, module or part chosen"),
     ("Backspace", "come out to the level holding this one"),
@@ -554,6 +611,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
     (
         "d",
         "list every decision with why, and each model's tokens by kind",
+    ),
+    (
+        "w",
+        "withdraw one of the part's decisions, once you say which",
     ),
     ("r", "read the level and the part from Logos again"),
     ("PgUp PgDn", "scroll the panel"),
@@ -615,9 +676,12 @@ pub(crate) fn draw(
         width: panel_width,
         ..body
     };
+    let asks = chosen_facets(&view.facets, view.chosen_part().as_deref())
+        .is_some_and(|facets| view.withdrawing.asks_of(facets));
+    let own = if asks { logos_withdraw::KEYS } else { KEYS };
     let keys = around
         .hint
-        .map_or_else(|| KEYS.to_owned(), |hint| format!(" {hint} "));
+        .map_or_else(|| own.to_owned(), |hint| format!(" {hint} "));
     frame.render_widget(
         Paragraph::new(Line::styled(
             text::truncate(&keys, usize::from(footer.width)),
@@ -961,18 +1025,31 @@ fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
     let block = pane(on_edge(&title, area.width), border, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let Some(node) = node else {
+    let width = usize::from(inner.width);
+    let question = chosen_facets(&view.facets, view.chosen_part().as_deref())
+        .and_then(|facets| view.withdrawing.question(facets, width, theme));
+    if let Some(question) = question {
+        draw_question(frame, (area, inner), question, view, theme);
+        return;
+    }
+    let mut lines = view.withdrawing.said(width, theme);
+    if !lines.is_empty() {
+        lines.push(rule(width, theme));
+    }
+    let Some(node) = view.chosen_node() else {
+        frame.render_widget(Paragraph::new(lines), inner);
         return;
     };
-    let width = usize::from(inner.width);
-    let mut lines = view
+    let of_component = view
         .shown()
         .and_then(|shown| shown.structure.as_ref())
         .map_or_else(Vec::new, |structure| {
             component_lines(structure, &node.key, view.detail, width, theme)
         });
+    let is_component = !of_component.is_empty();
+    lines.extend(of_component);
     if let Some(part) = &node.part {
-        if !lines.is_empty() {
+        if is_component {
             lines.push(rule(width, theme));
         }
         match view.facets.get(part) {
@@ -999,6 +1076,52 @@ fn draw_panel(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
         frame,
         inner,
         (area.right().saturating_sub(1), border),
+        (view.panel_scroll, held, rows),
+        theme,
+    );
+}
+
+/// The question which decision to withdraw in the panel framed by `area`: the
+/// decisions over it, scrolled so that the one chosen shows, and what is asked
+/// of it at the foot, which the list never pushes off the screen.
+fn draw_question(
+    frame: &mut Frame,
+    (area, inner): (Rect, Rect),
+    question: Question,
+    view: &mut LogosView,
+    theme: &Theme,
+) {
+    let mut foot = vec![rule(usize::from(inner.width), theme)];
+    foot.extend(question.asked);
+    let foot_rows = u16::try_from(foot.len())
+        .unwrap_or(u16::MAX)
+        .min(inner.height);
+    let list = Rect {
+        height: inner.height - foot_rows,
+        ..inner
+    };
+    let asked = Rect {
+        y: inner.y + list.height,
+        height: foot_rows,
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(foot), asked);
+    let (held, rows) = (question.list.len(), usize::from(list.height));
+    if let Some(chosen) = &question.chosen {
+        view.panel_scroll = logos_withdraw::showing(view.panel_scroll, chosen, rows);
+    }
+    view.panel_scroll = view.panel_scroll.min(held.saturating_sub(rows));
+    let shown: Vec<Line> = question
+        .list
+        .into_iter()
+        .skip(view.panel_scroll)
+        .take(rows)
+        .collect();
+    frame.render_widget(Paragraph::new(shown), list);
+    draw_scrollbar(
+        frame,
+        list,
+        (area.right().saturating_sub(1), Border::of(false, theme)),
         (view.panel_scroll, held, rows),
         theme,
     );
@@ -1124,6 +1247,112 @@ mod tests {
             view.chosen_node().map(|node| node.label[0].as_str()),
             Some("b")
         );
+    }
+
+    /// The facets of `part` with one decision, held by `record`.
+    fn with_decision(part: &str, record: &str) -> Facets {
+        Facets {
+            part: part.to_owned(),
+            kind: "file".to_owned(),
+            decisions: vec![crate::logos::Decided {
+                record: record.to_owned(),
+                what: "Keep it.".to_owned(),
+                why: None,
+                by: "a person".to_owned(),
+                at: "2026-12-27T07:24:38.196Z".to_owned(),
+                whose: crate::logos::Whose::Yours,
+                committed: true,
+                superseded_by_others: 0,
+            }],
+            decisions_total: 1,
+            work: Vec::new(),
+            commits_read: 0,
+            commits_in_all: 0,
+            work_unread: None,
+            tokens: Vec::new(),
+            tokens_unread: None,
+            agents: crate::logos::Edits::default(),
+        }
+    }
+
+    #[test]
+    fn a_decision_withdrawn_has_the_level_and_the_part_read_again() {
+        let mut view = on_folders();
+        view.opened();
+        let read = || Answer::Level {
+            at: None,
+            read: Ok(level(".", vec![part("a", 0, 0)])),
+        };
+        let facets = |part: &str| Answer::Part {
+            part: part.to_owned(),
+            read: Ok(with_decision(part, "aa.md")),
+        };
+        view.answered(read());
+        view.answered(facets("src/a"));
+        view.answered(facets("src/kept"));
+        let _ = view.take_asks();
+
+        view.on_key(key(KeyCode::Char('w')));
+        assert_eq!(view.take_asks(), [], "asked of the operator first");
+        view.on_key(key(KeyCode::Enter));
+        assert_eq!(view.take_asks(), [Asked::Withdraw("aa.md".to_owned())]);
+
+        view.answered(Answer::Withdrawn {
+            record: "aa.md".to_owned(),
+            done: Ok(crate::logos::Withdrawn {
+                said: vec!["committed".to_owned()],
+                stands_again: false,
+            }),
+        });
+        assert_eq!(
+            view.take_asks(),
+            [Asked::Level(None), Asked::Part("src/a".to_owned())]
+        );
+        assert!(
+            view.facets.is_empty(),
+            "a part above it counts it too, so none is kept"
+        );
+        assert!(view.shown().is_some(), "the level stays until it is read");
+        let shown = drawn(&mut view, (100, 20)).join("\n");
+        assert!(shown.contains("Withdrawn: committed."), "{shown}");
+    }
+
+    #[test]
+    fn a_long_list_shows_the_decision_chosen_and_what_is_asked_of_it() {
+        let mut view = on_folders();
+        view.opened();
+        view.answered(Answer::Level {
+            at: None,
+            read: Ok(level(".", vec![part("a", 0, 0)])),
+        });
+        let mut long = with_decision("src/a", "0.md");
+        let one = long.decisions[0].clone();
+        long.decisions = (0..40)
+            .map(|n| crate::logos::Decided {
+                record: format!("{n}.md"),
+                what: format!("Decision number {n}."),
+                ..one.clone()
+            })
+            .collect();
+        long.decisions_total = 40;
+        view.answered(Answer::Part {
+            part: "src/a".to_owned(),
+            read: Ok(long),
+        });
+        view.on_key(key(KeyCode::Char('w')));
+        for _ in 0..30 {
+            view.on_key(key(KeyCode::Down));
+        }
+        let shown = drawn(&mut view, (100, 20)).join("\n");
+        assert!(shown.contains("Decision number 30."), "{shown}");
+        assert!(shown.contains("Withdraw it?"), "{shown}");
+        assert!(shown.contains("Enter withdraws it"), "{shown}");
+
+        for _ in 0..12 {
+            view.on_key(key(KeyCode::PageUp));
+        }
+        let shown = drawn(&mut view, (100, 20)).join("\n");
+        assert!(shown.contains("Decision number 0."), "scrolled: {shown}");
     }
 
     #[test]

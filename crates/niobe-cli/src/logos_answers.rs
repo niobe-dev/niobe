@@ -16,7 +16,8 @@
 
 use niobe_tui::logos::{
     Boxes, Component, Decided, Drawing, Edits, Facets, FileMarks, Level, LevelPart, Matrix,
-    ModelTokens, PartMark, Placed, Route, Standing, Structure, Totals, Uses, Whose, WorkRow,
+    ModelTokens, PartMark, Placed, Route, Standing, Structure, Totals, Uses, Whose, Withdrawn,
+    WorkRow,
 };
 use serde_json::Value;
 
@@ -230,18 +231,34 @@ fn route(line: &Value) -> Result<Route, String> {
     })
 }
 
+/// What `answer`, the result of `withdraw`, says was done.
+pub(crate) fn withdrawn(answer: &Value) -> Result<Withdrawn, String> {
+    Ok(Withdrawn {
+        said: list(answer, "done")?
+            .map(|done| text(done, "said"))
+            .collect::<Result<_, _>>()?,
+        stands_again: answer.get("stands_again").is_some_and(Value::is_string),
+    })
+}
+
 fn decided(decision: &Value) -> Result<Decided, String> {
     let quoted = field(decision, "quoted")?;
     Ok(Decided {
+        record: text(decision, "record")?,
         what: text(quoted, "what")?,
         why: quoted.get("why").and_then(Value::as_str).map(str::to_owned),
         by: by(field(decision, "by")?)?,
         at: text(decision, "at")?,
         whose: whose(decision),
+        committed: decision
+            .get("introduced")
+            .is_none_or(|introduced| introduced.get("commit").is_some_and(Value::is_string)),
         superseded_by_others: decision
             .get("superseded_by_someone_else")
             .and_then(Value::as_array)
-            .map_or(0, Vec::len),
+            .map_or(0, Vec::len)
+            // Logos names the first few and counts the rest.
+            .saturating_add(count(decision, "superseded_by_more").unwrap_or(0)),
     })
 }
 
@@ -387,6 +404,7 @@ mod tests {
     const NODE: &str = include_str!("../tests/fixtures/logos/node.json");
     const MARKS: &str = include_str!("../tests/fixtures/logos/marks.json");
     const WHOSE: &str = include_str!("../tests/fixtures/logos/whose.json");
+    const WITHDRAWN: &str = include_str!("../tests/fixtures/logos/withdrawn.json");
 
     fn parsed(json: &str) -> Value {
         serde_json::from_str(json).expect("the fixture is the JSON logos printed")
@@ -608,6 +626,41 @@ mod tests {
                 ("Round the area down.", Whose::SomeoneElse, 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_decision_is_read_with_its_record_and_whether_a_commit_holds_it() {
+        let read = facets(&parsed(WHOSE)).expect("logos' own answer reads");
+        let committed: Vec<_> = read.decisions.iter().map(|one| one.committed).collect();
+        assert_eq!(committed, [false, false, true, true]);
+        assert_eq!(
+            read.decisions[2].record,
+            "5dc164b9f488939d8c011365ea524d9716cdbe4b03ae8891ea62d7fb94530b7e.md"
+        );
+    }
+
+    #[test]
+    fn records_superseding_a_decision_that_logos_counted_and_did_not_name_are_counted() {
+        let mut answer = parsed(WHOSE);
+        answer["decisions"]["shown"][2]["superseded_by_more"] = Value::from(196);
+        let read = facets(&answer).expect("logos' own answer reads");
+        assert_eq!(read.decisions[2].superseded_by_others, 197);
+    }
+
+    #[test]
+    fn what_a_withdrawal_did_is_read_in_logos_words() {
+        let recorded = parsed(WITHDRAWN);
+        assert_eq!(
+            withdrawn(&recorded),
+            Ok(Withdrawn {
+                said: vec![
+                    "committed, so its file is left as it is and a withdrawal is recorded"
+                        .to_owned()
+                ],
+                stands_again: true,
+            })
+        );
+        assert!(withdrawn(&serde_json::json!({ "record": "a.md" })).is_err());
     }
 
     #[test]

@@ -19,7 +19,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::logos::{Facets, ModelTokens, Whose};
+use crate::logos::{Decided, Facets, ModelTokens, Whose};
 use crate::text;
 use crate::theme::Theme;
 use crate::ui::compact;
@@ -248,49 +248,67 @@ fn decision_lines(
         DECISIONS_SHOWN
     };
     for decided in facets.decisions.iter().take(shown) {
-        let rows = text::wrap(
-            &text::controls_shown(&decided.what),
-            width.saturating_sub(2).max(1),
-        );
-        let kept = if detail { rows.len() } else { 2 };
-        for (at, row) in rows.iter().take(kept).enumerate() {
-            let mark = if at == 0 { "• " } else { "  " };
-            lines.push(plain(&format!("{mark}{row}"), width, theme));
-        }
-        if detail && let Some(why) = &decided.why {
-            for row in text::wrap(&text::controls_shown(why), width.saturating_sub(4).max(1)) {
-                lines.push(dim(&format!("    {row}"), width, theme));
-            }
-        }
-        let whose = whose_said(decided.whose).map_or_else(String::new, |said| format!("{said} · "));
-        lines.push(dim(
-            &format!(
-                "  {whose}{}, {}",
-                text::controls_shown(&decided.by),
-                text::controls_shown(&decided.at)
-            ),
-            width,
-            theme,
-        ));
-        if decided.superseded_by_others > 0 {
-            let records = match decided.superseded_by_others {
-                1 => "1 record not yours claims".to_owned(),
-                n => format!("{} records not yours claim", figure(n as u64)),
-            };
-            lines.push(dim(&format!("  {records} to supersede it"), width, theme));
+        decided_lines(lines, decided, detail, width, theme);
+    }
+    if detail {
+        lines.extend(unlisted(facets, width, theme));
+    }
+}
+
+/// Pushes one decision: what was decided, with `detail` whole and why, then
+/// whose it is, who decided it and when.
+pub(crate) fn decided_lines(
+    lines: &mut Vec<Line<'static>>,
+    decided: &Decided,
+    detail: bool,
+    width: usize,
+    theme: &Theme,
+) {
+    let rows = text::wrap(
+        &text::controls_shown(&decided.what),
+        width.saturating_sub(2).max(1),
+    );
+    let kept = if detail { rows.len() } else { 2 };
+    for (at, row) in rows.iter().take(kept).enumerate() {
+        let mark = if at == 0 { "• " } else { "  " };
+        lines.push(plain(&format!("{mark}{row}"), width, theme));
+    }
+    if detail && let Some(why) = &decided.why {
+        for row in text::wrap(&text::controls_shown(why), width.saturating_sub(4).max(1)) {
+            lines.push(dim(&format!("    {row}"), width, theme));
         }
     }
-    let listed = facets.decisions.len();
-    if detail && listed < facets.decisions_total {
-        lines.push(dim(
-            &format!(
-                "  {} more Logos did not list",
-                figure((facets.decisions_total - listed) as u64)
-            ),
-            width,
-            theme,
-        ));
+    let whose = whose_said(decided.whose).map_or_else(String::new, |said| format!("{said} · "));
+    lines.push(dim(
+        &format!(
+            "  {whose}{}, {}",
+            text::controls_shown(&decided.by),
+            text::controls_shown(&decided.at)
+        ),
+        width,
+        theme,
+    ));
+    if decided.superseded_by_others > 0 {
+        let records = match decided.superseded_by_others {
+            1 => "1 record not yours claims".to_owned(),
+            n => format!("{} records not yours claim", figure(n as u64)),
+        };
+        lines.push(dim(&format!("  {records} to supersede it"), width, theme));
     }
+}
+
+/// How many of a part's decisions Logos counted and did not list, where
+/// there are any.
+pub(crate) fn unlisted(facets: &Facets, width: usize, theme: &Theme) -> Option<Line<'static>> {
+    let left = facets
+        .decisions_total
+        .checked_sub(facets.decisions.len())
+        .filter(|left| *left > 0)?;
+    Some(dim(
+        &format!("  {} more Logos did not list", figure(left as u64)),
+        width,
+        theme,
+    ))
 }
 
 /// Whose a decision is, in the words its byline opens with — first, so a
@@ -482,11 +500,13 @@ mod tests {
 
     fn decided(whose: Whose, superseded_by_others: usize) -> crate::logos::Decided {
         crate::logos::Decided {
+            record: "aa.md".to_owned(),
             what: "Keep it.".to_owned(),
             why: None,
             by: "a person".to_owned(),
             at: "2026-12-27T07:24:38.196Z".to_owned(),
             whose,
+            committed: matches!(whose, Whose::Yours | Whose::SomeoneElse),
             superseded_by_others,
         }
     }

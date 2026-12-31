@@ -62,6 +62,7 @@ mod logos_facets;
 mod logos_paint;
 mod logos_structure;
 mod logos_view;
+mod logos_withdraw;
 mod markdown;
 pub mod mcp;
 pub mod memory;

@@ -11463,12 +11463,15 @@ fn logos_facets() -> niobe_tui::logos::Facets {
         part: "src/shapes.py".to_owned(),
         kind: "file".to_owned(),
         decisions: vec![Decided {
+            record: "bd1eb655244c2753b807f88fe3030987d9143f401ac1ce6b1ac8660163100d3a.md"
+                .to_owned(),
             what: "Area is width times height.".to_owned(),
             why: Some("It was the sum.".to_owned()),
             by: "a person".to_owned(),
             at: "2026-12-24T23:50:05.052Z".to_owned(),
             // That Logos predates the word, which Niobe reads as not known.
             whose: Whose::NotKnown,
+            committed: true,
             superseded_by_others: 0,
         }],
         decisions_total: 1,
@@ -11582,11 +11585,13 @@ fn the_logos_view_draws_a_worked_parts_figures_as_bars_beside_a_graph_in_the_mid
 fn logos_decisions_of_each_owner() -> niobe_tui::logos::Facets {
     use niobe_tui::logos::{Decided, Whose};
     let decided = |what: &str, why: Option<&str>, at: &str, whose, superseded_by_others| Decided {
+        record: format!("{what}.md"),
         what: what.to_owned(),
         why: why.map(str::to_owned),
         by: "a person".to_owned(),
         at: at.to_owned(),
         whose,
+        committed: matches!(whose, Whose::Yours | Whose::SomeoneElse),
         superseded_by_others,
     };
     let mut facets = logos_facets();
@@ -11641,6 +11646,55 @@ fn the_logos_view_says_whose_each_decision_is_and_draws_none_but_the_operators_a
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
 
     assert_snapshot("logos-view-whose-120x30", &screen(&mut app, 120, 30));
+}
+
+#[test]
+fn the_logos_view_asks_which_decision_to_withdraw_and_says_what_became_of_it() {
+    use niobe_tui::logos::{Answer, Asked, Withdrawn};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    let mut app = logos_on_folders();
+    app.logos_answered(Answer::Level {
+        at: None,
+        read: Ok(logos_level()),
+    });
+    app.take_logos_asks();
+    app.logos_answered(Answer::Part {
+        part: "src/shapes.py".to_owned(),
+        read: Ok(logos_decisions_of_each_owner()),
+    });
+
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Esc);
+    let kept = screen(&mut app, 120, 30);
+    assert!(!kept.contains("Withdraw it?"), "Esc keeps it:\n{kept}");
+
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.take_logos_asks(), [], "nothing is asked of Logos yet");
+    assert_snapshot("logos-view-withdraw-120x30", &screen(&mut app, 120, 30));
+
+    press(&mut app, KeyCode::Enter);
+    let record = "Area is width times height..md".to_owned();
+    assert_eq!(app.take_logos_asks(), [Asked::Withdraw(record.clone())]);
+    app.logos_answered(Answer::Withdrawn {
+        record,
+        done: Ok(Withdrawn {
+            said: vec![
+                "committed, so its file is left as it is and a withdrawal is recorded".to_owned(),
+            ],
+            stands_again: false,
+        }),
+    });
+    let mut left = logos_decisions_of_each_owner();
+    left.decisions.remove(2);
+    left.decisions_total = 3;
+    app.logos_answered(Answer::Part {
+        part: "src/shapes.py".to_owned(),
+        read: Ok(left),
+    });
+    assert_snapshot("logos-view-withdrawn-120x30", &screen(&mut app, 120, 30));
 }
 
 #[test]

@@ -1260,11 +1260,13 @@ fn logos_panel(p: &str) -> App {
             part: format!("src/alpha{p}"),
             kind: format!("folder{p}"),
             decisions: vec![Decided {
+                record: format!("aa{p}.md"),
                 what: format!("decided {p}"),
                 why: Some(format!("because {p}")),
                 by: format!("an agent, model{p}"),
                 at: format!("2026-12-25{p}"),
                 whose: Whose::SomeoneElse,
+                committed: true,
                 superseded_by_others: 0,
             }],
             decisions_total: 1,
@@ -1289,6 +1291,27 @@ fn logos_panel(p: &str) -> App {
         }),
     });
     app.on_key(key(KeyCode::Char('d')));
+    app
+}
+
+/// The question which decision to withdraw, over the panel's decisions.
+fn logos_withdrawing(p: &str) -> App {
+    let mut app = logos_panel(p);
+    app.on_key(key(KeyCode::Char('w')));
+    app
+}
+
+/// What Logos said of the decision it withdrew.
+fn logos_withdrawn(p: &str) -> App {
+    let mut app = logos_withdrawing(p);
+    app.on_key(key(KeyCode::Enter));
+    app.logos_answered(niobe_tui::logos::Answer::Withdrawn {
+        record: format!("aa{p}.md"),
+        done: Ok(niobe_tui::logos::Withdrawn {
+            said: vec![format!("deleted {p}")],
+            stands_again: true,
+        }),
+    });
     app
 }
 
@@ -1360,6 +1383,8 @@ const SITES: &[Site] = &[
     ("logos-boxes", logos_boxes, "alpha"),
     ("logos-matrix", logos_matrix, "tangled"),
     ("logos-panel", logos_panel, "because"),
+    ("logos-withdrawing", logos_withdrawing, "Withdraw it?"),
+    ("logos-withdrawn", logos_withdrawn, "deleted"),
     ("logos-unreadable", logos_unreadable, "no index"),
     ("logos-absent", logos_absent, "absent"),
     ("editor-card", editor_card, "because"),
@@ -1544,11 +1569,13 @@ fn editor_card(p: &str) -> App {
             part: format!("src/lib.rs#main{p}"),
             kind: format!("function{p}"),
             decisions: vec![Decided {
+                record: format!("aa{p}.md"),
                 what: format!("decided {p}"),
                 why: Some(format!("because {p}")),
                 by: format!("an agent, model{p}"),
                 at: format!("2026-12-25{p}"),
                 whose: Whose::SomeoneElse,
+                committed: true,
                 superseded_by_others: 0,
             }],
             decisions_total: 1,

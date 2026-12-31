@@ -77,6 +77,9 @@ pub enum Asked {
     /// The decisions standing on a file and on each part of it, by the
     /// file's path from the repository's root, as the Editor's gutter asks.
     Marks(String),
+    /// The decision this record holds taken back, by the operator: the one
+    /// thing asked that changes what Logos keeps.
+    Withdraw(String),
 }
 
 /// What Logos answered to something asked.
@@ -104,6 +107,21 @@ pub enum Answer {
         path: String,
         read: Result<FileMarks, String>,
     },
+    /// What withdrawing the decision `record` holds did, or, as a sentence of
+    /// its own, why it was not withdrawn or is not known to be.
+    Withdrawn {
+        record: String,
+        done: Result<Withdrawn, String>,
+    },
+}
+
+/// What withdrawing a decision did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withdrawn {
+    /// What was done to each file it was kept in, in Logos' words.
+    pub said: Vec<String>,
+    /// Whether the decision it had superseded stands again.
+    pub stands_again: bool,
 }
 
 /// The decisions standing on one file and on each part of it, as Logos
@@ -342,6 +360,8 @@ pub struct Facets {
 /// One decision on a part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decided {
+    /// The record holding it, by the name Logos withdraws it by.
+    pub record: String,
     /// What was decided, as recorded: text a clone may have brought.
     pub what: String,
     /// Why, where the record says.
@@ -352,6 +372,9 @@ pub struct Decided {
     pub at: String,
     /// Whose it is, by the commit that brought its record in.
     pub whose: Whose,
+    /// Whether a commit holds the record, which withdrawing it then leaves as
+    /// it is.
+    pub committed: bool,
     /// How many records committed by someone else, or by an author not
     /// known to be the operator, say they supersede it: they hide none of
     /// the operator's records, so it still stands.

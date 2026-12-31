@@ -1,0 +1,30 @@
+ Niobe  Session  Context  Model  View  Help              niobe                                          ○ not attached
+┏━━━━━━━━━━━━━━━━━━━━━━━ Logos · the repository's root ━━━━━━━━━━━━━━━━━━━━━━━━┓┌──────── src/shapes.py · file ────────┐
+┃                                                                              ┃│ • Try a cache later.                 │
+┃                                                                              ┃│   this machine only · a person, 202… │
+┃                                                                              ┃│ • Keep area in one function.         │
+┃                                                                              ┃│   not committed · a person, 2026-12… │
+┃                                                                              ┃│ • Area is width times height.        │
+┃                                                                              ┃│     It was the sum.                  │
+┃                                                                              ┃│   a person, 2026-12-27T07:24:38.196Z │
+┃                                                                              ┃│   1 record not yours claims to supe… │
+┃                          ╭─────────╮   ╭───────────╮                         ┃│ • Round the area down.               │
+┃                          │ more.py │   │ report.py │                         ┃│   someone else's · a person, 2026-1… │
+┃                          ╰─────┬───╯   ╰──────┬────╯                         ┃│                                      │
+┃                                │              │                              ┃│                                      │
+┃                                │ ╭────────────╯                              ┃│                                      │
+┃                                ▼ ▼                                           ┃│                                      │
+┃                         ╭───────────╮                                        ┃│                                      │
+┃                         │ shapes.py │                                        ┃│                                      │
+┃                         ╰───────────╯                                        ┃│                                      │
+┃                                                                              ┃│                                      │
+┃                                                                              ┃│                                      │
+┃                                                                              ┃│                                      │
+┃                                                                              ┃│ ──────────────────────────────────── │
+┃                                                                              ┃│ Withdraw it?                         │
+┃                                                                              ┃│ A commit holds its file, which is    │
+┃                                                                              ┃│ left as it is: a withdrawal is       │
+┃                                                                              ┃│ recorded beside it.                  │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ coloured by tokens, shared out · c ┛└──────────────────────────────────────┘
+ ↑↓ another · Enter withdraws it · Esc keeps it · PgUp PgDn scroll
+EscStop 1Help     2Session     3Editor     4Logos     5Term     6Rewind     7MCP     8Memory     9Settings     0Quit

@@ -2240,11 +2240,13 @@ mod tests {
             part: "cargo a . a/two().".to_owned(),
             kind: "function".to_owned(),
             decisions: vec![Decided {
+                record: "aa.md".to_owned(),
                 what: "Two is never one.".to_owned(),
                 why: None,
                 by: "you".to_owned(),
                 at: "2026-12-26T00:00:00Z".to_owned(),
                 whose: Whose::Yours,
+                committed: true,
                 superseded_by_others: 0,
             }],
             decisions_total: 1,
