@@ -70,7 +70,7 @@ fn component(one: &Value) -> Result<Component, String> {
             .ok_or_else(|| unreadable("opens"))?,
         tokens: number(one, "tokens")?,
         cache_read: number(one, "cache_read")?,
-        lines: number(one, "lines")?,
+        lines: read_number(one, "lines")?,
     })
 }
 
@@ -93,6 +93,13 @@ pub(crate) fn level(answer: &Value) -> Result<Level, String> {
 pub(crate) fn facets(answer: &Value) -> Result<Facets, String> {
     let decisions = field(answer, "decisions")?;
     let work = field(answer, "work")?;
+    let work_unread = unread(work)?;
+    // Logos counts no commit of a history it did not read, and the panel then
+    // draws why in place of the count.
+    let commits = |key| match work_unread {
+        Some(_) => Ok(0),
+        None => number(work, key),
+    };
     let attention = field(answer, "attention")?;
     let agents = field(field(work, "agents")?, "with_parts_under")?;
     Ok(Facets {
@@ -105,9 +112,9 @@ pub(crate) fn facets(answer: &Value) -> Result<Facets, String> {
         work: list(work, "with_parts_under")?
             .map(work_row)
             .collect::<Result<_, _>>()?,
-        commits_read: number(work, "commits_read")?,
-        commits_in_all: number(work, "commits_in_all")?,
-        work_unread: unread(work)?,
+        commits_read: commits("commits_read")?,
+        commits_in_all: commits("commits_in_all")?,
+        work_unread,
         tokens: list(attention, "with_parts_under")?
             .map(model_tokens)
             .collect::<Result<_, _>>()?,
@@ -160,8 +167,8 @@ fn level_part(part: &Value) -> Result<LevelPart, String> {
         totals: Totals {
             tokens: number(totals, "tokens")?,
             cache_read: number(totals, "cache_read")?,
-            lines: number(totals, "lines")?,
-            fixes: number(totals, "fixes")?,
+            lines: read_number(totals, "lines")?,
+            fixes: read_number(totals, "fixes")?,
             decisions: number(totals, "decisions")?,
         },
     })
@@ -344,6 +351,12 @@ fn number(value: &Value, key: &str) -> Result<u64, String> {
     field(value, key)?.as_u64().ok_or_else(|| unreadable(key))
 }
 
+/// A figure Logos leaves out where it had nothing to read it from, as what the
+/// commits did in a folder that is in no git repository.
+fn read_number(value: &Value, key: &str) -> Result<Option<u64>, String> {
+    value.get(key).map(|_| number(value, key)).transpose()
+}
+
 fn count(value: &Value, key: &str) -> Result<usize, String> {
     usize::try_from(number(value, key)?).map_err(|_| unreadable(key))
 }
@@ -456,7 +469,7 @@ mod tests {
                     3,
                     None,
                     (2, true),
-                    (676, 2_296, 16)
+                    (676, 2_296, Some(16))
                 ),
                 (
                     "shapes",
@@ -465,7 +478,7 @@ mod tests {
                     2,
                     Some("src/shapes.py"),
                     (1, false),
-                    (669, 2_292, 9)
+                    (669, 2_292, Some(9))
                 ),
             ]
         );
@@ -479,6 +492,32 @@ mod tests {
             panic!("two components and one link are drawn as boxes");
         };
         assert_eq!((boxes.columns, boxes.rows), (28, 11));
+    }
+
+    #[test]
+    fn a_figure_logos_left_out_with_no_repository_is_none_and_one_it_garbled_is_refused() {
+        let mut drawn = parsed(DRAWN);
+        let totals = &mut drawn["graph"]["parts"][0]["totals"];
+        let totals = totals.as_object_mut().expect("a part has its totals");
+        totals.remove("lines").expect("a repository's has lines");
+        totals.remove("fixes").expect("a repository's has fixes");
+        let read = level(&drawn).expect("a folder's answer reads");
+        assert_eq!(read.parts[0].totals.lines, None);
+        assert_eq!(read.parts[0].totals.fixes, None);
+        assert_eq!(read.parts[1].totals.lines, Some(8));
+
+        let mut made_of = parsed(STRUCTURE);
+        let one = &mut made_of["structure"]["components"][0];
+        one.as_object_mut()
+            .expect("a component")
+            .remove("lines")
+            .expect("a repository's has lines");
+        let read = structure(&made_of).expect("a folder's answer reads");
+        assert_eq!(read.components[0].lines, None);
+
+        made_of["structure"]["components"][0]["lines"] = Value::from("many");
+        let why = structure(&made_of).expect_err("a word is no figure");
+        assert!(why.contains("`lines`"), "{why}");
     }
 
     #[test]
@@ -515,9 +554,9 @@ mod tests {
         assert_eq!(
             parts,
             [
-                ("shapes.py", "file", 2, 669, 2292, 9, 1),
-                ("more.py", "file", 1, 0, 0, 8, 0),
-                ("report.py", "file", 1, 338, 1148, 8, 0),
+                ("shapes.py", "file", 2, 669, 2292, Some(9), 1),
+                ("more.py", "file", 1, 0, 0, Some(8), 0),
+                ("report.py", "file", 1, 338, 1148, Some(8), 0),
             ]
         );
         let Drawing::Boxes(boxes) = level.drawing else {
@@ -694,6 +733,25 @@ mod tests {
         ] {
             assert!(shown.contains(figure), "no `{figure}` in:\n{shown}");
         }
+    }
+
+    #[test]
+    fn a_folders_part_is_read_with_no_count_of_commits_and_a_repositorys_is_not() {
+        let mut answer = parsed(NODE);
+        let work = answer["work"].as_object_mut().expect("the work facet");
+        work.remove("commits_read").expect("a repository's count");
+        work.remove("commits_in_all").expect("a repository's count");
+        let why = facets(&answer).expect_err("a history read has its count");
+        assert!(why.contains("`commits_read`"), "{why}");
+
+        answer["work"]["read"] = Value::from(false);
+        answer["work"]["said"] = Value::from("there is no git repository here");
+        let read = facets(&answer).expect("a folder's answer reads");
+
+        assert_eq!(
+            read.work_unread.as_deref(),
+            Some("there is no git repository here")
+        );
     }
 
     #[test]

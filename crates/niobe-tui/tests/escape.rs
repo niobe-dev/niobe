@@ -1153,7 +1153,7 @@ fn logos_structure(p: &str) -> App {
         opens: true,
         tokens: 1,
         cache_read: 0,
-        lines: 1,
+        lines: Some(1),
     };
     let placed = |name: &str, column| Placed {
         part: format!("{name}{p}"),

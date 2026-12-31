@@ -83,12 +83,13 @@ impl Colour {
         }
     }
 
-    const fn of(self, totals: &Totals) -> u64 {
+    /// A part's figure, none where Logos had nothing to read it from.
+    const fn of(self, totals: &Totals) -> Option<u64> {
         match self {
-            Self::Tokens => totals.tokens,
+            Self::Tokens => Some(totals.tokens),
             Self::Changes => totals.lines,
             Self::Fixes => totals.fixes,
-            Self::Decisions => totals.decisions,
+            Self::Decisions => Some(totals.decisions),
         }
     }
 }
@@ -644,7 +645,17 @@ fn draw_graph_frame(frame: &mut Frame, area: Rect, view: &LogosView, theme: &The
         Place::Folder(Some(part)) => text::controls_shown(&part).into_owned(),
         Place::Folder(None) => "the repository's root".to_owned(),
     };
-    let coloured = format!("coloured by {} · c", view.colour().name());
+    let unread = view.shown().is_some_and(|shown| {
+        let mut figures = shown
+            .nodes
+            .iter()
+            .map(|node| view.colour().of(&node.totals));
+        !shown.nodes.is_empty() && figures.all(|figure| figure.is_none())
+    });
+    let coloured = match unread {
+        true => format!("{} not read, no git repository · c", view.colour().name()),
+        false => format!("coloured by {} · c", view.colour().name()),
+    };
     let mut block = pane(
         on_edge(&format!("Logos · {place}"), area.width),
         Border::of(true, theme),
@@ -706,10 +717,15 @@ fn draw_level(frame: &mut Frame, area: Rect, view: &mut LogosView, theme: &Theme
     let most = shown
         .nodes
         .iter()
-        .map(|node| colour.of(&node.totals))
+        .filter_map(|node| colour.of(&node.totals))
         .max()
         .unwrap_or(0);
-    let colour_of = |node: &Node| heat_colour(heat(colour.of(&node.totals), most), theme);
+    let colour_of = |node: &Node| {
+        let heat = colour
+            .of(&node.totals)
+            .map_or(Heat::None, |figure| heat(figure, most));
+        heat_colour(heat, theme)
+    };
     let offset = match (&shown.drawing, &shown.canvas) {
         (Drawing::Boxes(boxes), Some(canvas)) => {
             let area = centred(area, canvas);
@@ -1201,7 +1217,7 @@ mod tests {
             opens,
             tokens: 10,
             cache_read: 0,
-            lines: 5,
+            lines: Some(5),
         };
         let placed = |name: &str, row| Placed {
             part: name.to_owned(),
@@ -1294,6 +1310,36 @@ mod tests {
         assert_eq!(view.colour(), Colour::Changes);
         view.on_key(key(KeyCode::Char('c')));
         assert_eq!(view.colour(), Colour::Tokens);
+    }
+
+    #[test]
+    fn a_figure_only_git_could_give_is_said_not_read_where_there_is_no_repository() {
+        let mut view = LogosView::default();
+        view.opened();
+        let mut read = structure(&[], &[]);
+        for one in &mut read.components {
+            one.lines = None;
+        }
+        view.answered(Answer::Structure {
+            at: Vec::new(),
+            read: Ok(read),
+        });
+        let tokens = drawn(&mut view, (120, 20)).join("\n");
+        assert!(tokens.contains("coloured by tokens"), "{tokens}");
+        let panel = tokens
+            .lines()
+            .find(|row| row.contains("Lines changed"))
+            .unwrap_or_else(|| panic!("the panel names the figure: {tokens}"));
+        assert!(panel.contains('—') && !panel.contains('0'), "{panel}");
+
+        view.on_key(key(KeyCode::Char('c')));
+
+        let lines = drawn(&mut view, (120, 20)).join("\n");
+        assert!(
+            lines.contains("lines changed not read, no git repository"),
+            "{lines}"
+        );
+        assert!(!lines.contains("coloured by"), "{lines}");
     }
 
     #[test]

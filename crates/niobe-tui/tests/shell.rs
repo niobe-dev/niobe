@@ -11334,8 +11334,8 @@ fn logos_level() -> niobe_tui::logos::Level {
         totals: Totals {
             tokens: totals[0],
             cache_read: totals[1],
-            lines: totals[2],
-            fixes: totals[3],
+            lines: Some(totals[2]),
+            fixes: Some(totals[3]),
             decisions: totals[4],
         },
     };
@@ -11404,8 +11404,8 @@ fn logos_structure() -> niobe_tui::logos::Structure {
         at: Vec::new(),
         said: "named in .logos/structure.toml, a claim of whoever wrote it; the links are read off the code".to_owned(),
         components: vec![
-            Component {name: "reports".to_owned(), kind: "component".to_owned(), purpose: Some("What is said of a shape: its area, once and twice.".to_owned()), label: vec!["reports".to_owned(), "What is said of a shape:".to_owned(), "its area, once and twice".to_owned()], holds: vec!["src".to_owned()], more_held: 0, part: None, files: 2, opens: true, tokens: 676, cache_read: 2296, lines: 16, },
-            Component {name: "shapes".to_owned(), kind: "component".to_owned(), purpose: Some("What a shape is.".to_owned()), label: vec!["shapes".to_owned(), "What a shape is".to_owned()], holds: vec!["src/shapes.py".to_owned()], more_held: 0, part: Some("src/shapes.py".to_owned()), files: 1, opens: false, tokens: 669, cache_read: 2292, lines: 9, },
+            Component {name: "reports".to_owned(), kind: "component".to_owned(), purpose: Some("What is said of a shape: its area, once and twice.".to_owned()), label: vec!["reports".to_owned(), "What is said of a shape:".to_owned(), "its area, once and twice".to_owned()], holds: vec!["src".to_owned()], more_held: 0, part: None, files: 2, opens: true, tokens: 676, cache_read: 2296, lines: Some(16), },
+            Component {name: "shapes".to_owned(), kind: "component".to_owned(), purpose: Some("What a shape is.".to_owned()), label: vec!["shapes".to_owned(), "What a shape is".to_owned()], holds: vec!["src/shapes.py".to_owned()], more_held: 0, part: Some("src/shapes.py".to_owned()), files: 1, opens: false, tokens: 669, cache_read: 2292, lines: Some(9), },
         ],
         links: vec![
             Uses { from: "reports".to_owned(), to: "shapes".to_owned(), uses: 6 },

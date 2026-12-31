@@ -68,12 +68,15 @@ pub(crate) fn component_lines(
     if one.part.is_none() {
         lines.push(Line::default());
         for (what, n) in [
-            ("Tokens, shared out", one.tokens),
+            ("Tokens, shared out", Some(one.tokens)),
             ("Lines changed", one.lines),
         ] {
             lines.push(sided(
                 vec![Span::styled(what, Style::default().fg(theme.dim))],
-                vec![Span::styled(figure(n), Style::default().fg(theme.fg))],
+                vec![Span::styled(
+                    n.map_or_else(|| "—".to_owned(), figure),
+                    Style::default().fg(theme.fg),
+                )],
                 width,
             ));
         }

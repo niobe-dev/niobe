@@ -201,8 +201,9 @@ pub struct Component {
     pub tokens: u64,
     /// Tokens read from the cache shared out to it, apart.
     pub cache_read: u64,
-    /// Lines the commits Logos read added and removed in it.
-    pub lines: u64,
+    /// Lines the commits Logos read added and removed in it; none where
+    /// there is no git repository for it to read them from.
+    pub lines: Option<u64>,
 }
 
 /// The uses from one component's code to another's.
@@ -250,10 +251,11 @@ pub struct Totals {
     pub tokens: u64,
     /// Tokens read from the cache shared out to it, apart.
     pub cache_read: u64,
-    /// Lines the commits Logos read added and removed in it.
-    pub lines: u64,
-    /// Bug-fix commits that changed it.
-    pub fixes: u64,
+    /// Lines the commits Logos read added and removed in it; none where
+    /// there is no git repository for it to read them from.
+    pub lines: Option<u64>,
+    /// Bug-fix commits that changed it; none where there is no repository.
+    pub fixes: Option<u64>,
     /// Decisions recorded on it that stand.
     pub decisions: u64,
 }
@@ -321,9 +323,9 @@ pub struct Facets {
     pub decisions_total: usize,
     /// The commits that changed it, by type of work.
     pub work: Vec<WorkRow>,
-    /// How many commits Logos read.
+    /// How many commits Logos read; of nothing where `work_unread` says why.
     pub commits_read: u64,
-    /// How many commits the history holds.
+    /// How many commits the history holds, on the same terms.
     pub commits_in_all: u64,
     /// Why the history was not read, in Logos' words, where it was not: its
     /// figures are then unknown, not none.

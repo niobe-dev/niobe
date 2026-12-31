@@ -3377,8 +3377,8 @@ fn logos_level(parts: usize, drawn: bool) -> niobe_tui::logos::Level {
                 totals: Totals {
                     tokens: u64::try_from(n).expect("a small count") * 1_000,
                     cache_read: 0,
-                    lines: u64::try_from(n % 7).expect("a small count"),
-                    fixes: 0,
+                    lines: Some(u64::try_from(n % 7).expect("a small count")),
+                    fixes: Some(0),
                     decisions: u64::try_from(n % 3).expect("a small count"),
                 },
             })
@@ -3533,7 +3533,7 @@ fn logos_structure(components: usize) -> niobe_tui::logos::Structure {
                 opens: true,
                 tokens: 1_000 * u64::from(at(n)),
                 cache_read: 0,
-                lines: 7,
+                lines: Some(7),
             })
             .collect(),
         links: (0..components)

@@ -830,7 +830,8 @@ reviewers that encode both, for an agent working in this tree.
   estimate, a bar for each model, the most first, of what it read fresh, wrote and wrote to the
   cache, with the cache reads said beside it and the four kinds in the detail; each bar the upper
   half of the row under the one naming it, so no two touch; a figure Logos did not read
-  an em dash beside its reason; at most one level and one part asked at once, so held arrows ask
+  an em dash beside its reason — the lines changed and the bug fixes among them in a folder that is
+  in no git repository, where the graph's foot says so in place of colouring by them; at most one level and one part asked at once, so held arrows ask
   for the part they land on, and the levels and facets read kept, a bounded few, until `r` asks
   again. A dialog, and a
   permission question in the transcript, casts a shadow on what is under it. Snapshot pictures of the screen live in
