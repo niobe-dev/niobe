@@ -1631,7 +1631,7 @@ fn folding_the_calls_back_while_one_inside_a_run_is_read_keeps_the_run_in_view()
     // nearest line above it still drawn.
     assert!(!folded.contains("fetchCatalog"), "{folded}");
     assert_eq!(
-        first_row_with(&folded, "ran 1 shell command").map(|(at, _)| at),
+        first_row_with(&folded, "ran builds and tests").map(|(at, _)| at),
         Some(TRANSCRIPT_TOP),
         "{folded}"
     );
@@ -7447,8 +7447,8 @@ fn a_run_of_calls_is_one_line_until_ctrl_o_draws_every_call() {
     assert!(!summed.contains("Read ×3"), "{summed}");
     assert!(!summed.contains("├ catalog/fetch.ts"), "{summed}");
     assert!(
-        summed.contains("✗ Bash"),
-        "a failure keeps its row: {summed}"
+        summed.contains("npm test failed") && !summed.contains("✗ Bash"),
+        "a failed test run is said in words: {summed}"
     );
 
     app.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -7456,6 +7456,7 @@ fn a_run_of_calls_is_one_line_until_ctrl_o_draws_every_call() {
     assert!(every.contains("▾ Read ×3"), "{every}");
     assert!(every.contains("15.3 kB · 2.0s"), "the run's sums: {every}");
     assert!(every.contains("├ catalog/fetch.ts"), "{every}");
+    assert!(every.contains("✗ Bash"), "{every}");
     assert!(!every.contains("Read 3 files"), "{every}");
 
     app.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -7466,7 +7467,9 @@ fn a_run_of_calls_is_one_line_until_ctrl_o_draws_every_call() {
 /// what it cost does not.
 #[test]
 fn a_narrow_pane_cuts_what_a_call_does_before_what_it_cost() {
-    let frame = screen(&mut running_session(), 80, 24);
+    let mut app = running_session();
+    app.show_every_call();
+    let frame = screen(&mut app, 80, 24);
     let row = frame
         .lines()
         .find(|line| line.contains("✗ Bash"))
@@ -11747,12 +11750,12 @@ fn shell_call(id: &str, command: &str, agent: Option<&str>, code: i32, said: &st
     ]
 }
 
-/// A run of shell commands one of which failed is the line that sums up the
-/// rest and one row for the failure, naming what it ran and how it exited;
-/// what the failed command printed is behind Ctrl+T, and every command is a
-/// row under Ctrl+O.
+/// A run of shell commands one of which exited non-zero is one line saying
+/// what kind of work they did, with no row, no status and no programs; every
+/// command is a row under Ctrl+O, and what the failed one printed is behind
+/// Ctrl+T there.
 #[test]
-fn a_run_of_shell_commands_with_a_failure_is_a_line_and_the_failures_row() {
+fn a_run_of_shell_commands_one_of_which_exited_non_zero_is_one_line() {
     let printed = "(eval):1: no matches found: --include=*.py";
     let session = || {
         let mut app = running_session();
@@ -11778,22 +11781,18 @@ fn a_run_of_shell_commands_with_a_failure_is_a_line_and_the_failures_row() {
     };
 
     let frame = screen(&mut session(), 120, 40);
-    assert!(frame.contains("Ran 4 shell commands"), "{frame}");
-    let failed: Vec<&str> = frame
-        .lines()
-        .filter(|row| row.contains("grep") && row.contains("exit 1"))
-        .collect();
-    assert_eq!(failed.len(), 1, "{frame}");
-    assert!(!frame.contains("exit 0"), "{frame}");
-    for good in ["jq", "sqlite3", " fd ", " du "] {
-        assert!(!frame.contains(good), "{good} drawn as a row:\n{frame}");
+    assert!(
+        frame.contains("Browsed through code files, ran a shell command"),
+        "{frame}"
+    );
+    assert!(!frame.contains("exit "), "{frame}");
+    for command in ["jq", "sqlite3", "grep", " fd ", " du "] {
+        assert!(
+            !frame.contains(command),
+            "{command} drawn as a row:\n{frame}"
+        );
     }
     assert!(!frame.contains(printed), "{frame}");
-
-    let mut opened = session();
-    opened.open_diffs();
-    let frame = screen(&mut opened, 120, 40);
-    assert!(frame.contains(printed), "{frame}");
 
     let mut every = session();
     every.show_every_call();
@@ -11801,6 +11800,9 @@ fn a_run_of_shell_commands_with_a_failure_is_a_line_and_the_failures_row() {
     for command in ["jq", "sqlite3", "grep", " fd", " du"] {
         assert!(frame.contains(command), "{command} not drawn:\n{frame}");
     }
+    every.open_diffs();
+    let frame = screen(&mut every, 120, 60);
+    assert!(frame.contains(printed), "{frame}");
 }
 
 /// Narrowed to one sub-agent, the transcript sums up what its calls did as
@@ -11835,7 +11837,10 @@ fn a_transcript_narrowed_to_one_agent_sums_its_calls_up() {
     app.only_agent_tag().expect("Enter narrows the transcript");
 
     let frame = screen(&mut app, 120, 40);
-    assert!(frame.contains("Ran 3 shell commands"), "{frame}");
+    assert!(
+        frame.contains("Browsed through code files, ran a shell command"),
+        "{frame}"
+    );
     for command in ["jq", "sqlite3", " fd"] {
         assert!(
             !frame.contains(command),

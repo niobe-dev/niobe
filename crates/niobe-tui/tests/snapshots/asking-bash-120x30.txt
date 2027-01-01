@@ -4,7 +4,7 @@
  ┃                                                                           ┃ │    in 2h 59m · ~31%/h · out ~14:52   │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    ┃ │ 7d         18% ▓░░░ resets Tue 15:00 │
  ┃                                                                           ┃ │    in 4d 1h · ~6.1%/d · lasts        │
- ┃ ✗ Bash           npm test                                   exit 1 · 0.4s ┃ │ ──────────────────────────────────── │
+ ┃   Ran builds and tests, npm test failed                                   ┃ │ ──────────────────────────────────── │
  ┃                                                                           ┃ │ opus-5    100% ▓▓▓▓▓▓▓▓▓▓▓▓   49k    │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   ┃ │ cache hit  86% ▓▓▓▓▓▓▓▓▓▓░░          │
  ┃   304 path asserts a body that is no longer sent.                         ┃ │ ──────────────────────────────────── │

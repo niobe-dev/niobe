@@ -17,7 +17,7 @@
  ┃                ┃    Fable 5                claude-fable-5     Most capable for your hardest and…  ┃                █
  ┃ ◆ The notebook ┃    Opus 4.8               claude-opus-4-8    Best for everyday, complex tasks    ┃        +31  −9 █
  ┃                ┃    Opus 4.7               claude-opus-4-7    Best for everyday, complex tasks    ┃        +12  −0 █
- ┃ ✗ Bash         ┃    Opus 4.6               claude-opus-4-6    Best for everyday, complex tasks    ┃       +149 −12 │
+ ┃   Ran builds an┃    Opus 4.6               claude-opus-4-6    Best for everyday, complex tasks    ┃       +149 −12 │
  ┃                ┃    Sonnet 4.6             claude-sonnet-4-6  Efficient for routine tasks         ┃        +88 −41 │
  ┃ ◆ Etags cached ┃                                                                                  ┃                │
  ┃   304 path asse┃  ↑↓ choose · Enter switch · Esc keep this one                                    ┃                │

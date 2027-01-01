@@ -11,7 +11,7 @@
 ║   ║                                                                      ║   █
 ║ ◆ ║  - 0 turns ended.                                                    ║   █
 ║   ║  - 6 prompts sent, 15 replies from the agent.                        ║   █
-║ ✗ ║  - 24 of 27 tool calls finished without failing.                     ║4s █
+║   ║  - 24 of 27 tool calls finished without failing.                     ║   █
 ║   ║                                                                      ║   █
 ║ ◆ ║  ## Lowlights                                                        ║4  █
 ║   ║                                                                      ║   █

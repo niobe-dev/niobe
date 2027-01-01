@@ -17,7 +17,7 @@
  ┃                                    ┃                                          ┃   ▾ cache/                         █
  ┃ ◆ The notebook that demonstrates th┃  ↑↓ choose · ←→ effort · Enter switch ·  ┃     lru.ts                 +31  −9 █
  ┃                                    ┃  Esc keep this one                       ┃     index.ts               +12  −0 █
- ┃ ✗ Bash           npm test          ┗━━━━━━━ applied from the next turn ━━━━━━━┛   fetch.ts                +149 −12 │
+ ┃   Ran builds and tests, npm test fa┗━━━━━━━ applied from the next turn ━━━━━━━┛   fetch.ts                +149 −12 │
  ┃                                                                           █ │     etag.ts                  +88 −41 │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │

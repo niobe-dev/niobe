@@ -3664,13 +3664,18 @@ fn compacted(entries: &[Entry], order: Vec<Slot>, only: Option<&str>) -> Vec<Slo
 
 /// Whether a sub-agent's entry stays a row where the transcript sums the
 /// calls up: one that needs the operator, a failure — a call refused or
-/// one that failed, which the agent's hand-off does not say went wrong — and
-/// the agent's end, the one place the turn names it once the foot no longer
+/// one that failed, which the agent's hand-off does not say went wrong, but
+/// not a command that only exited non-zero, as the session's own is none —
+/// and the agent's end, the one place the turn names it once the foot no longer
 /// lists it.
 fn asks_to_be_read(entry: &Entry) -> bool {
-    matches!(entry.kind, EntryKind::Failure | EntryKind::AgentEnded)
-        || entry.attention >= Attention::NeedsYou
-        || entry.calls.iter().any(crate::app::Call::failed)
+    let went_wrong = match entry.calls.as_slice() {
+        [] => entry.kind == EntryKind::Failure,
+        calls => calls
+            .iter()
+            .any(|call| call.failed() && !crate::summary::exited(call)),
+    };
+    went_wrong || entry.kind == EntryKind::AgentEnded || entry.attention >= Attention::NeedsYou
 }
 
 /// What the run of calls from `first` to `last` did, as its summary line
@@ -3970,6 +3975,11 @@ fn drawn_from(entry: &Entry, width: usize, detail: Detail, colours: u64, named: 
     detail.grouped.hash(&mut hasher);
     if holds_a_cut_diff(entry) || changed_a_note(entry) || ran_a_command(entry) {
         detail.diffs_open.hash(&mut hasher);
+    }
+    // A run is drawn with the calls that ask to be read alone where calls are
+    // summed up, and whole where they are not.
+    if entry.calls.len() > 1 {
+        detail.compact.hash(&mut hasher);
     }
     testing_for(entry, detail.now).hash(&mut hasher);
     colours.hash(&mut hasher);
@@ -13673,6 +13683,82 @@ mod tests {
             "narrowed to one agent, its calls are summed up as the session's are"
         );
         assert_eq!(summary_of(&entries, 3, 3), "Read 1 file");
+    }
+
+    /// A command that exited non-zero asks nothing of the operator, whoever
+    /// ran it: a sub-agent's is left to the view narrowed to it, as its other
+    /// calls are, while one refused stays a row.
+    #[test]
+    fn a_sub_agents_command_that_exited_non_zero_is_no_row_of_the_sessions_view() {
+        use niobe_core::event::{AgentId, Event, ToolOutcome};
+        let mut app = App::new(crate::app::Repo::default());
+        let agent = AgentId::new("a1");
+        app.apply(&Event::AgentSpawn {
+            id: agent.clone(),
+            parent: None,
+            kind: None,
+            label: "deep".to_owned(),
+        });
+        let mut ran = |id: &str, outcome, exit_code| {
+            app.apply(&Event::ToolCallStart {
+                id: id.into(),
+                name: "Bash".to_owned(),
+                input: String::new(),
+                summary: Some("./fuzz".to_owned()),
+                agent: Some(agent.clone()),
+                touches: Vec::new(),
+            });
+            app.apply(&Event::ToolCallEnd {
+                id: id.into(),
+                name: "Bash".to_owned(),
+                input: String::new(),
+                output: String::new(),
+                bytes: 0,
+                outcome,
+                summary: Some("./fuzz".to_owned()),
+                exit_code,
+                error: Some("sh: fuzz: not found".to_owned()),
+                command: Some("./fuzz".to_owned()),
+                untrimmed: None,
+                decided: None,
+                images: Vec::new(),
+            });
+        };
+        ran("t1", ToolOutcome::Failed, Some(127));
+        ran("t2", ToolOutcome::Denied, None);
+
+        let mut row = |compact| {
+            let detail = Detail {
+                compact,
+                ..Detail::default()
+            };
+            let (entries, commands, drawn) = app.entries_to_draw();
+            drawn.update(
+                entries,
+                commands,
+                80,
+                detail,
+                Arrangement::default(),
+                &Theme::default(),
+            );
+            drawn
+                .lines(0, 40)
+                .iter()
+                .flat_map(|line| &line.spans)
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        let every = row(false);
+        assert!(
+            every.contains("1 failed") && every.contains("1 denied"),
+            "{every}"
+        );
+        let summed = row(true);
+        assert!(summed.contains("denied"), "{summed}");
+        assert!(
+            !summed.contains("failed") && !summed.contains("exit 127"),
+            "{summed}"
+        );
     }
 
     #[test]

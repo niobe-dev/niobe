@@ -11,7 +11,7 @@
 ┃   ┃                                                                      ┃   █
 ┃ ◆ ┃                                                                      ┃   █
 ┃   ┃                                                                      ┃   █
-┃ ✗ ┃                                                                      ┃4s █
+┃   ┃                                                                      ┃   █
 ┃   ┃  ──────────────────────────────────────────────────────────────────  ┃   █
 ┃ ◆ ┃  add etag support to the static handler                              ┃4  █
 ┃   ┃  keep the weak form for gzip                                         ┃   █

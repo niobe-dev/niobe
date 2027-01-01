@@ -11,7 +11,7 @@
 ┃                 ┃  › opus-5                                ┃                 █
 ┃ ◆ The notebook t┃    sonnet-5                              ┃all shape.       █
 ┃                 ┃                                          ┃                 █
-┃ ✗ Bash          ┃  ↑↓ choose · Enter switch · Esc keep     ┃   exit 1 · 0.4s █
+┃   Ran builds and┃  ↑↓ choose · Enter switch · Esc keep     ┃                 █
 ┃                 ┃  this one                                ┃                 █
 ┃ ◆ Etags cached i┗━━━━━━━ applied from the next turn ━━━━━━━┛l red — the 304  █
 ┃   path asserts a body that is no longer sent.                                █

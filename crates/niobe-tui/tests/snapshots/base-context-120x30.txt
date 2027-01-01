@@ -17,7 +17,7 @@
  ┃                                                                           █ │     etag.ts                  +88 −41 █
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │   ▾ docs/                            █
  ┃                                                                           █ │     ▾ adr/                           │
- ┃ ✗ Bash           npm test                                   exit 1 · 0.4s █ │       0004-etags.md          +34  −1 │
+ ┃   Ran builds and tests, npm test failed                                   █ │       0004-etags.md          +34  −1 │
  ┃                                                                           █ │     ▾ diagrams/                      │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │       cache.png                —   — │
  ┃   304 path asserts a body that is no longer sent.                         █ │     caching.md               +64 −22 │

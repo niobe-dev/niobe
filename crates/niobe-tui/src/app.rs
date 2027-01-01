@@ -26,6 +26,7 @@ use niobe_core::event::{
 use niobe_core::goal::GoalReport;
 use niobe_core::permission::{Allowlist, Rule};
 use niobe_core::session::{DecisionRecord, OpenTouch, SessionState, TestRunRecord};
+use niobe_core::work::{self, Work};
 use ratatui_textarea::{Input, TextArea, WrapMode};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1625,6 +1626,9 @@ pub struct Call {
     /// Ctrl+T. `None` for a call that ran no command, and for one the
     /// operator ran, whose command is what they typed.
     pub programs: Option<String>,
+    /// The kind of work those programs did, which is what the line that sums
+    /// calls up says of it. `None` wherever [`Call::programs`] is.
+    pub work: Option<Work>,
     /// The whole command an agent's shell call ran, where the backend
     /// reported it at the call's end. `None` before then, where it was not
     /// reported, and for every call [`Call::programs`] is `None` for.
@@ -1670,6 +1674,7 @@ impl Call {
             asked: false,
             memory: false,
             programs: None,
+            work: None,
             command: None,
             answer: None,
             talked_over: false,
@@ -1699,6 +1704,24 @@ impl Call {
         };
     }
 
+    /// Takes what the command it runs was read as: the programs its row
+    /// names and the kind of work they did.
+    fn reads_as(&mut self, reading: Option<work::Reading>) {
+        let (programs, work) = reading
+            .map(|reading| (reading.specifics.join(PROGRAMS_APART), reading.work))
+            .unzip();
+        self.programs = programs;
+        self.work = work;
+    }
+
+    /// The one program an agent's shell call ran, where it ran no other: the
+    /// status it exited with is then that program's.
+    pub(crate) fn only_program(&self) -> Option<&str> {
+        self.programs
+            .as_deref()
+            .filter(|programs| !programs.contains(PROGRAMS_APART))
+    }
+
     /// When it started running, where the shell had a clock at the time:
     /// what a run in progress is timed from.
     pub fn began(&self) -> Option<Stamp> {
@@ -1720,6 +1743,9 @@ impl Call {
         }
     }
 }
+
+/// What stands between the programs a shell call ran, in [`Call::programs`].
+const PROGRAMS_APART: &str = " · ";
 
 /// The last lines a command the operator ran printed, as the transcript shows
 /// them under the call.
@@ -4361,7 +4387,7 @@ impl App {
             } => {
                 let head = tool_label(name);
                 let mut call = Call::started(what_it_does(summary.as_deref(), input), self.at);
-                call.programs = programs_of(name, None, summary.as_deref());
+                call.reads_as(shell_reading(name, None, summary.as_deref()));
                 if name == crate::shell::OPERATOR_SHELL || call.programs.is_some() {
                     let order = self.shell_calls.len();
                     self.shell_calls
@@ -4475,10 +4501,9 @@ impl App {
                 }) {
                     call.gate = gate;
                     call.images.clone_from(images);
-                    if let Some(programs) =
-                        programs_of(name, command.as_deref(), summary.as_deref())
-                    {
-                        call.programs = Some(programs);
+                    let reading = shell_reading(name, command.as_deref(), summary.as_deref());
+                    if reading.is_some() {
+                        call.reads_as(reading);
                         call.command = command.clone();
                     }
                 }
@@ -16064,14 +16089,17 @@ pub(crate) fn label_server(head: &str) -> Option<&str> {
     head.split_once('·').map(|(server, _)| server)
 }
 
-/// The programs a call of the agent's ran, where it ran a shell command, as
-/// its row names them: see [`Call::programs`].
-fn programs_of(tool: &str, command: Option<&str>, summary: Option<&str>) -> Option<String> {
+/// What the shell command a call of the agent's ran was read as, where it ran
+/// one: see [`Call::programs`] and [`Call::work`].
+fn shell_reading(
+    tool: &str,
+    command: Option<&str>,
+    summary: Option<&str>,
+) -> Option<work::Reading> {
     if tool == crate::shell::OPERATOR_SHELL {
         return None;
     }
-    niobe_core::work::command_of(tool, command, summary)
-        .map(|command| niobe_core::work::of_command(command).specifics.join(" · "))
+    work::command_of(tool, command, summary).map(work::of_command)
 }
 
 /// The backend's one-line reading of a call, or its arguments where it had

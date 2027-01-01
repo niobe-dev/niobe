@@ -602,13 +602,18 @@ reviewers that encode both, for an agent working in this tree.
   language where the theme washes a changed line, the file before and after read apart,
   cut at twenty rows until Ctrl+T opens every cut diff in place,
   `summary.rs` sums up the session's calls between two things it said as one dim line of what
-  they did — `Read 3 files, edited 1 file +6 −2, ran 2 shell commands, 41 tests passed` — and
-  leaves a row only to a call that failed or was refused, one a question waits on, one that read
+  they did — `Read 3 files, edited 1 file +6 −2, ran builds and tests for 24s, 41 tests passed` —
+  a shell command said as the kind of work it did, which the app keeps beside its programs, and how
+  long it ran from a second up, `ran a shell command for 24s` where its programs say nothing, one
+  that exited non-zero counted with the rest and its status left out, but for a build or a
+  version-control command that ran alone and whose last run failed, which is named
+  (`npm test failed`) — and
+  leaves a row only to a call that failed otherwise or was refused, one a question waits on, one that read
   a picture, drawn under it, and one the
   operator ran — questions the operator chose to talk over being no refusal to read, since
   their answer says so — a run of calls to one tool with such a call in it counted on the line
-  and drawn after it with that call alone, and a command that exited non-zero one row saying
-  how, what it printed behind Ctrl+T, its last ten lines; a hand-off to a sub-agent is counted
+  and drawn after it with that call alone, and a command that exited non-zero a row only under
+  Ctrl+O, saying how, what it printed behind Ctrl+T there, its last ten lines; a hand-off to a sub-agent is counted
   from the moment it is made (`started 4 agents`) and a message sent to one too (`sent 5
   messages to agents`), the agent itself listed once, at the foot,
   while it runs, and its end one dim row under its tag — how it ended, its task, its calls and

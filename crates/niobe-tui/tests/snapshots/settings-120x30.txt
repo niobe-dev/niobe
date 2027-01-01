@@ -17,7 +17,7 @@
  ┃                  ┃    /home/me/.config/niobe/config.toml                                        ┃                  █
  ┃ ◆ The notebook th┃    /home/me/src/niobe/.niobe/config.toml — not there                         ┃          +31  −9 █
  ┃                  ┃                                                                              ┃          +12  −0 █
- ┃ ✗ Bash           ┃  niobe reads them as a session starts, so a change takes effect in the next  ┃         +149 −12 │
+ ┃   Ran builds and ┃  niobe reads them as a session starts, so a change takes effect in the next  ┃         +149 −12 │
  ┃                  ┃  one.                                                                        ┃          +88 −41 │
  ┃ ◆ Etags cached in┃                                                                              ┃                  │
  ┃   304 path assert┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ o open · Esc close ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                  │

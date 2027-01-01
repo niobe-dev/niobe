@@ -11,7 +11,7 @@
 ┃                               │ Project overview…             o │            █
 ┃ ◆ The notebook that demonstrat│ Base context…                 b │hape.       █
 ┃                               │ Usage pane                shown │            █
-┃ ✗ Bash           npm test     │ Changes pane              shown │it 1 · 0.4s █
+┃   Ran builds and tests, npm te│ Changes pane              shown │            █
 ┃                               │ Theme…                          │            █
 ┃ ◆ Etags cached in the LRU; 304└─────────────────────────────────┘ — the 304  █
 ┃   path asserts a body that is no longer sent.                                █

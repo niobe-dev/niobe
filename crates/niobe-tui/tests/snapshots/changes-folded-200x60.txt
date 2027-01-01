@@ -21,7 +21,7 @@
  ┃                                                                                                                                               ┃ │                                                  │
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.                                                                        ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
- ┃ ✗ Bash           npm test                                                                                                       exit 1 · 0.4s ┃ │                                                  │
+ ┃   Ran builds and tests, npm test failed                                                                                                       ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304 path asserts a body that is no longer sent.                       ┃ │                                                  │
  ┃                                                                                                                                               ┃ │                                                  │

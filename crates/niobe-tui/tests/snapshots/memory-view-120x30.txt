@@ -17,7 +17,7 @@
  ┃        ┃    imported       AGENTS.md                                           8 lines · 155 B · changed  ┃        █
  ┃ ◆ The n┃    auto-memory  ~/.claude/projects/-home-me-src-niobe/memory/MEMORY.md           2 lines · 96 B  ┃+31  −9 █
  ┃        ┃    note           priorities.md — what matters first                              1 line · 16 B  ┃+12  −0 █
- ┃ ✗ Bash ┃    note           facts.md — verified CLI facts                                   1 line · 13 B  ┃149 −12 │
+ ┃   Ran b┃    note           facts.md — verified CLI facts                                   1 line · 13 B  ┃149 −12 │
  ┃        ┗━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ choose · Enter read · e edit · Esc close ━━━━━━━━━━━━━━━━━━━━━━━━━━━┛+88 −41 │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │

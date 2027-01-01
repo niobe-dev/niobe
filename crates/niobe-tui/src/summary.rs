@@ -3,7 +3,7 @@
 
 //! The session's own tool calls between two things it said, drawn as one
 //! line that says what they did: `Read 3 files, searched for 2 patterns,
-//! edited 1 file +12 −3, ran 2 shell commands, 41 tests passed`.
+//! edited 1 file +12 −3, ran builds and tests for 24s, 41 tests passed`.
 //!
 //! The transcript is read for what the agent says and decides; the calls it
 //! makes on the way are the how, and drawn a row each they bury the what.
@@ -15,6 +15,16 @@
 //! the same, and drawn after it with that call alone.
 //! Questions the operator chose to talk over are refused, but by an answer
 //! the transcript draws as theirs, so their call is counted on the line.
+//!
+//! A shell command is said as the kind of work it did and how long it ran:
+//! `browsed through code files for 37s`, or `ran a shell command for 24s`
+//! where nothing here knows its programs. One that exited non-zero is
+//! counted with the others, since its status is the agent's to read and act
+//! on: a search that found nothing exits 1 too, and the operator can do
+//! nothing with a 127 from a script they never saw. What they can use is that
+//! a build, a test run or a push failed, so the line says that, by the
+//! command's name, where the status can be of nothing else and no later run
+//! of it went well. The status itself and what was printed are behind Ctrl+O.
 //!
 //! A hand-off to a sub-agent is counted too, from the moment it is made:
 //! while the agent runs, its row at the foot of the transcript says which it
@@ -29,13 +39,17 @@
 //! whole, `+≥6` where some edit left it unstated is at least that much, and a
 //! side no edit stated a line of is left out.
 
+use std::time::Duration;
+
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::{Call, Entry, EntryKind};
+use crate::clock;
 use crate::text;
 use crate::theme::Theme;
 use niobe_core::event::{OPERATOR_SHELL, ToolOutcome};
+use niobe_core::session::TestRunRecord;
 use niobe_core::work::{self, Deed, Work};
 
 /// How far the line is set in from the transcript's edge: where an entry's
@@ -47,7 +61,7 @@ const INDENT: usize = 2;
 /// `None`, a sub-agent's tag where the transcript is narrowed to it — none
 /// of which asks to be read — see the module's notes.
 pub(crate) fn summed(entry: &Entry, whose: Option<&str>) -> bool {
-    counts(entry, whose) && entry.calls.iter().all(went_as_it_should)
+    counts(entry, whose) && entry.calls.iter().all(needs_no_reading)
 }
 
 /// Whether `entry` is a run of `whose` calls some of which a summary line
@@ -55,8 +69,8 @@ pub(crate) fn summed(entry: &Entry, whose: Option<&str>) -> bool {
 /// others are said on the line with the calls before them.
 pub(crate) fn partly_summed(entry: &Entry, whose: Option<&str>) -> bool {
     counts(entry, whose)
-        && entry.calls.iter().any(went_as_it_should)
-        && !entry.calls.iter().all(went_as_it_should)
+        && entry.calls.iter().any(needs_no_reading)
+        && !entry.calls.iter().all(needs_no_reading)
 }
 
 /// Whether `entry` is calls of `whose` that a summary line may count: never
@@ -70,23 +84,32 @@ fn counts(entry: &Entry, whose: Option<&str>) -> bool {
 }
 
 /// Whether a call ran, or is running, without anything the operator has to
-/// read about it: one a summary line counts, and the others its rows. A call
+/// read about it: one a summary line counts, and the others its rows. A
+/// shell command that [`exited`] is one: see the module's notes. A call
 /// that read a picture keeps its row, the picture drawn under it, since what
 /// the agent looked at is something to see rather than count.
-pub(crate) fn went_as_it_should(call: &Call) -> bool {
+pub(crate) fn needs_no_reading(call: &Call) -> bool {
     let outcome = match call.outcome {
         None => !call.interrupted,
         Some(ToolOutcome::Ok) => true,
         // The operator chose to talk its questions over, which their answer
         // in the transcript says.
         Some(ToolOutcome::Denied) => call.talked_over,
-        Some(ToolOutcome::Failed | ToolOutcome::Interrupted) => false,
+        Some(ToolOutcome::Failed) => exited(call),
+        Some(ToolOutcome::Interrupted) => false,
     };
     outcome
         && !call.asked
         && call.answer.is_none()
-        && call.error.is_none()
+        && (call.error.is_none() || exited(call))
         && call.images.is_empty()
+}
+
+/// Whether the call is a shell command of the agent's that ran to its end and
+/// exited non-zero, whose reason is only what it printed. One that failed
+/// with no status did not get that far, and says why.
+pub(crate) fn exited(call: &Call) -> bool {
+    call.work.is_some() && call.outcome == Some(ToolOutcome::Failed) && call.exit_code.is_some()
 }
 
 /// What one call is counted as on the line.
@@ -99,11 +122,48 @@ enum Tally {
     Message,
     /// An edit of the notes the agent keeps for itself.
     Memory,
-    Shell,
+    /// A shell command, by the kind of work it did.
+    Shell(ShellWork),
     /// A tool of an MCP server, by the server's name.
     Server(String),
     /// Any other tool, by its own name.
     Tool(String),
+}
+
+/// What a shell command did, as far as its programs say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellWork {
+    Browsed,
+    Changed,
+    Built,
+    Versioned,
+    Fetched,
+    /// Nothing its programs say.
+    Ran,
+}
+
+impl ShellWork {
+    fn of(work: Option<&Work>) -> Self {
+        match work {
+            Some(Work::Exploring) => Self::Browsed,
+            Some(Work::Editing) => Self::Changed,
+            Some(Work::Building) => Self::Built,
+            Some(Work::VersionControl) => Self::Versioned,
+            Some(Work::Web) => Self::Fetched,
+            Some(Work::Delegating | Work::Server(_) | Work::Housekeeping | Work::Other) | None => {
+                Self::Ran
+            }
+        }
+    }
+
+    /// Whether a failure of a command that did this is news to the operator,
+    /// rather than a step of the agent's that it read and went on from.
+    fn failure_is_news(self) -> bool {
+        match self {
+            Self::Built | Self::Versioned => true,
+            Self::Browsed | Self::Changed | Self::Fetched | Self::Ran => false,
+        }
+    }
 }
 
 impl Tally {
@@ -112,7 +172,7 @@ impl Tally {
             return Self::Memory;
         }
         if work::command_of(tool, call.command.as_deref(), Some(&call.what)).is_some() {
-            return Self::Shell;
+            return Self::Shell(ShellWork::of(call.work.as_ref()));
         }
         if let Some(deed) = work::deed(tool) {
             return Self::Did(deed);
@@ -143,7 +203,7 @@ impl Tally {
 /// The calls counted under one [`Tally`].
 #[derive(Debug)]
 struct Counted<'a> {
-    calls: usize,
+    calls: Vec<&'a Call>,
     /// What each call was about, for the counts of distinct files. A set,
     /// since a long run edits thousands and the line is said every frame.
     what: std::collections::HashSet<&'a str>,
@@ -156,7 +216,7 @@ struct Counted<'a> {
 impl Default for Counted<'_> {
     fn default() -> Self {
         Self {
-            calls: 0,
+            calls: Vec::new(),
             what: std::collections::HashSet::new(),
             added: crate::calls::NOTHING_SUMMED,
             removed: crate::calls::NOTHING_SUMMED,
@@ -166,15 +226,16 @@ impl Default for Counted<'_> {
 
 /// What the calls of `entries` that went as they should did, as the
 /// sentence their line says: each kind of thing in the order the calls first
-/// did it, then what the last test run among them reported, then what is
-/// still running.
+/// did it, then what the last test run among them reported, then the builds
+/// and pushes that failed, then what is still running.
 pub(crate) fn sentence<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> String {
     let mut tallies: Vec<(Tally, Counted<'a>)> = Vec::new();
     let mut tested = None;
+    let mut last_runs: Vec<(&str, &Call)> = Vec::new();
     let mut running = None;
     for entry in entries {
         // A call that asks to be read is a row of its own, not a count here.
-        for call in entry.calls.iter().filter(|call| went_as_it_should(call)) {
+        for call in entry.calls.iter().filter(|call| needs_no_reading(call)) {
             // A hand-off is made once its call starts; what is still
             // running is the agent, which the foot of the transcript lists.
             if call.running() && !work::spawns_agent(&entry.head) {
@@ -185,6 +246,15 @@ pub(crate) fn sentence<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Stri
                 tested = Some(run);
             }
             let tally = Tally::of(&entry.head, call);
+            if let Tally::Shell(did) = tally
+                && did.failure_is_news()
+                && let Some(program) = call.only_program()
+            {
+                match last_runs.iter_mut().find(|(named, _)| *named == program) {
+                    Some((_, last)) => *last = call,
+                    None => last_runs.push((program, call)),
+                }
+            }
             let at = match tallies.iter().position(|(seen, _)| *seen == tally) {
                 Some(at) => at,
                 None => {
@@ -202,22 +272,40 @@ pub(crate) fn sentence<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Stri
         .map(|(tally, counted)| phrase(tally, counted))
         .collect();
     said.extend(tested.and_then(test_phrase));
+    said.extend(
+        last_runs
+            .iter()
+            .filter(|(_, call)| exited(call) && !says_it_failed(call, tested))
+            .map(|(program, _)| format!("{} failed", text::truncate(program, NAMED_MOST))),
+    );
     if let Some(what) = running {
         said.push(format!(
             "running {}…",
-            text::truncate(what.trim(), RUNNING_MOST)
+            text::truncate(what.trim(), NAMED_MOST)
         ));
     }
     capitalised(&said.join(", "))
 }
 
-/// How much of what a running call does the line names.
-const RUNNING_MOST: usize = 60;
+/// How much of what a running call does, or of a command that failed, the
+/// line names.
+const NAMED_MOST: usize = 60;
+
+/// Whether the line says already, by what `tested` reported, that `call`
+/// failed.
+fn says_it_failed(call: &Call, tested: Option<&TestRunRecord>) -> bool {
+    match (&call.tested, tested) {
+        (Some(run), Some(said)) if std::ptr::eq(run, said) => {
+            run.counts.map_or(run.failed, |counts| counts.failed > 0)
+        }
+        _ => false,
+    }
+}
 
 /// Counts `call` in `counted`. A call whose change was never reported states
 /// neither side, since what it changed is unknown rather than nothing.
 fn count<'a>(counted: &mut Counted<'a>, call: &'a Call) {
-    counted.calls = counted.calls.saturating_add(1);
+    counted.calls.push(call);
     counted.what.insert(&call.what);
     let (added, removed) = call.lines.unwrap_or((None, None));
     counted.added = crate::calls::summed_with(counted.added, added);
@@ -235,7 +323,7 @@ fn lines_side(sign: char, (lines, stated): (u64, bool)) -> Option<String> {
 }
 
 fn phrase(tally: &Tally, counted: &Counted<'_>) -> String {
-    let calls = counted.calls;
+    let calls = counted.calls.len();
     let files = counted.what.len();
     match tally {
         Tally::Did(Deed::Read) => format!("read {}", plural(files, "file", "files")),
@@ -262,7 +350,19 @@ fn phrase(tally: &Tally, counted: &Counted<'_>) -> String {
             calls => format!("sent {calls} messages to agents"),
         },
         Tally::Memory => "updated memory".to_owned(),
-        Tally::Shell => format!("ran {}", plural(calls, "shell command", "shell commands")),
+        Tally::Shell(did) => {
+            let mut said = match (did, calls) {
+                (ShellWork::Browsed, _) => "browsed through code files".to_owned(),
+                (ShellWork::Changed, _) => "changed files from the shell".to_owned(),
+                (ShellWork::Built, _) => "ran builds and tests".to_owned(),
+                (ShellWork::Versioned, _) => "used version control".to_owned(),
+                (ShellWork::Fetched, _) => "fetched from the web".to_owned(),
+                (ShellWork::Ran, 1) => "ran a shell command".to_owned(),
+                (ShellWork::Ran, calls) => format!("ran {calls} shell commands"),
+            };
+            said.extend(time_phrase(&counted.calls));
+            said
+        }
         Tally::Server(name) | Tally::Tool(name) => match calls {
             1 => format!("used {name}"),
             calls => format!("used {name} {calls} times"),
@@ -270,9 +370,20 @@ fn phrase(tally: &Tally, counted: &Counted<'_>) -> String {
     }
 }
 
+/// How long `calls` ran, from a second up, after a space: less than that is
+/// nothing to have waited for, and a time the clock missed is left out.
+fn time_phrase(calls: &[&Call]) -> Option<String> {
+    let (ran, whole) = crate::calls::spanned(calls.iter().copied())?;
+    let floor = match whole {
+        true => "",
+        false => "at least ",
+    };
+    (ran >= Duration::from_secs(1)).then(|| format!(" for {floor}{}", clock::spent(ran)))
+}
+
 /// What a test run reported, where it said anything: its counts where its
 /// output held the whole run, or that it failed where only that is known.
-fn test_phrase(run: &niobe_core::session::TestRunRecord) -> Option<String> {
+fn test_phrase(run: &TestRunRecord) -> Option<String> {
     match run.counts {
         Some(counts) if counts.failed > 0 => Some(format!(
             "{} of {} failed",
@@ -331,7 +442,6 @@ pub(crate) fn lines(sentence: &str, width: usize, theme: &Theme) -> Vec<Line<'st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use niobe_core::session::TestRunRecord;
     use niobe_core::test_run::TestCounts;
 
     fn ended(what: &str) -> Call {
@@ -358,9 +468,177 @@ mod tests {
 
     fn shell(command: &str) -> Call {
         let mut call = ended(command);
+        let reading = work::of_command(command);
         call.command = Some(command.to_owned());
-        call.programs = Some(command.split(' ').next().unwrap_or_default().to_owned());
+        call.programs = Some(reading.specifics.join(" · "));
+        call.work = Some(reading.work);
         call
+    }
+
+    /// `command`, run from `from` to `to` seconds by the shell's clock.
+    fn timed(command: &str, from: u64, to: u64) -> Call {
+        let at = |seconds| {
+            crate::clock::Stamp::new(
+                std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+                None,
+            )
+        };
+        let ran = shell(command);
+        let mut call = Call::started(command.to_owned(), Some(at(from)));
+        call.outcome = ran.outcome;
+        call.command = ran.command;
+        call.programs = ran.programs;
+        call.work = ran.work;
+        call.took = Some(Duration::from_secs(to - from));
+        call
+    }
+
+    /// `call`, ended with `status` and what it printed as the reason.
+    fn exited_with(mut call: Call, status: i32) -> Call {
+        call.outcome = Some(ToolOutcome::Failed);
+        call.exit_code = Some(status);
+        call.error = Some("sh: niobe-fuzz: command not found".to_owned());
+        call
+    }
+
+    #[test]
+    fn a_shell_command_says_what_it_did_and_how_long_it_ran() {
+        for (command, said) in [
+            (
+                "grep -rn etag src | head",
+                "Browsed through code files for 37s",
+            ),
+            (
+                "sed -i s/a/b/ src/a.rs",
+                "Changed files from the shell for 37s",
+            ),
+            ("npm run build", "Ran builds and tests for 37s"),
+            ("git commit -m x", "Used version control for 37s"),
+            ("curl https://example.com", "Fetched from the web for 37s"),
+            ("./fuzz --deep", "Ran a shell command for 37s"),
+        ] {
+            assert_eq!(
+                sentence(&[calls("Bash", vec![timed(command, 0, 37)])]),
+                said,
+                "{command}"
+            );
+        }
+    }
+
+    /// A status is for the agent, which read it and went on: the line says
+    /// neither it nor the programs of a script nobody will look for.
+    #[test]
+    fn a_command_that_exited_non_zero_is_counted_without_its_status() {
+        let script = exited_with(timed("[ -f x ] && cd y; echo z", 0, 37), 1);
+        let mixed = exited_with(
+            timed("cat a; python3 b.py; cargo test; grep c d", 40, 64),
+            127,
+        );
+        let nothing_found = exited_with(timed("grep -rn etag src", 70, 75), 1);
+        for call in [&script, &mixed, &nothing_found] {
+            assert!(summed(&calls("Bash", vec![call.clone()]), None), "{call:?}");
+        }
+        assert_eq!(
+            sentence(&[calls("Bash", vec![script, mixed, nothing_found])]),
+            "Ran a shell command for 37s, ran builds and tests for 24s, \
+             browsed through code files for 5s"
+        );
+    }
+
+    /// A build, a test run or a commit that failed is news, and its command
+    /// did nothing else the status could be of.
+    #[test]
+    fn a_build_or_a_commit_that_failed_is_named_until_it_goes_well() {
+        let failing = || exited_with(timed("npm test", 0, 4), 1);
+        let push = exited_with(timed("cd web && git push", 10, 12), 1);
+        assert_eq!(
+            sentence(&[calls("Bash", vec![failing(), push])]),
+            "Ran builds and tests for 4s, used version control for 2s, \
+             npm test failed, git push failed"
+        );
+        assert_eq!(
+            sentence(&[calls("Bash", vec![failing(), timed("npm test", 20, 23)])]),
+            "Ran builds and tests for 7s"
+        );
+    }
+
+    #[test]
+    fn a_test_run_that_says_what_failed_is_not_said_to_have_failed_again() {
+        let run = |counts, failed| {
+            let mut call = exited_with(timed("cargo test", 0, 24), 101);
+            call.tested = Some(TestRunRecord {
+                counts,
+                exit_code: Some(101),
+                failed,
+                failures: Vec::new(),
+            });
+            sentence(&[calls("Bash", vec![call])])
+        };
+        let counts = |passed, failed| {
+            Some(TestCounts {
+                passed,
+                failed,
+                ignored: 0,
+                suites: 1,
+            })
+        };
+        let ran = "Ran builds and tests for 24s";
+        assert_eq!(
+            run(counts(38, 3), true),
+            format!("{ran}, 3 of 41 tests failed")
+        );
+        assert_eq!(run(None, true), format!("{ran}, a test run failed"));
+        assert_eq!(
+            run(None, false),
+            format!("{ran}, cargo test failed"),
+            "a build that did not compile ran no test"
+        );
+        assert_eq!(
+            run(counts(41, 0), false),
+            format!("{ran}, 41 tests passed, cargo test failed")
+        );
+    }
+
+    /// Commands side by side took the time they covered, one the clock
+    /// missed leaves the time a floor, and under a second it says nothing
+    /// worth reading.
+    #[test]
+    fn the_time_is_the_span_the_commands_covered() {
+        let at_once = vec![timed("./a", 0, 10), timed("./b", 2, 12)];
+        assert_eq!(
+            sentence(&[calls("Bash", at_once)]),
+            "Ran 2 shell commands for 12s"
+        );
+        assert_eq!(
+            sentence(&[calls("Bash", vec![timed("./a", 0, 10), shell("./b")])]),
+            "Ran 2 shell commands for at least 10s"
+        );
+        let mut brief = timed("./a", 0, 1);
+        brief.took = Some(Duration::from_millis(999));
+        assert_eq!(
+            sentence(&[calls("Bash", vec![brief])]),
+            "Ran a shell command"
+        );
+    }
+
+    /// Only a status is the agent's to read: a command refused, stopped or
+    /// that never got to run keeps its row, and so does the operator's own.
+    #[test]
+    fn a_command_that_failed_without_a_status_keeps_its_row() {
+        let mut no_status = exited_with(shell("./a"), 1);
+        no_status.exit_code = None;
+        let mut denied = exited_with(shell("./a"), 1);
+        denied.outcome = Some(ToolOutcome::Denied);
+        let mut stopped = exited_with(shell("./a"), 1);
+        stopped.outcome = Some(ToolOutcome::Interrupted);
+        for call in [no_status, denied, stopped] {
+            assert!(
+                !summed(&calls("Bash", vec![call.clone()]), None),
+                "{call:?}"
+            );
+        }
+        let theirs = exited_with(ended("ls"), 1);
+        assert!(!summed(&calls(OPERATOR_SHELL, vec![theirs]), None));
     }
 
     #[test]
@@ -374,7 +652,7 @@ mod tests {
         ];
         assert_eq!(
             sentence(&entries),
-            "Searched for 3 patterns, read 2 files, ran 1 shell command"
+            "Searched for 3 patterns, read 2 files, browsed through code files"
         );
     }
 
@@ -472,11 +750,11 @@ mod tests {
             failures: Vec::new(),
         });
         let entries = [calls("Bash", vec![first.clone(), last])];
-        assert_eq!(sentence(&entries), "Ran 2 shell commands, 41 tests passed");
+        assert_eq!(sentence(&entries), "Ran builds and tests, 41 tests passed");
         let entries = [calls("Bash", vec![first])];
         assert_eq!(
             sentence(&entries),
-            "Ran 1 shell command, 1 of 41 tests failed"
+            "Ran builds and tests, 1 of 41 tests failed"
         );
     }
 
@@ -489,7 +767,10 @@ mod tests {
             failed: false,
             failures: Vec::new(),
         });
-        assert_eq!(sentence(&[calls("Bash", vec![run])]), "Ran 1 shell command");
+        assert_eq!(
+            sentence(&[calls("Bash", vec![run])]),
+            "Ran builds and tests"
+        );
     }
 
     #[test]

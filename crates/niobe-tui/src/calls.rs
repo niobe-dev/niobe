@@ -191,7 +191,7 @@ fn to_be_read(entry: &Entry, detail: Detail) -> Option<Vec<Call>> {
         entry
             .calls
             .iter()
-            .filter(|call| !crate::summary::went_as_it_should(call))
+            .filter(|call| !crate::summary::needs_no_reading(call))
             .cloned()
             .collect()
     })
@@ -1247,18 +1247,28 @@ pub(crate) fn summed_with((sum, stated): (u64, bool), side: Option<u64>) -> (u64
     )
 }
 
+/// How long a run of calls ran, as its row says it: [`spanned`], `≥` where
+/// the clock missed an end of one of them.
+fn spanned_time(calls: &[Call]) -> Option<String> {
+    spanned(calls).map(|(total, whole)| match whole {
+        true => clock::took(total),
+        false => format!("≥{}", clock::took(total)),
+    })
+}
+
 /// How long a run of calls ran: the time the clock had at least one of them
-/// running, `≥` where it missed an end of one of them, and `None` where it
-/// missed every one. A refused call never ran, so it has no time to miss.
+/// running, whether that is the whole of it rather than a floor, the clock
+/// having missed an end of one of them, and `None` where it missed every
+/// one. A refused call never ran, so it has no time to miss.
 ///
 /// A backend runs some calls side by side — sub-agents, reads — and their
 /// times overlap, so the run took the span they covered rather than the sum
 /// of their times: three ten-second calls at once took ten seconds. Calls
 /// that ran one after another cover their own times and no gap between them,
 /// which is their sum. A run never reads longer than the turn it is part of.
-fn spanned_time(calls: &[Call]) -> Option<String> {
+pub(crate) fn spanned<'a>(calls: impl IntoIterator<Item = &'a Call>) -> Option<(Duration, bool)> {
     let ran: Vec<&Call> = calls
-        .iter()
+        .into_iter()
         .filter(|call| call.outcome != Some(ToolOutcome::Denied))
         .collect();
     let mut spans: Vec<(SystemTime, SystemTime)> = ran
@@ -1288,10 +1298,7 @@ fn spanned_time(calls: &[Call]) -> Option<String> {
     if let Some((from, to)) = open {
         total = total.saturating_add(to.duration_since(from).unwrap_or_default());
     }
-    Some(match timed == ran.len() {
-        true => clock::took(total),
-        false => format!("≥{}", clock::took(total)),
-    })
+    Some((total, timed == ran.len()))
 }
 
 /// `+8 −6`, each side in its colour, with [`count`]'s marks for a side some

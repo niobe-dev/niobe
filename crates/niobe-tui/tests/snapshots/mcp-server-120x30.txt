@@ -17,7 +17,7 @@
  ┃        ┃  reached by   http · http://127.0.0.1:9/mcp                                                      ┃        █
  ┃ ◆ The n┃  calls itself —                                                                                  ┃+31  −9 █
  ┃        ┃  tools        none                                                                               ┃+12  −0 █
- ┃ ✗ Bash ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ scroll · Esc back ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛149 −12 │
+ ┃   Ran b┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ scroll · Esc back ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛149 −12 │
  ┃                                                                           █ │     etag.ts                  +88 −41 │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │

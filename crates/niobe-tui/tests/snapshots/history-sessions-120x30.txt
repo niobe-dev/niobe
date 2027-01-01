@@ -17,7 +17,7 @@
  ┃   ┃                                                                                                            ┃   █
  ┃ ◆ ┃                                                                                                            ┃−9 █
  ┃   ┃  ────────────────────────────────────────────────────────────────────────────────────────────────────────  ┃−0 █
- ┃ ✗ ┃    1  add etag support to the static handler ⏎…                                                            ┃12 │
+ ┃   ┃    1  add etag support to the static handler ⏎…                                                            ┃12 │
  ┃   ┃    2  and a test for the 304 path                                                                          ┃41 │
  ┃ ◆ ┃                                                                                                            ┃   │
  ┃   ┃                                                                                                            ┃   │

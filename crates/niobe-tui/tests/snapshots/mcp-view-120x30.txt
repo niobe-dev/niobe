@@ -17,7 +17,7 @@
  ┃        ┃  Adding, removing or turning a server off and signing in to one are the claude CLI's own: run    ┃        █
  ┃ ◆ The n┃  `claude` in a terminal and use /mcp there, or `claude mcp --help`. A change reaches the next    ┃+31  −9 █
  ┃        ┃  session. Its servers are configured in ~/.claude.json, the user's and each project's own, and   ┃+12  −0 █
- ┃ ✗ Bash ┃  in the repository's .mcp.json.                                                                  ┃149 −12 │
+ ┃   Ran b┃  in the repository's .mcp.json.                                                                  ┃149 −12 │
  ┃        ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ↑↓ choose · Enter detail · Esc close ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛+88 −41 │
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │   ▾ docs/                            │
  ┃   304 path asserts a body that is no longer sent.                         █ │     ▾ adr/                           │

@@ -13,7 +13,7 @@
  ┃                                                                           █ ┌────────────── Changes ───────────────┐
  ┃ ◆ The notebook that demonstrates the fetcher needs the new call shape.    █ │ ⎇ main ↑3                            █
  ┃                                                                           █ │ ▾ Working tree  +≥977 −≥259          █
- ┃ ✗ Bash           npm test                                   exit 1 · 0.4s █ │   ▾ catalog/                         █
+ ┃   Ran builds and tests, npm test failed                                   █ │   ▾ catalog/                         █
  ┃                                                                           █ │     ▾ cache/                         █
  ┃ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the   █ │       lru.ts                 +31  −9 █
  ┃   304 path asserts a body that is no longer sent.                         █ │       index.ts               +12  −0 █

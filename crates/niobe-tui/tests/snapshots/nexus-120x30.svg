@@ -419,20 +419,10 @@
 <rect x="0" y="342" width="9" height="18" fill="#0a0d11"/>
 <rect x="9" y="342" width="9" height="18" fill="#0a0d11"/>
 <text x="9" y="355" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff9a3c">║</text>
-<rect x="18" y="342" width="9" height="18" fill="#0a0d11"/>
-<rect x="27" y="342" width="18" height="18" fill="#0a0d11"/>
-<text x="27" y="355" textLength="18" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff4b4b" font-weight="bold">✗ </text>
-<rect x="45" y="342" width="126" height="18" fill="#0a0d11"/>
-<text x="45" y="355" textLength="126" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff4b4b">Bash          </text>
-<rect x="171" y="342" width="9" height="18" fill="#0a0d11"/>
-<rect x="180" y="342" width="72" height="18" fill="#0a0d11"/>
-<text x="180" y="355" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#71858e">npm test</text>
-<rect x="252" y="342" width="315" height="18" fill="#0a0d11"/>
-<rect x="567" y="342" width="54" height="18" fill="#0a0d11"/>
-<text x="567" y="355" textLength="54" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff4b4b">exit 1</text>
-<rect x="621" y="342" width="63" height="18" fill="#0a0d11"/>
-<text x="621" y="355" textLength="63" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#71858e"> · 0.4s</text>
-<rect x="684" y="342" width="9" height="18" fill="#0a0d11"/>
+<rect x="18" y="342" width="27" height="18" fill="#0a0d11"/>
+<rect x="45" y="342" width="333" height="18" fill="#0a0d11"/>
+<text x="45" y="355" textLength="333" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#71858e">Ran builds and tests, npm test failed</text>
+<rect x="378" y="342" width="315" height="18" fill="#0a0d11"/>
 <rect x="693" y="342" width="9" height="18" fill="#0a0d11"/>
 <text x="693" y="355" textLength="9" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff9a3c">█</text>
 <rect x="702" y="342" width="9" height="18" fill="#0a0d11"/>

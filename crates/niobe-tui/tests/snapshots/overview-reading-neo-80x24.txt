@@ -11,7 +11,7 @@
 ║   ╔══════════════════════════ Project overview ══════════════════════════╗   █
 ║ ◆ ║                                                                      ║   █
 ║   ║  reading every session recorded here…                                ║   █
-║ ✗ ╚══════════════ ↑↓ PgUp PgDn Home End scroll · Esc close ══════════════╝4s █
+║   ╚══════════════ ↑↓ PgUp PgDn Home End scroll · Esc close ══════════════╝   █
 ║                                                                              █
 ║ ◆ Etags cached in the LRU; 304s short-circuit. One test still red — the 304  █
 ║   path asserts a body that is no longer sent.                                █

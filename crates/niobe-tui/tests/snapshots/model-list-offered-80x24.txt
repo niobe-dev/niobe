@@ -11,7 +11,7 @@
 ┃   ┃    Haiku 4.5              haiku              Fastest for quick ans…  ┃   █
 ┃ ◆ ┃    Sonnet 5               claude-sonnet-5    Efficient for routine…  ┃   █
 ┃   ┃    Opus 5                 claude-opus-5      Best for everyday, co…  ┃   █
-┃ ✗ ┃    Fable 5                claude-fable-5     Most capable for your…  ┃4s █
+┃   ┃    Fable 5                claude-fable-5     Most capable for your…  ┃   █
 ┃   ┃    Opus 4.8               claude-opus-4-8    Best for everyday, co…  ┃   █
 ┃ ◆ ┃    Opus 4.7               claude-opus-4-7    Best for everyday, co…  ┃4  █
 ┃   ┃    Opus 4.6               claude-opus-4-6    Best for everyday, co…  ┃   █
