@@ -116,7 +116,7 @@ impl Tile {
         let most = (MOST_COLUMNS, usize::from(rows));
         let picture = preview
             .picture
-            .map(|picture| picture::lines_within(picture, most, drawing, theme))
+            .map(|picture| picture::lines_within(picture.into(), most, drawing, theme))
             .unwrap_or_default();
         match picture.first().map(Line::width) {
             Some(columns) => Self {

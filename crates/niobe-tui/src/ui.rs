@@ -1287,6 +1287,7 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
             let around = crate::editor::Around {
                 waiting: app.where_the_question_waits(),
                 hint: app.hint().map(str::to_owned),
+                pictures: app.pictures_drawn(),
             };
             let moment = app.editor_moment();
             crate::editor::draw(frame, area, app.editor_mut(), &around, moment, theme);

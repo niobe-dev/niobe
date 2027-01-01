@@ -1624,7 +1624,7 @@ pub fn sharp_image() -> niobe_core::image::Image {
 }
 
 /// A PNG of 960 × 480 pixels, its left half red and its right half blue.
-fn wide_png() -> Vec<u8> {
+pub fn wide_png() -> Vec<u8> {
     let row: Vec<u8> = (0..960)
         .flat_map(|x| match x < 480 {
             true => [200, 30, 30],

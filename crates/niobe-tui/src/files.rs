@@ -17,6 +17,7 @@
 //! file, done where the file is read rather than on the loop, so that a frame
 //! scrolled to the end of a file of a hundred thousand lines highlights the
 //! rows on screen and a few hundred above them, not every line before them.
+//! An image arrives decoded for the same reason ([`Pictured`]).
 //!
 //! A file is written back the same way: [`Files::save`] hands over the bytes
 //! and the [`Version`] of the file they were edited from, and the answer
@@ -26,6 +27,9 @@
 //! written over unseen.
 
 use std::borrow::Cow;
+
+use niobe_core::image::{MediaType, dimensions};
+use niobe_core::thumbnail::Large;
 
 use crate::syntax::{Highlighter, Language, State};
 use crate::text;
@@ -317,7 +321,10 @@ pub struct Opened {
 pub enum Content {
     /// Text, laid out for drawing.
     Text(Text),
-    /// Not text: bytes that are not UTF-8, or that hold a NUL. Its size.
+    /// An image that was decoded, to draw as a picture.
+    Image(Pictured),
+    /// Not text: bytes that are not UTF-8, or that hold a NUL, and no image
+    /// that decodes. Its size.
     Binary {
         /// Its size in bytes.
         bytes: u64,
@@ -343,28 +350,65 @@ pub enum Content {
     Unreadable(String),
 }
 
+/// An image file, as the Editor draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pictured {
+    /// The file's size in bytes.
+    pub bytes: u64,
+    /// What kind of image it is, by its bytes and never its name.
+    pub kind: MediaType,
+    /// The image's width and height in pixels, as its header says them.
+    pub sides: (u32, u32),
+    /// The picture it is drawn as.
+    pub picture: Large,
+}
+
+impl Pictured {
+    /// The image `bytes` hold, decoded; `None` where they hold none that is.
+    fn of(bytes: &[u8]) -> Option<Self> {
+        Some(Self {
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            kind: MediaType::sniff(bytes)?,
+            sides: dimensions(bytes)?,
+            picture: Large::of(bytes)?,
+        })
+    }
+}
+
 impl Content {
-    /// What `bytes`, read from `path`, are to the Editor: text where they are
-    /// UTF-8 with no NUL in them, and otherwise binary; and text of more
-    /// than [`MOST_LINES`] lines is its count, worked out before any line is
-    /// laid out.
+    /// What `bytes`, read from `path`, are to the Editor: [`Content::text`],
+    /// and where they are no text, an image where they decode to one and
+    /// otherwise binary.
+    ///
+    /// Decoding a large image takes long enough to be seen, so it is called
+    /// where a file is read and never on the loop.
+    pub fn of(path: &str, bytes: Vec<u8>) -> Self {
+        Self::text(path, bytes).unwrap_or_else(|bytes| match Pictured::of(&bytes) {
+            Some(image) => Content::Image(image),
+            None => Content::Binary {
+                bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            },
+        })
+    }
+
+    /// The text `bytes`, read from `path`, are, where they are UTF-8 with no
+    /// NUL in them; and text of more than [`MOST_LINES`] lines is its count,
+    /// worked out before any line is laid out. Handed back where they are not
+    /// text.
     ///
     /// A NUL is valid UTF-8, but no text file holds one, and an image or an
     /// archive often happens to be valid UTF-8 for its first few kilobytes.
-    pub fn of(path: &str, bytes: Vec<u8>) -> Self {
-        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    pub(crate) fn text(path: &str, bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
         if bytes.contains(&0) {
-            return Content::Binary { bytes: size };
+            return Err(bytes);
         }
-        let Ok(held) = String::from_utf8(bytes) else {
-            return Content::Binary { bytes: size };
-        };
-        match lines_in(&held) {
+        let held = String::from_utf8(bytes).map_err(std::string::FromUtf8Error::into_bytes)?;
+        Ok(match lines_in(&held) {
             lines if lines > MOST_LINES => Content::TooManyLines {
                 lines: u64::try_from(lines).unwrap_or(u64::MAX),
             },
             _ => Content::Text(Text::of(path, &held)),
-        }
+        })
     }
 }
 
@@ -966,6 +1010,47 @@ mod tests {
             Content::of("a.txt", b"text\0more".to_vec()),
             Content::Binary { bytes: 9 }
         );
+    }
+
+    /// Two pixels by one, saved as a PNG.
+    fn two_pixels() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        writer
+            .write_image_data(&[200, 30, 30, 30, 30, 200])
+            .expect("two pixels");
+        writer.finish().expect("an image written whole");
+        bytes
+    }
+
+    #[test]
+    fn an_image_is_read_by_its_bytes_whatever_it_is_named_and_one_cut_short_is_binary() {
+        let bytes = two_pixels();
+        let size = u64::try_from(bytes.len()).expect("a few bytes");
+
+        let Content::Image(image) = Content::of("logo.txt", bytes.clone()) else {
+            panic!("not read as an image");
+        };
+        assert_eq!((image.bytes, image.sides), (size, (2, 1)));
+        assert_eq!(image.kind, MediaType::Png);
+        assert_eq!(image.picture.pixels().pixel(1, 0), [30, 30, 200, 255]);
+
+        let cut = bytes[..bytes.len() - 20].to_vec();
+        assert_eq!(
+            Content::of("logo.png", cut),
+            Content::Binary { bytes: size - 20 }
+        );
+    }
+
+    /// What the loop asks of bytes kept from the session before, which are
+    /// never decoded there.
+    #[test]
+    fn an_image_asked_for_as_text_is_handed_back_undecoded() {
+        let bytes = two_pixels();
+        assert_eq!(Content::text("logo.png", bytes.clone()), Err(bytes));
     }
 
     #[test]

@@ -1069,6 +1069,49 @@ mod tests {
         assert_eq!(read(dir.path(), "image.png"), Content::Binary { bytes: 4 });
     }
 
+    /// A picture of two pixels, one red and one blue, saved as a PNG.
+    const TWO_PIXELS: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x7b,
+        0x40, 0xe8, 0xdd, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38,
+        0x21, 0x07, 0x04, 0x27, 0x00, 0x07, 0x23, 0x02, 0x09, 0xe4, 0x58, 0x88, 0x39, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn an_image_arrives_decoded_and_one_written_over_it_arrives_as_the_new_one() {
+        let dir = repository();
+        std::fs::write(dir.path().join("logo.png"), TWO_PIXELS).expect("written");
+        let mut reader = Reader::at(dir.path().to_path_buf());
+
+        reader.open("logo.png");
+        let opened = answered(&mut reader, 1);
+        let [
+            Opened {
+                content: Content::Image(image),
+                version,
+                ..
+            },
+        ] = opened.as_slice()
+        else {
+            panic!("not read as an image: {opened:?}");
+        };
+        assert_eq!(image.sides, (2, 1));
+        assert_eq!(image.bytes, TWO_PIXELS.len() as u64);
+        assert_eq!(*version, Some(version_of(TWO_PIXELS)));
+
+        let cut = &TWO_PIXELS[..TWO_PIXELS.len() - 20];
+        std::fs::write(dir.path().join("logo.png"), cut).expect("written");
+        reader.refresh("logo.png");
+        let again = answered(&mut reader, 1);
+        assert_eq!(
+            again.first().map(|opened| &opened.content),
+            Some(&Content::Binary {
+                bytes: cut.len() as u64
+            })
+        );
+    }
+
     /// The first `count` answers `reader` gives, oldest first, waited on no
     /// longer than [`PATIENCE`].
     fn answered(reader: &mut Reader, count: usize) -> Vec<Opened> {

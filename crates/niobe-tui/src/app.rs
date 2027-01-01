@@ -9011,14 +9011,17 @@ impl App {
     }
 
     /// The sharp picture the terminal knows by `id`, among those of the
-    /// images attached and then those in the transcript, the
-    /// newest first, since the end of it is what is most often on screen.
+    /// images open in the Editor, those attached and then those in the
+    /// transcript, its newest first, since the end of it is what is most
+    /// often on screen.
     pub(crate) fn sharp_picture(&self, id: u32) -> Option<&niobe_core::thumbnail::Sharp> {
         let pictures = self.entries.iter().rev().flat_map(|entry| {
             let read = entry.calls.iter().flat_map(|call| &call.images);
             entry.pictures.iter().chain(read)
         });
-        crate::picture::find(self.images.pictures().chain(pictures), id)
+        let drawn = self.images.pictures().chain(pictures);
+        let drawn = drawn.filter_map(niobe_core::thumbnail::Thumbnail::sharp);
+        crate::picture::find(self.editor.pictures().chain(drawn), id)
     }
 
     /// Counts `pictures`, which just came and are held where they are drawn
@@ -17506,10 +17509,8 @@ mod tests {
         assert_eq!(app.take_turn_images(), vec![png(b"a")]);
     }
 
-    /// The picture above a prompt not sent yet is in no transcript, and the
-    /// terminal is sent it all the same.
-    #[test]
-    fn the_sharp_picture_of_an_image_not_sent_yet_is_found_for_the_terminal() {
+    /// A grey square larger than a thumbnail, saved as a PNG.
+    fn grey_square() -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, 100, 100);
         encoder.set_color(png::ColorType::Grayscale);
@@ -17519,7 +17520,44 @@ mod tests {
             .write_image_data(&[90; 10_000])
             .expect("as many pixels as the sides say");
         writer.finish().expect("an image written whole");
-        let image = niobe_core::image::Image::from_bytes(bytes)
+        bytes
+    }
+
+    /// An image open in the Editor is in no transcript either.
+    #[test]
+    fn the_sharp_picture_of_an_image_open_in_the_editor_is_found_for_the_terminal() {
+        use crate::menu::Action;
+        use crate::screen::Screen;
+
+        let mut app = app()
+            .with_pictures(Drawing::Pixels)
+            .with_depth(crate::theme::Depth::TrueColour)
+            .with_theme(crate::theme::cyber());
+        app.perform(Action::Screen(Screen::Editor));
+        app.editor_mut().open("logo.png");
+        app.set_opened(crate::files::Opened {
+            path: "logo.png".to_owned(),
+            content: crate::files::Content::of("logo.png", grey_square()),
+            version: None,
+        });
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).expect("a screen");
+        let drawn = terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("a frame");
+        let named = crate::picture::named_in(drawn.buffer);
+
+        assert_eq!(named.len(), 1);
+        let owed = crate::picture::Loaded::default().owed(&named, |id| app.sharp_picture(id));
+        assert!(owed.starts_with("\x1b_Ga=t,f=100,"), "{owed:?}");
+    }
+
+    /// The picture above a prompt not sent yet is in no transcript, and the
+    /// terminal is sent it all the same.
+    #[test]
+    fn the_sharp_picture_of_an_image_not_sent_yet_is_found_for_the_terminal() {
+        let image = niobe_core::image::Image::from_bytes(grey_square())
             .expect("a PNG signature")
             .thumbnailed();
         let mut app = app()

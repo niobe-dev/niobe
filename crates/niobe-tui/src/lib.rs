@@ -111,8 +111,8 @@ pub use bridge::{Bridge, BridgeError, Detached, Sent};
 pub use console::{Console, NoConsole};
 pub use desktop::{Desktop, Handoff, NoDesktop};
 pub use files::{
-    Changed, Content, Files, Headed, Match, Opened, Outcome, Replace, Replaced, Save, Saved,
-    Search, Searched, Unfiled, Unsaved, Version,
+    Changed, Content, Files, Headed, Match, Opened, Outcome, Pictured, Replace, Replaced, Save,
+    Saved, Search, Searched, Unfiled, Unsaved, Version,
 };
 pub use history::{History, NoHistory, Past, PastPrompt, PastSession, Target};
 pub use images::{Fetched, Images, NoImages, Source};

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A picture drawn in the transcript's own cells: a thumbnail of an image the
-//! agent read or the operator attached, so that it scrolls, wraps, redraws and
+//! A picture drawn in the screen's own cells: a thumbnail of an image the
+//! agent read or the operator attached, in the transcript, or an image open in
+//! the Editor, so that it scrolls, wraps, redraws and
 //! is cut by the pane as text is, and a frame that changed nothing sends
 //! nothing.
 //!
 //! What the cells hold depends on the terminal ([`Drawing`]). On any that
 //! draws 24-bit colour, inside tmux too, a cell is two pixels in `▀`, the
 //! upper its foreground and the lower its background: eight hundred pixels to
-//! the largest picture, which shows its colours and none of its detail. On one
+//! the largest picture in the transcript, which shows its colours and none of its detail. On one
 //! that knows the kitty graphics protocol's placeholders a cell is
 //! [`PLACEHOLDER`], a character of text whose marks say which row and column
 //! of which picture it stands for, and the terminal draws that part of the
@@ -21,18 +22,19 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::ops::Range;
 
-use niobe_core::thumbnail::{Sharp, Thumbnail};
+use niobe_core::thumbnail::{Large, Pixels, Sharp, Thumbnail};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use crate::theme::Theme;
 
-/// The most columns a picture is drawn across.
+/// The most columns a picture in the transcript is drawn across.
 pub const MOST_COLUMNS: usize = 40;
 
-/// The most rows a picture is drawn down, each two of its pixels tall.
+/// The most rows a picture in the transcript is drawn down, each two of its pixels tall.
 pub const MOST_ROWS: usize = 10;
 
 /// The most a picture smaller than that is enlarged, so an icon is not
@@ -54,15 +56,34 @@ pub(crate) const UPPER_HALF: &str = "▀";
 /// which part the [`MARKS`] after it.
 const PLACEHOLDER: char = '\u{10eeee}';
 
+/// The most columns or rows of placeholders a picture is drawn over: what
+/// [`niobe_core::thumbnail::Large`] fills at [`PIXELS_A_CELL`] across.
+const MOST_MARKED: usize = 160;
+
 /// The combining marks that number a [`PLACEHOLDER`]'s row and column, and
-/// the top byte of the picture's id, from 0: the first forty of the protocol's
-/// table, which is every column a picture has.
-const MARKS: [char; MOST_COLUMNS] = [
+/// the top byte of the picture's id, from 0: the first of the protocol's
+/// table, as many as the most columns a picture has.
+const MARKS: [char; MOST_MARKED] = [
     '\u{0305}', '\u{030d}', '\u{030e}', '\u{0310}', '\u{0312}', '\u{033d}', '\u{033e}', '\u{033f}',
     '\u{0346}', '\u{034a}', '\u{034b}', '\u{034c}', '\u{0350}', '\u{0351}', '\u{0352}', '\u{0357}',
     '\u{035b}', '\u{0363}', '\u{0364}', '\u{0365}', '\u{0366}', '\u{0367}', '\u{0368}', '\u{0369}',
     '\u{036a}', '\u{036b}', '\u{036c}', '\u{036d}', '\u{036e}', '\u{036f}', '\u{0483}', '\u{0484}',
     '\u{0485}', '\u{0486}', '\u{0487}', '\u{0592}', '\u{0593}', '\u{0594}', '\u{0595}', '\u{0597}',
+    '\u{0598}', '\u{0599}', '\u{059c}', '\u{059d}', '\u{059e}', '\u{059f}', '\u{05a0}', '\u{05a1}',
+    '\u{05a8}', '\u{05a9}', '\u{05ab}', '\u{05ac}', '\u{05af}', '\u{05c4}', '\u{0610}', '\u{0611}',
+    '\u{0612}', '\u{0613}', '\u{0614}', '\u{0615}', '\u{0616}', '\u{0617}', '\u{0657}', '\u{0658}',
+    '\u{0659}', '\u{065a}', '\u{065b}', '\u{065d}', '\u{065e}', '\u{06d6}', '\u{06d7}', '\u{06d8}',
+    '\u{06d9}', '\u{06da}', '\u{06db}', '\u{06dc}', '\u{06df}', '\u{06e0}', '\u{06e1}', '\u{06e2}',
+    '\u{06e4}', '\u{06e7}', '\u{06e8}', '\u{06eb}', '\u{06ec}', '\u{0730}', '\u{0732}', '\u{0733}',
+    '\u{0735}', '\u{0736}', '\u{073a}', '\u{073d}', '\u{073f}', '\u{0740}', '\u{0741}', '\u{0743}',
+    '\u{0745}', '\u{0747}', '\u{0749}', '\u{074a}', '\u{07eb}', '\u{07ec}', '\u{07ed}', '\u{07ee}',
+    '\u{07ef}', '\u{07f0}', '\u{07f1}', '\u{07f3}', '\u{0816}', '\u{0817}', '\u{0818}', '\u{0819}',
+    '\u{081b}', '\u{081c}', '\u{081d}', '\u{081e}', '\u{081f}', '\u{0820}', '\u{0821}', '\u{0822}',
+    '\u{0823}', '\u{0825}', '\u{0826}', '\u{0827}', '\u{0829}', '\u{082a}', '\u{082b}', '\u{082c}',
+    '\u{082d}', '\u{0951}', '\u{0953}', '\u{0954}', '\u{0f82}', '\u{0f83}', '\u{0f86}', '\u{0f87}',
+    '\u{135d}', '\u{135e}', '\u{135f}', '\u{17dd}', '\u{193a}', '\u{1a17}', '\u{1a75}', '\u{1a76}',
+    '\u{1a77}', '\u{1a78}', '\u{1a79}', '\u{1a7a}', '\u{1a7b}', '\u{1a7c}', '\u{1b6b}', '\u{1b6d}',
+    '\u{1b6e}', '\u{1b6f}', '\u{1b70}', '\u{1b71}', '\u{1b72}', '\u{1b73}', '\u{1cd0}', '\u{1cd1}',
 ];
 
 /// The most pictures out of sight a terminal is left holding: enough to
@@ -90,6 +111,32 @@ pub enum Drawing {
     Pixels,
 }
 
+/// What a picture is drawn from: its pixels for coloured halves, and the
+/// sharp one for a terminal that draws an image's own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Source<'a> {
+    pixels: &'a Pixels,
+    sharp: Option<&'a Sharp>,
+}
+
+impl<'a> From<&'a Thumbnail> for Source<'a> {
+    fn from(picture: &'a Thumbnail) -> Self {
+        Self {
+            pixels: picture.pixels(),
+            sharp: picture.sharp(),
+        }
+    }
+}
+
+impl<'a> From<&'a Large> for Source<'a> {
+    fn from(picture: &'a Large) -> Self {
+        Self {
+            pixels: picture.pixels(),
+            sharp: picture.sharp(),
+        }
+    }
+}
+
 /// The rows `picture` is drawn as in `room` columns: as large as fits
 /// [`MOST_COLUMNS`] and [`MOST_ROWS`], its shape kept, a transparent pixel
 /// showing the pane under it. In its own pixels where `drawing` says so and
@@ -102,7 +149,8 @@ pub fn lines(
     drawing: Drawing,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    lines_within(picture, (room, MOST_ROWS), drawing, theme)
+    let most = (room.min(MOST_COLUMNS), MOST_ROWS);
+    lines_within(picture.into(), most, drawing, theme)
 }
 
 /// What a picture is laid over in `theme`: the pane's own colour, or black
@@ -123,7 +171,7 @@ pub(crate) fn draws(theme: &Theme) -> bool {
 /// The rows [`lines`] draws `picture` as, in no more than `room` columns and
 /// `rows` rows.
 pub(crate) fn lines_within(
-    picture: &Thumbnail,
+    Source { pixels, sharp }: Source<'_>,
     (room, rows): (usize, usize),
     drawing: Drawing,
     theme: &Theme,
@@ -131,20 +179,20 @@ pub(crate) fn lines_within(
     let Some(under) = ground(theme) else {
         return Vec::new();
     };
-    let room = room.min(MOST_COLUMNS);
     let down = rows * 2;
-    if let (Drawing::Pixels, Some(sharp)) = (drawing, picture.sharp()) {
+    if let (Drawing::Pixels, Some(sharp)) = (drawing, sharp) {
         let sides = (usize::from(sharp.width()), usize::from(sharp.height()));
         let most = (
-            room.min(sides.0.div_ceil(PIXELS_A_CELL)),
-            sides.1.div_ceil(PIXELS_A_CELL).min(down),
+            room.min(sides.0.div_ceil(PIXELS_A_CELL)).min(MOST_MARKED),
+            down.min(sides.1.div_ceil(PIXELS_A_CELL))
+                .min(MOST_MARKED * 2),
         );
         return match fitted(sides, most) {
             Some((columns, down)) => placeholders(id_of(sharp), columns, down.div_ceil(2)),
             None => Vec::new(),
         };
     }
-    let (width, height) = (usize::from(picture.width()), usize::from(picture.height()));
+    let (width, height) = (usize::from(pixels.width()), usize::from(pixels.height()));
     let most = (
         room.min(width * MOST_ENLARGED),
         down.min(height * MOST_ENLARGED),
@@ -157,9 +205,8 @@ pub(crate) fn lines_within(
             let (r, g, b) = under;
             return Color::Rgb(r, g, b);
         }
-        let source_x = u16::try_from(x * width / columns).unwrap_or(u16::MAX);
-        let source_y = u16::try_from(y * height / pixels_down).unwrap_or(u16::MAX);
-        let [r, g, b, a] = picture.pixel(source_x, source_y);
+        let [r, g, b, a] =
+            pixels.average(covered(x, width, columns), covered(y, height, pixels_down));
         let (r, g, b) = over((r, g, b), a, under);
         Color::Rgb(r, g, b)
     };
@@ -181,8 +228,16 @@ pub(crate) fn lines_within(
         .collect()
 }
 
+/// The pixels, of `held`, that the one at `at` of the `drawn` in their place
+/// stands for: those it covers, and the one it falls in where the picture is
+/// enlarged.
+fn covered(at: usize, held: usize, drawn: usize) -> Range<usize> {
+    let from = at * held / drawn;
+    from..((at + 1) * held / drawn).max(from + 1)
+}
+
 /// The rows of placeholders that stand for the picture `id` over `columns`
-/// and `rows`, no more than [`MOST_COLUMNS`] and [`MOST_ROWS`].
+/// and `rows`, no more than [`MOST_MARKED`] of either.
 fn placeholders(id: u32, columns: usize, rows: usize) -> Vec<Line<'static>> {
     let [top, r, g, b] = id.to_be_bytes();
     let size = |cells: usize| u8::try_from(cells).unwrap_or(u8::MAX);
@@ -419,14 +474,12 @@ fn let_go(owed: &mut String, id: u32) {
     let _ = write!(owed, "\x1b_Ga=d,d=I,q=2,i={id}\x1b\\");
 }
 
-/// The sharp picture among `pictures` the terminal knows by `id`.
+/// The one of `pictures` the terminal knows by `id`.
 pub(crate) fn find<'a>(
-    pictures: impl Iterator<Item = &'a Thumbnail>,
+    mut pictures: impl Iterator<Item = &'a Sharp>,
     id: u32,
 ) -> Option<&'a Sharp> {
-    pictures
-        .filter_map(Thumbnail::sharp)
-        .find(|sharp| id_of(sharp) == id)
+    pictures.find(|sharp| id_of(sharp) == id)
 }
 
 /// Whether `line` is a row of a picture [`lines`] drew, behind whatever
@@ -447,7 +500,7 @@ pub fn is_row(line: &Line<'_>) -> bool {
 
 /// The columns a picture of `width` × `height` pixels is drawn across and
 /// the halves of rows it is drawn down, at most as many as `most_across` and
-/// `most_down` say and never more than [`MOST_ROWS`] rows, its shape kept;
+/// `most_down` say, its shape kept;
 /// `None` where there is no room.
 fn fitted(
     (width, height): (usize, usize),
@@ -456,7 +509,6 @@ fn fitted(
     if most_across == 0 || most_down == 0 || width == 0 || height == 0 {
         return None;
     }
-    let most_down = most_down.min(MOST_ROWS * 2);
     // Whichever side meets its limit first sets the scale.
     let (across, down) = if most_across * height <= most_down * width {
         (most_across, most_across * height / width)
@@ -526,8 +578,8 @@ mod tests {
     fn a_picture_keeps_its_shape_inside_the_room_it_is_given() {
         assert_eq!(fitted((48, 24), (40, 96)), Some((40, 20)));
         assert_eq!(fitted((48, 24), (20, 96)), Some((20, 10)));
-        assert_eq!(fitted((24, 48), (40, 192)), Some((10, 20)));
-        assert_eq!(fitted((8, 6), (32, 24)), Some((26, 20)));
+        assert_eq!(fitted((24, 48), (40, 20)), Some((10, 20)));
+        assert_eq!(fitted((8, 6), (32, 20)), Some((26, 20)));
         assert_eq!(fitted((2, 1), (8, 4)), Some((8, 4)));
         assert_eq!(fitted((48, 1), (3, 4)), Some((3, 1)));
         assert_eq!(fitted((8, 6), (0, 24)), None);
@@ -640,7 +692,9 @@ mod tests {
     }
 
     fn owed(sent: &mut Loaded, frame: &Buffer, pictures: &[&Thumbnail]) -> String {
-        sent.owed(&named_in(frame), |id| find(pictures.iter().copied(), id))
+        sent.owed(&named_in(frame), |id| {
+            find(pictures.iter().filter_map(|picture| picture.sharp()), id)
+        })
     }
 
     #[test]
@@ -688,14 +742,42 @@ mod tests {
     }
 
     /// The marks are the protocol's own table, whose order is the numbers:
-    /// spot-checked against its published ends of these forty.
+    /// spot-checked against its published entries.
     #[test]
     fn the_marks_number_rows_and_columns_as_the_protocol_does() {
         assert_eq!(MARKS[0], '\u{305}');
         assert_eq!(MARKS[1], '\u{30d}');
         assert_eq!(MARKS[2], '\u{30e}');
         assert_eq!(MARKS[39], '\u{0597}');
+        assert_eq!(MARKS[40], '\u{0598}');
+        assert_eq!(MARKS[159], '\u{1cd1}');
         assert!(MARKS.is_sorted());
+    }
+
+    /// A mark that took a cell of its own, or parted from its placeholder,
+    /// would move every column after it.
+    #[test]
+    fn a_placeholder_takes_one_cell_whichever_row_and_column_it_names() {
+        for line in placeholders(1, MOST_MARKED, MOST_MARKED) {
+            let drawn: Vec<usize> = line
+                .styled_graphemes(Style::new())
+                .map(|cell| crate::text::width(cell.symbol))
+                .collect();
+            assert_eq!(drawn, [1; MOST_MARKED]);
+        }
+    }
+
+    #[test]
+    fn a_picture_shrunk_is_the_average_of_what_each_cell_covers() {
+        let striped = thumbnail(&format!(
+            r#"{{"width":4,"height":2,"rgba":"{}"}}"#,
+            "ff0000ff0000ffff".repeat(4)
+        ));
+
+        let drawn = lines(&striped, 2, Drawing::Halves, &deep());
+
+        assert_eq!(drawn[0].spans[0].style.fg, Some(Color::Rgb(127, 0, 127)));
+        assert_eq!(drawn[0].spans[1].style.fg, Some(Color::Rgb(127, 0, 127)));
     }
 
     #[test]

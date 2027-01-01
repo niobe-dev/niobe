@@ -17,13 +17,16 @@
 //! frame of a file of any length reads at most a few hundred lines it does
 //! not draw. A line is cut at the pane's edge rather than wrapped, as a code
 //! editor shows it, and scrolls sideways with the cursor.
+//!
+//! An image has no lines, and is drawn as its picture with what it is under
+//! it, by [`crate::picture`] as the transcript's are.
 
 use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -35,7 +38,8 @@ use super::marks::{Activity, Doing, Located};
 use super::{Buffer, Drawn, Editor, Find, Matcher, Shown, Side, Tab, TreeView, agents, quick};
 use crate::clock::Stamp;
 use crate::counts::count_in;
-use crate::files::{Content, MOST_LINES, SHOWN_LINE_BYTES, shown};
+use crate::files::{Content, MOST_LINES, Pictured, SHOWN_LINE_BYTES, shown};
+use crate::picture::{self, Drawing};
 use crate::syntax::{Highlighter, paint};
 use crate::text;
 use crate::theme::Theme;
@@ -63,7 +67,7 @@ pub(crate) struct Moment {
 
 /// What the shell says around the Editor that is not the Editor's: where a
 /// question waiting in the Session view is, since the question itself is not
-/// on screen here, and the hint the last key left.
+/// on screen here, the hint the last key left, and how its terminal draws.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Around {
     /// Where the question waiting is, and the keys that reach it.
@@ -71,6 +75,8 @@ pub(crate) struct Around {
     /// The hint on the bar, which the Session view draws above its
     /// composer.
     pub(crate) hint: Option<String>,
+    /// How the terminal draws a picture, which an image open is one of.
+    pub(crate) pictures: Drawing,
 }
 
 /// Draws the Editor into `area`, the body between the menu row and the
@@ -594,7 +600,7 @@ fn draw_file(
         head_row,
     );
     let Some(Content::Text(_)) = buffer.content() else {
-        let said = Line::styled(not_shown(buffer.content()), Style::new().fg(theme.dim));
+        let said = in_place_of_text(buffer.content(), body, around.pictures, theme);
         frame.render_widget(Paragraph::new(said), body);
         return (Some((tabs_row, tabs)), None);
     };
@@ -747,10 +753,47 @@ fn head(buffer: &Buffer, changed: bool, located: Located<'_>, theme: &Theme) -> 
     Line::from(spans)
 }
 
-/// Why a file that is open shows no text.
+/// What a file that is open and holds no text is drawn as in `body`: an
+/// image as its picture, as large as fits and centred, over what it is; and
+/// anything else as why it is not shown.
+fn in_place_of_text(
+    content: Option<&Content>,
+    body: Rect,
+    drawing: Drawing,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let dim = Style::new().fg(theme.dim);
+    let said = not_shown(content);
+    let Some(Content::Image(image)) = content else {
+        return vec![Line::styled(said, dim)];
+    };
+    if !picture::draws(theme) {
+        return vec![Line::styled(
+            format!("{said} — not drawn in sixteen colours"),
+            dim,
+        )];
+    }
+    let room = (
+        usize::from(body.width),
+        usize::from(body.height).saturating_sub(ROWS_UNDER_PICTURE),
+    );
+    let mut lines = picture::lines_within((&image.picture).into(), room, drawing, theme);
+    if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled(said, dim));
+    lines.into_iter().map(Line::centered).collect()
+}
+
+/// The rows under an image's picture: a blank one, and the one that says
+/// what it is.
+const ROWS_UNDER_PICTURE: usize = 2;
+
+/// What a file that is open and shows no text is, or why it shows none.
 fn not_shown(content: Option<&Content>) -> String {
     match content {
         None => "Reading…".to_owned(),
+        Some(Content::Image(image)) => measured(image),
         Some(Content::Binary { bytes }) => format!("Not text: {} — not shown", size(*bytes)),
         Some(Content::TooLarge {
             bytes,
@@ -767,6 +810,16 @@ fn not_shown(content: Option<&Content>) -> String {
         Some(Content::Unreadable(why)) => format!("Not read: {}", text::controls_shown(why)),
         Some(Content::Text(_)) => String::new(),
     }
+}
+
+/// What `image` is and how large: its kind, its sides and the file's size.
+fn measured(image: &Pictured) -> String {
+    let (width, height) = image.sides;
+    format!(
+        "{} · {width} × {height} pixels · {}",
+        image.kind.name(),
+        size(image.bytes)
+    )
 }
 
 /// A size in bytes, in the unit that reads best, to a tenth cut down and
@@ -1250,7 +1303,15 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
         return Line::from(spans);
     }
     let editing = editor.side() == Side::Editing;
-    if let Some(buffer) = editor.shown() {
+    // A file that holds no lines has no cursor, and no key that edits or
+    // searches one; one still being read may yet hold some.
+    let no_lines = editor
+        .shown()
+        .is_some_and(|buffer| buffer.content().is_some() && !buffer.is_editable());
+    if no_lines {
+        spans.push(mode("VIEW", theme.fg));
+        spans.push(Span::styled(" ·", dim));
+    } else if let Some(buffer) = editor.shown() {
         spans.extend(mode_spans(editing, theme));
         let (line, column) = buffer.cursor();
         spans.push(Span::styled(
@@ -1263,9 +1324,10 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
         true => Span::styled("follow on", Style::new().fg(theme.hot)),
         false => Span::styled("follow off", dim),
     });
-    let keys = match editing {
-        true => " · ^S save · ^B tree · ^W close · ^F find ",
-        false => " · Tab tree · ^W close · ^P open · ^F find · l card ",
+    let keys = match (editing, no_lines) {
+        (true, _) => " · ^S save · ^B tree · ^W close · ^F find ",
+        (false, true) => " · Tab tree · ^W close · ^P open ",
+        (false, false) => " · Tab tree · ^W close · ^P open · ^F find · l card ",
     };
     spans.push(Span::styled(keys, dim));
     Line::from(spans)
@@ -1278,15 +1340,14 @@ fn foot(editor: &Editor, around: &Around, room: usize, theme: &Theme) -> Line<'s
 fn mode_spans(editing: bool, theme: &Theme) -> [Span<'static>; 2] {
     let dim = Style::new().fg(theme.dim);
     match editing {
-        true => [
-            Span::styled(" EDIT", Style::new().fg(theme.warn).bold()),
-            Span::styled(" · Esc view ·", dim),
-        ],
-        false => [
-            Span::styled(" VIEW", Style::new().fg(theme.fg).bold()),
-            Span::styled(" · e edit ·", dim),
-        ],
+        true => [mode("EDIT", theme.warn), Span::styled(" · Esc view ·", dim)],
+        false => [mode("VIEW", theme.fg), Span::styled(" · e edit ·", dim)],
     }
+}
+
+/// The word for what a file is open to, as the foot opens with it.
+fn mode(word: &str, colour: Color) -> Span<'static> {
+    Span::styled(format!(" {word}"), Style::new().fg(colour).bold())
 }
 
 /// What the shell says `around` the Editor, first on a pane's foot `room`
@@ -2367,6 +2428,170 @@ mod tests {
             1,
         );
         assert!(drawn_now(&mut nothing).contains("No files are listed here"));
+    }
+
+    /// An image of `width` by `height` pixels, its left half red and its right
+    /// half blue, as a file read for the Editor holds it.
+    fn image(width: u32, height: u32) -> Content {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|_| 0..width)
+            .flat_map(|x| match x < width / 2 {
+                true => [200, 30, 30],
+                false => [30, 30, 200],
+            })
+            .collect();
+        writer
+            .write_image_data(&pixels)
+            .expect("as many pixels as the sides say");
+        writer.finish().expect("an image written whole");
+        Content::of("a.png", bytes)
+    }
+
+    /// The frame of an Editor holding `content` for `a.png`, drawn by
+    /// `drawing` in `theme`, and the area its file pane's text takes.
+    fn frame_of_image(
+        content: Content,
+        drawing: Drawing,
+        theme: &Theme,
+        (width, height): (u16, u16),
+    ) -> ratatui::buffer::Buffer {
+        let mut editor = editor_over(&["a.png"], &[], "");
+        editor.open("a.png");
+        land(&mut editor, "a.png", content);
+        let around = Around {
+            pictures: drawing,
+            ..Around::default()
+        };
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("a test backend opens");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw(frame, area, &mut editor, &around, Moment::default(), theme);
+            })
+            .expect("a test backend draws");
+        terminal.backend().buffer().clone()
+    }
+
+    /// Where the cells of a picture are in `buffer`, told by `is`.
+    fn bounds(
+        buffer: &ratatui::buffer::Buffer,
+        is: impl Fn(&ratatui::buffer::Cell) -> bool,
+    ) -> Option<Rect> {
+        let area = buffer.area;
+        (area.top()..area.bottom())
+            .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+            .filter(|at| buffer.cell(*at).is_some_and(&is))
+            .map(|(x, y)| Rect::new(x, y, 1, 1))
+            .reduce(Rect::union)
+    }
+
+    fn rows_of(buffer: &ratatui::buffer::Buffer) -> String {
+        buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn deep() -> Theme {
+        crate::theme::cyber().at(crate::theme::Depth::TrueColour)
+    }
+
+    /// At 160 columns the tree takes 40, the gaps around the panes three, and
+    /// the file pane's border and the blank beside it two either side: 113
+    /// left. An image twice as wide as high fills them: 56 halves down, 28
+    /// rows, of the 35 the pane has for a picture.
+    #[test]
+    fn an_image_open_fills_the_pane_in_halves_with_its_sizes_under_it() {
+        let theme = deep();
+        let frame = frame_of_image(image(1200, 600), Drawing::Halves, &theme, (160, 40));
+        let shown = rows_of(&frame);
+
+        let red = ratatui::style::Color::Rgb(200, 30, 30);
+        let blue = ratatui::style::Color::Rgb(30, 30, 200);
+        let picture = bounds(&frame, |cell| [red, blue].contains(&cell.fg)).expect("drawn");
+        assert_eq!((picture.width, picture.height), (113, 28), "{shown}");
+        let pixel = |x: u16| frame[(picture.x + x, picture.y)].fg;
+        assert_eq!((pixel(0), pixel(55)), (red, red));
+        assert_eq!((pixel(57), pixel(112)), (blue, blue));
+        let below: String = (picture.left()..picture.right())
+            .map(|x| frame[(x, picture.bottom() + 1)].symbol())
+            .collect();
+        assert!(
+            below.trim().starts_with("PNG · 1200 × 600 pixels · "),
+            "{shown}"
+        );
+        assert!(!shown.contains("Not text"), "{shown}");
+    }
+
+    /// 1200 by 600 pixels fill 134 cells of nine across, more than the 113
+    /// the pane has: the same cells as halves take.
+    #[test]
+    fn an_image_open_is_drawn_in_its_own_pixels_where_the_terminal_draws_them() {
+        let frame = frame_of_image(image(1200, 600), Drawing::Pixels, &deep(), (160, 40));
+        let picture = bounds(&frame, picture::is_placeholder).expect("drawn");
+        assert_eq!((picture.width, picture.height), (113, 28));
+        assert_eq!(picture::named_in(&frame).len(), 1);
+    }
+
+    #[test]
+    fn an_image_open_in_a_short_pane_keeps_its_shape_and_the_row_that_says_what_it_is() {
+        for drawing in [Drawing::Halves, Drawing::Pixels] {
+            let frame = frame_of_image(image(100, 1000), drawing, &deep(), (80, 12));
+            let shown = rows_of(&frame);
+            assert!(shown.contains("PNG · 100 × 1000 pixels · "), "{shown}");
+            // Twelve rows less two of border, the head, and the row below the
+            // picture with one above it: seven, fourteen halves, one across.
+            let is = |cell: &ratatui::buffer::Cell| {
+                picture::is_placeholder(cell) || cell.symbol() == picture::UPPER_HALF
+            };
+            let picture = bounds(&frame, is).expect("drawn");
+            assert_eq!((picture.width, picture.height), (1, 7), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_image_open_in_a_pane_with_no_room_for_it_says_only_what_it_is() {
+        let frame = frame_of_image(image(100, 100), Drawing::Halves, &deep(), (80, 5));
+        let shown = rows_of(&frame);
+        assert!(shown.contains("PNG · 100 × 100 pixels · "), "{shown}");
+        assert!(!shown.contains(picture::UPPER_HALF), "{shown}");
+    }
+
+    #[test]
+    fn an_image_open_in_the_sixteen_names_says_why_it_is_not_drawn() {
+        let theme = crate::theme::cyber().at(crate::theme::Depth::Sixteen);
+        let frame = frame_of_image(image(100, 100), Drawing::Halves, &theme, (120, 30));
+        let shown = rows_of(&frame);
+        assert!(shown.contains("PNG · 100 × 100 pixels · "), "{shown}");
+        assert!(shown.contains("not drawn in sixteen colours"), "{shown}");
+        assert!(!shown.contains(picture::UPPER_HALF), "{shown}");
+    }
+
+    /// Neither a cursor nor a key that edits or searches lines means anything
+    /// over a file that has none.
+    #[test]
+    fn the_foot_of_a_file_that_is_not_text_names_no_line_and_no_key_for_one() {
+        for content in [image(4, 4), Content::Binary { bytes: 4 }] {
+            let mut editor = editor_over(&["a.png"], &[], "");
+            editor.open("a.png");
+            land(&mut editor, "a.png", content);
+            let foot = text_of(&foot(
+                &editor,
+                &Around::default(),
+                80,
+                &crate::theme::cyber(),
+            ));
+            assert_eq!(foot, " VIEW · follow off · Tab tree · ^W close · ^P open ");
+        }
     }
 
     #[test]

@@ -205,7 +205,8 @@ impl Buffer {
         match &self.content {
             Some(Content::Text(text)) => Some(text),
             Some(
-                Content::Binary { .. }
+                Content::Image(_)
+                | Content::Binary { .. }
                 | Content::TooLarge { .. }
                 | Content::TooManyLines { .. }
                 | Content::Unreadable(_),

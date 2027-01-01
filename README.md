@@ -149,8 +149,9 @@ from: where the agent changed it meanwhile, nothing is written, and the Editor a
 compare the two, write over the change or take it. Quitting, or opening another session, with
 edits unsaved asks first. Ctrl+B moves between the tree and the file while Tab indents; Alt+← and
 Alt+→ (or Alt+b and Alt+f) step through the files open, and Ctrl+W, or a click on the `×` after
-a file's name, closes one — iTerm2's own tab keys are Cmd chords, which never reach it. The
-session runs on meanwhile, and a question it waits on is said at the file's foot, with the keys
+a file's name, closes one — iTerm2's own tab keys are Cmd chords, which never reach it. A PNG or a
+JPEG opens as its picture, with its size in pixels and in bytes under it, where the terminal draws
+24-bit colour. The session runs on meanwhile, and a question it waits on is said at the file's foot, with the keys
 that reach it, and marks the Session's key on the bar in the theme's warning colour; Esc in the
 Editor's tree stops a running turn, but not one waiting on a question, and Esc in a file stops none. F2 goes back to the Session, and
 Ctrl+L flips between the two. What the agents are doing is marked as it happens: a file or

@@ -155,7 +155,10 @@ reviewers that encode both, for an agent working in this tree.
   carries for each image the tool returned, and beside it, where the image held more than that,
   the same picture `Sharp` for a terminal that draws an image's own pixels: a PNG of at most 720
   by 420 encoded here, never the image's own bytes, held while the session runs and in no record
-  of it, so a session read back draws the small one; `base64.rs` is standard base64, both ways, for
+  of it, so a session read back draws the small one — and the same two
+  `Large` for an image opened in the Editor, which has a pane to itself: up to 240 by 160 pixels for
+  halves and a PNG of up to 1440 by 840, or of 720 by 420 where that would be past 1.5 MiB, in no
+  record at all; `base64.rs` is standard base64, both ways, for
   the CLI's protocol and the terminal; `attention.rs` is how much an event asks of the operator — it needs them, it is notable,
   or it is routine — read from the event alone, never by a model, so the shell's transcript can
   leave the routine out and a session read back reads as it did live. `literal.rs` is the one rule a
@@ -369,7 +372,8 @@ reviewers that encode both, for an agent working in this tree.
   highlighter stands every 256 of them, so a frame anywhere in a file of any length highlights a
   few hundred lines, and which lines are plain ASCII, which a search passes over by their bytes;
   a file of more than 1,000,000 lines its count (`Content::TooManyLines`), refused before a line
-  is made — and for one open again where it may have changed, answered only where it
+  is made, and an image, told by its bytes, already decoded (`Content::Image`), one that does not
+  decode being binary as any other file — and for one open again where it may have changed, answered only where it
   did, each read whole named by a `Version` of its bytes, and a file's bytes written back
   (`Files::save`) only where the file is still the version they were edited from, the answer
   otherwise what it holds now — `console.rs` the one it hands the Terminal view's start, its
@@ -391,7 +395,10 @@ reviewers that encode both, for an agent working in this tree.
   another view comes up, `editor.rs` the Editor — the repository's files as git lists them in a tree of
   their directories, a quarter of the body wide, between 28 and 40 columns, each folded until opened and a changed one marked, beside the files opened
   from it, no more than 32 at once, cut at the pane's edge and highlighted in their language,
-  resumed where the last frame's highlighting started, and edited where they are drawn —
+  resumed where the last frame's highlighting started, and edited where they are drawn, an image
+  drawn as its picture as large as the pane and the picture kept allow, its kind, its sides and its
+  size under it, and in the sixteen names said not to be drawn, the foot then naming no line and no
+  key for one —
   `editor/edit.rs` every change one replacement of the text between two spots, so a key, a paste,
   an indent and a comment are each one step of a history that undoes and redoes them, a character
   typed joined to the word before it, and knows which of its states the file on disk holds, so a
@@ -1837,7 +1844,7 @@ Where tests live:
     `UPDATE_SNAPSHOTS=1 cargo test -p niobe-tui --test shell` and **read the diff** of the
     snapshot files before accepting it. The session both draw is in `tests/common/mod.rs`.
   - `niobe-tui/tests/frame_budget.rs` times a 200×60 resize, a resize of a reply quoted thousands
-    deep, a resize of a paragraph of thousands of links, a resize of linked images nested thousands deep, and the steady redraw of a long session of markdown replies, and a resize of a session that read 400 pictures, each as large as a thumbnail is kept, and of one that read as many sharp ones, drawn as placeholders, and a key typed into a full prompt under forty attached images and the tile of one being read, and the scene an empty session pane shows in every theme, played and resized to a new size each frame, against a 16 ms budget, and a
+    deep, a resize of a paragraph of thousands of links, a resize of linked images nested thousands deep, and the steady redraw of a long session of markdown replies, and a resize of a session that read 400 pictures, each as large as a thumbnail is kept, and of one that read as many sharp ones, drawn as placeholders, and of an image open in the Editor, filling its pane drawn either way, and a key typed into a full prompt under forty attached images and the tile of one being read, and the scene an empty session pane shows in every theme, played and resized to a new size each frame, against a 16 ms budget, and a
     frame of a 2,000-turn session in which nothing changed against 2 ms, and a reply streaming at
     its end, a fragment folded before each frame, in a built-in theme and in a user's whose scene
     is the largest flipbook a theme file holds, against 16 ms, and a long line typed or pasted into

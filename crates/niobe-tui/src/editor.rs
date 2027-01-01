@@ -699,6 +699,24 @@ impl Editor {
         (&self.buffers, self.current)
     }
 
+    /// The sharp pictures of the images open, no more than [`MOST_OPEN`] of
+    /// them, for the terminal to be sent one a frame drew.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &niobe_core::thumbnail::Sharp> {
+        self.buffers
+            .iter()
+            .filter_map(|buffer| match buffer.content() {
+                Some(Content::Image(image)) => image.picture.sharp(),
+                Some(
+                    Content::Text(_)
+                    | Content::Binary { .. }
+                    | Content::TooLarge { .. }
+                    | Content::TooManyLines { .. }
+                    | Content::Unreadable(_),
+                )
+                | None => None,
+            })
+    }
+
     /// Quick open, where it is up.
     pub(crate) fn quick(&self) -> Option<&Quick> {
         self.quick.as_ref()

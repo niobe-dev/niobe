@@ -250,7 +250,8 @@ impl Buffer {
         match &self.content {
             Some(Content::Text(text)) => text.language(),
             Some(
-                Content::Binary { .. }
+                Content::Image(_)
+                | Content::Binary { .. }
                 | Content::TooLarge { .. }
                 | Content::TooManyLines { .. }
                 | Content::Unreadable(_),
@@ -297,7 +298,8 @@ impl Buffer {
         match &self.content {
             Some(Content::Text(text)) => Some(text.lines()),
             Some(
-                Content::Binary { .. }
+                Content::Image(_)
+                | Content::Binary { .. }
                 | Content::TooLarge { .. }
                 | Content::TooManyLines { .. }
                 | Content::Unreadable(_),
@@ -400,10 +402,9 @@ impl Buffer {
         {
             return Recovered::Already;
         }
-        let recovered = files::Content::of(&self.path, bytes.to_vec());
-        if !matches!(recovered, Content::Text(_)) {
+        let Ok(recovered @ Content::Text(_)) = Content::text(&self.path, bytes.to_vec()) else {
             return Recovered::NotHeld;
-        }
+        };
         let Some(read) = self.content.take() else {
             return Recovered::NotHeld;
         };

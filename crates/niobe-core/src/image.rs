@@ -53,6 +53,16 @@ impl MediaType {
             Self::Webp => "image/webp",
         }
     }
+
+    /// The kind as the operator calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::Webp => "WebP",
+        }
+    }
 }
 
 impl std::fmt::Display for MediaType {

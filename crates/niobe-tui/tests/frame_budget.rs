@@ -19,7 +19,9 @@ mod common;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen, sharp_image, sharp_picture};
+use common::{
+    MARKDOWN_REPLY, at_work, hunk, running_session, screen, sharp_image, sharp_picture, wide_png,
+};
 use niobe_core::event::Event;
 use niobe_tui::app::{App, Arrival, COMPOSER_CAP, WorkingFile};
 use niobe_tui::theme::{Depth, builtins};
@@ -3723,6 +3725,48 @@ fn a_session_of_sharp_pictures_resizes_inside_a_frame_budget() {
         "the median resized frame of {PICTURES_READ} sharp pictures at 200x60 took {median:?}, \
          over the {FRAME_BUDGET:?} budget"
     );
+}
+
+/// An image open in the Editor, filling its pane both ways a terminal draws
+/// one, resized each frame so that the picture is shrunk to it again.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a frame is timed in an optimised build")]
+fn an_image_open_in_the_editor_resizes_inside_a_frame_budget() {
+    use niobe_tui::Drawing;
+
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The pane is 153 by 56, which 960 by 480 pixels fill to 153 by 38 in
+    // halves, and to the 107 by 27 cells of nine across in their own.
+    for (drawing, drawn, cells) in [
+        (Drawing::Halves, '▀', 153 * 38),
+        (Drawing::Pixels, '\u{10eeee}', 107 * 27),
+    ] {
+        let mut app = editor_over_a_large_repository()
+            .with_pictures(drawing)
+            .with_depth(Depth::TrueColour)
+            .with_theme(niobe_tui::theme::cyber());
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        for asked in app.take_file_requests() {
+            app.set_opened(niobe_tui::Opened {
+                version: None,
+                content: niobe_tui::Content::of(&asked, wide_png()),
+                path: asked,
+            });
+        }
+        let frame = screen(&mut app, 200, 60);
+        assert_eq!(frame.matches(drawn).count(), cells, "{frame}");
+
+        let median = median_frame(&mut app, &[(200, 60), (180, 60)]);
+
+        assert!(
+            median <= FRAME_BUDGET,
+            "the median resized frame of an image open in the Editor at 200x60 took {median:?} \
+             drawn by {drawing:?}, over the {FRAME_BUDGET:?} budget"
+        );
+    }
 }
 
 /// A thumbnail as large as one is kept, no two neighbours alike.

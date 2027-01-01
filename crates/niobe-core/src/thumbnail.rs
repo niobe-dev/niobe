@@ -19,11 +19,16 @@
 //! thumbnail, and the store holds a few kilobytes an image whatever the
 //! terminal.
 //!
+//! An image opened to be looked at on its own has a pane to itself rather than
+//! a few rows of a transcript, so it is kept [`Large`]: the same two
+//! pictures, each of more pixels, and in no record at all.
+//!
 //! Only PNG and JPEG are decoded: screenshots and photographs, which is what
 //! an operator attaches and an agent reads. A GIF or a WebP has no picture and
 //! is shown as its placeholder.
 
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +47,28 @@ pub const SHARP_WIDTH: u16 = 720;
 /// The most pixels a [`Sharp`] picture is down: see [`SHARP_WIDTH`].
 pub const SHARP_HEIGHT: u16 = 420;
 
+/// The most pixels a [`Large`] picture's halves are across, one to a column:
+/// a wider pane draws them enlarged.
+pub const LARGE_WIDTH: u16 = 240;
+
+/// The most pixels a [`Large`] picture's halves are down: eighty rows of two.
+pub const LARGE_HEIGHT: u16 = 160;
+
+/// The most pixels a [`Large`] picture's [`Sharp`] one is across: twice
+/// [`SHARP_WIDTH`], about as many as a laptop's display is points across, so
+/// that a screenshot of all of it is drawn near the size it was taken at.
+pub const LARGE_SHARP_WIDTH: u16 = 2 * SHARP_WIDTH;
+
+/// The most pixels a [`Large`] picture's [`Sharp`] one is down.
+pub const LARGE_SHARP_HEIGHT: u16 = 2 * SHARP_HEIGHT;
+
+/// The most bytes a [`Large`] picture's [`Sharp`] one is, since the terminal
+/// is sent it whole between two frames: a screenshot of text came to some 330
+/// KiB and a photograph to 615. One that compresses so badly as to pass it is
+/// kept at [`SHARP_WIDTH`] by [`SHARP_HEIGHT`] instead, which is under it
+/// whatever it shows.
+const MOST_LARGE_BYTES: usize = 1536 * 1024;
+
 /// The most pixels an image may hold to be decoded at all: its decoded
 /// pixels are held whole while it is shrunk, four bytes each, and an image
 /// that says it is larger is either a decompression bomb or more than any
@@ -57,10 +84,99 @@ pub const MAX_DECODED_PIXELS: u64 = 24_000_000;
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Recorded", into = "Recorded")]
 pub struct Thumbnail {
+    pixels: Pixels,
+    sharp: Option<Sharp>,
+}
+
+/// A picture's pixels, each its red, green, blue and opacity: as many as its
+/// sides say, which are at least one each.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Pixels {
     width: u16,
     height: u16,
     rgba: Vec<u8>,
+}
+
+impl Pixels {
+    /// How many there are across, at least one.
+    pub fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// How many there are down, at least one.
+    pub fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// The pixel at column `x` and row `y`, as red, green, blue and opacity;
+    /// transparent black outside the picture.
+    pub fn pixel(&self, x: u16, y: u16) -> [u8; 4] {
+        if x >= self.width || y >= self.height {
+            return [0; 4];
+        }
+        let at = (usize::from(y) * usize::from(self.width) + usize::from(x)) * 4;
+        self.rgba
+            .get(at..at + 4)
+            .and_then(|pixel| pixel.try_into().ok())
+            .unwrap_or([0; 4])
+    }
+
+    /// The average of the pixels in `columns` and `rows`, weighted by their
+    /// opacity so a transparent one's colour does not tint the rest;
+    /// transparent black where those are all outside the picture.
+    pub fn average(&self, columns: Range<usize>, rows: Range<usize>) -> [u8; 4] {
+        let (width, height) = (usize::from(self.width), usize::from(self.height));
+        let within = |range: Range<usize>, most: usize| range.start.min(most)..range.end.min(most);
+        average(
+            &self.rgba,
+            width,
+            within(columns, width),
+            within(rows, height),
+        )
+    }
+}
+
+// By hand, because the pixels would fill a screen.
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pixels")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A picture of an image opened on its own, as large as a pane draws one: at
+/// most [`LARGE_WIDTH`] by [`LARGE_HEIGHT`] pixels for a terminal that draws
+/// coloured cells, and [`Sharp`] at up to [`LARGE_SHARP_WIDTH`] by
+/// [`LARGE_SHARP_HEIGHT`] for one that draws an image's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Large {
+    pixels: Pixels,
     sharp: Option<Sharp>,
+}
+
+impl Large {
+    /// The picture of the image `bytes` hold, or `None` where
+    /// [`Thumbnail::of`] makes none of them.
+    ///
+    /// Decoding a large image takes long enough to be seen, so it is never
+    /// called where the screen is drawn.
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        Some(decoded(bytes, MAX_DECODED_PIXELS)?.large())
+    }
+
+    /// Its pixels for coloured cells.
+    pub fn pixels(&self) -> &Pixels {
+        &self.pixels
+    }
+
+    /// The picture for a terminal that draws an image's own pixels; `None`
+    /// where the image is no larger than a thumbnail, which enlarged by the
+    /// terminal would be a blur, and where it could not be encoded.
+    pub fn sharp(&self) -> Option<&Sharp> {
+        self.sharp.as_ref()
+    }
 }
 
 /// The same picture for a terminal that draws an image's own pixels: a PNG
@@ -145,39 +261,28 @@ impl Thumbnail {
     }
 
     fn of_at_most(bytes: &[u8], most: u64) -> Option<Self> {
-        let (width, height) = dimensions(bytes)?;
-        if u64::from(width).saturating_mul(u64::from(height)) > most {
-            return None;
-        }
-        let decoded = match MediaType::sniff(bytes)? {
-            MediaType::Png => decode_png(bytes)?,
-            MediaType::Jpeg => decode_jpeg(bytes)?,
-            MediaType::Gif | MediaType::Webp => return None,
-        };
-        Some(decoded.thumbnail())
+        Some(decoded(bytes, most)?.thumbnail())
+    }
+
+    /// Its pixels, for a terminal that draws coloured cells.
+    pub fn pixels(&self) -> &Pixels {
+        &self.pixels
     }
 
     /// Its width in pixels, at least one.
     pub fn width(&self) -> u16 {
-        self.width
+        self.pixels.width()
     }
 
     /// Its height in pixels, at least one.
     pub fn height(&self) -> u16 {
-        self.height
+        self.pixels.height()
     }
 
     /// The pixel at column `x` and row `y`, as red, green, blue and opacity;
     /// transparent black outside the picture.
     pub fn pixel(&self, x: u16, y: u16) -> [u8; 4] {
-        if x >= self.width || y >= self.height {
-            return [0; 4];
-        }
-        let at = (usize::from(y) * usize::from(self.width) + usize::from(x)) * 4;
-        self.rgba
-            .get(at..at + 4)
-            .and_then(|pixel| pixel.try_into().ok())
-            .unwrap_or([0; 4])
+        self.pixels.pixel(x, y)
     }
 
     /// The picture at the size a terminal that draws an image's own pixels
@@ -198,10 +303,25 @@ impl Thumbnail {
 impl std::fmt::Debug for Thumbnail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Thumbnail")
-            .field("width", &self.width)
-            .field("height", &self.height)
+            .field("width", &self.width())
+            .field("height", &self.height())
             .field("sharp", &self.sharp)
             .finish_non_exhaustive()
+    }
+}
+
+/// The image `bytes` hold, decoded whole: `None` where they are not a PNG or
+/// a JPEG, do not decode, or their header says more than `most` pixels, which
+/// is read before anything is decoded.
+fn decoded(bytes: &[u8], most: u64) -> Option<Decoded> {
+    let (width, height) = dimensions(bytes)?;
+    if u64::from(width).saturating_mul(u64::from(height)) > most {
+        return None;
+    }
+    match MediaType::sniff(bytes)? {
+        MediaType::Png => decode_png(bytes),
+        MediaType::Jpeg => decode_jpeg(bytes),
+        MediaType::Gif | MediaType::Webp => None,
     }
 }
 
@@ -217,27 +337,61 @@ impl Decoded {
     /// small one is shrunk from the sharp one rather than from the image, so
     /// that the image's millions of pixels are gone over once.
     fn thumbnail(self) -> Thumbnail {
-        let side = usize::from(MAX_SIDE);
-        if self.width <= side && self.height <= side {
-            return self.small(None);
+        if self.fits(MAX_SIDE, MAX_SIDE) {
+            return Thumbnail {
+                pixels: self.pixels(),
+                sharp: None,
+            };
         }
-        let (across, down) = (usize::from(SHARP_WIDTH), usize::from(SHARP_HEIGHT));
-        let sharp = match self.width <= across && self.height <= down {
-            true => self,
-            false => self.shrunk(across, down),
-        };
-        let kept = Sharp::of(&sharp);
-        sharp.shrunk(side, side).small(kept)
+        let sharp = self.within(SHARP_WIDTH, SHARP_HEIGHT);
+        Thumbnail {
+            sharp: Sharp::of(&sharp),
+            pixels: sharp.within(MAX_SIDE, MAX_SIDE).pixels(),
+        }
     }
 
-    /// A thumbnail of these pixels as they are, no more than [`MAX_SIDE`] a
-    /// side.
-    fn small(self, sharp: Option<Sharp>) -> Thumbnail {
-        Thumbnail {
-            width: u16::try_from(self.width).unwrap_or(MAX_SIDE),
-            height: u16::try_from(self.height).unwrap_or(MAX_SIDE),
-            rgba: self.rgba,
+    /// The picture as a pane of its own draws it, both ways: see [`Large`].
+    fn large(self) -> Large {
+        if self.fits(MAX_SIDE, MAX_SIDE) {
+            return Large {
+                pixels: self.pixels(),
+                sharp: None,
+            };
+        }
+        let whole = self.within(LARGE_SHARP_WIDTH, LARGE_SHARP_HEIGHT);
+        let (sharp, kept) = match Sharp::of(&whole) {
+            Some(sharp) if sharp.png.len() > MOST_LARGE_BYTES => {
+                let smaller = whole.within(SHARP_WIDTH, SHARP_HEIGHT);
+                (Sharp::of(&smaller), smaller)
+            }
+            sharp => (sharp, whole),
+        };
+        Large {
+            pixels: kept.within(LARGE_WIDTH, LARGE_HEIGHT).pixels(),
             sharp,
+        }
+    }
+
+    /// Whether it is no more than `across` by `down` pixels.
+    fn fits(&self, across: u16, down: u16) -> bool {
+        self.width <= usize::from(across) && self.height <= usize::from(down)
+    }
+
+    /// The picture at most `across` by `down` pixels: itself where it fits,
+    /// and shrunk to fit otherwise.
+    fn within(self, across: u16, down: u16) -> Self {
+        match self.fits(across, down) {
+            true => self,
+            false => self.shrunk(usize::from(across), usize::from(down)),
+        }
+    }
+
+    /// These pixels as they are, no more than a `u16` a side.
+    fn pixels(self) -> Pixels {
+        Pixels {
+            width: u16::try_from(self.width).unwrap_or(u16::MAX),
+            height: u16::try_from(self.height).unwrap_or(u16::MAX),
+            rgba: self.rgba,
         }
     }
 
@@ -289,7 +443,7 @@ impl Decoded {
             for x in 0..width {
                 let columns = x * self.width / width
                     ..((x + 1) * self.width / width).max(x * self.width / width + 1);
-                rgba.extend(self.average(rows.clone(), columns));
+                rgba.extend(average(&self.rgba, self.width, columns, rows.clone()));
             }
         }
         Decoded {
@@ -298,38 +452,39 @@ impl Decoded {
             rgba,
         }
     }
+}
 
-    fn average(&self, rows: std::ops::Range<usize>, columns: std::ops::Range<usize>) -> [u8; 4] {
-        let (mut red, mut green, mut blue, mut opacity, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
-        for y in rows {
-            for x in columns.clone() {
-                let at = (y * self.width + x) * 4;
-                let Some(&[r, g, b, a]) = self
-                    .rgba
-                    .get(at..at + 4)
-                    .and_then(|p| <&[u8; 4]>::try_from(p).ok())
-                else {
-                    continue;
-                };
-                let a = u64::from(a);
-                red += u64::from(r) * a;
-                green += u64::from(g) * a;
-                blue += u64::from(b) * a;
-                opacity += a;
-                count += 1;
-            }
+/// The average of the pixels of `rgba`, `width` of them to a row, that
+/// `columns` and `rows` cover, weighted by their opacity.
+fn average(rgba: &[u8], width: usize, columns: Range<usize>, rows: Range<usize>) -> [u8; 4] {
+    let (mut red, mut green, mut blue, mut opacity, mut count) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    for y in rows {
+        for x in columns.clone() {
+            let at = (y * width + x) * 4;
+            let Some(&[r, g, b, a]) = rgba
+                .get(at..at + 4)
+                .and_then(|p| <&[u8; 4]>::try_from(p).ok())
+            else {
+                continue;
+            };
+            let a = u64::from(a);
+            red += u64::from(r) * a;
+            green += u64::from(g) * a;
+            blue += u64::from(b) * a;
+            opacity += a;
+            count += 1;
         }
-        if opacity == 0 || count == 0 {
-            return [0; 4];
-        }
-        let channel = |sum: u64| u8::try_from(sum / opacity).unwrap_or(u8::MAX);
-        [
-            channel(red),
-            channel(green),
-            channel(blue),
-            u8::try_from(opacity / count).unwrap_or(u8::MAX),
-        ]
     }
+    if opacity == 0 || count == 0 {
+        return [0; 4];
+    }
+    let channel = |sum: u64| u8::try_from(sum / opacity).unwrap_or(u8::MAX);
+    [
+        channel(red),
+        channel(green),
+        channel(blue),
+        u8::try_from(opacity / count).unwrap_or(u8::MAX),
+    ]
 }
 
 fn decode_png(bytes: &[u8]) -> Option<Decoded> {
@@ -395,9 +550,9 @@ struct Recorded {
 }
 
 impl From<Thumbnail> for Recorded {
-    fn from(thumbnail: Thumbnail) -> Self {
-        let rgba = thumbnail.rgba.iter().fold(
-            String::with_capacity(thumbnail.rgba.len() * 2),
+    fn from(Thumbnail { pixels, .. }: Thumbnail) -> Self {
+        let rgba = pixels.rgba.iter().fold(
+            String::with_capacity(pixels.rgba.len() * 2),
             |mut hex, byte| {
                 hex.push(char::from(HEX[usize::from(byte >> 4)]));
                 hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
@@ -405,8 +560,8 @@ impl From<Thumbnail> for Recorded {
             },
         );
         Self {
-            width: thumbnail.width,
-            height: thumbnail.height,
+            width: pixels.width,
+            height: pixels.height,
             rgba,
         }
     }
@@ -446,9 +601,11 @@ impl TryFrom<Recorded> for Thumbnail {
             .map(|&[high, low]| Ok((nibble(high)? << 4) | nibble(low)?))
             .collect::<Result<Vec<u8>, String>>()?;
         Ok(Self {
-            width,
-            height,
-            rgba,
+            pixels: Pixels {
+                width,
+                height,
+                rgba,
+            },
             sharp: None,
         })
     }
@@ -650,6 +807,71 @@ mod tests {
         let icon = Thumbnail::of(&png_of(48, 48, |_, _| RED)).expect("a PNG decodes");
 
         assert_eq!(icon.sharp(), None);
+    }
+
+    /// 1440 × 900 fits 240 × 160 by its width, a sixth of it and so 150 down,
+    /// and 1440 × 840 by its height: 900 to 840 and 1440 to 1344.
+    #[test]
+    fn an_image_opened_on_its_own_is_kept_as_large_as_a_pane_draws_it() {
+        for ((width, height), halves, pixels) in [
+            ((1440, 900), (240, 150), (1344, 840)),
+            ((2880, 600), (240, 50), (1440, 300)),
+            ((300, 200), (240, 160), (300, 200)),
+            ((200, 100), (200, 100), (200, 100)),
+        ] {
+            let large = Large::of(&page(width, height)).expect("a PNG decodes");
+
+            let kept = (large.pixels().width(), large.pixels().height());
+            assert_eq!(kept, halves, "{width}×{height}");
+            let sharp = large.sharp().expect("larger than a thumbnail");
+            assert_eq!((sharp.width(), sharp.height()), pixels, "{width}×{height}");
+        }
+    }
+
+    #[test]
+    fn an_icon_opened_on_its_own_is_its_pixels_and_nothing_sharper() {
+        let icon = Large::of(&png_of(48, 32, |x, _| if x < 24 { RED } else { BLUE }))
+            .expect("a PNG decodes");
+
+        assert_eq!((icon.pixels().width(), icon.pixels().height()), (48, 32));
+        assert_eq!(icon.pixels().pixel(23, 0), RED);
+        assert_eq!(icon.pixels().pixel(24, 31), BLUE);
+        assert_eq!(icon.sharp(), None);
+    }
+
+    /// Noise compresses to about its size, 1440 × 840 × 3 bytes being 3.6 MB.
+    #[test]
+    fn an_image_that_compresses_badly_is_kept_at_the_size_the_transcript_draws() {
+        let noise = |x: u32, y: u32| {
+            let n = (y * 1440 + x).wrapping_mul(2_654_435_761);
+            let n = (n ^ (n >> 15)).wrapping_mul(2_246_822_519);
+            [(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8, 255]
+        };
+
+        let large = Large::of(&png_of(1440, 840, noise)).expect("a PNG decodes");
+
+        let sharp = large.sharp().expect("larger than a thumbnail");
+        assert_eq!((sharp.width(), sharp.height()), (SHARP_WIDTH, SHARP_HEIGHT));
+        assert!(sharp.png().len() <= MOST_LARGE_BYTES);
+    }
+
+    #[test]
+    fn what_has_no_thumbnail_is_not_opened_as_a_picture() {
+        let image = png_of(8, 6, |_, _| RED);
+
+        assert_eq!(Large::of(&image[..image.len() - 20]), None);
+        assert_eq!(Large::of(b"GIF89a\x08\x00\x06\x00\x00\x00\x00;"), None);
+        assert_eq!(Large::of(b"not an image"), None);
+    }
+
+    #[test]
+    fn pixels_averaged_are_the_colour_of_what_they_cover() {
+        let large =
+            Large::of(&png_of(4, 2, |x, _| if x < 2 { RED } else { BLUE })).expect("a PNG decodes");
+
+        assert_eq!(large.pixels().average(0..2, 0..2), RED);
+        assert_eq!(large.pixels().average(0..4, 0..2), [115, 30, 115, 255]);
+        assert_eq!(large.pixels().average(4..9, 0..2), [0; 4], "outside it");
     }
 
     /// The store is not made to hold what only a running session draws.
