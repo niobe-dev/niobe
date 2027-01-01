@@ -52,6 +52,7 @@ use crate::counts::count;
 use crate::meter::{Reads, colour, meter};
 use crate::pace::{self, Outlook};
 use crate::prices::Prices;
+use crate::shelf::Shelf;
 use crate::text;
 use crate::theme::{Theme, Track};
 use crate::tree;
@@ -1521,10 +1522,13 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
     let cap = usize::from(inner.height / 3).max(1);
     let composer_rows = u16::try_from(typed.max(said.len()).min(cap)).unwrap_or(1);
     app.composer_fits(typed <= cap);
+    let shelf = shelf_for(app, inner, theme);
+    let reading = reading_label(app, shelf.is_some());
 
-    let [transcript, divider, composer] = Layout::vertical([
+    let [transcript, divider, pictures, composer] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
+        Constraint::Length(shelf.as_ref().map_or(0, Shelf::rows)),
         Constraint::Length(composer_rows),
     ])
     .areas(inner);
@@ -1543,6 +1547,7 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
     frame.render_widget(
         Paragraph::new(divider_line(
             app.recall_label()
+                .or(reading)
                 .or_else(|| app.kept_label())
                 .or_else(|| app.held_label()),
             app.session().goal(),
@@ -1558,13 +1563,66 @@ fn draw_session(frame: &mut Frame, area: Rect, panes: bool, app: &mut App, theme
         divider,
     );
 
+    if let Some(shelf) = shelf {
+        let clock = app.wall_clock().unwrap_or_default();
+        shelf.draw(
+            frame.buffer_mut(),
+            beside_the_lead(app, pictures),
+            clock,
+            theme,
+        );
+    }
     draw_ask_bar(frame, composer, said, app, theme);
     draw_mention(frame, transcript, composer, app, theme);
 }
 
+/// The pictures of the images attached to the prompt, and a tile for each
+/// still being read, in the session pane's `inner` room; `None` where there
+/// are none or no room for them. Not while the bar edits a search or a
+/// command, which send no image, nor while a question waits, whose answers
+/// the rows are left to.
+fn shelf_for(app: &App, inner: Rect, theme: &Theme) -> Option<Shelf> {
+    if app.finding().is_some() || app.shell_mode() || app.asking().is_some() {
+        return None;
+    }
+    let columns = usize::from(beside_the_lead(app, inner).width);
+    Shelf::of(
+        &app.previews(),
+        app.images_reading(),
+        (columns, crate::shelf::room_in(inner.height)),
+        app.pictures_drawn(),
+        theme,
+    )
+}
+
+/// The part of `area` under which the prompt's words are, past its badge.
+fn beside_the_lead(app: &App, area: Rect) -> Rect {
+    let lead = u16::try_from(lead_width(app))
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    Rect {
+        x: area.x + lead,
+        width: area.width - lead,
+        ..area
+    }
+}
+
+/// What the rule above the composer says while an image is being read and no
+/// tile stands for it, `shelved` saying whether one does.
+fn reading_label(app: &App, shelved: bool) -> Option<String> {
+    let said = match (shelved, app.images_reading().count) {
+        (true, _) | (_, 0) => return None,
+        (false, 1) => "reading the image".to_owned(),
+        (false, reading) => format!("reading {reading} images"),
+    };
+    let tenths = app.wall_clock().unwrap_or_default().as_millis() / 100;
+    let spinner = SPINNER[usize::try_from(tenths % 10).unwrap_or(0)];
+    Some(format!("{spinner} {said}"))
+}
+
 /// The rule between the transcript and the composer, `width` columns wide,
-/// with `label` set into it where the composer holds a recalled prompt or
-/// prompts wait behind a clear, and after it where the session's goal
+/// with `label` set into it where the composer holds a recalled prompt, an image is
+/// being read or prompts wait behind a clear, and after it where the session's goal
 /// stands while one is set.
 ///
 /// The label is on the divider rather than on the bar beside the prompt: a

@@ -9010,14 +9010,15 @@ impl App {
         self.pictures_drawn
     }
 
-    /// The sharp picture in the transcript the terminal knows by `id`, the
+    /// The sharp picture the terminal knows by `id`, among those of the
+    /// images attached and then those in the transcript, the
     /// newest first, since the end of it is what is most often on screen.
     pub(crate) fn sharp_picture(&self, id: u32) -> Option<&niobe_core::thumbnail::Sharp> {
         let pictures = self.entries.iter().rev().flat_map(|entry| {
             let read = entry.calls.iter().flat_map(|call| &call.images);
             entry.pictures.iter().chain(read)
         });
-        crate::picture::find(pictures, id)
+        crate::picture::find(self.images.pictures().chain(pictures), id)
     }
 
     /// Counts `pictures`, which just came and are held where they are drawn
@@ -9274,7 +9275,7 @@ impl App {
     }
 
     /// The wall clock the last tick handed in, as time since the epoch.
-    fn wall_clock(&self) -> Option<std::time::Duration> {
+    pub(crate) fn wall_clock(&self) -> Option<std::time::Duration> {
         self.at
             .and_then(|at| at.at().duration_since(std::time::UNIX_EPOCH).ok())
     }
@@ -10838,7 +10839,7 @@ impl App {
             (Ok(image), _) => {
                 self.images.seen(&self.composed());
                 let picture = image.thumbnail().cloned();
-                let placeholder = self.images.attach(image);
+                let placeholder = self.images.attach(image, self.at);
                 self.keep_pictures(picture.as_slice());
                 self.hint = None;
                 self.insert_into_composer(&format!("{placeholder} "));
@@ -10865,12 +10866,61 @@ impl App {
         self.images.fetching()
     }
 
-    /// Asks for the image at `source`, and says so until it arrives.
+    /// The images the operator asked for that have not come back yet.
+    pub(crate) fn images_reading(&self) -> crate::shelf::Reading {
+        self.images.reading()
+    }
+
+    /// Whether what stands for an image above the prompt is moving: one is
+    /// being read, or the last one read is still coming up.
+    pub fn image_moving(&self) -> bool {
+        self.images.fetching()
+            || self
+                .since(self.images.last_landed())
+                .is_some_and(|age| age < crate::shelf::REVEAL)
+    }
+
+    /// The images sending the prompt now would send, as they are drawn above
+    /// it: none where the shell answers it itself, as it does `/btw`, which
+    /// sends none.
+    pub(crate) fn previews(&self) -> Vec<crate::shelf::Preview<'_>> {
+        // Asked every frame, and the prompt can be as long as the composer
+        // holds.
+        if !self.images.any_waiting() {
+            return Vec::new();
+        }
+        let text = self.composed();
+        if self.answers_itself(&text) {
+            return Vec::new();
+        }
+        self.images
+            .to_send(&text)
+            .into_iter()
+            .map(|(number, picture, landed)| crate::shelf::Preview {
+                number,
+                picture,
+                age: self.since(landed),
+            })
+            .collect()
+    }
+
+    /// Whether `text` is a prompt [`App::submit`] does in the shell, or with
+    /// a command of its own, rather than sending it with its images.
+    fn answers_itself(&self, text: &str) -> bool {
+        crate::aside::asked(text).is_some()
+            || crate::menu::typed_command(text).is_some()
+            || crate::slash::model_named(text, self.session.commands()).is_some()
+    }
+
+    /// How long ago `then` was by the last tick's clock; `None` without one.
+    fn since(&self, then: Option<Stamp>) -> Option<Duration> {
+        self.at?.since(then?)
+    }
+
+    /// Asks for the image at `source`. What says so until it arrives is its
+    /// tile above the prompt, or the rule there where no tile is drawn.
     fn attach_image(&mut self, source: Source) {
-        self.hint = Some(match &source {
-            Source::Clipboard => "Reading the image on the clipboard…".to_owned(),
-            Source::File(path) => format!("Reading {path}…"),
-        });
+        self.hint = None;
         self.images.ask(source);
     }
 
@@ -17350,7 +17400,8 @@ mod tests {
         let mut app = app();
         app.on_paste("");
         assert_eq!(app.take_image_requests(), [Source::Clipboard]);
-        assert_eq!(app.hint(), Some("Reading the image on the clipboard…"));
+        assert!(app.fetching_image());
+        assert_eq!(app.hint(), None, "its tile says so, not the bar");
     }
 
     #[test]
@@ -17453,6 +17504,43 @@ mod tests {
             }]
         );
         assert_eq!(app.take_turn_images(), vec![png(b"a")]);
+    }
+
+    /// The picture above a prompt not sent yet is in no transcript, and the
+    /// terminal is sent it all the same.
+    #[test]
+    fn the_sharp_picture_of_an_image_not_sent_yet_is_found_for_the_terminal() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 100, 100);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("sides above zero");
+        writer
+            .write_image_data(&[90; 10_000])
+            .expect("as many pixels as the sides say");
+        writer.finish().expect("an image written whole");
+        let image = niobe_core::image::Image::from_bytes(bytes)
+            .expect("a PNG signature")
+            .thumbnailed();
+        let mut app = app()
+            .with_pictures(Drawing::Pixels)
+            .with_depth(crate::theme::Depth::TrueColour)
+            .with_theme(crate::theme::cyber());
+        app.fetched(Fetched {
+            source: Source::Clipboard,
+            image: Ok(image),
+        });
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).expect("a screen");
+        let drawn = terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .expect("a frame");
+        let named = crate::picture::named_in(drawn.buffer);
+
+        assert_eq!(named.len(), 1);
+        let owed = crate::picture::Loaded::default().owed(&named, |id| app.sharp_picture(id));
+        assert!(owed.starts_with("\x1b_Ga=t,f=100,"), "{owed:?}");
     }
 
     #[test]

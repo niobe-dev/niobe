@@ -1613,6 +1613,18 @@ pub fn svg(app: &mut App, width: u16, height: u16) -> String {
 /// bridge makes one of an image a tool returned: larger than a thumbnail, so
 /// one a terminal that draws pixels is sent.
 pub fn sharp_picture() -> niobe_core::thumbnail::Thumbnail {
+    niobe_core::thumbnail::Thumbnail::of(&wide_png()).expect("a PNG decodes")
+}
+
+/// The image [`sharp_picture`] is a picture of, as one attached to a prompt.
+pub fn sharp_image() -> niobe_core::image::Image {
+    niobe_core::image::Image::from_bytes(wide_png())
+        .expect("a PNG signature")
+        .thumbnailed()
+}
+
+/// A PNG of 960 × 480 pixels, its left half red and its right half blue.
+fn wide_png() -> Vec<u8> {
     let row: Vec<u8> = (0..960)
         .flat_map(|x| match x < 480 {
             true => [200, 30, 30],
@@ -1628,7 +1640,7 @@ pub fn sharp_picture() -> niobe_core::thumbnail::Thumbnail {
         .write_image_data(&row.repeat(480))
         .expect("as many pixels as the sides say");
     writer.finish().expect("an image written whole");
-    niobe_core::thumbnail::Thumbnail::of(&bytes).expect("a PNG decodes")
+    bytes
 }
 
 /// The character a terminal fills with a part of a picture, by the kitty

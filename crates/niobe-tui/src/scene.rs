@@ -240,7 +240,7 @@ fn mix(n: u64) -> u64 {
 /// A number from `seed` for the `n`th thing in the stream `stream` names, so two
 /// streams drawn from one seed do not move in step. Not cryptographic: it
 /// picks where a scene puts a tower or a light.
-fn key(seed: u64, stream: u64, n: u64) -> u64 {
+pub(crate) fn key(seed: u64, stream: u64, n: u64) -> u64 {
     mix(seed ^ mix(stream) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 

@@ -83,6 +83,7 @@ mod scene;
 pub mod screen;
 mod select;
 mod separate;
+mod shelf;
 pub mod shell;
 mod slash;
 pub mod snapshots;

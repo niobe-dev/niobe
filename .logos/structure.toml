@@ -116,6 +116,7 @@ holds = [
     "crates/niobe-tui/src/slash.rs",
     "crates/niobe-tui/src/history.rs",
     "crates/niobe-tui/src/images.rs",
+    "crates/niobe-tui/src/shelf.rs",
     "crates/niobe-tui/src/written.rs",
     "crates/niobe-tui/src/aside.rs",
     "crates/niobe-tui/src/goal.rs",

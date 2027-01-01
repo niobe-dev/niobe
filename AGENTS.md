@@ -548,7 +548,13 @@ reviewers that encode both, for an agent working in this tree.
   or the file a dropped path names — whole, from the root or `~/`, as a terminal types a drop, a
   relative path pasted staying text — and what numbers each and sends it with the prompt
   it was attached in, where that still holds its placeholder — never with a recalled prompt that
-  names its number — `history.rs` the one it asks for the repository's earlier
+  names its number — `shelf.rs` draws the pictures of those the prompt would be sent with in a row
+  above it, each numbered as its placeholder is, at most six rows tall, the newest where not all
+  fit and the rest counted, one with no picture a still tile, and for each still being read a tile holding a picture's outline that
+  a band of light crosses by the clock, which gives way to the picture cell by cell over 450 ms,
+  the loop drawing at its busy tick until then — none while the bar edits a search or a command, a
+  question waits or the prompt is one the shell answers itself, nor in the sixteen names, where the rule above the composer says with a
+  spinner that an image is being read — `history.rs` the one it asks for the repository's earlier
   sessions — and the walk Up and Down take through earlier prompts from the composer's first and
   last row, the draft set aside and given back, by Down past the newest or by Esc while the rule
   above the composer says the prompt in it is a recalled one, or, once the prompt shown is sent or
@@ -1831,7 +1837,7 @@ Where tests live:
     `UPDATE_SNAPSHOTS=1 cargo test -p niobe-tui --test shell` and **read the diff** of the
     snapshot files before accepting it. The session both draw is in `tests/common/mod.rs`.
   - `niobe-tui/tests/frame_budget.rs` times a 200×60 resize, a resize of a reply quoted thousands
-    deep, a resize of a paragraph of thousands of links, a resize of linked images nested thousands deep, and the steady redraw of a long session of markdown replies, and a resize of a session that read 400 pictures, each as large as a thumbnail is kept, and of one that read as many sharp ones, drawn as placeholders, and the scene an empty session pane shows in every theme, played and resized to a new size each frame, against a 16 ms budget, and a
+    deep, a resize of a paragraph of thousands of links, a resize of linked images nested thousands deep, and the steady redraw of a long session of markdown replies, and a resize of a session that read 400 pictures, each as large as a thumbnail is kept, and of one that read as many sharp ones, drawn as placeholders, and a key typed into a full prompt under forty attached images and the tile of one being read, and the scene an empty session pane shows in every theme, played and resized to a new size each frame, against a 16 ms budget, and a
     frame of a 2,000-turn session in which nothing changed against 2 ms, and a reply streaming at
     its end, a fragment folded before each frame, in a built-in theme and in a user's whose scene
     is the largest flipbook a theme file holds, against 16 ms, and a long line typed or pasted into

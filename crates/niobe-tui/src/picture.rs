@@ -47,7 +47,7 @@ const MOST_ENLARGED: usize = 4;
 const PIXELS_A_CELL: usize = 9;
 
 /// The upper half of a cell, coloured by its foreground.
-const UPPER_HALF: &str = "▀";
+pub(crate) const UPPER_HALF: &str = "▀";
 
 /// The character a terminal that draws pixels fills with a part of a picture:
 /// which picture its foreground says, at which size its underline colour, and
@@ -102,18 +102,42 @@ pub fn lines(
     drawing: Drawing,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let Some(under) = rgb_of(theme.pane_bg).or(match theme.fg {
+    lines_within(picture, (room, MOST_ROWS), drawing, theme)
+}
+
+/// What a picture is laid over in `theme`: the pane's own colour, or black
+/// where the pane is the terminal's and the rest is drawn in 24-bit colour.
+/// `None` where the theme is drawn in the sixteen names, and draws none.
+pub(crate) fn ground(theme: &Theme) -> Option<(u8, u8, u8)> {
+    rgb_of(theme.pane_bg).or(match theme.fg {
         Color::Rgb(..) => Some((0, 0, 0)),
         _ => None,
-    }) else {
+    })
+}
+
+/// Whether a picture is drawn at all in `theme`.
+pub(crate) fn draws(theme: &Theme) -> bool {
+    ground(theme).is_some()
+}
+
+/// The rows [`lines`] draws `picture` as, in no more than `room` columns and
+/// `rows` rows.
+pub(crate) fn lines_within(
+    picture: &Thumbnail,
+    (room, rows): (usize, usize),
+    drawing: Drawing,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let Some(under) = ground(theme) else {
         return Vec::new();
     };
     let room = room.min(MOST_COLUMNS);
+    let down = rows * 2;
     if let (Drawing::Pixels, Some(sharp)) = (drawing, picture.sharp()) {
         let sides = (usize::from(sharp.width()), usize::from(sharp.height()));
         let most = (
             room.min(sides.0.div_ceil(PIXELS_A_CELL)),
-            sides.1.div_ceil(PIXELS_A_CELL),
+            sides.1.div_ceil(PIXELS_A_CELL).min(down),
         );
         return match fitted(sides, most) {
             Some((columns, down)) => placeholders(id_of(sharp), columns, down.div_ceil(2)),
@@ -121,7 +145,10 @@ pub fn lines(
         };
     }
     let (width, height) = (usize::from(picture.width()), usize::from(picture.height()));
-    let most = (room.min(width * MOST_ENLARGED), height * MOST_ENLARGED);
+    let most = (
+        room.min(width * MOST_ENLARGED),
+        down.min(height * MOST_ENLARGED),
+    );
     let Some((columns, pixels_down)) = fitted((width, height), most) else {
         return Vec::new();
     };
@@ -426,7 +453,7 @@ fn fitted(
     (width, height): (usize, usize),
     (most_across, most_down): (usize, usize),
 ) -> Option<(usize, usize)> {
-    if most_across == 0 || width == 0 || height == 0 {
+    if most_across == 0 || most_down == 0 || width == 0 || height == 0 {
         return None;
     }
     let most_down = most_down.min(MOST_ROWS * 2);
@@ -440,7 +467,7 @@ fn fitted(
 }
 
 /// `colour` at `opacity` over `under`.
-fn over(colour: (u8, u8, u8), opacity: u8, under: (u8, u8, u8)) -> (u8, u8, u8) {
+pub(crate) fn over(colour: (u8, u8, u8), opacity: u8, under: (u8, u8, u8)) -> (u8, u8, u8) {
     let mix = |top: u8, bottom: u8| {
         let (top, bottom, a) = (u32::from(top), u32::from(bottom), u32::from(opacity));
         u8::try_from((top * a + bottom * (255 - a) + 127) / 255).unwrap_or(u8::MAX)
@@ -452,7 +479,9 @@ fn over(colour: (u8, u8, u8), opacity: u8, under: (u8, u8, u8)) -> (u8, u8, u8) 
     )
 }
 
-fn rgb_of(colour: Color) -> Option<(u8, u8, u8)> {
+/// The red, green and blue of a colour given as such; `None` for one of the
+/// sixteen names.
+pub(crate) fn rgb_of(colour: Color) -> Option<(u8, u8, u8)> {
     match colour {
         Color::Rgb(r, g, b) => Some((r, g, b)),
         _ => None,

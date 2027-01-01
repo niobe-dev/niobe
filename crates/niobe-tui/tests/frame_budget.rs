@@ -19,7 +19,7 @@ mod common;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen, sharp_picture};
+use common::{MARKDOWN_REPLY, at_work, hunk, running_session, screen, sharp_image, sharp_picture};
 use niobe_core::event::Event;
 use niobe_tui::app::{App, Arrival, COMPOSER_CAP, WorkingFile};
 use niobe_tui::theme::{Depth, builtins};
@@ -1808,6 +1808,63 @@ fn a_key_typed_into_a_prompt_at_the_composer_cap_lands_and_draws_inside_a_frame_
         median <= FRAME_BUDGET,
         "a key typed into a {COMPOSER_CAP}-byte line took {median:?} to land and draw, over \
          the {FRAME_BUDGET:?} budget"
+    );
+}
+
+/// The same with forty images attached to the prompt and one more being read,
+/// whose tile moves with every frame: what is drawn above the prompt is found
+/// by reading the whole of it.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a key is timed in an optimised build")]
+fn a_key_typed_into_a_full_prompt_under_its_images_lands_and_draws_inside_a_frame_budget() {
+    let _alone = ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    let at = |frame: usize| {
+        let since = Duration::from_millis(1_000 + 33 * frame as u64);
+        Some(niobe_tui::clock::Stamp::new(
+            std::time::UNIX_EPOCH + since,
+            None,
+        ))
+    };
+    let mut app = running_session()
+        .with_depth(Depth::TrueColour)
+        .with_theme(niobe_tui::theme::cyber());
+    app.tick(now, at(0));
+    for _ in 0..40 {
+        app.fetched(niobe_tui::images::Fetched {
+            source: niobe_tui::images::Source::Clipboard,
+            image: Ok(sharp_image()),
+        });
+    }
+    app.on_paste("");
+    let typed = app.composed().len();
+    app.on_paste(&typed_line(COMPOSER_CAP - FRAMES - typed));
+    let drawn = screen(&mut app, 200, 60);
+    // Each of the newest is 24 columns and the tile 18, in a row of halves.
+    assert!(
+        drawn.contains(&format!("#40 {}      {}", "▀".repeat(24), "▀".repeat(18))),
+        "the newest of them, then the tile:\n{drawn}"
+    );
+
+    let mut times: Vec<Duration> = (1..=FRAMES)
+        .map(|frame| {
+            let started = Instant::now();
+            app.tick(now, at(frame));
+            app.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            let _ = screen(&mut app, 200, 60);
+            started.elapsed()
+        })
+        .collect();
+    assert_eq!(app.composed().len(), COMPOSER_CAP, "every key landed");
+    times.sort_unstable();
+    let median = times[FRAMES / 2];
+
+    assert!(
+        median <= FRAME_BUDGET,
+        "a key typed into a full prompt under forty images took {median:?} to land and draw, \
+         over the {FRAME_BUDGET:?} budget"
     );
 }
 

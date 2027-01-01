@@ -692,13 +692,14 @@ fn take_back_pictures(
 /// How long the loop waits for a key before it draws again.
 ///
 /// An image asked for is looked for again soon, as a reply is: the operator
-/// is waiting to see it land in the prompt. The scene in an empty session
+/// is waiting to see it land in the prompt, and its tile moves until it does
+/// and while it comes up. The scene in an empty session
 /// pane is drawn at its own frame while it plays, and never less often than
 /// an idle shell draws.
 fn wait_for(producing: bool, app: &App) -> Duration {
     // A shell on screen echoes each key typed into it, which a tick of its
     // own would show a tenth of a second late.
-    if producing || app.fetching_image() || app.console_on_screen() {
+    if producing || app.image_moving() || app.console_on_screen() {
         return BUSY_TICK;
     }
     app.scene_frame().map_or(TICK, |frame| frame.min(TICK))
@@ -5563,6 +5564,32 @@ mod tests {
         let mut typing = scene(crate::theme::neo());
         typing.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         assert_eq!(wait_for(false, &typing), TICK);
+    }
+
+    /// The tile of an image being read moves, and so does the picture coming
+    /// up in its place; once it is whole nothing does.
+    #[test]
+    fn the_loop_draws_an_image_landing_at_the_busy_tick_and_then_rests() {
+        let now = Instant::now();
+        let at = |millis| {
+            let at = std::time::UNIX_EPOCH + Duration::from_millis(millis);
+            Some(crate::clock::Stamp::new(at, None))
+        };
+        let mut app = App::new(Repo::default()).attached();
+        let mut clipboard = Clipboard {
+            image: Some(screenshot()),
+            ..Clipboard::default()
+        };
+        app.tick(now, at(1_000));
+        app.on_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert_eq!(wait_for(false, &app), BUSY_TICK);
+
+        fetch_images(&mut app, &mut clipboard);
+        fold_images(&mut app, &mut clipboard);
+        app.tick(now, at(1_449));
+        assert_eq!(wait_for(false, &app), BUSY_TICK);
+        app.tick(now, at(1_450));
+        assert_eq!(wait_for(false, &app), TICK);
     }
 
     #[test]

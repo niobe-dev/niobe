@@ -12095,10 +12095,22 @@ fn a_picture_is_not_drawn_where_the_theme_is_drawn_in_sixteen_colours() {
 /// A whole PNG of one red pixel, as `zlib` and the PNG chunk layout write it.
 const RED_PIXEL_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x38\x21\x27\xf7\x1f\x00\x04\xba\x02\x04\x3e\x57\x1f\xc7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
 
+/// The image [`RED_PIXEL_PNG`] holds, with its picture, as the binary fetches
+/// the one on the clipboard.
+fn red_pixel_fetched() -> niobe_tui::images::Fetched {
+    let image = niobe_core::image::Image::from_bytes(RED_PIXEL_PNG.to_vec())
+        .expect("a PNG signature")
+        .thumbnailed();
+    niobe_tui::images::Fetched {
+        source: niobe_tui::images::Source::Clipboard,
+        image: Ok(image),
+    }
+}
+
 /// A prompt sent with the image on the clipboard attached, the image fetched
 /// with its picture as the binary fetches it.
 fn session_that_sent_a_picture() -> App {
-    use niobe_tui::images::{Fetched, Source};
+    use niobe_tui::images::Source;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let mut app = App::new(Repo {
@@ -12110,13 +12122,7 @@ fn session_that_sent_a_picture() -> App {
     .with_theme(cyber());
     app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
     assert_eq!(app.take_image_requests(), [Source::Clipboard]);
-    let image = niobe_core::image::Image::from_bytes(RED_PIXEL_PNG.to_vec())
-        .expect("a PNG signature")
-        .thumbnailed();
-    app.fetched(Fetched {
-        source: Source::Clipboard,
-        image: Ok(image),
-    });
+    app.fetched(red_pixel_fetched());
     for c in " what is wrong here?".chars() {
         app.type_into_composer(ratatui_textarea::Input {
             key: ratatui_textarea::Key::Char(c),
@@ -12148,6 +12154,154 @@ fn an_image_sent_with_a_prompt_is_drawn_under_its_bubble() {
         picture > bubble,
         "the picture is under the bubble:\n{frame}"
     );
+}
+
+/// A running session in `depth`, its prompt begun and Ctrl+V pressed in it.
+fn session_reading_an_image(depth: Depth) -> App {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = running_session().with_depth(depth).with_theme(cyber());
+    app.on_paste("look at ");
+    app.on_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+    app
+}
+
+/// The row of `frame` holding `words`.
+fn row_of(frame: &str, words: &str) -> usize {
+    frame
+        .lines()
+        .position(|line| line.contains(words))
+        .unwrap_or_else(|| panic!("no row holds {words:?}:\n{frame}"))
+}
+
+#[test]
+fn an_attached_image_is_drawn_above_the_prompt_until_its_placeholder_is_deleted() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let red = Color::Rgb(200, 30, 30);
+    let mut app = session_reading_an_image(Depth::TrueColour);
+    app.fetched(red_pixel_fetched());
+    assert!(
+        !upper_halves(&mut app).contains(&red),
+        "the tile gives way to it, and has not begun to"
+    );
+    let landed = app.stamp().expect("the session has a clock").at();
+    let later = landed + std::time::Duration::from_millis(450);
+    app.tick(
+        std::time::Instant::now(),
+        Some(niobe_tui::clock::Stamp::new(later, None)),
+    );
+
+    let frame = screen(&mut app, 120, 30);
+    assert!(
+        row_of(&frame, "#1 ▀▀▀▀") < row_of(&frame, "look at [Image #1]"),
+        "the picture is above the prompt:\n{frame}"
+    );
+    assert!(upper_halves(&mut app).contains(&red), "{frame}");
+
+    while app.composed().contains('[') {
+        app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    }
+    let frame = screen(&mut app, 120, 30);
+    assert!(!frame.contains("#1 ▀"), "{frame}");
+    assert!(!upper_halves(&mut app).contains(&red), "{frame}");
+}
+
+#[test]
+fn an_image_being_read_is_a_tile_above_the_prompt_and_no_words() {
+    let mut app = session_reading_an_image(Depth::TrueColour);
+
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(
+        row_of(&frame, &"▀".repeat(18)) < row_of(&frame, "look at "),
+        "{frame}"
+    );
+    assert!(!frame.contains("eading the image"), "{frame}");
+}
+
+/// Where no tile is drawn the rule above the prompt says what is going on,
+/// with the spinner that says the shell is alive.
+#[test]
+fn an_image_being_read_where_no_picture_is_drawn_is_said_on_the_rule() {
+    let sixteen = screen(&mut session_reading_an_image(Depth::Sixteen), 120, 30);
+    assert!(sixteen.contains("─ ⠋ reading the image ─"), "{sixteen}");
+
+    let mut done = session_reading_an_image(Depth::Sixteen);
+    done.fetched(red_pixel_fetched());
+    let done = screen(&mut done, 120, 30);
+    assert!(!done.contains("reading the image"), "{done}");
+}
+
+#[test]
+fn two_images_being_read_are_counted_on_the_rule() {
+    let mut app = session_reading_an_image(Depth::Sixteen);
+    app.on_paste("");
+
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(frame.contains("─ ⠋ reading 2 images ─"), "{frame}");
+}
+
+/// The rows are the question's while it waits, and the bar the search's
+/// while one is open; the picture is back once they are done with.
+#[test]
+fn a_question_or_a_search_takes_the_picture_off_the_shelf_until_it_is_done() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let with_an_image = |app: App| {
+        let mut app = app.with_depth(Depth::TrueColour).with_theme(cyber());
+        app.fetched(red_pixel_fetched());
+        app
+    };
+    let shelved = |app: &mut App| screen(app, 120, 30).contains("#1 ▀▀▀▀");
+
+    let mut asked = with_an_image(session_asking_questions());
+    assert!(asked.asking().is_some());
+    assert!(!shelved(&mut asked));
+
+    let mut searching = with_an_image(running_session());
+    assert!(shelved(&mut searching));
+    searching.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    assert!(searching.finding().is_some());
+    assert!(!shelved(&mut searching));
+    searching.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(shelved(&mut searching));
+}
+
+/// A side question is put without the images of the prompt it is typed as.
+#[test]
+fn an_image_a_side_question_would_not_take_is_not_shown_as_going_with_it() {
+    let mut app = running_session()
+        .with_depth(Depth::TrueColour)
+        .with_theme(cyber());
+    app.on_paste("/btw what is ");
+    app.fetched(red_pixel_fetched());
+
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(frame.contains("/btw what is [Image #1]"), "{frame}");
+    assert!(!frame.contains("#1 ▀"), "{frame}");
+}
+
+/// A `!` command takes no image, so none is shown as going with it.
+#[test]
+fn a_command_typed_over_an_image_being_read_shows_no_tile() {
+    let mut app = running_session()
+        .runs_commands()
+        .with_depth(Depth::TrueColour)
+        .with_theme(cyber());
+    app.on_paste("");
+    app.on_key(ratatui::crossterm::event::KeyEvent::new(
+        ratatui::crossterm::event::KeyCode::Char('!'),
+        ratatui::crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(app.shell_mode());
+
+    let frame = screen(&mut app, 120, 30);
+
+    assert!(!frame.contains(&"▀".repeat(18)), "{frame}");
+    assert!(frame.contains("reading the image"), "{frame}");
 }
 
 /// The Terminal view: a title row naming the program the shell runs and

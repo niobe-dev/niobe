@@ -23,7 +23,9 @@
 //!
 //! What is attached is written into the prompt as `[Image #N]`, where it went,
 //! numbered across the session as Claude Code numbers them, and sent with the
-//! turn. Deleting the placeholder before sending drops the image.
+//! turn. Deleting the placeholder before sending drops the image. Until it is
+//! sent its picture is drawn above the prompt, and a tile where it will land
+//! while it is read ([`crate::shelf`]).
 //!
 //! An image belongs to the text it was attached in, not to its number: a
 //! prompt recalled from an earlier session numbered its own images from one,
@@ -42,6 +44,9 @@ use std::collections::VecDeque;
 
 use niobe_core::image::{Image, placeholder, placeholders_in};
 use niobe_core::thumbnail::Thumbnail;
+
+use crate::clock::Stamp;
+use crate::shelf::Reading;
 
 /// The key that attaches the image on the clipboard, as the help names it.
 pub const PASTE_KEY: &str = "Ctrl+V";
@@ -145,12 +150,11 @@ pub(crate) struct Attachments {
     composing: DraftId,
     /// The last text given an id.
     drafts: u64,
-    /// Attached to a prompt not yet sent, with the text each belongs to,
-    /// oldest first.
-    waiting: Vec<(DraftId, u32, Image)>,
+    /// Attached to a prompt not yet sent, oldest first.
+    waiting: Vec<Waiting>,
     /// Asked for since the event loop last looked.
     asked: Vec<Source>,
-    /// Asked for and not yet handed back, so the bar can say one is coming.
+    /// Asked for and not yet handed back, each drawn as a tile above the prompt.
     fetching: usize,
     /// Each pasted path asked for and not yet handed back, with the paste it
     /// was read from, oldest first.
@@ -161,6 +165,17 @@ pub(crate) struct Attachments {
     /// The picture each image attached is drawn as, by its number, oldest
     /// first and no more than [`MOST_PICTURES`] of them.
     pictures: VecDeque<(u32, Thumbnail)>,
+}
+
+/// An image attached to a prompt not yet sent.
+#[derive(Debug)]
+struct Waiting {
+    /// The text it belongs to.
+    draft: DraftId,
+    number: u32,
+    image: Image,
+    /// When it was read, where the shell had a clock.
+    landed: Option<Stamp>,
 }
 
 /// The most pictures of attached images a session keeps to draw under the
@@ -187,6 +202,14 @@ impl Attachments {
         std::mem::take(&mut self.asked)
     }
 
+    /// The images asked for that have not come back yet.
+    pub(crate) fn reading(&self) -> Reading {
+        Reading {
+            count: self.fetching,
+            next: self.last.saturating_add(1),
+        }
+    }
+
     /// Whether an image asked for has not come back yet.
     pub(crate) fn fetching(&self) -> bool {
         self.fetching > 0
@@ -204,8 +227,8 @@ impl Attachments {
     }
 
     /// Attaches `image` to the prompt being written, and returns the
-    /// placeholder that stands for it there.
-    pub(crate) fn attach(&mut self, image: Image) -> String {
+    /// placeholder that stands for it there. `landed` is when it was read.
+    pub(crate) fn attach(&mut self, image: Image, landed: Option<Stamp>) -> String {
         self.last = self.last.saturating_add(1);
         if let Some(picture) = image.thumbnail() {
             if self.pictures.len() == MOST_PICTURES {
@@ -213,7 +236,12 @@ impl Attachments {
             }
             self.pictures.push_back((self.last, picture.clone()));
         }
-        self.waiting.push((self.composing, self.last, image));
+        self.waiting.push(Waiting {
+            draft: self.composing,
+            number: self.last,
+            image,
+            landed,
+        });
         placeholder(self.last)
     }
 
@@ -232,6 +260,40 @@ impl Attachments {
                     .map(|(_, picture)| picture.clone())
             })
             .collect()
+    }
+
+    /// Whether an image waits to be sent, whatever text it belongs to.
+    pub(crate) fn any_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Each image sending `text`, the composer's, would send, in the order
+    /// they were attached: its number, its picture where it has one, and
+    /// when it was read.
+    pub(crate) fn to_send(&self, text: &str) -> Vec<(u32, Option<&Thumbnail>, Option<Stamp>)> {
+        let sent = named(&[(self.composing, text)]);
+        self.waiting
+            .iter()
+            .filter(|waiting| waiting.is_named_in(&sent))
+            .map(|waiting| {
+                let picture = self
+                    .pictures
+                    .iter()
+                    .find(|(number, _)| *number == waiting.number)
+                    .map(|(_, picture)| picture);
+                (waiting.number, picture, waiting.landed)
+            })
+            .collect()
+    }
+
+    /// When the newest image waiting to be sent was read.
+    pub(crate) fn last_landed(&self) -> Option<Stamp> {
+        self.waiting.last()?.landed
+    }
+
+    /// The pictures kept.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Thumbnail> {
+        self.pictures.iter().map(|(_, picture)| picture)
     }
 
     /// The pictures kept, to let go of the sharp ones among them.
@@ -281,15 +343,14 @@ impl Attachments {
     /// and comes back to the composer after; its images come back with it,
     /// whatever the recalled prompt names.
     pub(crate) fn take_sent(&mut self, text: &str, kept: &[(DraftId, &str)]) -> Vec<Image> {
-        let sent = (self.composing, text);
+        let sent = named(&[(self.composing, text)]);
+        let kept = named(kept);
         let (images, waiting) = std::mem::take(&mut self.waiting)
             .into_iter()
-            .filter(|(draft, number, _)| {
-                named_in(&[sent], *draft, *number) || named_in(kept, *draft, *number)
-            })
-            .partition::<Vec<_>, _>(|(draft, number, _)| named_in(&[sent], *draft, *number));
+            .filter(|waiting| waiting.is_named_in(&sent) || waiting.is_named_in(&kept))
+            .partition::<Vec<_>, _>(|waiting| waiting.is_named_in(&sent));
         self.waiting = waiting;
-        images.into_iter().map(|(_, _, image)| image).collect()
+        images.into_iter().map(|waiting| waiting.image).collect()
     }
 
     /// Notes a turn handed on with `images`, its own, behind every turn
@@ -302,8 +363,8 @@ impl Attachments {
     /// Drops what is attached to a prompt that will not be sent, keeping what
     /// a draft in `kept` names.
     pub(crate) fn discard(&mut self, kept: &[(DraftId, &str)]) {
-        self.waiting
-            .retain(|(draft, number, _)| named_in(kept, *draft, *number));
+        let kept = named(kept);
+        self.waiting.retain(|waiting| waiting.is_named_in(&kept));
     }
 
     /// The images of the oldest prompt sent and not yet handed on.
@@ -312,12 +373,21 @@ impl Attachments {
     }
 }
 
-/// Whether image `number`, attached to `draft`, is named by that draft's
-/// text among `texts`.
-fn named_in(texts: &[(DraftId, &str)], draft: DraftId, number: u32) -> bool {
+/// The images each of `texts` names, by the draft it is.
+fn named(texts: &[(DraftId, &str)]) -> Vec<(DraftId, Vec<u32>)> {
     texts
         .iter()
-        .any(|(holder, text)| *holder == draft && placeholders_in(text).contains(&number))
+        .map(|(draft, text)| (*draft, placeholders_in(text)))
+        .collect()
+}
+
+impl Waiting {
+    /// Whether the text it was attached to is among `texts` and names it.
+    fn is_named_in(&self, texts: &[(DraftId, Vec<u32>)]) -> bool {
+        texts
+            .iter()
+            .any(|(draft, numbers)| *draft == self.draft && numbers.contains(&self.number))
+    }
 }
 
 /// The extensions a pasted path is taken as an image by, as Claude Code
@@ -597,9 +667,9 @@ mod tests {
     #[test]
     fn a_prompt_sends_the_images_it_still_names_in_the_order_attached() {
         let mut attachments = Attachments::default();
-        let first = attachments.attach(image(b"1"));
-        let second = attachments.attach(image(b"2"));
-        let third = attachments.attach(image(b"3"));
+        let first = attachments.attach(image(b"1"), None);
+        let second = attachments.attach(image(b"2"), None);
+        let third = attachments.attach(image(b"3"), None);
         assert_eq!(
             (first.as_str(), second.as_str()),
             ("[Image #1]", "[Image #2]")
@@ -615,10 +685,10 @@ mod tests {
     #[test]
     fn each_prompt_takes_its_own_images() {
         let mut attachments = Attachments::default();
-        let first = attachments.attach(image(b"1"));
+        let first = attachments.attach(image(b"1"), None);
         send(&mut attachments, &first, &[]);
         send(&mut attachments, "no image", &[]);
-        let third = attachments.attach(image(b"3"));
+        let third = attachments.attach(image(b"3"), None);
         send(&mut attachments, &third, &[]);
 
         assert_eq!(attachments.take_turn(), vec![image(b"1")]);
@@ -632,13 +702,13 @@ mod tests {
         let mut attachments = Attachments::default();
         attachments.seen("before: [Image #3] and [Image #1]");
         attachments.seen("nothing here");
-        assert_eq!(attachments.attach(image(b"4")), "[Image #4]");
+        assert_eq!(attachments.attach(image(b"4"), None), "[Image #4]");
     }
 
     #[test]
     fn a_discarded_prompt_sends_nothing_it_had() {
         let mut attachments = Attachments::default();
-        let first = attachments.attach(image(b"1"));
+        let first = attachments.attach(image(b"1"), None);
         attachments.discard(&[]);
         send(&mut attachments, &first, &[]);
         assert_eq!(attachments.take_turn(), Vec::new());
@@ -647,7 +717,7 @@ mod tests {
     #[test]
     fn the_images_a_draft_set_aside_names_wait_for_it_to_be_sent() {
         let mut attachments = Attachments::default();
-        let first = attachments.attach(image(b"1"));
+        let first = attachments.attach(image(b"1"), None);
         let draft = format!("{first} what is this");
         let set_aside = attachments.composing();
         attachments.compose_anew();
@@ -664,7 +734,7 @@ mod tests {
     #[test]
     fn a_prompt_naming_a_drafts_image_by_its_number_does_not_take_it() {
         let mut attachments = Attachments::default();
-        let first = attachments.attach(image(b"1"));
+        let first = attachments.attach(image(b"1"), None);
         let draft = format!("look at {first}");
         let set_aside = attachments.composing();
         attachments.compose_anew();
@@ -733,9 +803,9 @@ mod tests {
     #[test]
     fn a_prompt_has_the_picture_of_each_image_it_names_once() {
         let mut attachments = Attachments::default();
-        attachments.attach(pictured());
-        attachments.attach(image(b"no picture"));
-        attachments.attach(pictured());
+        attachments.attach(pictured(), None);
+        attachments.attach(image(b"no picture"), None);
+        attachments.attach(pictured(), None);
 
         assert_eq!(
             attachments.pictures_in("[Image #1] and [Image #1]").len(),
@@ -746,11 +816,38 @@ mod tests {
         assert_eq!(attachments.pictures_in("[Image #4] no image").len(), 0);
     }
 
+    /// What is drawn above the prompt is what sending it would send: not an
+    /// image whose placeholder is gone, nor one of another draft a recalled
+    /// prompt happens to number.
+    #[test]
+    fn the_images_to_send_are_those_sending_the_text_sends_pictured_or_not() {
+        let mut attachments = Attachments::default();
+        attachments.attach(pictured(), None);
+        attachments.attach(image(b"no picture"), None);
+        attachments.attach(pictured(), None);
+        let numbers = |attachments: &Attachments, text: &str| -> Vec<(u32, bool)> {
+            attachments
+                .to_send(text)
+                .iter()
+                .map(|(number, picture, _)| (*number, picture.is_some()))
+                .collect()
+        };
+
+        assert_eq!(
+            numbers(&attachments, "[Image #3] [Image #2] [Image #1]"),
+            [(1, true), (2, false), (3, true)]
+        );
+        assert_eq!(numbers(&attachments, "only [Image #3]"), [(3, true)]);
+
+        attachments.compose_anew();
+        assert_eq!(numbers(&attachments, "recalled: [Image #1]"), []);
+    }
+
     #[test]
     fn only_the_newest_pictures_are_kept() {
         let mut attachments = Attachments::default();
         for _ in 0..=MOST_PICTURES {
-            attachments.attach(pictured());
+            attachments.attach(pictured(), None);
         }
 
         assert!(attachments.pictures_in("[Image #1]").is_empty());

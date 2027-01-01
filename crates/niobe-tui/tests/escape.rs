@@ -627,6 +627,21 @@ fn no_content_puts_a_control_or_a_direction_mark_on_the_terminal() {
             });
             app
         }));
+        // The same above the prompt, beside the payload typed there, while
+        // another image at a path holding it is read.
+        all.extend(check("image-preview", |p| {
+            let mut app = running_session()
+                .with_pictures(drawing)
+                .with_depth(niobe_tui::theme::Depth::TrueColour)
+                .with_theme(niobe_tui::theme::cyber());
+            app.on_paste(&format!("look {p} "));
+            app.fetched(niobe_tui::images::Fetched {
+                source: niobe_tui::images::Source::Clipboard,
+                image: Ok(common::sharp_image()),
+            });
+            app.on_paste(&format!("/tmp/{p}.png"));
+            app
+        }));
     }
     assert!(all.is_empty(), "{all:#?}");
 }
