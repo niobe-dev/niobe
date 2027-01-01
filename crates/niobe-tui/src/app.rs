@@ -134,6 +134,15 @@ impl Repo {
     }
 }
 
+/// Which files on disk an event says may have moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Moved<'e> {
+    /// The one at this path, which the session changed.
+    File(&'e str),
+    /// Any of them: a command ended, and nothing says what it did.
+    Any,
+}
+
 /// The indexes the shell keeps of a repository's working tree: the Changes
 /// pane's tree of what it changed, and the Editor's map of each change and
 /// the directories that hold one.
@@ -2372,6 +2381,8 @@ pub struct App {
     last_screen: Option<crate::screen::Screen>,
     /// The Editor view, kept as it was while another view is on screen.
     editor: crate::editor::Editor,
+    /// Whether the Editor came on screen since the loop last looked.
+    editor_shown: bool,
     /// The Logos view, kept the same way, and why Logos cannot be asked
     /// here, where it cannot, as the binary said when the shell started.
     logos: crate::logos_view::LogosView,
@@ -3289,6 +3300,7 @@ impl App {
             screen: crate::screen::Screen::default(),
             last_screen: None,
             editor: crate::editor::Editor::default(),
+            editor_shown: false,
             logos: crate::logos_view::LogosView::default(),
             console: crate::console_view::ConsoleView::default(),
             logos_absent: None,
@@ -10002,28 +10014,39 @@ impl App {
         Some((entry.head.as_str(), entry.calls.get(index)?))
     }
 
-    /// What `event`, just folded, says of the files the Editor has open: a
-    /// change the session made to one, or a shell command that ended — a
-    /// call's, the operator's `!` or one the backend ran in the background —
-    /// which may have changed any of them.
+    /// Takes in what `event`, just folded, says of the files the Editor has
+    /// open: see [`App::moved_by`].
+    fn editor_heard(&mut self, event: &Event) {
+        match self.moved_by(event) {
+            Some(Moved::File(path)) => self.editor.changed(path),
+            Some(Moved::Any) => self.editor.moved_all(),
+            None => {}
+        }
+    }
+
+    /// What `event`, once folded, says of the files on disk: a change the
+    /// session made to one, or a shell command that ended — a call's, the
+    /// operator's `!` or one the backend ran in the background — which may
+    /// have changed, added or removed any of them. What the Editor has open
+    /// and the repository as last read are both behind by it.
     ///
     /// Every event is named, so a new one is decided on here rather than
     /// passed over: one that can move a file the session was not told of
-    /// leaves the Editor showing what the file no longer holds.
-    fn editor_heard(&mut self, event: &Event) {
+    /// leaves the shell showing what the disk no longer holds.
+    pub(crate) fn moved_by<'e>(&self, event: &'e Event) -> Option<Moved<'e>> {
         match event {
-            // The Editor wrote it, and holds what it wrote.
-            Event::OperatorEdit { .. } | Event::EditsHanded { .. } => {}
             Event::FileChange {
                 path,
                 scope: niobe_core::ChangeScope::Project,
                 ..
-            } => self.editor.changed(path),
-            Event::ToolCallEnd { id, .. } if self.shell_calls.contains_key(id) => {
-                self.editor.moved_all();
-            }
-            Event::BackgroundCommandEnded { .. } => self.editor.moved_all(),
-            Event::FileChange {
+            } => Some(Moved::File(path)),
+            Event::ToolCallEnd { id, .. } if self.shell_calls.contains_key(id) => Some(Moved::Any),
+            Event::BackgroundCommandEnded { .. } => Some(Moved::Any),
+            // The Editor wrote it, and holds what it wrote.
+            Event::OperatorEdit { .. }
+            | Event::EditsHanded { .. }
+            // The agent's own notes are kept outside the repository.
+            | Event::FileChange {
                 scope: niobe_core::ChangeScope::AgentMemory,
                 ..
             }
@@ -10081,8 +10104,16 @@ impl App {
             | Event::LimitReached { .. }
             | Event::SignInNeeded { .. }
             | Event::Looked
-            | Event::Goal { .. } => {}
+            | Event::Goal { .. } => None,
         }
+    }
+
+    /// Whether the Editor came on screen since this was last asked, for the
+    /// loop to have the repository read again: whatever made a file while
+    /// another view was up — the Terminal view's shell, another program —
+    /// said nothing of it here.
+    pub(crate) fn take_editor_shown(&mut self) -> bool {
+        std::mem::take(&mut self.editor_shown)
     }
 
     /// The view on screen.
@@ -10106,6 +10137,7 @@ impl App {
             self.screen = screen;
         }
         if screen == crate::screen::Screen::Editor {
+            self.editor_shown = true;
             self.editor_listed();
         }
         // Where Logos cannot be asked, the view says why and asks nothing.

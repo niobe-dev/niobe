@@ -1080,10 +1080,18 @@ fn git_branch(from: &Path) -> Option<String> {
 const REFRESH: Duration = Duration::from_secs(2);
 
 /// How much of one core a repository this size may cost to keep on screen:
-/// the wait after a read is at least the read's own cost times this, so a tree
-/// where a read takes a second is read every twenty seconds rather than every
-/// two. A pane is not worth a core, and the operator's own build is.
+/// the wait after a read is at least the read's own cost ([`cost_of`]) times
+/// this, so a tree where a read takes a second of a processor is read every
+/// twenty seconds rather than every two. A pane is not worth a core, and the
+/// operator's own build is.
 const IDLE_SHARE: u32 = 20;
+
+/// The same where something said a file may have changed, which is worth more:
+/// a read asked for starts at once where the last one was this many times its
+/// own cost ago, and waits that out otherwise, so that agents running one
+/// command after another have a large repository read on a quarter of a core
+/// at most, and a small one within a fraction of a second.
+const ASKED_SHARE: u32 = 3;
 
 /// Reads the repository a session is running in, on a thread of its own.
 ///
@@ -1210,6 +1218,44 @@ pub fn watch(
     }
 }
 
+/// What a read that took `wall` cost the machine: the CPU time the process and
+/// its children used while it ran, where that could be read.
+///
+/// Never more than `wall`: the rest of the process worked meanwhile, and a
+/// command of the operator's that ended then is counted whole. And not `wall`
+/// itself, which on a busy machine is mostly the wait for a processor: taken
+/// for the cost, it had a repository of a few files, whose read uses 50 ms of
+/// one, looked at every nine seconds while builds ran, and a new file missing
+/// from the Editor as long.
+fn cost_of(wall: Duration, cpu: Option<Duration>) -> Duration {
+    cpu.map_or(wall, |cpu| cpu.min(wall))
+}
+
+/// How long to wait after a read that cost `cost` before the next one, where
+/// nothing asks for one sooner.
+fn idle_after(cost: Duration) -> Duration {
+    REFRESH.max(cost.saturating_mul(IDLE_SHARE))
+}
+
+/// Waits after a read that cost `cost` until the next one is due, and says
+/// whether there is to be one: not once the shell has let go of the other end
+/// of `nudged`.
+fn wait_for_next(nudged: &Receiver<()>, cost: Duration) -> bool {
+    let read = Instant::now();
+    match nudged.recv_timeout(idle_after(cost)) {
+        Ok(()) => {
+            let due = cost.saturating_mul(ASKED_SHARE);
+            std::thread::sleep(due.saturating_sub(read.elapsed()));
+            // A turn changes many files and every one of them asks; they are
+            // drained into the single read that follows.
+            while nudged.try_recv().is_ok() {}
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
+
 /// Reads the repository until the shell stops asking.
 ///
 /// A read that failed sends nothing, which is what leaves the last read that
@@ -1225,7 +1271,7 @@ fn keep_reading(
     let mut counts = Counts::default();
 
     loop {
-        let began = Instant::now();
+        let (began, used) = (Instant::now(), crate::measure::cpu_used());
         let sent = match read(root, (name, opened), &mut counts).map(|repo| {
             let mut repo = indexed(repo, last.as_ref());
             if let Some(pulls) = pulls.as_mut() {
@@ -1243,14 +1289,11 @@ fn keep_reading(
         if sent.is_err() {
             return;
         }
-        let idle = REFRESH.max(began.elapsed().saturating_mul(IDLE_SHARE));
-
-        match nudged.recv_timeout(idle) {
-            // A turn changes many files and every one of them asks; they are
-            // drained into the single read that follows.
-            Ok(()) => while nudged.try_recv().is_ok() {},
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        let cpu = crate::measure::cpu_used()
+            .zip(used)
+            .map(|(now, then)| now.saturating_sub(then));
+        if !wait_for_next(nudged, cost_of(began.elapsed(), cpu)) {
+            return;
         }
     }
 }
@@ -4536,6 +4579,65 @@ mod tests {
             .map(|commit| commit.subject.as_str())
             .collect();
         assert_eq!(subjects, ["while it ran"]);
+    }
+
+    /// On a busy machine a read spends most of its time waiting for a
+    /// processor, which costs the operator's build nothing: a file made there
+    /// is listed as soon as on an idle one.
+    #[test]
+    fn a_read_is_paid_for_by_the_processor_it_used_and_not_by_how_long_it_waited() {
+        let ms = Duration::from_millis;
+        let idle = |wall, cpu| idle_after(cost_of(wall, cpu));
+        assert_eq!(idle(ms(450), Some(ms(60))), REFRESH);
+        assert_eq!(
+            idle(ms(3_000), Some(ms(1_000))),
+            ms(20_000),
+            "a tree that is dear to read is read seldom"
+        );
+        assert_eq!(
+            idle(ms(300), Some(ms(5_000))),
+            ms(6_000),
+            "what else the process ran meanwhile is not the read's"
+        );
+        assert_eq!(idle(ms(300), None), ms(6_000), "nobody could say");
+    }
+
+    /// A read asked for is not held until the idle wait is over, and one asked
+    /// for straight after another is held for that one's cost three times over,
+    /// taking in everything asked meanwhile.
+    #[test]
+    fn a_read_asked_for_waits_for_the_last_ones_cost_and_not_for_the_idle_wait() {
+        let (nudge, nudged) = channel();
+        let cost = Duration::from_millis(100);
+        for _ in 0..3 {
+            nudge.send(()).expect("the other end is held");
+        }
+
+        let asked = Instant::now();
+        assert!(wait_for_next(&nudged, cost), "there is another read");
+
+        let waited = asked.elapsed();
+        assert!(waited >= cost * ASKED_SHARE, "{waited:?}");
+        assert!(waited < idle_after(cost), "{waited:?}");
+        assert!(nudged.try_recv().is_err(), "one read answers all three");
+
+        drop(nudge);
+        assert!(!wait_for_next(&nudged, cost), "the session is over");
+    }
+
+    #[test]
+    fn a_file_made_after_the_first_read_is_listed_by_a_later_one() {
+        let dir = repository();
+        let work = dir.path().join("work");
+        let made = "made.txt".to_owned();
+        let mut watching = watch(&work, SystemTime::now(), false, None);
+        let first = within(&mut watching, Duration::from_secs(60)).expect("a read comes back");
+        assert!(!first.files.contains(&made));
+
+        std::fs::write(work.join(&made), "x\n").expect("the file is written");
+
+        let next = within(&mut watching, Duration::from_secs(60)).expect("another read comes");
+        assert!(next.files.contains(&made), "{next:?}");
     }
 
     #[test]

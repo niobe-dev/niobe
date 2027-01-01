@@ -433,21 +433,45 @@ fn named(path: &OsStr) -> String {
 fn children_took(wall: Duration) -> Option<Measured> {
     use nix::sys::resource::{UsageWho, getrusage};
     let usage = getrusage(UsageWho::RUSAGE_CHILDREN).ok()?;
-    // A time or a size below nothing is no reading, and no record is better
-    // than one that counts it as nothing.
+    let cpu = cpu_of(&usage)?;
+    // A size below nothing is no reading, as a time is.
+    let peak = u64::try_from(usage.max_rss()).ok()?;
+    Some(Measured {
+        cpu,
+        peak: peak.saturating_mul(RSS_UNIT),
+        wall,
+        pid: Some(std::process::id()),
+    })
+}
+
+/// The CPU time in `usage`, the program's own and the kernel's for it. A time
+/// below nothing is no reading, and none is better than one that counts it as
+/// nothing.
+#[cfg(unix)]
+fn cpu_of(usage: &nix::sys::resource::Usage) -> Option<Duration> {
     let micros = |time: nix::sys::time::TimeVal| -> Option<u64> {
         let seconds = u64::try_from(time.tv_sec()).ok()?;
         let micros = u64::try_from(time.tv_usec()).ok()?;
         Some(seconds.saturating_mul(1_000_000).saturating_add(micros))
     };
     let cpu = micros(usage.user_time())?.saturating_add(micros(usage.system_time())?);
-    let peak = u64::try_from(usage.max_rss()).ok()?;
-    Some(Measured {
-        cpu: Duration::from_micros(cpu),
-        peak: peak.saturating_mul(RSS_UNIT),
-        wall,
-        pid: Some(std::process::id()),
-    })
+    Some(Duration::from_micros(cpu))
+}
+
+/// The CPU time this process and every child it has waited for have used
+/// since it started, or `None` where that cannot be read.
+#[cfg(unix)]
+pub(crate) fn cpu_used() -> Option<Duration> {
+    use nix::sys::resource::{UsageWho, getrusage};
+    let own = cpu_of(&getrusage(UsageWho::RUSAGE_SELF).ok()?)?;
+    let children = cpu_of(&getrusage(UsageWho::RUSAGE_CHILDREN).ok()?)?;
+    Some(own.saturating_add(children))
+}
+
+/// The CPU time this process has used: read nowhere but on Unix.
+#[cfg(not(unix))]
+pub(crate) fn cpu_used() -> Option<Duration> {
+    None
 }
 
 /// What `ru_maxrss` counts in: bytes on macOS, kibibytes elsewhere.

@@ -1433,7 +1433,10 @@ reviewers that encode both, for an agent working in this tree.
   clone's, and where, in a work tree git answers in, `.niobe` leads to a name git cannot be
   asked about — not UTF-8 — or git answers whether either is tracked or ignored only with an
   error, which is never read as ignored — and
-  the `git` reads of the working tree made on a thread of its own as the shell's `Watch`,
+  the `git` reads of the working tree made on a thread of its own as the shell's `Watch` —
+  every two seconds or twenty times the CPU time the last one used, and sooner where the shell
+  says a file may have moved: the session changed one, a shell command of the agent's or the
+  operator's ended, or the Editor came on screen —
   each sent only where it differs from the last, with the shell's index of its files — the
   Editor's tree of them and the paths `@` completes from, lowercased — and of its working tree —
   the Changes pane's tree of it, the Editor's map of each change and the directories holding one —

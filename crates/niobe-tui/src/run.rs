@@ -478,12 +478,7 @@ fn event_loop<B: Backend<Error = io::Error>>(
             fold_logos(app, journal, logos);
             fold_console(app, console);
             fold_updates(app, journal, updates);
-            // Whatever a read of the repository has finished with since the last
-            // tick. Nothing is waited on here: an unfinished or failed read says
-            // nothing and the pane keeps what it had.
-            if let Some(repo) = watch.look() {
-                app.set_repo(repo);
-            }
+            fold_repository(app, watch);
             fold_commit(app, watch);
             // The same: a reading still being taken leaves the last one drawn.
             if let Some(reading) = resources.read() {
@@ -1439,6 +1434,20 @@ fn fold_commands(app: &mut App, shell: &mut dyn Shell, watch: &mut dyn Watch) {
     }
 }
 
+/// Takes in whatever a read of the repository has finished with since the
+/// last tick, and asks for another where the Editor came on screen, whose
+/// tree is the one place a file made elsewhere is looked for. Nothing is
+/// waited on: an unfinished or failed read says nothing and the panes keep
+/// what they had.
+fn fold_repository(app: &mut App, watch: &mut dyn Watch) {
+    if app.take_editor_shown() {
+        watch.changed();
+    }
+    if let Some(repo) = watch.look() {
+        app.set_repo(repo);
+    }
+}
+
 /// Folds in everything the backend has produced and keeps it, and says whether
 /// there was any so that the loop can look again sooner while a reply arrives.
 ///
@@ -1447,8 +1456,9 @@ fn fold_commands(app: &mut App, shell: &mut dyn Shell, watch: &mut dyn Watch) {
 /// through `take_produced`, which is the queue of what was done *here* and is
 /// what gets sent back to the backend.
 ///
-/// It is also where `watch` is told the backend changed a file, because this
-/// is the one place such a change is seen arriving; the operator's own
+/// It is also where `watch` is told the backend changed a file, or ran a
+/// command that may have, because this is the one place such a change is seen
+/// arriving; the operator's own
 /// commands tell it in [`fold_commands`].
 fn fold_backend(
     app: &mut App,
@@ -1468,10 +1478,11 @@ fn fold_backend(
     }
     for event in &events {
         app.apply(event);
-        // A file the session just wrote is a file the repository now reports
-        // differently, and waiting out the watch's own cadence would leave the
-        // pane behind the edit the operator just watched happen.
-        if matches!(event, SessionEvent::FileChange { .. }) {
+        // A file the session just wrote, or one a command of its own may have
+        // made, is a file the repository now reports differently, and waiting
+        // out the watch's own cadence would leave the panes behind what the
+        // operator just watched happen.
+        if app.moved_by(event).is_some() {
             watch.changed();
         }
         journal.append(event);
@@ -5505,6 +5516,90 @@ mod tests {
             watch.nudges, 1,
             "the edit the operator watched happen left the pane a cadence behind"
         );
+    }
+
+    /// The start and the end of a call the backend made to `name`.
+    fn call(name: &str) -> Vec<SessionEvent> {
+        let id = ToolCallId::new("toolu_1");
+        vec![
+            SessionEvent::ToolCallStart {
+                id: id.clone(),
+                name: name.to_owned(),
+                input: "{}".to_owned(),
+                summary: Some("touch new.txt".to_owned()),
+                agent: None,
+                touches: Vec::new(),
+            },
+            SessionEvent::ToolCallEnd {
+                id,
+                name: name.to_owned(),
+                input: "{}".to_owned(),
+                output: String::new(),
+                bytes: 0,
+                outcome: ToolOutcome::Ok,
+                summary: None,
+                exit_code: None,
+                error: None,
+                command: None,
+                untrimmed: None,
+                decided: None,
+                images: Vec::new(),
+            },
+        ]
+    }
+
+    /// How often the repository was asked for again once the backend
+    /// produced `events`.
+    fn nudges_for(events: Vec<SessionEvent>) -> usize {
+        let mut app = App::new(Repo::default()).attached();
+        let mut backend = Attached {
+            produces: events,
+            ..Attached::default()
+        };
+        let mut watch = Watching::default();
+        fold_backend(&mut app, &mut Kept::default(), &mut backend, &mut watch);
+        watch.nudges
+    }
+
+    /// A command may add, move or delete any file, and nothing else says
+    /// what it did.
+    #[test]
+    fn a_shell_command_of_the_agents_that_ended_asks_the_repository_to_be_read_again() {
+        assert_eq!(nudges_for(call("Bash")), 1);
+        let mut running = call("Bash");
+        running.truncate(1);
+        assert_eq!(nudges_for(running), 0, "it has done nothing yet");
+        assert_eq!(nudges_for(call("Read")), 0, "a read makes no file");
+    }
+
+    #[test]
+    fn a_background_command_that_ended_asks_the_repository_to_be_read_again() {
+        assert_eq!(
+            nudges_for(vec![SessionEvent::BackgroundCommandEnded {
+                id: ToolCallId::new("toolu_1"),
+                ended: None,
+            }]),
+            1
+        );
+    }
+
+    /// What made a file while another view was up told the shell nothing, so
+    /// the Editor opening asks once, and not on every frame it is drawn.
+    #[test]
+    fn the_editor_coming_on_screen_asks_the_repository_to_be_read_again_once() {
+        let mut app = App::new(Repo::default());
+        let mut watch = Watching::default();
+        fold_repository(&mut app, &mut watch);
+        assert_eq!(watch.nudges, 0);
+
+        app.on_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+        fold_repository(&mut app, &mut watch);
+        fold_repository(&mut app, &mut watch);
+        assert_eq!(watch.nudges, 1);
+
+        app.on_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+        fold_repository(&mut app, &mut watch);
+        assert_eq!(watch.nudges, 1, "the Session asks for nothing");
     }
 
     #[test]
