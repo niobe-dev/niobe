@@ -311,11 +311,14 @@ pub struct Copy<'a> {
     pub own: &'a Document,
     /// The `PostToolUse` hook `trim = true` adds, where it is on.
     pub trim: Option<Value>,
+    /// Logos' `logos`, where `hand_decisions = true` has it tell the agent of
+    /// the decisions on each file it opens ([`crate::logos::hooks`]).
+    pub logos: Option<&'a Path>,
 }
 
 /// Writes the copy `copy` describes into `launch`'s [`Copies`] and returns
-/// its path: the profile's own settings, the trim hook where there is one,
-/// and the gate on changes ([`verdict`]) after any `ConfigChange` hook the
+/// its path: the profile's own settings, the trim hook and Logos' where there
+/// are any, and the gate on changes ([`verdict`]) after any `ConfigChange` hook the
 /// profile has. A CLI started again within the session, and the sign-in, are
 /// handed the same copy, which nothing but this writes.
 ///
@@ -330,6 +333,9 @@ pub fn written(launch: &Launch, copy: &Copy<'_>) -> Result<String, String> {
     }
     add_hook(&mut document, CONFIG_CHANGE, gate(&launch.exe)).map_err(|p| refused(&p))?;
     add_hook(&mut document, PRE_TOOL_USE, agent_gate(&launch.exe)).map_err(|p| refused(&p))?;
+    for (event, entry) in copy.logos.into_iter().flat_map(crate::logos::hooks) {
+        add_hook(&mut document, event, entry).map_err(|p| refused(&p))?;
+    }
     let path = launch.copies.dir().join(settings_name(copy.profile));
     let text = serde_json::to_string_pretty(&document)
         .map_err(|e| format!("cannot write the settings with niobe's hooks added: {e}"))?;
@@ -868,6 +874,16 @@ mod tests {
     /// The copy of `own` written for the profile `max`, with `trim`'s hook
     /// where there is one.
     fn copied(launch: &Launch, own: Own, trim: Option<Value>) -> Result<String, String> {
+        copied_telling(launch, own, trim, None)
+    }
+
+    /// The same, with the hooks that run `logos` where there is one.
+    fn copied_telling(
+        launch: &Launch,
+        own: Own,
+        trim: Option<Value>,
+        logos: Option<&Path>,
+    ) -> Result<String, String> {
         let own = own.read()?;
         written(
             launch,
@@ -875,6 +891,7 @@ mod tests {
                 profile: "max",
                 own: &own,
                 trim,
+                logos,
             },
         )
     }
@@ -1048,6 +1065,46 @@ mod tests {
             r"'/opt/it'\''s/niobe' hook agent || exit 2"
         );
         assert_eq!(gate[0]["hooks"][0]["type"], "command");
+    }
+
+    /// A call waits on what it is told and no longer than five seconds, what
+    /// is prepared is prepared behind the agent, and a `logos` gone or failing
+    /// stops nothing, since 2 is the only status that would.
+    #[test]
+    fn the_hooks_that_hand_over_decisions_refuse_no_call_and_leave_the_gates_in_place() {
+        let launch = launch();
+        let logos = Path::new("/opt/it's/logos");
+
+        let path = copied_telling(&launch, Own::Nothing, None, Some(logos)).expect("written");
+
+        let copy = read(&path);
+        let calls = copy["hooks"]["PreToolUse"].as_array().expect("a list");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["matcher"], "Agent|Task");
+        assert_eq!(
+            calls[1]["matcher"],
+            "Read|Edit|Write|NotebookEdit|Grep|Bash"
+        );
+        let telling = &calls[1]["hooks"][0];
+        assert_eq!(
+            telling["command"],
+            r"'/opt/it'\''s/logos' hook pre-tool-use || exit 0"
+        );
+        assert_eq!(telling["timeout"], 5);
+        assert_eq!(telling.get("async"), None);
+        for (event, name) in [
+            ("SessionStart", "session-start"),
+            ("UserPromptSubmit", "user-prompt-submit"),
+        ] {
+            let preparing = &copy["hooks"][event][0]["hooks"][0];
+            assert_eq!(
+                preparing["command"],
+                format!(r"'/opt/it'\''s/logos' hook {name} || exit 0")
+            );
+            assert_eq!(preparing["async"], true, "{event}");
+            assert_eq!(preparing["timeout"], 600, "{event}");
+        }
+        assert!(copy["hooks"]["ConfigChange"].is_array());
     }
 
     #[test]

@@ -5547,6 +5547,7 @@ mod tests {
                 profile: "max",
                 own: &own,
                 trim: Some(crate::trim::hook_entry(&launch.exe, &trim)),
+                logos: None,
             },
         )?;
         std::fs::remove_file(&profile_settings).expect("the file was just written");

@@ -98,6 +98,14 @@
 //! hand_edits = false
 //! ```
 //!
+//! and whether the agent is handed the decisions Logos holds on a file as it
+//! opens it; off unless a file turns it on, which a file nobody trusted may
+//! not do, since the records are text others wrote that would reach a model:
+//!
+//! ```toml
+//! hand_decisions = true
+//! ```
+//!
 //! and whether the backend is asked to guess the operator's next prompt once
 //! each turn ends, which the shell offers in an empty composer; on unless a
 //! file turns it off, which a file nobody trusted may do and may not undo,
@@ -532,6 +540,7 @@ pub struct Config {
     resources: Option<bool>,
     hand_commands: Option<bool>,
     hand_edits: Option<bool>,
+    hand_decisions: Option<bool>,
     suggestions: Option<bool>,
     trim: Option<bool>,
     pull_requests: Option<bool>,
@@ -555,6 +564,9 @@ pub struct Config {
     /// Whether a file that has not been trusted says `hand_edits = true`,
     /// which is not in force.
     withheld_hand_edits: bool,
+    /// Whether a file that has not been trusted says `hand_decisions = true`,
+    /// which is not in force.
+    withheld_hand_decisions: bool,
     /// Whether a file that has not been trusted says `suggestions = true`,
     /// which is not in force.
     withheld_suggestions: bool,
@@ -720,6 +732,7 @@ impl Config {
         self.withheld_model_titles |= over.withheld_model_titles;
         self.withheld_hand_commands |= over.withheld_hand_commands;
         self.withheld_hand_edits |= over.withheld_hand_edits;
+        self.withheld_hand_decisions |= over.withheld_hand_decisions;
         self.withheld_suggestions |= over.withheld_suggestions;
         self.rules_from = None;
         if over.theme.is_some() {
@@ -742,6 +755,9 @@ impl Config {
         }
         if over.hand_edits.is_some() {
             self.hand_edits = over.hand_edits;
+        }
+        if over.hand_decisions.is_some() {
+            self.hand_decisions = over.hand_decisions;
         }
         if over.suggestions.is_some() {
             self.suggestions = over.suggestions;
@@ -783,7 +799,8 @@ impl Config {
     /// its `[permissions]` rules answer no prompt; a `titles = "model"` does
     /// not turn the model's titles on; a `hand_commands = true` does not send
     /// the agent what the operator's `!` commands did, a `hand_edits = true`
-    /// which files they saved, and a `suggestions = true` does not have the
+    /// which files they saved, a `hand_decisions = true` the decisions Logos
+    /// holds on what it opens, and a `suggestions = true` does not have the
     /// backend guess their next prompt; and laid over another
     /// config it adds profiles without replacing any (see [`trust`] and
     /// [`Config::overlay`]).
@@ -826,6 +843,12 @@ impl Config {
             self.hand_edits = None;
             self.withheld_hand_edits = true;
         }
+        // The records kept in a repository are text its authors wrote, which
+        // its own config does not put in front of the agent unasked.
+        if self.hand_decisions == Some(true) {
+            self.hand_decisions = None;
+            self.withheld_hand_decisions = true;
+        }
         // A guess at the next prompt is a request the operator's account
         // pays for, as a model's title is.
         if self.suggestions == Some(true) {
@@ -854,6 +877,8 @@ impl Config {
             || self.withheld_hand_commands
             || self.hand_edits == Some(true)
             || self.withheld_hand_edits
+            || self.hand_decisions == Some(true)
+            || self.withheld_hand_decisions
             || self.suggestions == Some(true)
             || self.withheld_suggestions
     }
@@ -890,6 +915,13 @@ impl Config {
     /// each save changed, would reach a model.
     pub fn withholds_hand_edits(&self) -> bool {
         self.withheld_hand_edits
+    }
+
+    /// Whether a file that has not been trusted says `hand_decisions = true`,
+    /// which it may not turn on: what the repository's authors recorded would
+    /// reach a model unasked.
+    pub fn withholds_hand_decisions(&self) -> bool {
+        self.withheld_hand_decisions
     }
 
     /// Whether a file that has not been trusted says `suggestions = true`,
@@ -1022,6 +1054,18 @@ impl Config {
     /// on ([`Config::untrusted`]), as with [`Config::hand_commands`].
     pub fn hand_edits(&self) -> bool {
         self.hand_edits.unwrap_or(true)
+    }
+
+    /// Whether the agent is handed the decisions Logos holds on a file, and
+    /// on what holds it, as it opens it: off unless a config says
+    /// `hand_decisions = true`.
+    ///
+    /// A file that has not been trusted can turn it off and cannot turn it
+    /// on ([`Config::untrusted`]): whether what a clone's authors recorded is
+    /// put in front of the agent is the user's to say, and said in their own
+    /// config it holds in every repository, trusted or not.
+    pub fn hand_decisions(&self) -> bool {
+        self.hand_decisions.unwrap_or(false)
     }
 
     /// Whether the backend is asked to guess the operator's next prompt once
@@ -2250,6 +2294,40 @@ backend = "codex"
     }
 
     #[test]
+    fn recorded_decisions_are_handed_to_the_agent_only_once_a_trusted_file_asks_for_it() {
+        assert!(!parsed("").hand_decisions());
+        assert!(parsed("hand_decisions = true\n").hand_decisions());
+        assert!(invalid("hand_decisions = \"yes\"\n").contains("hand_decisions"));
+
+        let off = Config::parse("hand_decisions = false\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(!off.needs_trust(), "turning it off is not gated");
+        assert!(
+            !parsed("hand_decisions = true\n")
+                .overlay(off)
+                .hand_decisions(),
+            "an untrusted file turns it off"
+        );
+
+        let on = Config::parse("hand_decisions = true\n", &path("repo"))
+            .expect("parses")
+            .untrusted();
+        assert!(on.withholds_hand_decisions());
+        assert!(on.needs_trust());
+        assert!(
+            !parsed("").overlay(on).hand_decisions(),
+            "and cannot turn it on"
+        );
+
+        let trusted_on = Config::parse("hand_decisions = true\n", &path("repo")).expect("parses");
+        assert!(
+            parsed("").overlay(trusted_on).hand_decisions(),
+            "a trusted file can"
+        );
+    }
+
+    #[test]
     fn commands_are_handed_to_the_agent_until_a_file_turns_it_off_and_the_later_file_wins() {
         assert!(parsed("").hand_commands());
         assert!(!parsed("hand_commands = false\n").hand_commands());
@@ -2351,7 +2429,7 @@ backend = "codex"
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets: the top-level key, or
     /// for a profile's, the profile's key.
-    const ONE_SETTING: [(&str, &str); 38] = [
+    const ONE_SETTING: [(&str, &str); 40] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -2366,6 +2444,8 @@ backend = "codex"
         ("hand_commands", "hand_commands = false\n"),
         ("hand_edits", "hand_edits = true\n"),
         ("hand_edits", "hand_edits = false\n"),
+        ("hand_decisions", "hand_decisions = true\n"),
+        ("hand_decisions", "hand_decisions = false\n"),
         ("suggestions", "suggestions = true\n"),
         ("suggestions", "suggestions = false\n"),
         ("trim", "trim = true\n"),
@@ -2554,8 +2634,8 @@ backend = "codex"
             invalid("\ndefault = \"work\"\n"),
             "/configs/user/config.toml:2: default: unknown key; \
              expected `default_profile`, `theme`, `titles`, `terse`, `decisions`, \
-             `resources`, `hand_commands`, `hand_edits`, `suggestions`, `trim`, `profiles`, \
-             `permissions`, `keys`, `notify`, `changes`, `claude` or `update`"
+             `resources`, `hand_commands`, `hand_edits`, `hand_decisions`, `suggestions`, \
+             `trim`, `profiles`, `permissions`, `keys`, `notify`, `changes`, `claude` or `update`"
         );
     }
 

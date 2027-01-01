@@ -161,6 +161,9 @@ pub struct Facts {
     pub codex: Option<Tool>,
     /// Logos' `logos`, where `PATH` has one.
     pub logos: Option<Program>,
+    /// Whether the config has the agent handed recorded decisions, which
+    /// without `logos` does nothing.
+    pub hand_decisions: bool,
     /// The config files looked in, the user's first.
     pub config: Vec<ConfigFile>,
     /// Whether the config files load together. Where they do not, the rest
@@ -415,9 +418,20 @@ fn codex_rows(facts: &Facts) -> Vec<Row> {
 /// Logos view and the decisions told to it need it.
 fn logos_row(facts: &Facts) -> Row {
     let Some(logos) = &facts.logos else {
+        if facts.hand_decisions {
+            return Row::problem(
+                "logos",
+                Status::Warn,
+                "not on PATH, and hand_decisions is on, so the agent is told of no decision",
+                format!("install it from {LOGOS_INSTALL}, or turn hand_decisions off"),
+            );
+        }
         return Row::ok(
             "logos",
-            format!("not on PATH; only the Logos view and its records need it ({LOGOS_INSTALL})"),
+            format!(
+                "not on PATH; only the Logos view, its records and hand_decisions need it \
+                 ({LOGOS_INSTALL})"
+            ),
         );
     };
     let shown = shown_path(&logos.path, &facts.homes);
@@ -1023,6 +1037,7 @@ pub fn gather(
         claude,
         codex,
         logos,
+        hand_decisions: config.is_some_and(|loaded| loaded.config.hand_decisions()),
         config: searched
             .iter()
             .map(|path| ConfigFile {
@@ -1169,6 +1184,7 @@ mod tests {
             )),
             codex: None,
             logos: None,
+            hand_decisions: false,
             config: vec![
                 ConfigFile {
                     path: PathBuf::from("/home/me/.config/niobe/config.toml"),
@@ -1369,6 +1385,18 @@ mod tests {
         assert_eq!(logos.status, Status::Ok);
         assert!(logos.detail.starts_with("not on PATH"), "{logos:?}");
         assert!(logos.detail.contains(LOGOS_INSTALL), "{logos:?}");
+    }
+
+    #[test]
+    fn an_absent_logos_is_a_warning_where_the_config_hands_over_decisions() {
+        let rows = rows(&Facts {
+            hand_decisions: true,
+            ..facts()
+        });
+
+        let logos = named(&rows, "logos");
+        assert_eq!(logos.status, Status::Warn);
+        assert!(logos.detail.contains("hand_decisions is on"), "{logos:?}");
     }
 
     #[test]

@@ -221,6 +221,9 @@ reviewers that encode both, for an agent working in this tree.
   operator's `!` commands did is sent to the agent (`hand_commands`, on unless a file turns it
   off, which a file nobody trusted may do and may not undo), whether the agent is told with the
   next prompt which files the operator saved in the Editor (`hand_edits`, on the same terms),
+  whether the agent is handed the decisions Logos holds on a file as it opens it
+  (`hand_decisions`, off unless a file turns it on, which a file nobody trusted may not do; the
+  user's own holds in every repository, trusted or not),
   whether the backend is asked to guess the operator's next prompt after each turn, which the
   composer offers (`suggestions`, on the same terms, since each guess is a request the account
   pays for), and
@@ -266,8 +269,8 @@ reviewers that encode both, for an agent working in this tree.
   one lost, saying what is wrong and that removing the file lets choices be kept again;
   `trust.rs` records which config files may put an `env`, `args`, a `settings` file or an
   `auth_refresh` in front of a backend — or say how a profile is billed, choose the default
-  profile, allow tool calls without asking, turn the model's titles or the handing of `!`
-  commands to the agent on, or replace one of the user's — as each file's SHA-256 under the user's own config
+  profile, allow tool calls without asking, turn the model's titles, the guesses at the
+  next prompt or the handing of `!` commands, saves or recorded decisions to the agent on, or replace one of the user's — as each file's SHA-256 under the user's own config
   directory, because a repository's file arrives with the clone — never written past the mebibyte
   it is read back at, and no config's files given more than a quarter of it, since every repository
   shares it; `error.rs` names the file in
@@ -1331,7 +1334,10 @@ reviewers that encode both, for an agent working in this tree.
   `settings.rs` is the settings every `claude` CLI a session starts is handed with `--settings`,
   and the sign-in with it: a copy of what the profile would have had the CLI read — its last
   `--settings`, file or JSON, which is taken out of its arguments since the CLI reads only the
-  last, or else its `settings` file — with the trim hook added where `trim = true` and, always,
+  last, or else its `settings` file — with the trim hook added where `trim = true`, Logos' where
+  `hand_decisions = true` and `logos` is installed (`logos::hooks`: `logos hook pre-tool-use` on
+  the calls that open a file, waited on for five seconds at most, and the two that prepare its
+  answers behind the agent, each ending `|| exit 0` since 2 would refuse the call) and, always,
   `niobe hook config-change`, the `ConfigChange` hook Claude Code 2.1.333 runs before it applies
   a change to the user's settings or the repository's `.claude/settings.json` or
   `.claude/settings.local.json` mid-session — which it watches, a file that was not there when
@@ -1606,7 +1612,7 @@ These hold for every change. Breaking one is a bug even when the feature ships g
    is not where that line is crossed either: a profile it defines does not set an `env`, pass
    `args`, name a `settings` file, run an `auth_refresh` or say how the account is billed, the
    file does not choose the default profile, its `[permissions]` rules answer no prompt, its
-   `titles = "model"`, `hand_commands = true` and `suggestions = true` turn nothing on, and it does not replace a
+   `titles = "model"`, `hand_commands = true`, `hand_decisions = true` and `suggestions = true` turn nothing on, and it does not replace a
    profile the user's file defines, until the operator has trusted that file's contents. Nor are
    the `claude` CLI's own settings a clone commits — `.claude/settings.json`,
    `.claude/settings.local.json`, `.mcp.json`, and the `.mcp.json` of every directory above the

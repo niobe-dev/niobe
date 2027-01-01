@@ -32,7 +32,8 @@ pub fn question(untrusted: &Untrusted) -> Question {
 /// its `[permissions]` rules, its `default_profile`, a `titles = "model"`
 /// that has the model title each new session, a `hand_commands = true` that
 /// sends the agent what the operator's `!` commands did, a `hand_edits = true`
-/// that tells it which files they saved, a `suggestions = true` that has the
+/// that tells it which files they saved, a `hand_decisions = true` that hands
+/// it the decisions recorded on what it opens, a `suggestions = true` that has the
 /// backend guess their next prompt after every turn, and for each profile what
 /// it starts the backend with, how it says the account is billed, and whether
 /// it replaces one of `replaces`, the user's profiles. Under a profile's
@@ -88,6 +89,12 @@ fn grants(config: &Config, replaces: &[String], attached: &[Attached]) -> Vec<(S
         rows.push(row(
             "hand_edits",
             "true, which tells the agent which files you saved in the Editor".to_owned(),
+        ));
+    }
+    if withheld.withholds_hand_decisions() {
+        rows.push(row(
+            "hand_decisions",
+            "true, which hands the agent the decisions recorded in this repository".to_owned(),
         ));
     }
     if withheld.withholds_suggestions() {
@@ -894,7 +901,7 @@ backend = "claude"
 
     /// A file for each key a config may hold and each value of it that
     /// matters to trust, each beside the key it sets.
-    const ONE_SETTING: [(&str, &str); 37] = [
+    const ONE_SETTING: [(&str, &str); 39] = [
         ("default_profile", "default_profile = \"p\"\n"),
         ("theme", "theme = \"neo\"\n"),
         ("titles", "titles = \"model\"\n"),
@@ -909,6 +916,8 @@ backend = "claude"
         ("hand_commands", "hand_commands = false\n"),
         ("hand_edits", "hand_edits = true\n"),
         ("hand_edits", "hand_edits = false\n"),
+        ("hand_decisions", "hand_decisions = true\n"),
+        ("hand_decisions", "hand_decisions = false\n"),
         ("suggestions", "suggestions = true\n"),
         ("suggestions", "suggestions = false\n"),
         ("trim", "trim = true\n"),

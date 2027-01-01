@@ -195,6 +195,61 @@ fn session_file_in(dir: &Path, decisions: bool) -> Option<SessionFile> {
     Some(SessionFile { path, first })
 }
 
+/// The hooks that have the `claude` CLI run `logos` as the agent opens a
+/// file, so that it is handed the decisions recorded on it, each beside the
+/// event it is run on: `logos hook pre-tool-use` for the calls that open one,
+/// which wait on it for five seconds at most, and, behind the agent, the two
+/// that prepare what it answers from. They are what `logos hooks install
+/// --agent` writes, kept in the session's own settings instead of the
+/// repository's.
+///
+/// Each ends `|| exit 0`: 2 is the status that refuses a call, so a `logos`
+/// gone mid-session, or an older one that knows no such event, refuses none.
+pub(crate) fn hooks(logos: &Path) -> [(&'static str, serde_json::Value); 3] {
+    let logos = crate::config::quoted(&logos.display().to_string());
+    let command = |event: &str| format!("{logos} hook {event} || exit 0");
+    let preparing = |event: &str| {
+        serde_json::json!({ "hooks": [{
+            "type": "command",
+            "command": command(event),
+            "async": true,
+            "timeout": PREPARED_WITHIN,
+        }] })
+    };
+    [
+        (
+            "PreToolUse",
+            serde_json::json!({
+                "matcher": OPENS_A_FILE,
+                "hooks": [{
+                    "type": "command",
+                    "command": command("pre-tool-use"),
+                    "timeout": TOLD_WITHIN,
+                }],
+            }),
+        ),
+        ("SessionStart", preparing("session-start")),
+        ("UserPromptSubmit", preparing("user-prompt-submit")),
+    ]
+}
+
+/// The CLI's tools that open a file, as a hook's matcher reads them.
+const OPENS_A_FILE: &str = "Read|Edit|Write|NotebookEdit|Grep|Bash";
+
+/// The seconds a call waits for what the agent is told before it goes on
+/// without it.
+const TOLD_WITHIN: u64 = 5;
+
+/// The seconds `logos` is given to prepare what is told, behind the agent:
+/// its first reading of a large repository's history is the longest.
+const PREPARED_WITHIN: u64 = 600;
+
+/// The `logos` that hands the agent decisions: the one `installed`, where the
+/// config asks for it (`on`).
+pub(crate) fn telling(on: bool, installed: Option<PathBuf>) -> Option<PathBuf> {
+    installed.filter(|_| on)
+}
+
 /// What the thread that owns `logos serve` is handed.
 #[derive(Debug)]
 enum Told {

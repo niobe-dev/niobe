@@ -387,6 +387,24 @@ kept outside the repository, in a directory of the session's own under the syste
 directory that only you can read and that goes with the session, so that nothing a pull, a
 checkout or the agent writes into the clone is loaded in its place.
 
+`hand_decisions = true` at the top of a config has the agent handed the decisions
+[Logos](https://github.com/niobe-dev/logos) holds on a file, and on the folders it is in, when
+it opens it: with what a `Read` or a shell command naming the file returns, so before most edits
+are written. No call is refused for one, and each waits for it five seconds at most; an edit of
+a file nobody opened first is told of right after. Each is told once a session, once to each
+sub-agent and again after a compaction, as a quotation that says whose it is and whether the
+code has changed since; code with no decision on it adds nothing. What is told is prepared
+behind the agent, so in a large repository the first session ever can open a file a few seconds
+before its decisions are ready, and is told at the next call that opens it. It is off by default
+and needs `logos` installed. Turned on in your own config it holds in every repository you open,
+trusted or not: the records of a clone are text its authors wrote, which the agent is told as
+data that came with the repository, as it reads the clone's files. A repository's config can
+turn it on only once you have trusted it. Where the CLI runs no hooks, as under
+`disableAllHooks`, nothing is told. It reaches the CLI as the trim hook does, in the session's
+own copy of the settings; `logos hooks install --agent` does the same for a plain `claude`. What
+the agent is told is described in [Logos' own
+docs](https://github.com/niobe-dev/logos/blob/main/docs/hook.md).
+
 `niobe cost` lists each session recorded in the repository with the tokens it spent and the
 money its backend reported, never an estimate. `niobe cost --json` prints it in the shape
 [`schema/cost.schema.json`](schema/cost.schema.json) publishes, and `--csv` as rows for a

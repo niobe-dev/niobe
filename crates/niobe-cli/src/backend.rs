@@ -80,6 +80,11 @@ pub struct Attach {
     /// Only with [`Attach::launch`], whose copy of the settings the hook is
     /// added to.
     pub trim: Option<crate::trim::Trim>,
+    /// Logos' `logos`, which tells the agent of the decisions on each file it
+    /// opens, where the config says `hand_decisions = true` and it is
+    /// installed. A hook of the settings copy, as [`Attach::trim`] is, and so
+    /// only with [`Attach::launch`] and for a conversation carried on too.
+    pub hand_decisions: Option<PathBuf>,
     /// This binary and the session's own directory the settings every CLI
     /// it starts is handed are written to, holding the gate that keeps a
     /// running CLI off what a pull or the agent writes into the repository's
@@ -1179,7 +1184,7 @@ struct Dirs {
 /// Why a CLI is not started on the repository's settings, or trimming,
 /// without the copy of its settings that holds the gate.
 const UNGATED: &str = "the claude CLI is started on this repository's settings, or with the \
-trim hook, only with the copy of its settings niobe writes, whose hook keeps it off a change \
+trim hook or Logos', only with the copy of its settings niobe writes, whose hook keeps it off a change \
 to them mid-session, and there is none";
 
 /// Puts the profile's own arguments and the settings the CLI reads into
@@ -1189,11 +1194,12 @@ to them mid-session, and there is none";
 /// [`crate::settings`] writes: what the profile would have had it read —
 /// the last `--settings` its arguments give, which the CLI reads over the
 /// profile's `settings` file, or that file — with the gate on changes to its
-/// settings added and the trim hook where `trim = true`. The profile's
+/// settings added, the trim hook where `trim = true` and Logos' where
+/// `hand_decisions = true`. The profile's
 /// `--settings` is taken out of its arguments, since the CLI reads only the
 /// last. Without one, the profile's own arguments and file as they are, and
-/// no CLI is started that would load the repository's settings or trim
-/// ([`UNGATED`]).
+/// no CLI is started that would load the repository's settings, trim or run
+/// Logos' hooks ([`UNGATED`]).
 ///
 /// Hands back what decides whether the CLI runs the gate, where `with`
 /// agreed to the repository's settings ([`gate`]).
@@ -1205,7 +1211,7 @@ fn hand_settings(
 ) -> Result<Option<crate::settings::Gate>, String> {
     let file = crate::config::settings_path(profile, dirs.home.clone(), &options.cwd)?;
     let Some(launch) = &with.launch else {
-        if with.project_settings || with.trim.is_some() {
+        if with.project_settings || with.trim.is_some() || with.hand_decisions.is_some() {
             return Err(UNGATED.to_owned());
         }
         options.args.extend_from_slice(profile.profile.args());
@@ -1227,6 +1233,7 @@ fn hand_settings(
             .trim
             .as_ref()
             .map(|trim| crate::trim::hook_entry(&launch.exe, trim)),
+        logos: with.hand_decisions.as_deref(),
     };
     options.settings = Some(crate::settings::written(launch, &copy)?);
     Ok(with
@@ -2234,6 +2241,7 @@ mod tests {
                 logos_file: None,
                 tap: None,
                 trim: None,
+                hand_decisions: None,
                 model: None,
                 effort: None,
                 one_turn: false,
@@ -3550,6 +3558,11 @@ mod tests {
             ..Attach::default()
         };
         assert_eq!(ungated(trimmed).map(|_| ()), Err(UNGATED.to_owned()));
+        let telling = Attach {
+            hand_decisions: Some(PathBuf::from("/opt/logos")),
+            ..Attach::default()
+        };
+        assert_eq!(ungated(telling).map(|_| ()), Err(UNGATED.to_owned()));
         let withheld = ungated(Attach::default()).expect("started without them");
         assert_eq!(withheld.settings, None);
     }
@@ -3612,6 +3625,37 @@ mod tests {
             std::fs::read_to_string(&own).expect("the profile's file is there"),
             r#"{"env":{"A":"1"}}"#,
             "the profile's own file is left as it was"
+        );
+    }
+
+    /// The CLI reads its hooks at every start, so a conversation carried on is
+    /// told too.
+    #[test]
+    fn a_session_hands_over_decisions_only_where_it_was_asked_to() {
+        let config = config("[profiles.max]\nbackend = \"claude\"\n");
+        let selected = config
+            .select(Some("max"))
+            .expect("the profile is defined")
+            .expect("a profile was selected");
+        let settings = |hand_decisions: Option<PathBuf>| {
+            let launch = launched();
+            let with = Attach {
+                resume: Some("abc".to_owned()),
+                launch: Some(launch.clone()),
+                hand_decisions,
+                ..Attach::default()
+            };
+            let options = claude_options(Path::new("/repo"), &selected, &with, &NO_DIRS)
+                .expect("the settings are written");
+            let path = options.settings.expect("the CLI is handed settings");
+            std::fs::read_to_string(path).expect("the copy is there")
+        };
+
+        assert!(!settings(None).contains("pre-tool-use"));
+        let told = settings(Some(PathBuf::from("/opt/logos")));
+        assert!(
+            told.contains("'/opt/logos' hook pre-tool-use || exit 0"),
+            "{told}"
         );
     }
 
@@ -4314,6 +4358,7 @@ mod tests {
                 logos_file: None,
                 tap: None,
                 trim: None,
+                hand_decisions: None,
                 model: None,
                 effort: None,
                 one_turn: false,

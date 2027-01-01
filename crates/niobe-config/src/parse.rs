@@ -65,6 +65,7 @@ impl File<'_> {
                 "resources" => config.resources = Some(self.boolean(value, &at)?),
                 "hand_commands" => config.hand_commands = Some(self.boolean(value, &at)?),
                 "hand_edits" => config.hand_edits = Some(self.boolean(value, &at)?),
+                "hand_decisions" => config.hand_decisions = Some(self.boolean(value, &at)?),
                 "suggestions" => config.suggestions = Some(self.boolean(value, &at)?),
                 "trim" => config.trim = Some(self.boolean(value, &at)?),
                 // The switch for the desktop's animation, which the shell no
@@ -85,9 +86,9 @@ impl File<'_> {
                         &key.span(),
                         &at,
                         "unknown key; expected `default_profile`, `theme`, `titles`, `terse`, \
-                         `decisions`, `resources`, `hand_commands`, `hand_edits`, `suggestions`, \
-                         `trim`, `profiles`, `permissions`, `keys`, `notify`, `changes`, \
-                         `claude` or `update`",
+                         `decisions`, `resources`, `hand_commands`, `hand_edits`, \
+                         `hand_decisions`, `suggestions`, `trim`, `profiles`, `permissions`, \
+                         `keys`, `notify`, `changes`, `claude` or `update`",
                     ));
                 }
             }

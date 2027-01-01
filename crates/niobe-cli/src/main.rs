@@ -294,6 +294,9 @@ fn open(target: &Target, profile: Option<&str>, asked: &Asked) -> Result<Option<
 /// title it began with. A recorded session that never reached a turn has no
 /// conversation to carry on, and the one it starts is new.
 ///
+/// The agent is handed recorded decisions by `logos`, the one installed, in
+/// a conversation carried on too: the CLI reads its hooks at every start.
+///
 /// The repository's own settings are loaded where `loaded` agreed to them,
 /// and by a CLI started again mid-session in `root` on `profile`, or the
 /// sign-in, only where what the session began on is unchanged then
@@ -303,12 +306,14 @@ fn asked_of_a_new_conversation(
     asked: &Asked,
     root: &Path,
     profile: Option<&str>,
+    logos: Option<PathBuf>,
 ) -> backend::Attach {
     backend::Attach {
         title: loaded.config.titles() == niobe_config::Titles::Model,
         terse: asked.terse.unwrap_or(loaded.config.terse()),
         decisions: loaded.config.decisions(),
-        logos: program::found("logos").is_some(),
+        logos: logos.is_some(),
+        hand_decisions: logos::telling(loaded.config.hand_decisions(), logos),
         suggestions: loaded.config.suggestions(),
         project_settings: !loaded.withholds_project_settings(),
         scheduled_tasks: loaded.config.scheduled_tasks(),
@@ -723,6 +728,11 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
         &loaded,
         refused.as_deref(),
     );
+    let app = say_untold(
+        app,
+        loaded.config.hand_decisions(),
+        program::found("logos").as_deref(),
+    );
     let app = match &selected {
         Some(selected) => app.with_profile(config::named(*selected)),
         None => app,
@@ -777,6 +787,7 @@ fn shell(profile: Option<&str>, asked: &Asked, opening: Opening) -> Result<Optio
                 asked,
                 &root,
                 selected.as_ref().map(|selected| selected.name),
+                program::found("logos"),
             )
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1156,6 +1167,11 @@ fn resume(
         &loaded,
         refused.as_deref(),
     );
+    app = say_untold(
+        app,
+        loaded.config.hand_decisions(),
+        program::found("logos").as_deref(),
+    );
     if let Some(selected) = &selected {
         app = app.with_profile(config::named(*selected));
     }
@@ -1247,6 +1263,7 @@ fn resume(
                 asked,
                 &root,
                 selected.as_ref().map(|selected| selected.name),
+                program::found("logos"),
             )
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1566,6 +1583,11 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
         &loaded,
         refused.as_deref(),
     );
+    app = say_untold(
+        app,
+        loaded.config.hand_decisions(),
+        program::found("logos").as_deref(),
+    );
     if let Some(selected) = &selected {
         app = app.with_profile(config::named(*selected));
     }
@@ -1634,6 +1656,7 @@ fn import(session: &str, profile: Option<&str>, asked: &Asked) -> Result<Option<
                 asked,
                 &root,
                 selected.as_ref().map(|selected| selected.name),
+                program::found("logos"),
             )
         },
         std::env::var_os(niobe_bridge_claude::transcript::CONFIG_DIR_VAR),
@@ -1788,6 +1811,9 @@ fn print_turn(
     if loaded.withholds_project_settings() {
         note(&withheld(&loaded));
     }
+    if loaded.config.hand_decisions() && program::found("logos").is_none() {
+        note(UNTOLD);
+    }
     let tap = backend::stream_tap(&root, std::env::var_os(backend::STREAM_DIR_VAR))?;
     let terse = asked.terse.unwrap_or(loaded.config.terse());
     let (launch, logos_file) = launched(false)?;
@@ -1809,6 +1835,7 @@ fn print_turn(
             unattended: true,
             tap,
             trim: trim_for(&root, loaded.config.trim())?,
+            hand_decisions: logos::telling(loaded.config.hand_decisions(), program::found("logos")),
             launch: Some(launch),
             logos_file: logos_file.as_ref().map(|file| file.path().to_owned()),
             inherited: settings::inherited(),
@@ -2462,6 +2489,21 @@ fn say_untrusted(app: App, loaded: &config::Loaded, refused: Option<&str>) -> Ap
     }
 }
 
+/// The shell, saying so where the config asks that the agent be handed
+/// recorded decisions (`asked`) and no `logos` is installed to hand them over:
+/// a switch turned on that does nothing would read as one that works.
+fn say_untold(app: App, asked: bool, logos: Option<&Path>) -> App {
+    match asked && logos.is_none() {
+        true => app.with_notice("decisions not handed over", "", UNTOLD),
+        false => app,
+    }
+}
+
+/// What [`say_untold`] says.
+const UNTOLD: &str = "hand_decisions is on, and Logos is not installed: `logos` is on none of \
+PATH's absolute entries, so the agent is told of no decision. It is installed from \
+https://github.com/niobe-dev/logos.";
+
 /// What is said where the CLI is started without the repository's own
 /// settings ([`PROJECT_WITHHELD`]), and, before it, where some of them
 /// cannot be agreed to as they stand, which and why: no question about them
@@ -2592,7 +2634,8 @@ fn trust(yes: bool) -> Result<(), String> {
         say!(
             "the profiles it defines are in force here as it defines them, env, args, \
              settings, auth_refresh and billing included, and so are its default_profile, its \
-             permissions, its titles and its hand_commands; `niobe profiles` lists them, and \
+             permissions, its titles, its hand_commands, hand_edits and hand_decisions, and \
+             its suggestions; `niobe profiles` lists them, and \
              editing the file asks again"
         );
     }
@@ -2658,7 +2701,8 @@ fn untrust() -> Result<(), String> {
     say!(
         "{} is no longer trusted; the env, args, settings, auth_refresh and billing of the \
          profiles it defines are not in force, nor its default_profile, nor its permissions, \
-         nor a titles = \"model\", nor a hand_commands = true, nor a profile it names like \
+         nor a titles = \"model\", nor a hand_commands, hand_edits, hand_decisions or \
+         suggestions = true, nor a profile it names like \
          one of yours, and the claude CLI starts without the repository's own settings",
         path.display()
     );
@@ -3239,6 +3283,16 @@ PROFILES:
     default. The project overview — niobe overview, or o in a side pane —
     lists them as the agent's own account of its reasoning, which it may
     have wrong. A run with -p never asks.
+
+    hand_decisions = true, at the top of a config, has the agent handed the
+    decisions Logos holds on a file, and on the folders it is in, as it opens
+    it, so before most edits. No call is refused for one, and each waits five
+    seconds for it at most. Each decision is told once a session, once to
+    each sub-agent and again after a compaction, as a quotation with whose it
+    is; code with none adds nothing. Off by default, and it needs logos
+    installed. Turned on in your own config it holds in every repository you
+    open, trusted or not. A repository's config nobody has trusted can turn
+    it off and not on.
 
     resources = false, at the top of a config, stops running the agent's
     shell commands through niobe, which says what each took as it ends, and
@@ -3825,6 +3879,20 @@ mod tests {
     }
 
     #[test]
+    fn a_session_asked_to_hand_over_decisions_says_where_no_logos_can() {
+        let notices = |asked: bool, logos: Option<&Path>| {
+            say_untold(App::new(niobe_tui::app::Repo::default()), asked, logos)
+                .entries()
+                .iter()
+                .filter(|entry| entry.body.contains("hand_decisions is on"))
+                .count()
+        };
+        assert_eq!(notices(true, None), 1);
+        assert_eq!(notices(true, Some(Path::new("/opt/logos"))), 0);
+        assert_eq!(notices(false, None), 0);
+    }
+
+    #[test]
     fn with_nothing_chosen_or_configured_a_session_opens_in_cyber() {
         assert_eq!(theme_in_force([None, None, None, None]).theme.name, "CYBER");
     }
@@ -4015,6 +4083,7 @@ mod tests {
             },
             Path::new("/r"),
             None,
+            None,
         );
         assert!(
             !attach.project_settings,
@@ -4142,7 +4211,7 @@ mod tests {
     /// The shell's CLI may schedule where the user's own config lets it,
     /// and not otherwise.
     #[test]
-    fn a_shell_lets_its_cli_schedule_only_where_the_config_does() {
+    fn a_shell_lets_its_cli_schedule_and_hands_over_decisions_only_where_the_config_does() {
         let attach = |text: &str| {
             let loaded = config::Loaded {
                 config: niobe_config::Config::parse(text, Path::new("/u/config.toml"))
@@ -4166,11 +4235,18 @@ mod tests {
                 },
                 Path::new("/r"),
                 None,
+                Some(PathBuf::from("/opt/logos")),
             )
         };
 
         assert!(!attach("").scheduled_tasks);
         assert!(attach("[claude]\nscheduled_tasks = true\n").scheduled_tasks);
+        assert_eq!(attach("").hand_decisions, None);
+        assert_eq!(
+            attach("hand_decisions = true\n").hand_decisions,
+            Some(PathBuf::from("/opt/logos")),
+            "the one answer the shell, a resumed session and an import start on"
+        );
     }
 
     /// Trusted as far as it could be, the config asks nothing more, and the

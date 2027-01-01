@@ -614,6 +614,90 @@ fn keeps_its_settings() -> String {
     )
 }
 
+/// A switch turned on that does nothing would read as one that works.
+#[test]
+fn a_run_asked_to_hand_over_decisions_says_where_no_logos_is_installed() {
+    let on = Setup::new(ANSWERS_CLAUDE, &format!("hand_decisions = true\n{METERED}"));
+    let said = text(&on.run(&["-p", "look"]).stderr);
+    assert!(said.contains("hand_decisions is on"), "{said}");
+
+    let off = Setup::new(ANSWERS_CLAUDE, METERED);
+    let said = text(&off.run(&["-p", "look"]).stderr);
+    assert!(!said.contains("hand_decisions"), "{said}");
+}
+
+/// The command the settings a CLI started in `setup` was handed run before
+/// each call that opens a file, where they hold one.
+fn told_by(setup: &Setup) -> Option<String> {
+    let output = setup.run(&["-p", "look"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let seen = std::fs::read_to_string(setup.repo().join("settings-seen.json"))
+        .expect("the CLI was handed settings");
+    let settings: Value = serde_json::from_str(&seen).expect("JSON");
+    settings["hooks"]["PreToolUse"]
+        .as_array()
+        .expect("the gate on sub-agents is there")
+        .iter()
+        .filter_map(|entry| entry["hooks"][0]["command"].as_str())
+        .find(|command| command.contains("pre-tool-use"))
+        .map(str::to_owned)
+}
+
+/// The records kept in a clone are text its authors wrote: what hands them
+/// to the agent is turned on by the operator's own config, or by a clone's
+/// once it is trusted, and by nothing else.
+#[test]
+fn recorded_decisions_are_handed_to_the_agent_only_where_the_operator_turned_it_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let on = format!("hand_decisions = true\n{METERED}");
+
+    let setup = Setup::new(&keeps_its_settings(), &on);
+    assert_eq!(told_by(&setup), None, "no logos is installed to run");
+
+    let logos = setup.dir.path().join("bin/logos");
+    std::fs::write(&logos, "#!/bin/sh\nexit 2\n").expect("the stand-in is written");
+    std::fs::set_permissions(&logos, std::fs::Permissions::from_mode(0o755))
+        .expect("it is made executable");
+    let command = told_by(&setup).expect("the hook is there");
+    assert!(
+        command.starts_with(&format!("'{}' hook ", logos.display())),
+        "{command}"
+    );
+    let ran = Command::new("/bin/sh")
+        .args(["-c", &command])
+        .output()
+        .expect("sh runs");
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "a logos that fails, even with the status that refuses a call, refuses none"
+    );
+
+    let clones = setup.repo().join(".niobe");
+    std::fs::create_dir_all(&clones).expect("a directory for the clone's config");
+    std::fs::write(clones.join("config.toml"), "hand_decisions = false\n").expect("written");
+    assert_eq!(told_by(&setup), None, "a clone's config can turn it off");
+
+    let user = setup.dir.path().join("config/niobe/config.toml");
+    std::fs::write(&user, METERED).expect("written");
+    std::fs::write(clones.join("config.toml"), "hand_decisions = true\n").expect("written");
+    assert_eq!(told_by(&setup), None, "and not on, until it is trusted");
+
+    let trusted = setup.run(&["trust", "--yes"]);
+    assert_eq!(trusted.status.code(), Some(0), "{}", text(&trusted.stderr));
+    assert!(
+        text(&trusted.stdout).contains("hands the agent the decisions"),
+        "{}",
+        text(&trusted.stdout)
+    );
+    assert!(
+        text(&trusted.stdout).contains("hand_edits and hand_decisions"),
+        "what is now in force names it: {}",
+        text(&trusted.stdout)
+    );
+    assert!(told_by(&setup).is_some(), "a trusted one can");
+}
+
 /// Runs the `ConfigChange` hook command `settings` hold, through `sh` as
 /// the CLI runs it, on a change of `source`'s file, and gives its status.
 fn gate_on(settings: &Value, source: &str) -> Option<i32> {
