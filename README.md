@@ -113,10 +113,10 @@ commit, opens what changed in it in a dialog. The View menu hides and shows each
 What is at work is drawn at the foot of the session, under the line that says what the turn is
 doing: each shell command running — with how long it has run and, where the same command ran to
 the end earlier, a bar of this run against that one, marked as an estimate since the backend
-reports no progress of its own — and each sub-agent running, with what it is doing, its model, the
-calls it has made and how long it has run. An agent the session started as a program of its own, a
+reports no progress of its own — and each sub-agent running, with what it is doing, its model
+and how long it has run. An agent the session started as a program of its own, a
 `claude -p` in the background of a shell command, is listed with them by its prompt, read off the
-machine's process list; its calls are not known, and what it spends is not in the session's
+machine's process list; what it is doing is not known, and what it spends is not in the session's
 figures. A command the backend moved to the background stays listed,
 under `still running`, after the turn that started it ends, and so does a process a command left
 running once it came back — a server or a simulation started with `&` inside `( … )` — read off the

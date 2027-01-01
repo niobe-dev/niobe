@@ -15,9 +15,9 @@
 ║                                                                              ║
 ║                                                                              ║
 ║ ⠋ 3 agents at work                                                           ║
-║   ├ [•_•] test  Cover tests… ▸ reading tests/stream.… sonnet — calls  1m 42s ║
-║   ├ [•_•] deep1 Review fetc… ▸ The etag is stored bu…        2 calls      0s ║
-║   └ [•_•] deep2 Review cach… ▸ Let me check how evic…        1 call       0s ║
+║   ├ [•_•] test  Cover tests/fetch… ▸ reading tests/stream.rs  sonnet  1m 42s ║
+║   ├ [•_•] deep1 Review fetch.py    ▸ The etag is stored but …             0s ║
+║   └ [•_•] deep2 Review cache.py    ▸ Let me check how evicti…             0s ║
 ║ ──────────────────────────────────────────────────────────────────────────── ║
 ║  ask  >  Ask for a change · @ file · Ctrl+F find              Ctrl+J newline ║
 ╚══════════════════════════════════════════════════════════════════════════════╝

@@ -1555,7 +1555,7 @@ fn a_few_running_agents_among_thousands_redraw_inside_a_frame_budget() {
         });
     }
     let frame = screen(&mut app, 200, 60);
-    assert!(frame.contains("20 calls"), "{frame}");
+    assert!(frame.contains("] explore1 task 0"), "{frame}");
 
     let median = median_frame(&mut app, &[(200, 60)]);
 

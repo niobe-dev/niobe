@@ -7914,13 +7914,13 @@ fn agent_rows(
 /// a process of its own: see [`agent_rows`]. Nothing where none is running.
 ///
 /// One in a process of its own is an agent to whoever reads the list, named
-/// by the program it is and by its prompt. What it is doing and how many
-/// calls it has made are its own process's to know, so its row leaves the
-/// one blank and says an em dash for the other.
+/// by the program it is and by its prompt. What it is doing is its own
+/// process's to know, so its row leaves that blank.
 ///
-/// Each row ends in how many calls the agent has made so far and how long it
-/// has run: the backend reports no share of an agent's task done, and
-/// a count that keeps rising is what says it is getting on with it.
+/// Each row ends in how long the agent has run. How many calls it has made
+/// is not said while it runs, since the count says nothing of how far along
+/// it is and takes cells from what it is doing; the row it leaves as it ends
+/// says it.
 fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     // Tagged among every agent the session spawned, so that an agent keeps
     // the tag the transcript names it by when another one stops.
@@ -7937,11 +7937,6 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
             .map(|agent| agent.model.as_deref())
             .chain(separate.iter().map(|agent| agent.model.as_deref())),
     );
-    let calls: Vec<Option<usize>> = running
-        .iter()
-        .map(|agent| app.agent_calls(&agent.id))
-        .chain(separate.iter().map(|_| None))
-        .collect();
     let doing: Vec<Option<String>> = running
         .iter()
         .map(|agent| app.agent_focus(&agent.id))
@@ -7958,46 +7953,20 @@ fn running_agent_rows(app: &App, width: usize, theme: &Theme) -> Vec<Line<'stati
     let lines: Vec<AgentLine<'_>> = sub_agents
         .chain(processes)
         .zip(models)
-        .zip(calls_column(&calls))
         .enumerate()
-        .map(
-            |(seat, (((tag, task, doing, since), model), calls))| AgentLine {
-                face: agent_face(app.stamp(), seat),
-                tag,
-                task,
-                doing,
-                model,
-                calls,
-                ran: agent_ran(since, app.stamp()),
-            },
-        )
+        .map(|(seat, ((tag, task, doing, since), model))| AgentLine {
+            face: agent_face(app.stamp(), seat),
+            tag,
+            task,
+            doing,
+            model,
+            ran: agent_ran(since, app.stamp()),
+        })
         .collect();
     let columns = AgentColumns::of(&lines).fitted(width);
     lines
         .iter()
         .map(|line| agent_row(line, columns, theme))
-        .collect()
-}
-
-/// How many calls each agent has made, as one column says it: the numbers
-/// end in one place and the words start in one. An em dash where nothing
-/// says how many, and no column where nothing says it of any of them.
-fn calls_column(calls: &[Option<usize>]) -> Vec<String> {
-    if calls.iter().all(Option::is_none) {
-        return vec![String::new(); calls.len()];
-    }
-    let said: Vec<(String, &str)> = calls
-        .iter()
-        .map(|calls| match calls {
-            Some(1) => ("1".to_owned(), "call"),
-            Some(calls) => (calls.to_string(), "calls"),
-            None => (NO_FIGURE.to_owned(), "calls"),
-        })
-        .collect();
-    let numbers = said.iter().map(|(n, _)| text::width(n)).max().unwrap_or(0);
-    let words = said.iter().map(|(_, word)| word.len()).max().unwrap_or(0);
-    said.iter()
-        .map(|(n, word)| format!("{n:>numbers$} {word:<words$}"))
         .collect()
 }
 
@@ -8047,8 +8016,6 @@ struct AgentLine<'a> {
     task: &'a str,
     doing: Option<String>,
     model: Option<String>,
-    /// How many calls it has made, as [`calls_column`] words it.
-    calls: String,
     /// How long it has run.
     ran: String,
 }
@@ -8060,7 +8027,6 @@ struct AgentColumns {
     task: usize,
     doing: usize,
     model: usize,
-    calls: usize,
     ran: usize,
 }
 
@@ -8079,7 +8045,6 @@ impl AgentColumns {
             task: column(&|line| text::width(line.task)),
             doing: if some_doing { AGENT_DOING_WANTED } else { 0 },
             model: column(&|line| line.model.as_deref().map_or(0, text::width)),
-            calls: column(&|line| text::width(&line.calls)),
             ran: column(&|line| text::width(&line.ran)),
         }
     }
@@ -8101,7 +8066,6 @@ impl AgentColumns {
                     + self.tag
                     + AGENT_GAP
                     + gapped(model)
-                    + gapped(self.calls)
                     + text::width(AGENT_RAN_GAP)
                     + self.ran,
             )
@@ -8169,12 +8133,6 @@ fn agent_row(line: &AgentLine<'_>, columns: AgentColumns, theme: &Theme) -> Line
         row.push(Span::styled(
             format!(" {}", cell(model, columns.model)),
             dim,
-        ));
-    }
-    if columns.calls > 0 {
-        row.push(Span::styled(
-            format!(" {}", cell(&line.calls, columns.calls)),
-            agent,
         ));
     }
     row.push(Span::styled(
@@ -13373,7 +13331,7 @@ mod tests {
         };
         let columns = AgentColumns::of(std::slice::from_ref(&line));
         let row = line_text(&agent_row(&line, columns.fitted(60), &theme));
-        assert!(row.ends_with(" 27 calls  5m 38s"), "{row:?}");
+        assert!(row.ends_with("  5m 38s"), "{row:?}");
         assert_eq!(text::width(&row), 60, "{row:?}");
     }
 
@@ -14853,7 +14811,6 @@ mod tests {
             task,
             doing: doing.map(str::to_owned),
             model: Some("haiku".to_owned()),
-            calls: "27 calls".to_owned(),
             ran: "5m 38s".to_owned(),
         }
     }
@@ -14875,7 +14832,7 @@ mod tests {
     }
 
     /// An agent is one row: its face, tag and task, then what it is doing,
-    /// the model, its calls and its clock, filling the row exactly.
+    /// the model and its clock, filling the row exactly.
     #[test]
     fn an_agents_row_says_what_it_is_doing_beside_its_task() {
         let line = agent_line("test", "Cover the cache", Some("echo · grep"));
@@ -14884,17 +14841,16 @@ mod tests {
             row.starts_with("[•_•] test Cover the cache ▸ echo · grep  "),
             "{row:?}"
         );
-        assert!(row.ends_with(" haiku 27 calls  5m 38s"), "{row:?}");
+        assert!(row.ends_with(" haiku  5m 38s"), "{row:?}");
         assert_eq!(text::width(&row), 100, "{row:?}");
     }
 
     /// Four agents whose every cell is of another width, one with no model
     /// and one that said nothing of what it is doing: each column starts, or
-    /// for a number ends, in one place on every row, in a pane of any width
+    /// for the clock ends, in one place on every row, in a pane of any width
     /// that draws it.
     #[test]
     fn every_column_of_the_agents_list_is_in_line_on_every_row() {
-        let calls = calls_column(&[Some(3), Some(127), Some(1), None]);
         let lines: Vec<AgentLine<'_>> = [
             ("gener1", "Vera", Some("reading ui.rs"), Some("opus"), "9s"),
             (
@@ -14914,11 +14870,9 @@ mod tests {
             ),
         ]
         .into_iter()
-        .zip(calls)
-        .map(|((tag, task, doing, model, ran), calls)| AgentLine {
+        .map(|(tag, task, doing, model, ran)| AgentLine {
             model: model.map(str::to_owned),
             ran: ran.to_owned(),
-            calls,
             ..agent_line(tag, task, doing)
         })
         .collect();
@@ -14927,11 +14881,6 @@ mod tests {
             let rows = agent_list(&lines, width);
             for row in &rows {
                 assert_eq!(text::width(row), width, "{row:?}");
-                assert_eq!(
-                    starts_at(row, "call"),
-                    starts_at(&rows[0], "call"),
-                    "{rows:#?}"
-                );
             }
             for at in [1, 3] {
                 assert_eq!(
@@ -14946,14 +14895,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn calls_nothing_counted_take_no_column() {
-        assert_eq!(calls_column(&[None, None]), ["", ""]);
-        assert_eq!(calls_column(&[None, Some(12)]), [" — calls", "12 calls"]);
-        assert_eq!(calls_column(&[Some(1)]), ["1 call"]);
-        assert_eq!(calls_column(&[Some(0), Some(1)]), ["0 calls", "1 call "]);
-    }
-
     /// What an agent is doing changes several times a second, and no other
     /// column moves with it.
     #[test]
@@ -14962,7 +14903,7 @@ mod tests {
             let row = |doing| {
                 let line = agent_line("test", "Cover the cache", Some(doing));
                 let row = agent_list(&[line], width).remove(0);
-                (starts_at(&row, "▸"), starts_at(&row, "27 calls"))
+                (starts_at(&row, "▸"), starts_at(&row, "5m 38s"))
             };
             assert_eq!(row("ls"), row("searching fn main in crates and tests"));
         }
@@ -14979,32 +14920,32 @@ mod tests {
             assert_eq!(text::width(&row), width, "{row:?}");
             row
         };
-        // Face, tag, mark, calls and clock take 31 cells, the model 6 more;
+        // Face, tag, mark and clock take 22 cells, the model 6 more;
         // the task keeps twelve, and what it is doing 20 beside a model.
-        let whole = row(69);
+        let whole = row(60);
         assert!(
             whole.contains("Cover the c… ▸ searching fn main in haiku"),
             "{whole:?}"
         );
-        let no_model = row(68);
+        let no_model = row(59);
         assert!(
             no_model.contains("▸ searching") && !no_model.contains("haiku"),
             "{no_model:?}"
         );
         // Then what it is doing narrows, to ten cells, before it goes.
-        let narrowest = row(53);
+        let narrowest = row(44);
         assert!(
-            narrowest.contains("Cover the c… ▸ searching… 27"),
+            narrowest.contains("Cover the c… ▸ searching…  5m"),
             "{narrowest:?}"
         );
         // Past that it gives way, and the model is drawn again where it fits.
-        let modelled = row(52);
+        let modelled = row(43);
         assert!(
             !modelled.contains('▸') && modelled.contains("haiku"),
             "{modelled:?}"
         );
         assert!(modelled.contains("Cover the cache"), "{modelled:?}");
-        let bare = row(45);
+        let bare = row(36);
         assert!(!bare.contains('▸') && !bare.contains("haiku"), "{bare:?}");
     }
 

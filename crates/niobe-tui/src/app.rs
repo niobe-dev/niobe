@@ -5225,7 +5225,7 @@ impl App {
     /// work, running ones included: what its clock is measured over. `None`
     /// where none was seen of an agent its backend says is at a step, since
     /// its calls are then not reported rather than not made.
-    pub fn agent_calls(&self, id: &AgentId) -> Option<usize> {
+    fn agent_calls(&self, id: &AgentId) -> Option<usize> {
         let agent = self.agents.get(id)?;
         let calls = self.agent_calls_ever(id).saturating_sub(agent.calls_before);
         (calls > 0 || agent.latest.is_none()).then_some(calls)

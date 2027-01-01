@@ -339,10 +339,9 @@ reviewers that encode both, for an agent working in this tree.
   so — or, where the binary follows the run's output, what it has printed as done in place of
   that word, `312 passed, 2 failed · 4 suites`, `56 of 120 · 55 passed`, `compiled 37 crates`,
   counted and so not marked, a failure in the removed colour, given up before the bar — an operator's `!` command, its sign-in among them, with the last three lines it has printed so far hung dim under its row where every row fits, so the address a sign-in prints is read while it waits — and the sub-agents running, a row each opening with a robot's face, `[•_•]`, that blinks by
-  the clock, its task, what it is on after `▸`, its model, its calls since it was last set to
-  work and how long it has run each in a column that starts in one place on every row and that
-  what it is on never moves — an em dash where its backend said it is at a step and no call of
-  it was seen — in the task's words where the agent wrote any, the newest line it said or the
+  the clock, its task, what it is on after `▸`, its model and how long it has run each in
+  a column that starts in one place on every row and that what it is on never moves, and never how
+  many calls it has made, which the row it leaves as it ends says — in the task's words where the agent wrote any, the newest line it said or the
   words it described the command it is running with, which its backend's report of the step
   carries, and otherwise in the few words `doing.rs` makes of its open call or of what the backend
   said of it, `editing ui.rs`, `reading ui.rs`, the programs a command runs, `grep · sed`, only

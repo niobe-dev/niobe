@@ -824,7 +824,7 @@ fn summed_up_an_agent_at_work_is_listed_once_at_the_foot() {
 /// one cell on every row, whatever width of characters the text before them
 /// holds: each row's time ends where every other's does — the sub-agents',
 /// the agent process's and the shell command's alike — and each agent's
-/// model and its count of calls start where every other's do.
+/// model starts where every other's does.
 #[test]
 fn the_work_at_the_foot_keeps_its_columns_whatever_the_width_of_its_text() {
     use unicode_segmentation::UnicodeSegmentation;
@@ -872,13 +872,14 @@ fn the_work_at_the_foot_keeps_its_columns_whatever_the_width_of_its_text() {
             .filter_map(|family| row.find(family))
             .min()
     });
-    let calls = starts(&|row| row.find(" call"));
-    for (what, cells) in [("model", models), ("calls", calls)] {
-        assert!(
-            cells.windows(2).all(|pair| pair[0] == pair[1]),
-            "{what} starts at {cells:?}:\n{frame}"
-        );
-    }
+    assert!(
+        models.windows(2).all(|pair| pair[0] == pair[1]),
+        "the model starts at {models:?}:\n{frame}"
+    );
+    assert!(
+        agents.iter().all(|row| !row.contains(" call")),
+        "a row counts its agent's calls:\n{frame}"
+    );
     assert_snapshot("work-mixed-widths-200x30", &frame);
 }
 
@@ -929,8 +930,7 @@ fn four_agents_at_work_are_listed_at_the_foot_and_each_end_is_one_row() {
 /// Agents the session's shell started as programs of their own are listed
 /// with its sub-agents, in the same columns: by the program each is, from
 /// where its prompt parts from the others', with the model its command line
-/// names and how long it has run, and an em dash for the calls nobody told
-/// this shell of.
+/// names and how long it has run.
 #[test]
 fn agents_in_processes_of_their_own_are_listed_with_the_sub_agents() {
     let mut app = session_with_two_agents_at_work();
@@ -955,8 +955,8 @@ fn agents_in_processes_of_their_own_are_listed_with_the_sub_agents() {
     };
     let (first, second) = (row("…brief-1.md"), row("…brief-2.md"));
     assert!(first.contains("[•_•] claude …brief-1.md"), "{first}");
-    assert!(first.ends_with(" — calls  1h 31m"), "{first}");
-    assert!(second.ends_with(" — calls  1h 30m"), "{second}");
+    assert!(first.ends_with(" opus    1h 31m"), "{first}");
+    assert!(second.ends_with("          1h 30m"), "{second}");
     assert_snapshot("agents-separate-120x40", &frame);
 
     app.set_agent_processes(&[]);

@@ -20,10 +20,10 @@
  ┃                                                                                                                                               ┃ │     caching.md                           +64 −22 │
  ┃ ⠋ 4 agents at work                                                                                                                            ┃ │   ▾ server/                                      │
  ┃   ├ $ echo 日 本 語  && sleep 600                                                                                                            50s ┃ │     ▾ handlers/                                  │
- ┃   ├ [•_•] reviewer Review 日 本 語 の フ ァ イ ル .py    ▸ キ ャ ッ シ ュ の 鍵 を 見 て い ま す                                           opus   1 call   3m 20s ┃ │       manifest.ts                        +97  −4 │
- ┃   ├ [•_•] integra… Fix 🦀  handling in the parser ▸ The 🦀  token is read twice.                                         sonnet 1 call   3m 19s ┃ │       health.ts                           +3 −19 │
- ┃   ├ [•_•] check    Check café and résumé         ▸ Both spellings are kept.                                            haiku  1 call   3m 18s ┃ │     ▾ middleware/                                │
- ┃   └ [•_•] claude   Translate 説 明 書  into English                                                                       opus   — calls  1m 40s ┃ │       etag.ts                            +41 −37 │
+ ┃   ├ [•_•] reviewer Review 日 本 語 の フ ァ イ ル .py    ▸ キ ャ ッ シ ュ の 鍵 を 見 て い ま す                                                   opus    3m 20s ┃ │       manifest.ts                        +97  −4 │
+ ┃   ├ [•_•] integra… Fix 🦀  handling in the parser ▸ The 🦀  token is read twice.                                                 sonnet  3m 19s ┃ │       health.ts                           +3 −19 │
+ ┃   ├ [•_•] check    Check café and résumé         ▸ Both spellings are kept.                                                    haiku   3m 18s ┃ │     ▾ middleware/                                │
+ ┃   └ [•_•] claude   Translate 説 明 書  into English                                                                               opus    1m 40s ┃ │       etag.ts                            +41 −37 │
  ┃ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ┃ │     index.ts                              +8  −6 │
  ┃  —  >  Ask for a change · @ file · Ctrl+F find                                                    Shift+Tab mode · Ctrl+J newline · Tab panes ┃ │   ▾ tests/                                       │
  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └──────────────────────────────────────────────────┘
